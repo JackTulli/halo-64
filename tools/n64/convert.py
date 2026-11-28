@@ -659,6 +659,9 @@ def main():
         # the ground's colour map in tiles, the light baked in
         # (terrain_tiles.py; not in the lighter level either)
         builder.colour_tiles = True
+        # (its alpha-blended chicago shaders drawn unlit:
+        # LevelBuilder.unlit_chicago)
+        builder.unlit_chicago = True
         stats = builder.write(args.filesystem / "levels" / f"{xmap.name}.lvl", xmap.bsps[0][0])
         print(f"{xmap.name} level: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
         # the lighter level of 3-4 player games: the BSP's own triangles,
@@ -666,6 +669,7 @@ def main():
         low = LevelBuilder(xmap, repacker.defs, xmap.name, args.filesystem, split_depth=0)
         low.greyscale = low.terrain_detail = True
         low.custom = args.custom
+        low.unlit_chicago = True
         stats = low.write(args.filesystem / "levels" / f"{xmap.name}-low.lvl", xmap.bsps[0][0])
         print(f"{xmap.name} low level: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
         from .models import ModelConverter
