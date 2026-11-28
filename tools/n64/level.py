@@ -109,6 +109,11 @@ MATERIAL_BLEND = 2048
 # natural terrain whose colour map is in tiles of its own (terrain_tiles.py:
 # a tile a batch, the lightmap baked in), the detail map drawn over them
 MATERIAL_TILED = 4096
+# a chicago water's falls (its first map a mask: Damnation's and Timberland's
+# waterfalls; not the campaign's): water drawn at the renderer's FALLS_ALPHA,
+# about 0.70 -- Halo's sheet over its middle, from the shader's data -- in
+# place of WATER_ALPHA
+MATERIAL_FALLS = 8192
 # the water's colour: its perpendicular and parallel tints' mean (by their
 # brightness), dimmed about as far as its reflection map darkens it
 WATER_SHADE = 0.7
@@ -126,6 +131,15 @@ CHICAGO_MAP_ALPHA_REPLICATE = 2
 CAMPAIGN_WATER_COLOUR = (0.16, 0.30, 0.44)
 CAMPAIGN_WATERFALL_COLOUR = (0.42, 0.53, 0.62)
 WATER_GREY_SPREAD = 0.06
+# the falls' colours (MATERIAL_FALLS): near-white, chosen so that, blended at
+# FALLS_ALPHA, the falls come out about as bright as the original game's
+# screenshots show them, the brightest surfaces where they are, Damnation's a
+# little blue -- their colour maps' mean, (124, 123, 126), at WATER_ALPHA, drew
+# them about half as bright
+FALLS_COLOURS = {
+    "dam_waterfall_frontc": (215 / 255, 215 / 255, 228 / 255),
+    "timberland_waterfall": (220 / 255, 220 / 255, 222 / 255),
+}
 
 # rock, earth, snow, wood (Halo's material types: dirt, sand, stone, snow,
 # wood, leaves, ice) with a detail map have it drawn over them in a second
@@ -1011,8 +1025,14 @@ class LevelBuilder:
                     return index
                 if not self.custom and group == "schi" and any(
                         word in tag.name.split("\\")[-1].lower() for word in WATER_NAMES):
-                    index = self.add_material(-1, MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_UNTEXTURED)
-                    self.water_colour[index] = self.campaign_water(tag, self.chicago_water_tint(tag))
+                    flags = MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_UNTEXTURED
+                    colour = self.campaign_water(tag, self.chicago_water_tint(tag))
+                    if not self.campaign_blue and self.chicago_first_is_mask(tag):
+                        # (falls: MATERIAL_FALLS, FALLS_COLOURS)
+                        flags |= MATERIAL_FALLS
+                        colour = FALLS_COLOURS.get(tag.name.split("\\")[-1].lower(), colour)
+                    index = self.add_material(-1, flags)
+                    self.water_colour[index] = colour
                     self.material_by_shader[shader_datum] = index
                     return index
                 if self.custom:
@@ -1151,10 +1171,8 @@ class LevelBuilder:
         indices, shade = range(1, max(count, 0)), 1.0
         if self.campaign_blue:
             shade = WATER_SHADE
-        elif count > 0:
-            first_flags = struct.unpack("<H", self.map.read(pointer + mf["flags"], 2))[0]
-            if not first_flags & CHICAGO_MAP_ALPHA_REPLICATE:
-                indices = range(0, 1)
+        elif count > 0 and not self.chicago_first_is_mask(tag):
+            indices = range(0, 1)
         means = []
         for i in indices:
             datum = struct.unpack("<I", self.map.read(pointer + i * size + mf["map"] + 12, 4))[0]
@@ -1171,6 +1189,17 @@ class LevelBuilder:
             return WATER_DEFAULT_COLOUR
         colour = tuple(min(1.0, sum(m[k] for m in means) / len(means) * shade) for k in range(3))
         return colour if max(colour) > 0.02 else WATER_DEFAULT_COLOUR
+
+    def chicago_first_is_mask(self, tag):
+        """a chicago shader's first map is a mask: it has maps, and the
+        first's alpha is its colour too (alpha replicate)"""
+        f = self.fields("ShaderTransparentChicago")
+        mf = self.fields("ShaderTransparentChicagoMap")
+        count, pointer, _ = struct.unpack("<iII", self.map.read(tag.address + f["maps"], 12))
+        if count <= 0:
+            return False
+        first_flags = struct.unpack("<H", self.map.read(pointer + mf["flags"], 2))[0]
+        return bool(first_flags & CHICAGO_MAP_ALPHA_REPLICATE)
 
     def water_tint(self, tag):
         """a water shader's colour (MATERIAL_WATER)"""
