@@ -402,6 +402,8 @@ void n64_render_hud_end(void);
 markers are drawn, and drawn: outside the view's HUD recording, which is
 shown again between its turns (n64_render_game.c) */
 int n64_render_hud_markers_wanted(void);
+/* TEAMMATE MARKERS on or off (n64_render_game.c; the menu's SETTINGS) */
+void n64_render_set_markers(int on);
 void n64_render_hud_markers(void);
 /* (short of room, after the projectiles' module) the teammates' markers'
 sprite given back, before any model or HUD sprite, where its bytes could
