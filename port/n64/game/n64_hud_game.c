@@ -243,6 +243,40 @@ void rasterizer_psuedo_dynamic_screen_quad_draw(
 	return;
 }
 
+/* a teammate's marker (hud.c hud_n64_draw_players): the quad
+interface_draw_bitmap and rasterizer_psuedo_dynamic_screen_quad_draw make
+for the bitmap upright at scale 1 at point (in the view), its top clip_y0
+cut away -- the same corners, texels and sprite -- drawn by
+n64_hud_marker_quad (n64_hud.c) */
+void n64_hud_game_marker(
+	struct bitmap_data const *bitmap,
+	point2d const *point,
+	real clip_y0)
+{
+	struct n64_hud_quad quad;
+	real origin_x = render.camera.viewport_bounds.x0;
+	real origin_y = render.camera.viewport_bounds.y0;
+	real texel_u = TEST_FLAG(bitmap->flags, 4) ? 1.f : bitmap->width; /* _bitmap_linear_bit */
+	real texel_v = TEST_FLAG(bitmap->flags, 4) ? 1.f : bitmap->height;
+	real x0 = point->x + (real)(0 - bitmap->registration_point.x);
+	real x1 = point->x + (real)(bitmap->width - bitmap->registration_point.x);
+	real y0 = point->y + (bitmap->height * clip_y0 - bitmap->registration_point.y);
+	real y1 = point->y + (real)(bitmap->height - bitmap->registration_point.y);
+
+	memset(&quad, 0, sizeof(quad));
+	quad.sprite = (short)(bitmap->pixels_offset - 1);
+	quad.color = 0xFFFFFFFF; /* (interface_draw_bitmap's: white, fade 1) */
+	quad.x[0] = quad.x[3] = hud_x(origin_x + x0);
+	quad.x[1] = quad.x[2] = hud_x(origin_x + x1);
+	quad.y[0] = quad.y[1] = hud_y(origin_y + y0);
+	quad.y[2] = quad.y[3] = hud_y(origin_y + y1);
+	quad.s[0] = quad.s[3] = 0.f;
+	quad.s[1] = quad.s[2] = texel_u * 0.5f;
+	quad.t[0] = quad.t[1] = clip_y0 * texel_v * 0.5f;
+	quad.t[2] = quad.t[3] = texel_v * 0.5f;
+	n64_hud_marker_quad(&quad);
+}
+
 /* ---------- text */
 
 /* The native actor scan owns eligibility and the selected weapon. This only

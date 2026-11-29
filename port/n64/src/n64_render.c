@@ -2136,8 +2136,9 @@ int n64_render_make_room(unsigned long size, int count)
 	{
 		unsigned long round = 0;
 
-		/* (the projectiles' module given back first, n64_particles.c) */
-		if (n64_projectiles_give_back())
+		/* (the projectiles' module given back first, n64_particles.c, then
+		the teammates' markers' sprite, n64_hud.c) */
+		if (n64_projectiles_give_back() || n64_hud_give_back_markers(size))
 			continue;
 		if (!models.header || !models.loaded)
 			return 0;
@@ -2806,9 +2807,11 @@ from the next frame. 1: room; 0: none, nothing pushed out; -1: none,
 though models were pushed out (the free total is not those pieces) */
 int n64_render_push_out_for_hud(unsigned long image, int pieces, unsigned long piece)
 {
-	/* (the projectiles' module given back first, n64_particles.c) */
+	/* (the projectiles' module given back first, n64_particles.c, then the
+	teammates' markers' sprite, n64_hud.c) */
 	if (n64_heap_has_pieces(image, pieces, piece) ||
-		(n64_projectiles_give_back() && n64_heap_has_pieces(image, pieces, piece)))
+		(n64_projectiles_give_back() && n64_heap_has_pieces(image, pieces, piece)) ||
+		(n64_hud_give_back_markers(pieces && piece > image ? piece : image) && n64_heap_has_pieces(image, pieces, piece)))
 		return 1;
 #ifdef HALO_N64_PC_EXPANSION
 	int pushed = 0;
@@ -2914,11 +2917,14 @@ static int load_model(int index, int tier, int gun_first)
 				return 0;
 			}
 		}
-		/* (the projectiles' module given back first where a critical sprite
-		is wanted and missing: the margin then counts the heap the HUD's
-		sprites would have once it is) */
+		/* (the projectiles' module and the teammates' markers' sprite given
+		back first where a critical sprite is wanted and missing: the margin
+		then counts the heap the HUD's sprites would have once it is) */
 		if (n64_hud_view_model_room(~0UL))
+		{
 			n64_projectiles_give_back();
+			n64_hud_give_back_markers(n64_hud_view_model_room(~0UL));
+		}
 		margin = (loaded->arms ? MODEL_HEAP_MARGIN : CUSTOM_VIEW_MODEL_HEAP_MARGIN) +
 			n64_hud_view_model_room(n64_heap_free());
 	}
@@ -2982,8 +2988,10 @@ static int load_model(int index, int tier, int gun_first)
 			models.missing++;
 			return 0;
 		}
-		/* (the projectiles' module given back first, n64_particles.c) */
-		if (short_of_heap && n64_projectiles_give_back())
+		/* (the projectiles' module given back first, n64_particles.c, then
+		the teammates' markers' sprite, n64_hud.c) */
+		if (short_of_heap && (n64_projectiles_give_back() ||
+			n64_hud_give_back_markers(short_of_room ? needed - n64_heap_free() : size + 40)))
 			continue;
 		int oldest = -1, in_flight = -1;
 
@@ -3159,16 +3167,24 @@ static int load_model(int index, int tier, int gun_first)
 		int run = models.runs ? models.runs[model->first_batch + b] : RUN_HEAD | 1;
 
 		/* (where it finds no piece, once more after the projectiles' module
-		is given back, n64_particles.c: one call of acquire_texture; the
-		heap the module gave back is not the model's, cost16) */
-		for (int tries = 0; tries < 2; tries++)
+		is given back, n64_particles.c, and once more after the teammates'
+		markers' sprite, n64_hud.c: a call of acquire_texture each; the heap
+		they gave back is not the model's, cost16) */
+		for (int tries = 0; tries < 3; tries++)
 		{
 			unsigned long before_back;
 
-			if ((sprite = acquire_texture(batch->texture)) || !fresh || tries)
+			if ((sprite = acquire_texture(batch->texture)) || !fresh || tries == 2)
 				break;
 			before_back = n64_heap_free();
-			if (!n64_projectiles_give_back())
+			/* (not the teammates' markers' sprite for a projectile's model's
+			texture: such a model takes spare room only; nor for a texture
+			never loaded, whose bytes are not known, nor one larger than the
+			sprite: a texture loaded before, its bytes kept, that the
+			sprite's could hold) */
+			if (!((tries == 0 && n64_projectiles_give_back()) ||
+				(!loading_lowest && models.texture_size[batch->texture] &&
+					n64_hud_give_back_markers(models.texture_size[batch->texture]))))
 				break;
 			before_back = n64_heap_free() - before_back;
 			heap_before += before_back;

@@ -976,6 +976,46 @@ void hud_autosave(
 	return;
 }
 
+#ifdef HALO_N64
+/* (N64) the view's frustum, built the first time a view reads it
+(n64_render_game.c) */
+extern void n64_render_frustum_needed(void);
+extern float n64_render_hud_squeeze(void);
+/* (N64) 0 where a sphere is certainly not in the view (n64_render_game.c) */
+extern int n64_render_view_may_see(real_point3d const *center, real radius);
+
+/* (N64) render_camera_view_to_screen over the whole view as the N64 draws
+it: with the anamorphic picture the 3D reaches a third further across than
+Halo's 4:3 projection, and the HUD is squeezed about the view's middle to
+match (n64_hud_game.c), so a teammate in the outer eighth of each side is
+on the screen though beyond the projection's -1 to 1 across; without it,
+the same bounds and the same point */
+static boolean hud_n64_view_to_screen(
+	real_point3d const *view_point,
+	real_point2d *screen_point)
+{
+	real reach = 1.0f / n64_render_hud_squeeze();
+	real inverse_depth;
+	real x;
+	real y;
+
+	if (!(view_point->z < 0.0f))
+		return FALSE;
+	inverse_depth = -1.0f / view_point->z;
+	x = (render.frustum.projection_matrix[0][0] * view_point->x +
+		render.frustum.projection_matrix[2][0] * view_point->z) * inverse_depth;
+	y = -(render.frustum.projection_matrix[1][1] * view_point->y +
+		render.frustum.projection_matrix[2][1] * view_point->z) * inverse_depth;
+	if (x < -reach || x > reach || y < -1.0f || y > 1.0f)
+		return FALSE;
+	screen_point->x = (real)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0) *
+		((x + 1.0f) * 0.5f) + render.camera.viewport_bounds.x0;
+	screen_point->y = ((y + 1.0f) * 0.5f) *
+		(real)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0) + render.camera.viewport_bounds.y0;
+	return TRUE;
+}
+#endif
+
 static void hud_draw_friendly_indicator(
 	long player_index)
 {
@@ -1249,6 +1289,152 @@ void hud_n64_load_critical_first(
 }
 #endif
 
+#ifdef HALO_N64
+/* (N64) whether the view's teammates' markers are drawn (hud_n64_draw_players),
+as hud_draw_screen draws them -- a player in the view, a game that shows
+friend indicators (a team game with the variant's flag; every variant the
+menu builds sets it), no cinematic -- asked each frame for each view, when
+the view's HUD is drawn or shown again (n64_hud.c draw_markers): the
+markers follow their teammates in every frame, not only the frames that
+record the view's HUD */
+boolean hud_n64_players_shown(
+	void)
+{
+	return render.local_player_index != NONE &&
+		local_player_get_player_index(render.local_player_index) != NONE &&
+		(!game_engine_running() || game_engine_display_team_indicators()) &&
+		!cinematic_in_progress();
+}
+
+/* (N64) a teammate of the frame's table: his player, team, bounding sphere
+and head's marker point (the head 0.3 units up), each worked out once a
+frame, when a view first needs it */
+struct hud_n64_mate
+{
+	long player_index;
+	long unit_index;
+	long team_index;
+	boolean sphere_known;
+	boolean head_known;
+	real radius;
+	real_point3d center;
+	real_point3d head;
+};
+
+#define HUD_N64_MATES 16
+static struct hud_n64_mate hud_n64_mates[HUD_N64_MATES];
+static short hud_n64_mate_count;
+static long hud_n64_mates_frame = NONE;
+/* (N64) the marker's bitmap (NULL: none to draw) and the frame it was
+looked up in */
+static struct bitmap_data *hud_n64_marker;
+static long hud_n64_marker_frame = NONE;
+
+/* (n64_hud_game.c) a teammate's marker drawn as interface_draw_bitmap draws
+the bitmap upright at scale 1 with its top clip_y0 cut away */
+extern void n64_hud_game_marker(struct bitmap_data const *bitmap, point2d const *point, real clip_y0);
+
+/* (N64) hud_draw_players and hud_draw_friendly_indicator as one pass: the
+same teammates (the view's team, a unit, not the view's own player), in the
+same order, each with Halo's marker point, depth cut and bitmap, drawn as
+interface_draw_bitmap draws it. The players are walked once a frame for
+every view (each player's unit, bounding sphere and head point are the same
+in every view of a frame); a teammate wholly behind the view or beyond its
+edges is left out before his head is worked out (the head, 0.3 units over
+it, is within his bounding sphere and another unit of it); the bitmap is
+looked up once a frame, at the first teammate on a view's screen; each
+marker is one quad of the HUD's
+(n64_hud_marker_quad: one mode and one texture load a view) */
+void hud_n64_draw_players(
+	void)
+{
+	long player_index = local_player_get_player_index(render.local_player_index);
+	long team_index;
+	struct bitmap_data *bitmap;
+	short mate_index;
+
+	if (player_index == NONE)
+		return;
+	team_index = player_get(player_index)->team_index;
+	if (hud_n64_mates_frame != render.frame_index)
+	{
+		struct data_iterator iterator;
+		struct player_datum *player;
+
+		hud_n64_mate_count = 0;
+		data_iterator_new(&iterator, player_data);
+		while ((player = data_iterator_next(&iterator)) != NULL)
+		{
+			if (player->unit_index != NONE && hud_n64_mate_count < HUD_N64_MATES)
+			{
+				struct hud_n64_mate *mate = &hud_n64_mates[hud_n64_mate_count++];
+
+				mate->player_index = iterator.datum_index;
+				mate->unit_index = player->unit_index;
+				mate->team_index = player->team_index;
+				mate->sphere_known = FALSE;
+				mate->head_known = FALSE;
+			}
+		}
+		hud_n64_mates_frame = render.frame_index;
+	}
+	for (mate_index = 0; mate_index < hud_n64_mate_count; mate_index++)
+	{
+		struct hud_n64_mate *mate = &hud_n64_mates[mate_index];
+		real_point3d view_position;
+		real_point2d screen_position;
+		point2d position;
+		real depth_factor;
+		real fade;
+
+		if (mate->player_index == player_index || mate->team_index != team_index)
+			continue;
+		if (!mate->sphere_known)
+		{
+			object_get_bounding_sphere(mate->unit_index, &mate->center, &mate->radius);
+			mate->sphere_known = TRUE;
+		}
+		if (!n64_render_view_may_see(&mate->center, mate->radius + 1.0f))
+			continue;
+		n64_render_frustum_needed();
+		if (!mate->head_known)
+		{
+			unit_get_head_position(mate->unit_index, &mate->head);
+			mate->head.z += 0.30000001f;
+			mate->head_known = TRUE;
+		}
+		matrix4x3_transform_point(
+			&render.frustum.world_to_view,
+			&mate->head,
+			&view_position);
+		if (!hud_n64_view_to_screen(&view_position, &screen_position))
+			continue;
+		/* (the bitmap looked up once a frame, at the first teammate on a
+		view's screen, as Halo looks it up only for a teammate on the screen) */
+		if (hud_n64_marker_frame != render.frame_index)
+		{
+			struct bitmap_data *found = bitmap_group_get_bitmap_from_sequence(
+				interface_get_tag_index(_interface_bitmap_multiplayer_hud),
+				0,
+				0);
+
+			hud_n64_marker = _texture_cache_bitmap_get_hardware_format(found, FALSE, TRUE) ? found : NULL;
+			hud_n64_marker_frame = render.frame_index;
+		}
+		bitmap = hud_n64_marker;
+		if (!bitmap)
+			return;
+		position.x = (short)fast_ftol(screen_position.x) - render.camera.viewport_bounds.x0;
+		position.y = (short)fast_ftol(screen_position.y) - render.camera.viewport_bounds.y0;
+		depth_factor = 1.0f -
+			((-view_position.z - render.frustum.z_near) * 100.0f) /
+			(render.frustum.z_far - render.frustum.z_near);
+		fade = PIN(depth_factor, 0.075000003f, 1.0f);
+		n64_hud_game_marker(bitmap, &position, (1.0f - fade) * 0.5f);
+	}
+}
+#endif
+
 void hud_draw_screen(
 	void)
 {
@@ -1261,11 +1447,12 @@ void hud_draw_screen(
 		struct player_datum *player = player_get(player_index);
 
 #ifdef HALO_N64
-		/* (N64) not the teammates' markers: they read the view's frustum
-		too, which the N64 did not build until the objectives' nav points
-		needed it, so no team game has drawn them; they stay as they were
-		(their own change, which would also ask for the frustum first:
-		n64_render_frustum_needed, n64_render_game.c) */
+		/* (N64) not the teammates' markers here: the view's HUD is recorded
+		and shown again for up to five frames (n64_hud.c), and a marker
+		anchored to a teammate would trail him meanwhile; they are drawn
+		each frame for each view instead, outside the recording
+		(hud_n64_players_shown, hud_n64_draw_players, n64_hud.c
+		draw_markers) */
 #else
 		if ((!game_engine_running() || game_engine_display_team_indicators()) &&
 			!cinematic_in_progress())

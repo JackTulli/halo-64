@@ -499,8 +499,15 @@ void interface_draw_bitmap(
 	real fade)
 {
 	real_rectangle2d entire_bitmap = { 0.0f, 1.0f, 0.0f, 1.0f };
+#ifdef HALO_N64
+	/* (N64) an upright bitmap -- the teammates' markers, each frame for each
+	view -- needs no sine or cosine: 0 and 1, as they give */
+	real sine_theta = theta == 0.0f ? 0.0f : sine(theta);
+	real cosine_theta = theta == 0.0f ? 1.0f : cosine(theta);
+#else
 	real sine_theta = sine(theta);
 	real cosine_theta = cosine(theta);
+#endif
 	pixel32 color;
 	struct dynamic_screen_vertex vertices[NUMBER_OF_POINTS_PER_RECTANGLE];
 	struct rasterizer_dynamic_screen_geometry_parameters parameters;
