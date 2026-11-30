@@ -398,6 +398,18 @@ void n64_render_hud_phase(void);
 /* a view's HUD drawn: the next view's 3D may follow (HUD RESOLUTION HIGH
 DETAIL) */
 void n64_render_hud_end(void);
+/* (n64_hud_end, each frame for each view) whether the view's teammates'
+markers are drawn, and drawn: outside the view's HUD recording, which is
+shown again between its turns (n64_render_game.c) */
+int n64_render_hud_markers_wanted(void);
+/* TEAMMATE MARKERS on or off (n64_render_game.c; the menu's SETTINGS) */
+void n64_render_set_markers(int on);
+void n64_render_hud_markers(void);
+/* (short of room, after the projectiles' module) the teammates' markers'
+sprite given back, before any model or HUD sprite, where its bytes could
+hold want (the piece or shortfall wanted; 0: not known): 1 if it was given
+back (n64_hud.c) */
+int n64_hud_give_back_markers(unsigned long want);
 /* a view's rectangle, laid out in the 3D's pixels, in the pixels its HUD
 is drawn in: the same, but twice as wide where the HUD is at 640x240 over
 the 3D's 320x240 (n64_render_set_hud_detail) */
@@ -800,11 +812,19 @@ overscan (Settings: HUD INSET; port.json flag "debug_hud_inset=<pixels>") */
 void n64_hud_set_inset(int pixels);
 int n64_hud_inset(void);
 void n64_hud_quad(const struct n64_hud_quad *quad);
+/* a teammate's marker (n64_hud.c; n64_hud_game.c n64_hud_game_marker) */
+void n64_hud_marker_quad(const struct n64_hud_quad *quad);
 void n64_hud_text(int x, int y, unsigned long color, const char *text);
 float n64_hud_text_width(const char *text);
 int n64_hud_text_height(void);
 int n64_hud_ensure_sprite(int number);
 int n64_hud_ensure_sprite_at(int number, float s, float t);
+/* (the PC maps' cartridges) the sprite those would load, found once a map
+(n64_hud_map_generation), and such sprites asked for (a refused one asked
+for again later than other critical sprites) */
+int n64_hud_sprite_at(int number, int at, float s, float t);
+void n64_hud_ensure_sprites_patient(const short *sprites, int count);
+unsigned n64_hud_map_generation(void);
 void n64_hud_mark_decoration_at(int number, float s, float t);
 void n64_hud_mark_carried_at(int number, float s, float t);
 void n64_hud_critical_pass(int on);

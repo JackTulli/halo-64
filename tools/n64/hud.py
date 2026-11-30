@@ -2,13 +2,15 @@
 port/n64/game/n64_hud_game.c).
 
 Every image of every bitmap a HUD tag uses (unit, weapon and grenade HUD
-interfaces, the HUD globals, HUD numbers) becomes a sprite at half its size
+interfaces, the HUD globals, HUD numbers), and of the globals' multiplayer
+HUD bitmap (the teammates' markers), becomes a sprite at half its size
 (the game lays the HUD out on 640x480; the N64 shows 320x240), and a second
 one at its full width and half its height, for a HUD 640 wide with 240
 lines (high detail's: n64_hud_set_wide), in IA8
 (intensity and alpha: the HUD's bitmaps are grey, tinted by the HUD's
 colours), IA16 for the meters (intensity = each texel's fill order, alpha =
-the shape; 4 bits are too coarse) or RGBA16 for the rare coloured one. The
+the shape; 4 bits are too coarse) or RGBA16 for the rare coloured one (the
+teammates' markers' green image: IA8, tinted green where it is drawn). The
 HUD's bitmaps are premultiplied; all but the meters are stored straight. The image's bitmap data
 (in the converted tags) carries the sprite's number + 1 in pixels_offset:
 rom:/hud/<hash>.sprite, named in number order by rom:/hud/<map>.list (the
@@ -173,6 +175,28 @@ def bleed(img, passes=2):
     return Image.frombytes("RGBA", img.size, bytes(px))
 
 
+# the teammates' markers' tint (n64_hud.c MARKER_TINT): the green of Halo's
+# multiplayer HUD bitmap's outline (16, 219, 0) at full green
+MARKER_TINT = (19, 255, 0)
+
+
+def marker_intensity(img):
+    """the teammates' markers' image (straight, as prepare leaves it) as grey
+    intensity and alpha -- IA8 (write), tinted MARKER_TINT where it is drawn:
+    intensity = each texel's green, which MARKER_TINT holds at 255 -- where
+    every texel that shows is that hue (red and blue at most a quarter of the
+    green, as in Halo's bitmap: its outline 16, 219, 0 and its fill); else
+    unchanged (write stores it RGBA16: the bitmap's own colours, its fill's
+    alpha at one bit). Halo blends it premultiplied (colour + framebuffer x (1 - alpha)):
+    the fill's colour, 101 of green at alpha 85, is more than its alpha, and
+    straight its green is held at 255 (85 on screen)"""
+    r, g, b, a = img.split()
+    if any(al and (rr > gg // 4 + 2 or bb > gg // 4 + 2)
+           for rr, gg, bb, al in zip(r.getdata(), g.getdata(), b.getdata(), a.getdata())):
+        return img
+    return Image.merge("RGBA", (g, g, g, a))
+
+
 class HudExporter:
     def __init__(self, xmap, defs, map_name, out_dir, pack_meters=False):
         self.map = xmap
@@ -207,8 +231,15 @@ class HudExporter:
         for tag in self.map.tags:
             if tag.group_name in HUD_GROUPS:
                 walker.walk(tag, on_dependency=on_dependency)
+        # (the teammates' markers' bitmap, hud.c hud_n64_draw_players: the
+        # globals' multiplayer HUD bitmap, which no HUD tag reaches; converted
+        # after pack, so that every other sprite, packed ones too, keeps its
+        # number)
+        markers = self.multiplayer_hud_bitmap()
+        if markers in bitmaps:
+            markers = None
         # (every bitmap a HUD tag reaches, its images converted or not: convert.py's bitmap_stubs keeps them)
-        self.reached = {t.index for t in bitmaps}
+        self.reached = {t.index for t in bitmaps} | ({markers.index} if markers is not None else set())
         out = self.out_dir / "hud" / f".{self.map_name}"
         out.mkdir(parents=True, exist_ok=True)
         bf = {fl.name: o for o, fl in self.defs.fields("Bitmap")}
@@ -258,7 +289,56 @@ class HudExporter:
         (hud_dir / f"{self.map_name}.subs").unlink(missing_ok=True)
         images = self.count
         self.pack()
+        if markers is not None:
+            images += self.append_markers(markers, out, bf, size)
         return images
+
+    def append_markers(self, tag, out, bf, size):
+        """the teammates' markers' images as the last sprites of both lists,
+        after the packed ones (the lists written again); the images made.
+        The full-width list's #<bytes> does not count them: they load only in
+        team games, under their own reserve (n64_hud.c), and each map keeps
+        its choice of the full-width HUD"""
+        count, pointer = struct.unpack("<iI", self.map.read(tag.address + bf["bitmap data"], 8))
+        made = 0
+        for i, image in enumerate(bitmap_images(self.map, tag, self.defs)):
+            if image.type != 0:
+                continue
+            if self.count >= 256:  # n64_hud.c MAXIMUM_SPRITES
+                print(f"warning: {self.map_name}: no sprite number left for the teammates' markers")
+                break
+            try:
+                img = decode(self.map, image, max(image.width, image.height))
+            except ValueError:
+                continue
+            number = self.count
+            self.write(img, out / f"{number}.png", False, marker=True)
+            self.names.append(share_file(out / f"{number}.sprite", self.out_dir / "hud", ".sprite"))
+            self.write(img, out / f"{number}w.png", False, full_width=True, marker=True)
+            self.wide_names.append(share_file(out / f"{number}w.sprite", self.out_dir / "hud", ".sprite"))
+            self.sprite_of[pointer + i * size] = number
+            self.count += 1
+            made += 1
+        if made:
+            self.write_lists()
+        return made
+
+    def multiplayer_hud_bitmap(self):
+        """the globals' interface bitmaps' multiplayer HUD bitmap (the
+        teammates' markers, interface_get_tag_index's
+        _interface_bitmap_multiplayer_hud), or None"""
+        gf = {fl.name: o for o, fl in self.defs.fields("Globals")}
+        bf = {fl.name: o for o, fl in self.defs.fields("GlobalsInterfaceBitmaps")}
+        for tag in self.map.tags:
+            if tag.group_name != "matg":
+                continue
+            count, pointer = struct.unpack("<iI", self.map.read(tag.address + gf["interface bitmaps"], 8))
+            if count < 1:
+                return None
+            datum = struct_unpack("<I", self.map.read(pointer + bf["multiplayer hud bitmap"] + 12, 4))[0]
+            target = self.map.tag(datum) if datum != 0xFFFFFFFF else None
+            return target if target is not None and target.group_name == "bitm" else None
+        return None
 
     def write_lists(self):
         hud_dir = self.out_dir / "hud"
@@ -402,8 +482,14 @@ class HudExporter:
         (self.out_dir / "hud" / f"{self.map_name}.subs").write_text("".join(lines), newline="\n")
         return len(lines)
 
-    def write(self, img, png, meter, full_width=False):
+    def write(self, img, png, meter, full_width=False, marker=False):
         img = self.prepare(img, meter, full_width)
+        if marker:
+            # (IA8 only for the green image, which the program tints green;
+            # any other marker image in its own colours, RGBA16)
+            grey = marker_intensity(img)
+            self.save(grey if grey is not img else img, png, "IA8" if grey is not img else "RGBA16")
+            return
         self.save(img, png, self.format(img, meter))
 
     @staticmethod

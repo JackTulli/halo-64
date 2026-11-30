@@ -137,6 +137,7 @@ enum
 	_mode_meter,     /* a meter's texture (opaque or cut out) */
 	_mode_meter_glow, /* a meter's texture, partly over (it keeps most of the framebuffer) */
 	_mode_blip,      /* motion sensor blips */
+	_mode_dense,     /* _mode_over with up to twice the texels' alpha (nav points) */
 };
 
 static struct
@@ -181,6 +182,26 @@ static struct
 	int point;
 	/* n64_hud_inset; -1 before it is first asked for */
 	int inset;
+	/* the teammates' markers being drawn (draw_markers): their sprite takes
+	only room that is free, with HUD_HEAP_RESERVE_REST left besides it -- no
+	model pushed out, no module given back for it -- and one left out is
+	asked for again markers_retry views later (hud.views at that, +1; 0
+	none; HUD_RETRY_VIEWS, or MARKERS_GIVEN_BACK_VIEWS after it was given
+	back: n64_hud_give_back_markers); the sprite's number once loaded */
+	int markers;
+	unsigned short markers_refused_at, markers_retry;
+	int marker_sprite;
+	unsigned long marker_bytes;
+	/* a view's markers' pass (draw_markers, n64_hud_marker_quad): 0 the
+	sprite not asked for yet, 1 asked for and there, -1 not there; whether
+	its mode is set and its texels loaded; its pixels and full width */
+	int marker_state, marker_loaded, marker_wide;
+	surface_t marker_surface;
+	/* the smallest sprite (not the markers') refused while a view's HUD was
+	recorded, where nothing can be given back (its bytes; 0 none): the
+	markers' sprite given back at the next view's turn, before the
+	recording, where its bytes would have held it (n64_hud_begin) */
+	unsigned long markers_yield;
 	/* by view, the room the last image without room asked for (hud_sprite),
 	sought before that view's next recording (n64_render_push_out_for_hud),
 	and the image's number; 0: none */
@@ -205,8 +226,10 @@ static struct
 	with HUD_HEAP_RESERVE; the rest with HUD_HEAP_RESERVE_REST. The bytes
 	each sprite loaded into, or wants (a critical sprite this pass left out
 	for want of room: wanted); a swap under way (swap_critical), and
-	hud.views at the last that failed (+1; 0 none) */
+	hud.views at the last that failed (+1; 0 none). Patient: the nav
+	points' arrows being asked for (n64_hud_ensure_sprites_patient) */
 	int critical_pass;
+	int patient;
 	unsigned short pass;
 	unsigned short asked[MAXIMUM_SPRITES];
 	unsigned short held[MAXIMUM_SPRITES]; /* in 16 bytes */
@@ -246,7 +269,7 @@ static struct
 	/* a critical pass has run on this map (n64_hud_view_models_wait) */
 	int passed;
 #endif
-} hud = {.inset = -1, .recording = -1};
+} hud = {.inset = -1, .recording = -1, .marker_sprite = -1};
 
 #define SPRITE_WANTED 1
 #define SPRITE_IN_ARENA 2
@@ -268,11 +291,77 @@ static inline int live_next_take(int view)
 	return 1;
 }
 #else
-} hud = {.inset = -1};
+} hud = {.inset = -1, .marker_sprite = -1};
 
 #define live_next_pending(view) 0
 #define live_next_take(view) 0
 #endif
+
+/* the teammates' markers' sprite not asked for again yet (hud.markers_retry
+views after it was left out or given back) */
+static int markers_waiting(void)
+{
+	return hud.markers_refused_at &&
+		(unsigned short)(hud.views + 1 - hud.markers_refused_at) < (hud.markers_retry ? hud.markers_retry : HUD_RETRY_VIEWS);
+}
+
+/* the teammates' markers' sprite asked for: its number kept where it loaded,
+the time noted where it did not */
+static void markers_asked(int number, unsigned long bytes)
+{
+	if (hud.sprites[number])
+	{
+		hud.marker_sprite = number;
+		/* (what the sprite holds: the bytes asked for less the 1 KB load
+		margin of hud_sprite, which the sprite does not keep) */
+		hud.marker_bytes = bytes > 1024 ? bytes - 1024 : bytes;
+		hud.markers_refused_at = 0;
+		hud.markers_retry = 0;
+	}
+	else
+	{
+		hud.markers_refused_at = (unsigned short)(hud.views + 1);
+		hud.markers_retry = 0;
+	}
+}
+
+/* the views after the teammates' markers' sprite was given back before it is
+asked for again (about 15 seconds with four views at 17 frames a second): a
+heap that wanted its room once is not asked to give it again every few
+frames */
+#define MARKERS_GIVEN_BACK_VIEWS 1024
+
+/* (short of room for a recording, a HUD image, a model or its texture, a
+critical sprite: wherever the projectiles' module is given back for room,
+next) the teammates' markers' sprite given back, before any model or HUD
+sprite, where its bytes could hold what is wanted -- want, the piece or the
+shortfall wanted; 0 where that is not known: a recording's 18 KB pieces or
+a large model cannot come from it, and it stays. Its quads are drawn as the
+frame goes, never recorded, so once the RSP and the RDP are done with the
+frames in flight nothing reads it. The projectiles' module and their
+models, which take only room that is spare, get nothing given back. 1 if it
+was given back. Not while a view's HUD is recorded, nor while the markers
+draw */
+int n64_hud_give_back_markers(unsigned long want)
+{
+	int number = hud.marker_sprite;
+
+	if (number < 0 || number >= MAXIMUM_SPRITES || !hud.sprites[number] || hud.recording >= 0 || hud.markers ||
+		want > hud.marker_bytes)
+		return 0;
+	rspq_wait();
+	sprite_free(hud.sprites[number]);
+	hud.sprites[number] = NULL;
+	hud.sprite_wide[number] = 0;
+#if HUD_PACKING
+	hud.held[number] = 0;
+#endif
+	hud.tmem_pixels = NULL;
+	hud.marker_sprite = -1;
+	hud.markers_refused_at = (unsigned short)(hud.views + 1);
+	hud.markers_retry = MARKERS_GIVEN_BACK_VIEWS;
+	return 1;
+}
 
 /* the HUD's push-out requests let go: every view's (the views laid out
 again: a view's request is for its own room), and with sprites set every
@@ -502,6 +591,11 @@ static void release_sprites(void)
 	hud.passed = 0;
 #endif
 	push_out_reset(1);
+	hud.marker_sprite = -1;
+	hud.marker_bytes = 0;
+	hud.markers_refused_at = 0;
+	hud.markers_retry = 0;
+	hud.markers_yield = 0;
 	hud.swap_failed_at = 0;
 	arena_top = arena_start;
 	hud.arena_refill = 0;
@@ -779,18 +873,64 @@ static int hud_room_now(unsigned long bytes, unsigned long reserve)
 	return n64_heap_has_held(bytes + (unsigned long)pieces * RECORDING_ROOM_PIECE) && n64_heap_free_held() >= bytes + reserve;
 }
 
-/* (with the projectiles' module given back first where there is none,
-n64_particles.c: one call of hud_room_now) */
+/* (where there is none, with the projectiles' module given back first,
+n64_particles.c, then the teammates' markers' sprite,
+n64_hud_give_back_markers: a call of hud_room_now after each; neither for
+the markers' own sprite) */
 static int hud_room(unsigned long bytes, unsigned long reserve)
 {
-	for (int tries = 0;; tries++)
-		if (hud_room_now(bytes, reserve))
-			return 1;
-		else if (tries || !n64_projectiles_give_back())
-			return 0;
+	unsigned long want;
+
+	if (hud_room_now(bytes, reserve))
+		return 1;
+	if (hud.markers)
+		return 0;
+	if (n64_projectiles_give_back() && hud_room_now(bytes, reserve))
+		return 1;
+	/* (no heap probe for the markers' sprite where it has not loaded on
+	this map: TEAMMATE MARKERS OFF, a game without teams) */
+	if (!hud.marker_bytes)
+		return 0;
+	/* (what the teammates' markers' sprite would have to give: the reserve's
+	shortfall where the image itself has room, by hud_room_now's own measure,
+	else the image) */
+	want = hud_room_now(bytes, 0) ? bytes + reserve - hud_free(bytes) : bytes;
+	return n64_hud_give_back_markers(want) && hud_room_now(bytes, reserve);
 }
 
 static sprite_t *hud_sprite(int number);
+
+/* (a critical sprite refused while a view's HUD was recorded) what the
+teammates' markers' sprite would have to give for it outside a recording:
+the image's bytes where no piece holds it, else the shortfall of the heap's
+free bytes under the image and the reserve; 0 where it has its room outside
+a recording -- it was short of the recording's own pieces only */
+static unsigned long markers_yield_want(unsigned long bytes, unsigned long reserve)
+{
+	unsigned long free_now;
+
+	if (!(bytes > HUD_LARGE_IMAGE ? n64_heap_has_held(bytes) : n64_heap_has(bytes)))
+		return bytes;
+	free_now = hud_free(bytes);
+	return free_now >= bytes + reserve ? 0 : bytes + reserve - free_now;
+}
+
+/* (swap_critical's need: the bytes wanted over the heap's room beyond
+HUD_HEAP_RESERVE; all of them where a wanted sprite finds no piece large
+enough, though the heap's total has room) */
+static unsigned long swap_need(unsigned long wanted)
+{
+	unsigned long free_bytes = n64_heap_free();
+	unsigned long room = free_bytes > HUD_HEAP_RESERVE ? free_bytes - HUD_HEAP_RESERVE : 0;
+	unsigned long need = wanted > room ? wanted - room : 0;
+
+	for (int i = 0; i < MAXIMUM_SPRITES && need < wanted; i++)
+	{
+		if (sprite_flag(i, SPRITE_WANTED) && !n64_heap_has(held_bytes(i)))
+			need = wanted;
+	}
+	return need;
+}
 
 /* Critical sprites the heap has no room for (too few bytes over
 HUD_HEAP_RESERVE, or no piece large enough), while the HUD holds sprites
@@ -813,26 +953,27 @@ with what was made from them first (drop_made_in_play) */
 static void swap_critical(void)
 {
 	unsigned char old[MAXIMUM_SPRITES];
-	unsigned long freed = 0, wanted = 0, free_bytes, need;
-	int count = 0, loaded = 0, reloaded = 0, failed = 0;
+	unsigned long freed = 0, wanted = 0, need;
+	int count = 0, loaded = 0, reloaded = 0, failed = 0, markers_given = 0, retry_held;
 
-	/* (the projectiles' module given back first, n64_particles.c) */
+	/* (the projectiles' module given back first, n64_particles.c, then the
+	teammates' markers' sprite where its bytes cover the need,
+	n64_hud_give_back_markers) */
 	n64_projectiles_give_back();
-	free_bytes = n64_heap_free();
-
 	for (int i = 0; i < MAXIMUM_SPRITES; i++)
 	{
 		old[i] = 0;
 		wanted += sprite_flag(i, SPRITE_WANTED) ? held_bytes(i) : 0;
 	}
-	need = wanted > (free_bytes > HUD_HEAP_RESERVE ? free_bytes - HUD_HEAP_RESERVE : 0) ?
-		wanted - (free_bytes > HUD_HEAP_RESERVE ? free_bytes - HUD_HEAP_RESERVE : 0) : 0;
-	/* (the heap's total has room, but a wanted sprite finds no piece of
-	it large enough: the need is all the bytes wanted) */
-	for (int i = 0; i < MAXIMUM_SPRITES && need < wanted; i++)
+	/* (no give-back while a failed swap's retry window holds: the swap does
+	not run then; where the markers' sprite covers the need, the wanted
+	sprites load with no other sprite given back) */
+	retry_held = hud.swap_failed_at && (unsigned short)(hud.views + 1 - hud.swap_failed_at) < HUD_RETRY_VIEWS;
+	need = swap_need(wanted);
+	if (need && !retry_held && n64_hud_give_back_markers(need))
 	{
-		if (sprite_flag(i, SPRITE_WANTED) && !n64_heap_has(held_bytes(i)))
-			need = wanted;
+		markers_given = 1;
+		need = swap_need(wanted);
 	}
 	for (int tier = 0; tier < 3 && freed < need; tier++)
 	{
@@ -847,8 +988,10 @@ static void swap_critical(void)
 			count++;
 		}
 	}
-	if (!count || freed < need ||
-		(hud.swap_failed_at && (unsigned short)(hud.views + 1 - hud.swap_failed_at) < HUD_RETRY_VIEWS))
+	/* (with no other sprite to give back, the wanted sprites are still
+	tried where the markers' sprite was given back: a load that fails rolls
+	back and holds the swap off, as any failed swap) */
+	if (retry_held || (count ? freed < need : !markers_given))
 		return;
 	rspq_wait();
 	drop_made_in_play();
@@ -1139,6 +1282,11 @@ static void release_sprites(void)
 		hud.sprite_wide[i] = 0;
 	}
 	push_out_reset(1);
+	hud.marker_sprite = -1;
+	hud.marker_bytes = 0;
+	hud.markers_refused_at = 0;
+	hud.markers_retry = 0;
+	hud.markers_yield = 0;
 	for (int i = 0; i < MAXIMUM_VIEWS; i++)
 	{
 		if (hud.recordings[i])
@@ -1258,9 +1406,19 @@ static int packed_sprite(int number, float s0, float t0, float s1, float t1)
 	return -1;
 }
 
+/* (a map's sprite numbers: n64_hud_sprite_at's answers hold until the next
+map) */
+static unsigned map_generation;
+
+unsigned n64_hud_map_generation(void)
+{
+	return map_generation;
+}
+
 void n64_hud_set_map(const char *map_name)
 {
 	n64_hud_release();
+	map_generation++;
 	meter_too_large = 0;
 	if (!meter_block)
 	{
@@ -1404,6 +1562,8 @@ static sprite_t *hud_sprite(int number)
 
 	if (number < 0 || number >= MAXIMUM_SPRITES || hud.missing[number])
 		return NULL;
+	if (!hud.sprites[number] && hud.markers && markers_waiting())
+		return NULL;
 	/* (a sprite left out for want of room as the HUD was drawn live is
 	asked for again only HUD_RETRY_VIEWS views later: each ask opens its
 	files and walks the heap's totals; one left out while a recording was
@@ -1412,7 +1572,7 @@ static sprite_t *hud_sprite(int number)
 		hud.asked[number] = (unsigned short)(hud.pass + 1);
 	if (!hud.sprites[number] && hud.refused_at[number] && !hud.swapping &&
 		(unsigned short)(hud.views + 1 - hud.refused_at[number]) <
-		(hud.critical_pass ? HUD_RETRY_VIEWS_CRITICAL : HUD_RETRY_VIEWS))
+		(hud.critical_pass && !hud.patient ? HUD_RETRY_VIEWS_CRITICAL : HUD_RETRY_VIEWS))
 		return NULL;
 	/* (a critical sprite asked for in the critical pass, outside a
 	recording: the arena's, where it fits; where sprites no longer critical
@@ -1471,9 +1631,14 @@ static sprite_t *hud_sprite(int number)
 				fclose(file);
 				file = NULL;
 			}
-			reserve = !hud.packed_count ? 0 : critical ? HUD_HEAP_RESERVE : HUD_HEAP_RESERVE_REST;
+			reserve = hud.markers ? HUD_HEAP_RESERVE_REST : !hud.packed_count ? 0 : critical ? HUD_HEAP_RESERVE :
+				HUD_HEAP_RESERVE_REST;
 			asked = bytes;
 			room = hud.swapping ? hud.recording < 0 : hud_room(bytes, reserve);
+			/* (not the teammates' markers' sprite while a critical sprite is
+			wanted, for swap_critical: the readouts first) */
+			if (room && hud.markers && hud.wanted_count)
+				room = 0;
 			exact = !room && !hud.swapping && critical && hud.critical_pass && hud.recording < 0 &&
 				hud_free(bytes) >= bytes + reserve;
 			if (file)
@@ -1508,12 +1673,27 @@ static sprite_t *hud_sprite(int number)
 			sprite_clear(number, SPRITE_WANTED);
 			hud.wanted_count--;
 		}
+		if (hud.markers)
+			markers_asked(number, held_bytes(number));
+		/* (a critical sprite refused in a recording: the markers' sprite given
+		back at the next view's turn, where its bytes would cover what it is
+		short of outside a recording -- not where only the recording's own
+		pieces were short, which the markers' sprite cannot give; the rest of
+		the HUD's sprites, the decoration among them, come after the markers
+		here) */
+		else if (!hud.sprites[number] && hud.recording >= 0 && is_critical(number) && asked && hud.marker_bytes)
+		{
+			unsigned long want = markers_yield_want(asked, HUD_HEAP_RESERVE);
+
+			if (want && (!hud.markers_yield || want < hud.markers_yield))
+				hud.markers_yield = want;
+		}
 		/* (none had room: the smallest set's room asked for before this
 		view's next recording, n64_hud_begin -- of the images refused, the
 		one that asks least, which the push-out may make room for where a
 		larger one could not; only an image of at most PUSH_OUT_LARGEST) */
 		if (!hud.sprites[number] && asked && asked <= PUSH_OUT_LARGEST && !hud.push_gave_up[number] && !hud.swapping &&
-			hud.view >= 0 && hud.view < MAXIMUM_VIEWS &&
+			!hud.markers && hud.view >= 0 && hud.view < MAXIMUM_VIEWS &&
 			(!hud.push_need[hud.view] || asked + (unsigned long)asked_pieces * RECORDING_ROOM_PIECE < hud.push_need[hud.view]))
 		{
 			hud.push_need[hud.view] = asked + (unsigned long)asked_pieces * RECORDING_ROOM_PIECE;
@@ -1582,6 +1762,43 @@ int n64_hud_ensure_sprite_at(int number, float s, float t)
 	int packed = packed_sprite(number, s, t, s, t);
 
 	return packed >= 0 ? hud_sprite(hud.packed[packed].sprite) != NULL : n64_hud_ensure_sprite(number);
+}
+
+/* the sprite n64_hud_ensure_sprite_at (or, without a point, n64_hud_ensure_sprite)
+would load for image number, found once: the answer holds for the map
+(n64_hud_map_generation) */
+int n64_hud_sprite_at(int number, int at, float s, float t)
+{
+	int packed = at ? packed_sprite(number, s, t, s, t) : -1;
+
+	if (packed >= 0)
+		return hud.packed[packed].sprite;
+	if (number >= 0 && number < MAXIMUM_SPRITES && hud.whole[number])
+		return hud.packed[hud.whole[number] - 1].sprite;
+	return number;
+}
+
+/* sprites (n64_hud_sprite_at's) asked for as n64_hud_ensure_sprite_at asks:
+marked asked in the critical pass and loaded where there is room -- a
+loaded one only marked, as hud_sprite does, without the call; one left out
+asked for again only HUD_RETRY_VIEWS views later, not
+HUD_RETRY_VIEWS_CRITICAL (each try opens its file and walks the heap) */
+void n64_hud_ensure_sprites_patient(const short *sprites, int count)
+{
+	for (int i = 0; i < count; i++)
+	{
+		int number = sprites[i];
+
+		if (number >= 0 && number < MAXIMUM_SPRITES && hud.sprites[number] && !hud.missing[number])
+		{
+			if (hud.critical_pass)
+				hud.asked[number] = (unsigned short)(hud.pass + 1);
+			continue;
+		}
+		hud.patient = 1;
+		hud_sprite(number);
+		hud.patient = 0;
+	}
 }
 
 /* the sprite a quad of image number at (s, t) draws from marked a carried
@@ -1655,6 +1872,8 @@ static sprite_t *hud_sprite(int number)
 
 	if (number < 0 || number >= MAXIMUM_SPRITES || hud.missing[number])
 		return NULL;
+	if (!hud.sprites[number] && hud.markers && markers_waiting())
+		return NULL;
 	if (!hud.sprites[number])
 	{
 		int found = 0;
@@ -1686,8 +1905,18 @@ static sprite_t *hud_sprite(int number)
 			image = sprite_bytes(file) + 1024;
 			need = image + recording_room;
 			room = image > HUD_LARGE_IMAGE ? n64_heap_has_held(need) : n64_heap_has(need);
-			/* (the projectiles' module given back first, n64_particles.c) */
-			if (!room && n64_projectiles_give_back())
+			/* (the teammates' markers' sprite where the heap keeps
+			HUD_HEAP_RESERVE_REST free besides it, as the PC maps' cartridges
+			keep it for every sprite that is not critical: the readouts asked
+			for after it, in the next views or later, find their room) */
+			if (room && hud.markers && n64_heap_free() < need + HUD_HEAP_RESERVE_REST)
+				room = 0;
+			/* (the projectiles' module given back first, n64_particles.c,
+			then the teammates' markers' sprite, n64_hud_give_back_markers;
+			neither for the markers' own sprite) */
+			if (!room && !hud.markers && n64_projectiles_give_back())
+				room = image > HUD_LARGE_IMAGE ? n64_heap_has_held(need) : n64_heap_has(need);
+			if (!room && !hud.markers && n64_hud_give_back_markers(need))
 				room = image > HUD_LARGE_IMAGE ? n64_heap_has_held(need) : n64_heap_has(need);
 			fclose(file);
 			if (!room)
@@ -1705,7 +1934,7 @@ static sprite_t *hud_sprite(int number)
 		one that asks least, which the push-out may make room for where a
 		larger one could not; only an image of at most PUSH_OUT_LARGEST) */
 		if (!hud.sprites[number] && need - recording_room <= PUSH_OUT_LARGEST && !hud.push_gave_up[number] &&
-			hud.view >= 0 && hud.view < MAXIMUM_VIEWS &&
+			!hud.markers && hud.view >= 0 && hud.view < MAXIMUM_VIEWS &&
 			(!hud.push_need[hud.view] || need < hud.push_need[hud.view]))
 		{
 			hud.push_need[hud.view] = need;
@@ -1713,6 +1942,16 @@ static sprite_t *hud_sprite(int number)
 			hud.push_pieces[hud.view] = recording_room ? RECORDING_ROOM_PIECES : 0;
 			hud.push_sprite[hud.view] = number;
 		}
+		/* (a sprite refused in a recording: the markers' sprite given back at
+		the next view's turn where the image alone found no piece -- not
+		where only the recording's own pieces were short, which the
+		markers' sprite cannot give) */
+		if (hud.markers)
+			markers_asked(number, image);
+		else if (!hud.sprites[number] && hud.recording >= 0 && image && hud.marker_bytes &&
+			!(image > HUD_LARGE_IMAGE ? n64_heap_has_held(image) : n64_heap_has(image)) &&
+			(!hud.markers_yield || image < hud.markers_yield))
+			hud.markers_yield = image;
 		if (hud.sprites[number] && n64_debug_flag("debug_hud_sprites"))
 			debugf("hud sprite %d: %dx%d format %d%s\n", number, hud.sprites[number]->width,
 				hud.sprites[number]->height, (int)sprite_get_format(hud.sprites[number]),
@@ -1730,6 +1969,7 @@ int n64_hud_ensure_sprite(int number)
 #endif
 
 void n64_render_hud_phase(void);
+static void draw_markers(void);
 
 /* HUD STYLE 64 drew with its own RDP modes, colours and TMEM loads
 (n64_hud64.c): the render state this file keeps (set_state, the TMEM's
@@ -1837,6 +2077,21 @@ int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
 	}
 	hud.dump = hud.views == 600 || hud.views == 601;
 	n64_profile_zone = 1;
+	/* (a sprite refused in a recording since the last turn that the
+	teammates' markers' sprite would have held: that sprite given back
+	first, and, given back or not loaded, held back for
+	MARKERS_GIVEN_BACK_VIEWS again, while such refusals go on) */
+	if (hud.markers_yield)
+	{
+		unsigned long want = hud.markers_yield;
+
+		hud.markers_yield = 0;
+		if (n64_hud_give_back_markers(want) || (hud.marker_sprite < 0 && hud.marker_bytes && want <= hud.marker_bytes))
+		{
+			hud.markers_refused_at = (unsigned short)(hud.views + 1);
+			hud.markers_retry = MARKERS_GIVEN_BACK_VIEWS;
+		}
+	}
 	/* (an image that found no room in this view's last recording: room for
 	it made now, lower-tier models pushed out where they may be, before this
 	one begins) */
@@ -1858,6 +2113,11 @@ int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
 	}
 	else
 		hud.live = 1;
+	/* (drawn as it goes: the teammates' markers first, under it, as Halo
+	draws them; a recording's view draws them at n64_hud_end, before the
+	recording) */
+	if (hud.live)
+		draw_markers();
 	rdpq_sync_pipe();
 	rdpq_set_scissor(x0, y0, x1, y1);
 	return 1;
@@ -1873,6 +2133,41 @@ void n64_hud_view_rect(int rect[4])
 	rect[3] = hud.y1;
 }
 
+/* the view's teammates' markers, drawn each frame outside its recording, in
+modes they set (and the next quad sets its own again), under the view's HUD
+as Halo draws them first: before its recording is drawn or shown again
+(n64_hud_end), or before a HUD drawn as it goes (no room for a recording,
+n64_hud_begin). Their sprite is the last the view asks for, and takes only
+free room with the reserve of the sprites that are not critical
+(hud.markers): the HUD's readouts and the models keep theirs */
+static void draw_markers(void)
+{
+	if (hud.view < 0 || hud.view >= MAXIMUM_VIEWS || !n64_render_hud_markers_wanted())
+		return;
+	/* (their sprite left out or given back, and not asked for again yet:
+	none could be drawn, and none is worked out) */
+	if (markers_waiting())
+		return;
+	hud.mode = _mode_none;
+	hud.tmem_pixels = NULL;
+	rdpq_sync_pipe();
+	rdpq_set_scissor(hud.x0, hud.y0, hud.x1, hud.y1);
+	hud.markers = 1;
+	hud.marker_state = 0;
+	hud.marker_loaded = 0;
+	/* (the RDP's mode as it was before the pass, again after it: what the
+	frame draws after the view's HUD keeps the mode it set -- with the
+	markers' mode left in force, the RDP validator found triangles drawn
+	later in the frame without their perspective, depth, palette or
+	mipmaps, at HUD 640 and with HUD STYLE 64) */
+	rdpq_mode_push();
+	n64_render_hud_markers();
+	rdpq_mode_pop();
+	hud.markers = 0;
+	hud.mode = _mode_none;
+	hud.tmem_pixels = NULL;
+}
+
 void n64_hud_end(void)
 {
 	n64_profile_zone = 0;
@@ -1884,8 +2179,9 @@ void n64_hud_end(void)
 		if (hud.recordings[hud.recording])
 			rdpq_call_deferred((void (*)(void *))rspq_block_free, hud.recordings[hud.recording]);
 		hud.recordings[hud.recording] = recording;
-		rspq_block_run(recording);
 		hud.recording = -1;
+		draw_markers();
+		rspq_block_run(recording);
 		/* the uploads this recording made directly, recorded for the next
 		(while the heap has room for one: else at a later recording) */
 		for (int i = 0; i < upload_count; i++)
@@ -1903,12 +2199,17 @@ void n64_hud_end(void)
 	}
 	else if (hud.live)
 	{
-		/* (drawn already; recorded at the view's next frame, room allowing) */
+		/* (drawn already, the teammates' markers first: n64_hud_begin;
+		recorded at the view's next frame, room allowing) */
 		hud.live = 0;
 		hud.tmem_pixels = NULL;
 	}
-	else if (hud.view >= 0 && hud.view < MAXIMUM_VIEWS && hud.recordings[hud.view])
-		rspq_block_run(hud.recordings[hud.view]);
+	else
+	{
+		draw_markers();
+		if (hud.view >= 0 && hud.view < MAXIMUM_VIEWS && hud.recordings[hud.view])
+			rspq_block_run(hud.recordings[hud.view]);
+	}
 	hud.ticks += TICKS_READ() - hud.begin_ticks;
 	if (!(++hud.views % 240))
 	{
@@ -1965,6 +2266,16 @@ static void set_mode(int mode)
 		rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, PRIM), (TEX0, 0, PRIM, 0)));
 		rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
 		break;
+	case _mode_dense:
+		/* (texture alpha a as 1 - (1 - a)^2, then times prim alpha in
+		the second cycle: one quad denser where _mode_over's is faint, the
+		colour as _mode_over's. No sum above 1: a first try at about four
+		times drew the middle of large glyphs empty, as the combiner's
+		sums wrap past 1.5) */
+		rdpq_mode_combiner(RDPQ_COMBINER2((TEX0, 0, PRIM, 0), (1, TEX0, TEX0, TEX0),
+			(0, 0, 0, COMBINED), (COMBINED, 0, PRIM, 0)));
+		rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+		break;
 	}
 	rdpq_mode_end();
 	if (mode == _mode_meter_glow)
@@ -2001,6 +2312,10 @@ static __attribute__((noinline)) void set_state(int mode, int point)
 	hud.point = point;
 	set_mode(mode);
 }
+
+/* the quads drawn while set use _mode_dense instead of _mode_over (the nav
+points, hud_nav_points.c) */
+int n64_hud_dense;
 
 /* a colour Halo adds (colour * texture + framebuffer * (1 - alpha * texture
 alpha)) as one the RDP blends over the framebuffer (its additive blending
@@ -2325,6 +2640,9 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 	int mode = _mode_over, point = hud.point;
 	float scale_x = 0.f, scale_y = 0.f;
 
+	if (n64_hud_dense)
+		mode = _mode_dense;
+
 	/* (the game addresses the half-size set's texels; the full-width set
 	has twice as many across) */
 	if (wide)
@@ -2473,6 +2791,83 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 		draw_rotated(quad, &surface);
 	}
 	hud.quad_ticks += TICKS_READ() - start;
+}
+
+/* the teammates' markers' tint (tools/n64/hud.py MARKER_TINT): their IA8
+sprite's intensity times Halo's outline green (16, 219, 0) at full green;
+an RGBA16 one (a map's marker bitmap of other colours) in its own colours */
+#define MARKER_TINT RGBA32(19, 255, 0, 255)
+#define MARKER_TINT_ARGB 0xFF13FF00UL
+
+/* a teammate's marker (n64_hud_game.c n64_hud_game_marker): drawn as
+n64_hud_quad draws an upright, unflipped quad of its sprite -- the same
+corners, texels, filter and colour mode -- but with the sprite asked for,
+the mode set and the sprite loaded into TMEM once a view's pass
+(draw_markers), then one rectangle a marker. A sprite that one TMEM load
+cannot hold goes through n64_hud_quad */
+void n64_hud_marker_quad(const struct n64_hud_quad *quad)
+{
+	float s0, t0, s1, t1, scale_x, scale_y;
+	int is0, it0, is1, it1;
+	surface_t *surface = &hud.marker_surface;
+
+	if (hud.marker_state < 0)
+		return;
+	if (!hud.marker_state)
+	{
+		sprite_t *sprite = hud_sprite(quad->sprite);
+
+		if (!sprite)
+		{
+			hud.marker_state = -1;
+			return;
+		}
+		hud.marker_surface = sprite_get_pixels(sprite);
+		hud.marker_wide = hud.sprite_wide[quad->sprite];
+		hud.marker_state = 1;
+	}
+	/* (TMEM's rows are 8-byte aligned, as n64_hud_quad's row_bytes; a sprite
+	larger than one load: the generic quad, with the tint as its colour) */
+	if (((TEX_FORMAT_PIX2BYTES(surface_get_format(surface), surface->width) + 7) & ~7) * surface->height > 4096)
+	{
+		struct n64_hud_quad tinted = *quad;
+
+		if (surface_get_format(surface) == FMT_IA8)
+			tinted.color = MARKER_TINT_ARGB;
+		n64_hud_quad(&tinted);
+		hud.marker_loaded = 0;
+		return;
+	}
+	/* (the game addresses the half-size set's texels; the full-width set
+	has twice as many across) */
+	s0 = quad->s[0] * (hud.marker_wide ? 2.f : 1.f);
+	s1 = quad->s[2] * (hud.marker_wide ? 2.f : 1.f);
+	t0 = quad->t[0];
+	t1 = quad->t[2];
+	is0 = floor_int(max_f(s0, 0));
+	it0 = floor_int(max_f(t0, 0));
+	is1 = ceil_int(min_f(s1, surface->width));
+	it1 = ceil_int(min_f(t1, surface->height));
+	if (is1 <= is0 || it1 <= it0 || !(s1 > s0) || !(t1 > t0))
+		return;
+	scale_x = (quad->x[1] - quad->x[0]) / (s1 - s0);
+	scale_y = (quad->y[2] - quad->y[1]) / (t1 - t0);
+	if (!hud.marker_loaded)
+	{
+		/* (point sampled at the screen's own multiple of the sprite's size,
+		as n64_hud_quad: whole texels to whole pixels) */
+		float native_x = n64_render_layout_scale_x() * (hud.marker_wide ? 1.f : 2.f);
+		float native_y = n64_render_layout_scale_y() * 2.f;
+
+		set_state(_mode_over, native_x == (float)(int)native_x &&
+			fabsf(scale_x - native_x) < 0.02f && fabsf(scale_y - native_y) < 0.02f);
+		rdpq_set_prim_color(surface_get_format(surface) == FMT_IA8 ? MARKER_TINT : RGBA32(255, 255, 255, 255));
+		rdpq_tex_upload(TILE0, surface, NULL);
+		hud.tmem_pixels = NULL;
+		hud.marker_loaded = 1;
+	}
+	rdpq_texture_rectangle_scaled(TILE0, quad->x[0], quad->y[0],
+		quad->x[0] + (is1 - is0) * scale_x, quad->y[0] + (it1 - it0) * scale_y, is0, it0, is1, it1);
 }
 
 void n64_hud_text(int x, int y, unsigned long color, const char *text)

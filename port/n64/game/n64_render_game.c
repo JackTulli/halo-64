@@ -791,6 +791,157 @@ void n64_first_person_model_draw(
 	n64_render_object_remapped(&n64, node_remap);
 }
 
+/* ---------- the view's frustum */
+
+/* The view's frustum (render.frustum), as render.c builds it for each
+window: the HUD's projections onto the screen read it -- the objectives' nav
+points (hud_nav_points.c); without it every point fell on the eye and no nav
+point was drawn. Built the first time a view's HUD reads it (a nav point's
+draw), not for every view: a game with no nav point builds none. Over the
+whole view (no frustum bounds), as n64_render_view draws the 3D: the vertical
+field of view spans the view's height, not the window bounds' */
+static struct render_camera frustum_camera;
+static unsigned long frustum_view, frustum_built_view = (unsigned long)-1;
+
+/* the part of render_camera_build_frustum (render_cameras.c) that the nav
+points read -- world_to_view and render_camera_view_to_screen's four
+projection terms -- worked out as it works them out with no frustum bounds
+(half extents 1, centre 0): the same values, bit for bit. Its planes, corners,
+bounds and their checks, which nothing on the N64 reads, stay as v0.7.0 has
+them (zero): they were most of the build's time (0.6 ms a frame on Infinity
+with four players, where the HUD is drawn every frame) */
+/* tangent(angle) for the views' half field of view, worked out once an angle,
+not once a view a frame (the frustum, the teammates' markers' reach): the
+field of view changes only with a zoom. The same value, bit for bit */
+static real view_tangent(
+	real angle)
+{
+	static real last_angle = -1.0f, last_tangent;
+
+	if (angle != last_angle)
+	{
+		last_tangent = tangent(angle);
+		last_angle = angle;
+	}
+	return last_tangent;
+}
+
+static void build_nav_frustum(
+	const struct render_camera *camera,
+	struct render_frustum *frustum)
+{
+	real viewport_width = (real)(camera->viewport_bounds.x1 - camera->viewport_bounds.x0);
+	real viewport_height = (real)(camera->viewport_bounds.y1 - camera->viewport_bounds.y0);
+	real field_of_view_tangent = view_tangent(camera->vertical_field_of_view * 0.5f);
+	real_vector3d view_left;
+	real_vector3d view_up;
+	real_vector3d view_backward;
+
+	cross_product3d(&camera->forward, &camera->up, &view_left);
+	cross_product3d(&view_left, &camera->forward, &view_up);
+	negate_vector3d(&camera->forward, &view_backward);
+	normalize3d(&view_left);
+	normalize3d(&view_up);
+	normalize3d(&view_backward);
+	frustum->view_to_world.forward = view_left;
+	frustum->view_to_world.left = view_up;
+	frustum->view_to_world.up = view_backward;
+	frustum->view_to_world.position = camera->position;
+	frustum->view_to_world.scale = 1.0f;
+	matrix4x3_inverse(&frustum->view_to_world, &frustum->world_to_view);
+	frustum->projection_matrix[0][0] = 1.0f /
+		(1.0f / viewport_height * viewport_width * halo_pixel_aspect() * field_of_view_tangent);
+	frustum->projection_matrix[1][1] = 1.0f / (field_of_view_tangent * 1.0f);
+	frustum->projection_matrix[2][0] = 0.0f;
+	frustum->projection_matrix[2][1] = 0.0f;
+	frustum->projection_valid = TRUE;
+	/* (the teammates' markers read its near and far planes: a marker is cut
+	smaller with its depth between them, hud_draw_friendly_indicator; taken
+	from the camera, as render_camera_build_frustum takes them) */
+	frustum->z_near = camera->z_near;
+	frustum->z_far = camera->z_far;
+}
+
+void n64_render_frustum_needed(
+	void)
+{
+	if (frustum_built_view == frustum_view)
+		return;
+	frustum_built_view = frustum_view;
+	build_nav_frustum(&frustum_camera, &render.frustum);
+}
+
+/* (hud.c, the teammates' markers) 0 where a sphere is certainly not in the
+view as it is drawn: behind the eye, or wholly beyond its left or right edge
+-- the reach across of build_nav_frustum's projection, the anamorphic
+picture's wider view included (hud_n64_view_to_screen). A teammate's marker
+is drawn at his head, inside his bounding sphere, so a sphere wholly
+outside has no marker in the view, and no frustum and no head marker are
+worked out for it. The view's left and its reach once a view */
+int n64_render_view_may_see(
+	const real_point3d *center,
+	real radius)
+{
+	static unsigned long seen_view = (unsigned long)-1;
+	static real_vector3d left;
+	static real reach;
+	real to_x, to_y, to_z, ahead, across;
+
+	if (seen_view != frustum_view)
+	{
+		real viewport_width = (real)(frustum_camera.viewport_bounds.x1 - frustum_camera.viewport_bounds.x0);
+		real viewport_height = (real)(frustum_camera.viewport_bounds.y1 - frustum_camera.viewport_bounds.y0);
+
+		cross_product3d(&frustum_camera.forward, &frustum_camera.up, &left);
+		normalize3d(&left);
+		reach = viewport_width / viewport_height * halo_pixel_aspect() *
+			view_tangent(frustum_camera.vertical_field_of_view * 0.5f) / n64_render_hud_squeeze();
+		seen_view = frustum_view;
+	}
+	to_x = center->x - frustum_camera.position.x;
+	to_y = center->y - frustum_camera.position.y;
+	to_z = center->z - frustum_camera.position.z;
+	ahead = to_x * frustum_camera.forward.i + to_y * frustum_camera.forward.j + to_z * frustum_camera.forward.k;
+	if (ahead < -radius)
+		return 0;
+	across = to_x * left.i + to_y * left.j + to_z * left.k;
+	if (across < 0.0f)
+		across = -across;
+	/* (beyond the plane across = reach x ahead by more than the radius: the
+	radius times 1 + reach, at least its distance to the plane) */
+	return across <= ahead * reach + radius * (1.0f + reach);
+}
+
+/* the view's teammates' markers (hud_n64_draw_players: Halo's arrow over
+each teammate's head in team games), drawn by n64_hud_end each frame for each
+view, in the HUD's display, outside the view's HUD recording -- which is
+shown again for up to five frames, while a marker follows a teammate and
+the view turns: drawn in it, a marker trailed its teammate by as much as
+the view turned meanwhile. Wanted: the game shows them to the view's
+player (hud_n64_players_shown); a game without teammates' markers
+(Slayer) draws none and builds no frustum */
+/* TEAMMATE MARKERS (the menu's SETTINGS, at a game's start): off, no
+marker pass, no teammate table and no sprite asked for -- nothing spent */
+static int markers_on = 1;
+
+void n64_render_set_markers(
+	int on)
+{
+	markers_on = on != 0;
+}
+
+int n64_render_hud_markers_wanted(
+	void)
+{
+	return markers_on && hud_n64_players_shown();
+}
+
+void n64_render_hud_markers(
+	void)
+{
+	hud_n64_draw_players();
+}
+
 /* ---------- frames */
 
 static boolean frame_begun;
@@ -974,6 +1125,21 @@ void render_frame(
 		render.local_player_index = window->local_player_index;
 		render.window_index = window_index;
 		render.camera = *camera;
+		/* the view as it is drawn, for its frustum (n64_render_frustum_needed:
+		its eye, directions and field of view -- a test's chase or spin view,
+		an online game's view in a vehicle replace the camera's) */
+		frustum_camera = *camera;
+		frustum_camera.position.x = view.position[0];
+		frustum_camera.position.y = view.position[1];
+		frustum_camera.position.z = view.position[2];
+		frustum_camera.forward.i = view.forward[0];
+		frustum_camera.forward.j = view.forward[1];
+		frustum_camera.forward.k = view.forward[2];
+		frustum_camera.up.i = view.up[0];
+		frustum_camera.up.j = view.up[1];
+		frustum_camera.up.k = view.up[2];
+		frustum_camera.vertical_field_of_view = view.vertical_field_of_view;
+		frustum_view++;
 		n64_render_view(&view);
 		render_objects_for_view(window->local_player_index, window_index == 0 && n64_debug_flag("debug_chase"));
 #ifdef HALO_N64_ONLINE
