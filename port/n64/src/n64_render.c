@@ -3918,9 +3918,9 @@ commands that follow it, and the next block's buffer switch
 consoles that came too soon: the crash screens of GitHub issues 6, 7, 11,
 13 and 14 show the RDP stopped right after a SYNC_FULL, before its first
 held command, with the next block's buffer pending -- the RDP hang
-libdragon's SYNC_FULL handling is there to avoid, and this renderer asks
-for a SYNC_FULL at each depth reset (the frame's start and each view's
-first person), with a block soon after. rspq's TEST_WRITE_STATUS
+libdragon's SYNC_FULL handling is there to avoid. In a frame, this
+renderer's SYNC_FULLs are its end (rdpq_detach_show) and the fences of
+rspq_wait (its depth resets have none: clear_depth). rspq's TEST_WRITE_STATUS
 (RSPQ_CMD_TEST_WRITE_STATUS, rspq_internal.h) makes the RSP wait until the
 CPU has taken the SYNC_FULL's interrupt, as libdragon's own SYNC_FULL
 command waits for the one before it. Emulators do not hang there */
@@ -3938,8 +3938,16 @@ cleared the whole buffer with the RSP after an RDP fence -- the RSP waited
 for the RDP to finish all it had been given first, and again in each view's
 first person: four stalls and four full-screen clears a frame with four
 views. The fill comes after what was drawn before it in the RDP's own
-order, and needs no fence (rdpq_detach's SYNC_FULL stays: libdragon's
-__rdpq_clear_z found the RDP needs it after drawing to the z-buffer) */
+order, and needs no fence. Nor a SYNC_FULL: only the RDP writes and reads
+the z-buffer here, and in its own order. A SYNC_PIPE before each change of
+its target -- to the z-buffer as the colour image for the fill, and back
+to the frame's colour image -- lets the primitive before it finish first,
+as an N64 display list clears its z-buffer. The attach and detach this
+used ended with a SYNC_FULL and the RSP's wait after it
+(n64_render_wait_sync_full): one at the frame's start and one in each
+view's first person, besides the frame's end, each followed by a restart
+of the RDP, where its stops on the N64 were seen. The z image stays the
+frame's z-buffer: a fill neither reads nor writes it */
 static void clear_depth(void)
 {
 	uint32_t old_config;
@@ -3952,14 +3960,18 @@ static void clear_depth(void)
 	}
 	debug_rdpq_mark("clear_depth");
 	old_config = rdpq_config_disable(RDPQ_CFG_AUTOSCISSOR);
-	rdpq_attach(frame_zbuf, NULL);
+	rdpq_sync_pipe();
+	rdpq_set_color_image(frame_zbuf);
 	rdpq_mode_push();
 	rdpq_set_mode_fill(color_from_packed16(0xFFFC));
 	rdpq_fill_rectangle(0, 0, frame_zbuf->width, frame_zbuf->height);
+	rdpq_sync_pipe();
 	rdpq_mode_pop();
-	rdpq_detach();
-	n64_render_wait_sync_full();
+	/* (the frame's colour image, as rdpq_detach set it again; and the RSP
+	woken for what is queued, as rdpq_detach did) */
+	rdpq_set_color_image(rdpq_get_attached());
 	rdpq_config_set(old_config);
+	rspq_flush();
 }
 
 void n64_render_frame_begin(void)
