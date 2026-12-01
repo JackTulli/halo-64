@@ -443,6 +443,10 @@ filter smoothing their edges) and DEDITHER (the VI rebuilding colour from
 the dither: from the next display made) */
 void n64_render_set_antialias(int on);
 void n64_render_set_dedither(int on);
+/* Settings: HIGH DETAIL VIDEO STANDARD (1) or SAFE (0, the default): a
+temporary workaround, n64_render.c's want_standard_video; from the next
+display made */
+void n64_render_set_standard_video(int on);
 /* the N64's pixels for one of the game's units (it lays the views and the
 HUD out on a 640x480 screen), across and down; the HUD's squeeze */
 float n64_render_layout_scale_x(void);
