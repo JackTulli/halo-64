@@ -909,7 +909,7 @@ static void read_pads(void)
 enum { SCREEN_RESULTS, SCREEN_TITLE, SCREEN_SETUP, SCREEN_SETTINGS, SCREEN_CONTROLS, SCREEN_CONTENT, SCREEN_TEAMS,
 	SCREEN_ONLINE, SCREEN_LAYOUT };
 enum { ROW_GAME_TYPE, ROW_MAP, ROW_SCORE, ROW_BOTS, ROW_OPTIONS, ROW_START, ROW_COUNT };
-enum { CONTENT_WEAPONS, CONTENT_VEHICLES,
+enum { CONTENT_WEAPONS, CONTENT_VEHICLES, CONTENT_SHIELDS,
 	CONTENT_FEEDBACK, CONTENT_BIG_HEAD, CONTENT_PAINTBALL, CONTENT_BACK, CONTENT_COUNT };
 static const char *const weapon_sets[] = {"MAP DEFAULT", "PISTOL + AR",
 #ifdef HALO_N64_PC_EXPANSION
@@ -2170,14 +2170,20 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 
 	page("CONTENT OPTIONS", "MULTIPLAYER");
 	box(68, 92, 572, 360);
-	setting_row(80, 560, 126 + CONTENT_WEAPONS * 42, item == CONTENT_WEAPONS, menu.large,
+	/* (the rows 36 apart, BACK where it was with five: six rows in the same
+	frame) */
+#define CONTENT_Y(row) (122 + (row) * 36)
+	setting_row(80, 560, CONTENT_Y(CONTENT_WEAPONS), item == CONTENT_WEAPONS, menu.large,
 		"WEAPONS", weapon_sets[c->weapon_set >= 0 && c->weapon_set < WEAPON_SET_COUNT ? c->weapon_set : 0]);
-	setting_row(80, 560, 126 + CONTENT_VEHICLES * 42, item == CONTENT_VEHICLES, menu.large, "VEHICLES", vehicle_sets[vehicle]);
-	setting_row(80, 560, 126 + CONTENT_FEEDBACK * 42, item == CONTENT_FEEDBACK, menu.large, "IMPACT FX",
+	setting_row(80, 560, CONTENT_Y(CONTENT_VEHICLES), item == CONTENT_VEHICLES, menu.large, "VEHICLES", vehicle_sets[vehicle]);
+	setting_row(80, 560, CONTENT_Y(CONTENT_SHIELDS), item == CONTENT_SHIELDS, menu.large, "SHIELDS",
+		c->no_shields ? "OFF" : "ON");
+	setting_row(80, 560, CONTENT_Y(CONTENT_FEEDBACK), item == CONTENT_FEEDBACK, menu.large, "IMPACT FX",
 		c->enhanced_fx == N64_IMPACT_FX_ENHANCED ? "ENHANCED" : c->enhanced_fx == N64_IMPACT_FX_OFF ? "OFF" : "ORIGINAL");
-	setting_row(80, 560, 126 + CONTENT_BIG_HEAD * 42, item == CONTENT_BIG_HEAD, menu.large, "BIG HEAD", c->big_head ? "ON" : "OFF");
-	setting_row(80, 560, 126 + CONTENT_PAINTBALL * 42, item == CONTENT_PAINTBALL, menu.large, "PAINTBALL", c->paintball ? "ON" : "OFF");
-	list_item(SCREEN_W / 2, 134 + CONTENT_BACK * 42, 180, item == CONTENT_BACK, "BACK");
+	setting_row(80, 560, CONTENT_Y(CONTENT_BIG_HEAD), item == CONTENT_BIG_HEAD, menu.large, "BIG HEAD", c->big_head ? "ON" : "OFF");
+	setting_row(80, 560, CONTENT_Y(CONTENT_PAINTBALL), item == CONTENT_PAINTBALL, menu.large, "PAINTBALL", c->paintball ? "ON" : "OFF");
+	list_item(SCREEN_W / 2, CONTENT_Y(CONTENT_BACK) + 6, 180, item == CONTENT_BACK, "BACK");
+#undef CONTENT_Y
 	box(68, 372, 572, 424);
 	help = item == CONTENT_WEAPONS ?
 #ifdef HALO_N64_PC_EXPANSION
@@ -2187,6 +2193,8 @@ static void draw_content(const struct n64_menu_choice *c, int item)
         "STARTING WEAPONS FOR PLAYERS AND BOTS" :
 #endif
 		item == CONTENT_VEHICLES ? vehicle_help[vehicle] :
+		item == CONTENT_SHIELDS ? c->no_shields ? "NO SHIELDS: HITS TAKE HEALTH; HEALTH PACKS HEAL" :
+			"ENERGY SHIELDS FOR PLAYERS AND BOTS" :
 		item == CONTENT_FEEDBACK ? c->enhanced_fx == N64_IMPACT_FX_OFF ? "NO PARTICLES FROM WEAPONS, GRENADES OR IMPACTS" :
 			"WEAPON, GRENADE AND IMPACT FEEDBACK" :
 		item == CONTENT_BIG_HEAD ? "LARGER HEADS; ORIGINAL HIT DETECTION" :
@@ -2879,6 +2887,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 
 					c->enhanced_fx = order[(at + 3 + step) % 3];
 				}
+				if (step && content == CONTENT_SHIELDS) c->no_shields = !c->no_shields;
 				if (step && content == CONTENT_BIG_HEAD) c->big_head = !c->big_head;
 				if (step && content == CONTENT_PAINTBALL) c->paintball = !c->paintball;
 				if (pad->pressed.b || pad->pressed.start || (pad->pressed.a && content == CONTENT_BACK)) screen = SCREEN_SETUP;
