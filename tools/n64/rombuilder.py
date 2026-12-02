@@ -206,6 +206,13 @@ def elf_symbols(path):
     return found
 
 
+def screen_cheat_emblem():
+    """SCREEN CHEAT's game type picture (rom:/ui/gametype6.sprite): assets/gametype,
+    written by tools/n64/screen_cheat_emblem.py; project-original art, no Halo data"""
+    root = payload_root()
+    return root / "art" / "gametype" / "screen-cheat.png" if root else REPO / "assets" / "gametype" / "screen-cheat.png"
+
+
 def hud64_textures():
     """HUD STYLE 64's textures (rom:/hud64/c*.bin): assets/hud64, written by
     tools/n64/hud64/hud64_gen.py; project-original art, no Halo data"""
@@ -767,7 +774,8 @@ class RomBuilder:
         # MiB a cartridge may be, with no room for the maps' ambient sounds
         self.run_parallel([(f"Compressing {name} ({label})", "compress_map", [str(fsdir / "maps" / f"{name}.map")],
                             WEIGHTS["compress"]) for name in names])
-        self.run_worker(f"Converting the menu ({label})", "ui", [str(maps / "ui.map"), "--filesystem", str(fsdir)])
+        self.run_worker(f"Converting the menu ({label})", "ui", [str(maps / "ui.map"), "--filesystem", str(fsdir),
+                                                                 "--emblem", str(screen_cheat_emblem())])
         if cartridge == "pc_expansion":
             self.run_worker("Adding the PC map thumbnails", "pc_thumbnails",
                             ["--bitmap", str(self.pc_bitmap), "--output", str(fsdir / "ui")])

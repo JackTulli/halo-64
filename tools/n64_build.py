@@ -312,7 +312,7 @@ def main(argv=None):
            command="cd $root && export N64_INST=$n64inst INVADER_DEFINITIONS=$definitions && $python -m tools.n64.convert $in -o $map --filesystem $fsdir $convert_flags && $python -m tools.n64.compress_map $map --backup $map_backup",
            pool="convert",
            description="N64 MAP $out")
-    n.rule("convert_ui", command="cd $root && export N64_INST=$n64inst INVADER_DEFINITIONS=$definitions && $python -m tools.n64.ui $in --filesystem $fsdir",
+    n.rule("convert_ui", command="cd $root && export N64_INST=$n64inst INVADER_DEFINITIONS=$definitions && $python -m tools.n64.ui $in --filesystem $fsdir --emblem assets/gametype/screen-cheat.png",
            pool="convert",
            description="N64 MENU $out")
     n.rule("convert_music", command="cd $root && export INVADER_DEFINITIONS=$definitions && $python -m tools.n64.music $in --filesystem $fsdir",
@@ -529,7 +529,8 @@ def main(argv=None):
         # the menu (port/n64/src/n64_menu.c): ui.map's scene, fonts and pictures
         ui_scene = fsdir / "ui" / "scene.bin"
         n.build([posix(ui_scene), posix(fsdir / "levels" / "ui.mdl"), posix(fsdir / "fonts" / "small.glyphs")], "convert_ui",
-                "build/xbox/disc/maps/ui.map", implicit=tool_sources + converter_tools, variables={"fsdir": q(fsdir)})
+                "build/xbox/disc/maps/ui.map", implicit=tool_sources + converter_tools + ["assets/gametype/screen-cheat.png"],
+                variables={"fsdir": q(fsdir)})
         fs_files.append(posix(ui_scene))
         if pc_expansion:
             pictures = [posix(fsdir / "ui" / f"map{i}.sprite") for i in range(13, 19)]
