@@ -316,7 +316,11 @@ struct n64_object
 	short node_count;
 	const float *node_matrices;
 	const unsigned char *region_permutations;
-	short region_count;
+	unsigned char region_count; /* (at most MAXIMUM_REGIONS_PER_OBJECT, 8) */
+	/* the shield's flare: its strength, 0 (none) to 255 -- Halo's own value
+	for a biped whose plasma modifier shader glows (n64_render_game.c), its
+	colour given just before (n64_render_set_flare_color) */
+	unsigned char flare;
 	short head_node; /* -1: unchanged; renderer only, collision never changes */
 	unsigned long head_mask[2];
 	float center[3];
@@ -555,6 +559,16 @@ void n64_sniper_ribbon(const float *start, const float *end);
 (n64_particles.c: bullets' tracers and bolts' glows, from
 source/items/projectiles.c) */
 void n64_projectiles_set_mode(int mode);
+/* SHIELD FLARE (SETTINGS): Halo's gold veins over a body whose shield was
+hit, for 2 s; the texture made at the map's load (n64_render.c) */
+enum { N64_SHIELD_FLARE_OFF, N64_SHIELD_FLARE_SIMPLE, N64_SHIELD_FLARE_STANDARD, N64_SHIELD_FLARE_FULL };
+void n64_render_set_shield_flare(int tier);
+int n64_render_shield_flare(void);
+/* (with three or four views: 1 the flash in place of the veins) */
+void n64_render_set_shield_flare_split(int flash);
+/* the colour (0xRRGGBB) of the next object's flare, before
+n64_render_object */
+void n64_render_set_flare_color(unsigned long rgb);
 /* the projectiles' module given back, before a model's or a HUD image's
 room is looked for (n64_render.c, n64_hud.c): 1 if it was in */
 int n64_projectiles_give_back(void);

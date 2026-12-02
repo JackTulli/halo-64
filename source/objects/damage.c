@@ -669,9 +669,19 @@ void object_deplete_shield(
 			struct collision_model *collision_model =
 				collision_model_definition_get(collision_model_index);
 
+#ifdef HALO_N64
+			/* (SHIELD FLARE on: the depletion's pop whole, effects.c) */
+			extern int n64_effect_whole;
+			extern int n64_render_shield_flare(void);
+
+			n64_effect_whole = n64_render_shield_flare() != 0;
+#endif
 			damage_effect_new_on_object(
 				collision_model->resistance.shield_depleted_effect.index,
 				object_index);
+#ifdef HALO_N64
+			n64_effect_whole = 0;
+#endif
 		}
 
 		object->object.current_shield_damage = 0.f;

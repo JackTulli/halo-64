@@ -27,6 +27,7 @@ renderer's (port/n64/src/n64_render.c).
 #include "render/render.h"
 #include "objects/objects.h"
 #include "objects/object_definitions.h"
+#include "shaders/shader_definitions.h"
 #include "units/units.h"
 #include "models/model_definitions.h"
 #include "items/weapon_definitions.h"
@@ -316,6 +317,60 @@ static short n64_view_cluster_count;
 walked every object and looked up its definition, model and owner again) */
 #define MAXIMUM_FRAME_OBJECTS 256
 
+/* the shield's flare (SHIELD FLARE): a biped whose object modifier shader
+is a plasma one glows through it, as Halo draws its shield after a hit --
+its strength one of the biped's own functions (the cyborg's B out: recent
+shield damage, mapped by x^0.25), its colour the shader's perpendicular
+colour times its brightness. None once the shield empties (damage.c zeroes
+the recent damage at once; the function may follow a tick later). The
+shader's fields, after its 0x28-byte header (Halo's
+shader_transparent_plasma): intensity source (0 none, 1 to 4 A to D out),
+perpendicular brightness, perpendicular colour */
+#define PLASMA_INTENSITY_SOURCE 0x2C
+#define PLASMA_PERPENDICULAR_BRIGHTNESS 0x60
+#define PLASMA_PERPENDICULAR_COLOR 0x64
+
+static unsigned char shield_flare_of(struct object_datum const *object, struct object_definition const *definition)
+{
+	struct tag_reference const *shader = &definition->object.modifier_shader;
+	char const *plasma;
+	real value;
+	short source;
+
+	if (shader->index == NONE || shader->group_tag != 'spla' || !(object->object.current_shield_damage > 0.f))
+		return 0;
+	plasma = (char const *)tag_get(SHADER_DEFINITION_TAG, shader->index);
+	source = *(short const *)(plasma + PLASMA_INTENSITY_SOURCE);
+	if (source < 1 || source > 4)
+		return 0;
+	value = object->object.outgoing_function_values[source - 1];
+	return value > 0.f ? (unsigned char)PIN(value * 255.f + 0.5f, 1.f, 255.f) : 0;
+}
+
+/* (its colour, 0xRRGGBB, looked up where a view draws it: only a flaring
+body's, nothing kept) */
+static unsigned long shield_flare_color(long object_index)
+{
+	struct object_definition const *definition = object_definition_get(object_get(object_index)->definition_index);
+	struct tag_reference const *shader = &definition->object.modifier_shader;
+	char const *plasma;
+	real_rgb_color const *rgb;
+	real brightness;
+
+	if (shader->index == NONE || shader->group_tag != 'spla')
+		return 0xFF8B3E;
+	plasma = (char const *)tag_get(SHADER_DEFINITION_TAG, shader->index);
+	brightness = *(real const *)(plasma + PLASMA_PERPENDICULAR_BRIGHTNESS);
+	rgb = (real_rgb_color const *)(plasma + PLASMA_PERPENDICULAR_COLOR);
+	/* (a value that is not a number: none of it) */
+	if (!isfinite(brightness) || !isfinite(rgb->red) || !isfinite(rgb->green) || !isfinite(rgb->blue))
+		return 0xFF8B3E;
+	brightness = PIN(brightness, 0.f, 1.f);
+	return ((unsigned long)PIN(rgb->red * brightness * 255.f + 0.5f, 0.f, 255.f) << 16) |
+		((unsigned long)PIN(rgb->green * brightness * 255.f + 0.5f, 0.f, 255.f) << 8) |
+		(unsigned long)PIN(rgb->blue * brightness * 255.f + 0.5f, 0.f, 255.f);
+}
+
 static struct frame_object
 {
 	long object_index;
@@ -439,6 +494,8 @@ static void gather_frame_objects(
 	frame_object_count = 0;
 	frame_objects_frame = render.frame_index;
 	frame_objects_stale = 0;
+	/* (OFF: one test, no flare looked up) */
+	int shield_flare = n64_render_shield_flare() != N64_SHIELD_FLARE_OFF;
 	object_iterator_new(&iterator, _object_mask_all, FLAG(_object_header_visible_bit));
 	while ((object = object_iterator_next(&iterator)) != NULL && frame_object_count < MAXIMUM_FRAME_OBJECTS)
 	{
@@ -526,6 +583,9 @@ static void gather_frame_objects(
 		n64->radius = object->object.bounding_sphere_radius + (n64->head_node >= 0 ? 0.35f : 0.f);
 		n64->tint[0] = n64->tint[1] = n64->tint[2] = n64->tint[3] = 0xFF;
 		n64->tint[3] = object_camouflage_opacity(object);
+		n64->flare = 0;
+		if (shield_flare && object->object.type == _object_type_biped)
+			n64->flare = shield_flare_of(object, definition);
 		owner = entry->ultimate_parent == iterator.index ? object : object_get(entry->ultimate_parent);
 		if (TEST_FLAG(_object_mask_unit, object->object.type) || TEST_FLAG(_object_mask_unit, owner->object.type))
 		{
@@ -672,6 +732,8 @@ static void render_objects_for_view(
 		if (viewer_vehicle != NONE && entry->ultimate_parent == viewer_vehicle &&
 			object_under_unit(entry->object_index, viewer_unit))
 			continue;
+		if (entry->n64.flare)
+			n64_render_set_flare_color(shield_flare_color(entry->object_index));
 		if (n64_render_object(&entry->n64))
 		{
 			n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(entry->object_index) & (N64_SEEN_SLOTS - 1)] =
@@ -771,6 +833,7 @@ void n64_first_person_model_draw(
 	n64.key = 0;
 	n64.obstacle_definition = 0;
 	n64.lowest = 0;
+	n64.flare = 0;
 	n64.region_permutations = no_permutations;
 	n64.region_count = 0;
 	n64.center[0] = render.camera.position.x;
