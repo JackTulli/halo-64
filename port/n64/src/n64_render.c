@@ -2196,10 +2196,18 @@ enum { MODEL_CLOAK_TEXTURED, MODEL_CLOAK_GLOW, MODEL_CLOAK_UNTEXTURED,
 	camouflaged body, which writes no depth, or on the FULL shell, a plain
 	depth test */
 	MODEL_FLARE = MODEL_CLOAK_FIRST + 2 * MODEL_CLOAK_KINDS, MODEL_FLARE_DEPTH,
+	/* (SCREEN CHEAT: a hidden body's flare where the flash would be -- its
+	shape in the flare's colour, a plain depth test) */
+	MODEL_FLARE_FLAT,
 	MODEL_MODE_COUNT };
 static rspq_block_t *model_modes[MODEL_MODE_COUNT];
 typedef char verify_model_mode_sort_bits[MODEL_MODE_COUNT <= 32 ? 1 : -1];
 static void flare_veins_update(void);
+/* (SCREEN CHEAT: the object drawn is its flare alone,
+n64_render_object_flare_only; the flat flare's mode only in a Screen Cheat
+game, n64_screen_cheat_stub.c, set before the level's load) */
+static int flare_only;
+extern unsigned char n64_screen_cheat;
 static int flare_mode_wanted(int mode);
 
 static int model_mode(sprite_t *sprite, int flags, unsigned char opacity)
@@ -2225,6 +2233,18 @@ static void record_model_modes(int again)
 	{
 		if ((model_modes[mode] && !again) || !flare_mode_wanted(mode))
 			continue;
+		if (mode == MODEL_FLARE_FLAT)
+		{
+			rspq_block_begin_reuse(model_modes[mode]);
+			rdpq_mode_begin();
+			rdpq_set_mode_standard();
+			rdpq_mode_zbuf(debug_fog_test != 4, false);
+			rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, PRIM), (0, 0, 0, PRIM)));
+			rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+			rdpq_mode_end();
+			model_modes[mode] = rspq_block_end();
+			continue;
+		}
 		if (mode == MODEL_FLARE || mode == MODEL_FLARE_DEPTH)
 		{
 			/* the colour from the tag's (PRIM) toward white with the vein
@@ -5403,6 +5423,16 @@ int n64_render_object(const struct n64_object *object)
 	return object_in_view;
 }
 
+int n64_render_object_flare_only(const struct n64_object *object)
+{
+	int in_view;
+
+	flare_only = 1;
+	in_view = n64_render_object(object);
+	flare_only = 0;
+	return in_view;
+}
+
 /* SCREEN CHEAT (n64_render_game.c): the model of what no view draws -- a
 living player's body, what it holds -- kept loaded as a drawn actor's is,
 not drawn, so that a body that dies and a weapon it drops show at once:
@@ -5661,7 +5691,8 @@ static void flare_veins_make(void)
 none) */
 static int flare_mode_wanted(int mode)
 {
-	return mode < MODEL_FLARE || shield_flare >= N64_SHIELD_FLARE_STANDARD;
+	return mode < MODEL_FLARE || (mode == MODEL_FLARE_FLAT ? shield_flare != N64_SHIELD_FLARE_OFF && n64_screen_cheat :
+		shield_flare >= N64_SHIELD_FLARE_STANDARD);
 }
 
 /* the texture and the modes with the tier and the level: the texture made
@@ -5779,6 +5810,27 @@ static void flare_setup(int mode, unsigned long color, uint32_t order)
 		current_flare_color = (uint32_t)color;
 	}
 	current_flare_order = order;
+}
+
+/* (SCREEN CHEAT: the flat flare's mode and colour, faint: the far haze's
+share of the strength, 5/15, fading with it) */
+static void flare_flat_setup(unsigned long color)
+{
+	if (current_model_mode != MODEL_FLARE_FLAT || renderer.current_texture != -3)
+	{
+		rspq_block_run(model_modes[MODEL_FLARE_FLAT]);
+		t3d_state_set_drawflags(T3D_FLAG_DEPTH | T3D_FLAG_CULL_BACK);
+		current_model_mode = MODEL_FLARE_FLAT;
+		renderer.current_texture = -3;
+		current_color = 0xFFFFFFFF;
+		current_flare_color = 0;
+	}
+	if (color != current_flare_color)
+	{
+		rdpq_set_prim_color(RGBA32((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF,
+			(color >> 24) * FLARE_HAZE / 15));
+		current_flare_color = (uint32_t)color;
+	}
 }
 
 /* x goes before y: by mode and texture, colour, then node matrices (an
@@ -6312,7 +6364,14 @@ static void flush_draws(void)
 		back before them */
 		int draw_mode = (int)((draw->order >> 26) & 31);
 
-		if (draw_mode == MODEL_FLARE || draw_mode == MODEL_FLARE_DEPTH)
+		if (draw_mode == MODEL_FLARE_FLAT)
+		{
+			if (!model_modes[MODEL_FLARE_FLAT])
+				continue;
+			flare_flat_setup(draw->color);
+			flared = 1;
+		}
+		else if (draw_mode == MODEL_FLARE || draw_mode == MODEL_FLARE_DEPTH)
 		{
 			/* (the tier switched off since it was queued: none) */
 			if (!flare_veins.buffer || !model_modes[draw_mode])
@@ -6656,6 +6715,17 @@ converted_already:
 
 	if (object->flare && shield_flare && !renderer.first_person)
 		flare_prepare(object, model, node_count, matrices, flare_distance_squared, &flare);
+	/* (SCREEN CHEAT: no body; its veins with a plain depth test, or where the
+	flash would be, its shape flat in the colour) */
+	if (flare_only)
+	{
+		if (!flare.mode && !flare.color)
+		{
+			standin_queueing = NULL;
+			return;
+		}
+		flare.mode = !flare.mode ? MODEL_FLARE_FLAT : MODEL_FLARE_DEPTH;
+	}
 
 	/* (a run of batches alike drawn as one: its first's block holds them
 	all, mark_batch_runs) */
@@ -6664,7 +6734,8 @@ converted_already:
 		for (int b = model->far_first; b < model->far_first + model->far_count;
 			b += batch_run_length(model->first_batch + b))
 		{
-			queue_draw(model - models.models, b, color, matrices);
+			if (!flare_only)
+				queue_draw(model - models.models, b, color, matrices);
 			if (flare.mode)
 				queue_flare(model - models.models, b, flare.color, flare.matrices, flare.mode, flare.scale, flare.haze);
 		}
@@ -6688,7 +6759,8 @@ converted_already:
 		geometry = &models.geometries[geometry_index];
 		for (int b = geometry->first_batch; b < geometry->first_batch + geometry->batch_count; b += batch_run_length(b))
 		{
-			queue_draw(model - models.models, b - model->first_batch, color, matrices);
+			if (!flare_only)
+				queue_draw(model - models.models, b - model->first_batch, color, matrices);
 			if (flare.mode)
 				queue_flare(model - models.models, b - model->first_batch, flare.color, flare.matrices, flare.mode,
 					flare.scale, flare.haze);

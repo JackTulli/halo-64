@@ -573,6 +573,9 @@ void n64_render_set_shield_flare_split(int flash);
 /* the colour (0xRRGGBB) of the next object's flare, before
 n64_render_object */
 void n64_render_set_flare_color(unsigned long rgb);
+/* SCREEN CHEAT: a hidden body's flare alone, no body drawn
+(n64_render_object's result) */
+int n64_render_object_flare_only(const struct n64_object *object);
 /* the projectiles' module given back, before a model's or a HUD image's
 room is looked for (n64_render.c, n64_hud.c): 1 if it was in */
 int n64_projectiles_give_back(void);

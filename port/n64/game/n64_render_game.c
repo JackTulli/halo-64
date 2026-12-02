@@ -531,7 +531,12 @@ static void gather_frame_objects(
 		entry->cluster = object->object.location.cluster_index;
 		n64->model_tag_index = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(definition->object.model.index);
 		entry->hidden = n64_screen_cheat && n64_screen_cheat_hidden_object(object);
-		if (entry->hidden)
+		/* (a hidden body whose shield was hit is gathered whole: every view
+		draws its flare alone, as Halo shows a camouflaged player's) */
+		n64->flare = 0;
+		if (entry->hidden && shield_flare && object->object.type == _object_type_biped)
+			n64->flare = shield_flare_of(object, definition);
+		if (entry->hidden && !n64->flare)
 		{
 			frame_object_count++;
 			continue;
@@ -754,6 +759,11 @@ static void render_objects_for_view(
 			n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(entry->object_index) & (N64_SEEN_SLOTS - 1)] =
 				(unsigned short)render.frame_index;
 			n64_render_keep_model(entry->n64.model_tag_index);
+			if (entry->n64.flare)
+			{
+				n64_render_set_flare_color(shield_flare_color(entry->object_index));
+				n64_render_object_flare_only(&entry->n64);
+			}
 			continue;
 		}
 		if (entry->n64.flare)
