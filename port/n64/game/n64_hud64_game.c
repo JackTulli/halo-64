@@ -416,6 +416,10 @@ void n64_hud64_game_unit(
 	unit = unit_get(unit_index);
 	shield_shown = game_engine_has_shield(player_index) && !TEST_FLAG(script_flags, PANEL_SHIELD_DONT_SHOW_BIT);
 	view.show_shield = shield_shown;
+	/* (a game with no shields -- the setup's SHIELDS OFF: Halo's hud_unit.c
+	draws the health meter and no shield meter) */
+	view.health_alone = !game_engine_has_shield(player_index) &&
+		!TEST_FLAG(script_flags, PANEL_HEALTH_DONT_SHOW_BIT);
 	/* (above 1 the overshield: Halo's hud_unit.c draws a meter a level, to 4
 	levels over the shield) */
 	view.shield = PIN(unit->object.shield_vitality, 0.f, 5.f);
