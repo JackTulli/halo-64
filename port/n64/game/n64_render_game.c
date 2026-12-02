@@ -43,6 +43,7 @@ renderer's (port/n64/src/n64_render.c).
 
 #include "../src/n64.h"
 #include "../src/n64_projectiles_module.h"
+#include "n64_screen_cheat_module.h"
 
 /* HUD STYLE 64's game side (n64_hud64_game.c) */
 extern void n64_hud64_game_begin(int active);
@@ -294,6 +295,9 @@ void render_initialize_for_new_map(
 
 	for (i = 0; i < N64_DOT_COLORS; i++)
 		n64_dot_colors[i].definition = NONE;
+	/* (SCREEN CHEAT's module, with the map and before the level's models:
+	n64_screen_cheat_stub.c) */
+	n64_screen_cheat_map_begin();
 	n64_fog_for_new_map();
 	/* Keep room for the held weapon and player models on the largest maps,
 	using the existing lighter geometry/model set under the 8 MiB ceiling. */
