@@ -371,6 +371,19 @@ the score and the bots (left and right for how many, A for their skill),
 and START. **FIREFIGHT** is the same with a difficulty instead of a game
 type. After the scores, A goes back to the menu.
 
+**SCREEN CHEAT** and **TEAM SCREEN CHEAT** (the last game types) are Slayer
+and Team Slayer in which no player sees another, teammates included: no
+view draws a living player's body or what it holds, and there is no motion
+sensor and no teammates' marker. Apart from the red reticle over an enemy
+and the vehicle a player rides, a player shows itself only by firing -- its
+weapon's flash, charge, tracers and projectiles (IMPACT FX and PROJECTILES),
+and a shadow under it for a moment -- and by what hits it; its body appears
+when it dies. Its other effects (a pilot light, a shield's recharge, a
+powerup's) show nothing while the player is idle. Nothing else helps the
+aim (no magnetism, no bent shots or homing, no name, no range). Bots notice
+a player only by its shots, a vehicle it rides, or up close. Looking at the
+other views is the screen cheat the name allows.
+
 During a game, any player's **START** pauses it: the scoreboard (every
 player and bot, the best first, the leading team's first in a team game)
 with one button, **MAIN MENU** (A), back to the title. START or B goes on

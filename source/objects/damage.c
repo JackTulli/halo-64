@@ -131,6 +131,9 @@ symbols in this file:
 #include "rasterizer/rasterizer.h"
 #include "render/render.h"
 #include "scenario/scenario.h"
+#ifdef HALO_N64
+#include "../../port/n64/game/n64_screen_cheat_module.h"
+#endif
 #include "tag_files/tag_files.h"
 #include "text/draw_string.h"
 #include "units/unit_definitions.h"
@@ -937,6 +940,13 @@ static void object_damage_shield(
 						object->object.damage_flags,
 						_object_shield_depleted_bit))
 				{
+#ifdef HALO_N64
+					/* (SCREEN CHEAT: the hit's timer started before its
+					effect, which the effects' rule reads as a hit's:
+					n64_screen_cheat.c) */
+					if (n64_screen_cheat && !negligible_damage)
+						object->object.shield_damage_decay_timer = 0;
+#endif
 					object_deplete_shield(object_index);
 					SET_FLAG(
 						*being_damaged_flags,
@@ -959,6 +969,10 @@ static void object_damage_shield(
 					object->object.shield_vitality <
 						damage_resistance->shield_damaged_effect_threshold)
 				{
+#ifdef HALO_N64
+					if (n64_screen_cheat && !negligible_damage)
+						object->object.shield_damage_decay_timer = 0;
+#endif
 					damage_effect_new_on_object(
 						damage_resistance->shield_damaged_effect.index,
 						object_index);
