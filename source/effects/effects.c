@@ -182,6 +182,11 @@ in more (the N64's particle pool is 128) */
 #define N64_EMITTERS_PER_EVENT (n64_particles_enhanced() ? 3 : 2)
 /* emitters whose particles live longer than this are left out */
 #define N64_LONGEST_PARTICLE_MS (n64_particles_enhanced() ? 1200 : 500)
+
+/* set around the making of an effect to be shown whole (damage.c: a
+shield's depletion with SHIELD FLARE on -- Halo's pop, its 6 glows and 10
+sparks, the sparks' life cut to the world's 0.35 s as every particle's) */
+int n64_effect_whole;
 #endif
 #undef real_local_random
 
@@ -196,6 +201,11 @@ enum effect_flags
 	_effect_invisible_bit,
 	_effect_delete_on_stop_bit,
 	_effect_nonviolent_bit,
+#ifdef HALO_N64
+	/* (made while n64_effect_whole: every emitter at its full count, the
+	long-lived ones too) */
+	_effect_n64_whole_bit,
+#endif
 	NUMBER_OF_EFFECT_FLAGS
 };
 
@@ -1697,6 +1707,10 @@ static long effect_allocate(
 				effect->owner_object_index = owner_object_index;
 				effect->local_player_index = NONE;
 				effect->header.flags = 0;
+#ifdef HALO_N64
+				if (n64_effect_whole)
+					SET_FLAG(effect->header.flags, _effect_n64_whole_bit, TRUE);
+#endif
 
 				effect_set_event(effect_index, 0);
 			}
@@ -2152,7 +2166,7 @@ static void effect_generate_particles(
 		/* (only the quick ones -- flashes, sparks of an impact, puffs:
 		smoke, debris and lingering sparks hung in the air, Halo bounces and
 		settles them) */
-		if (emitter->life_min > N64_LONGEST_PARTICLE_MS)
+		if (emitter->life_min > N64_LONGEST_PARTICLE_MS && !TEST_FLAG(effect->header.flags, _effect_n64_whole_bit))
 			continue;
 		if (emitter->location >= definition->locations.count ||
 			!effect_part_allowed_by_disposition(
@@ -2874,6 +2888,12 @@ static void effect_update(
 					short slot;
 
 					effect->particle_counts[particle_index] = 0;
+					if (TEST_FLAG(effect->header.flags, _effect_n64_whole_bit))
+					{
+						if (emitter->location < definition->locations.count)
+							effect->particle_counts[particle_index] = emitter->count_max;
+						continue;
+					}
 					if (!emitter->count_max || emitter->life_min > N64_LONGEST_PARTICLE_MS ||
 						emitter->location >= definition->locations.count)
 					{
