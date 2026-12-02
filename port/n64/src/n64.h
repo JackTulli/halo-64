@@ -362,6 +362,7 @@ void n64_render_view(const struct n64_view *view);
 /* after n64_render_view: objects in that view */
 /* returns whether it is in the view (not culled) */
 int n64_render_object(const struct n64_object *object);
+void n64_render_keep_model(int model_tag_index);
 /* the model tags of the objects in the world, each once (n64_render_game.c) */
 int n64_render_game_world_models(short *tags, int most);
 /* n64_render_object for an object whose node matrices are in another order:

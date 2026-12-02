@@ -138,6 +138,11 @@ void n64_golden_update(int local, float dt, float *yaw, float *pitch, float *for
 			control->autoaim_level = autoaim;
 			control->target_object_index = target;
 		}
+		/* (SCREEN CHEAT: a body no one sees gives no target, only the
+		reticle's red -- aim_assist.c local_player_aim_assist; with a
+		target to give, the level is 0 without one) */
+		else if (target == NONE)
+			control->autoaim_level = autoaim;
 	}
 	else
 	{

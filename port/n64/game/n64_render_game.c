@@ -325,7 +325,10 @@ static struct frame_object
 	long object_index;
 	long ultimate_parent;
 	short cluster;
-	short pad;
+	/* SCREEN CHEAT (n64_screen_cheat_stub.c): a living player's body or what
+	it holds, which no view draws (only its cluster kept, to count it seen
+	where a view would have shown it) */
+	short hidden;
 	struct n64_object n64;
 } frame_objects[MAXIMUM_FRAME_OBJECTS];
 static short frame_object_count;
@@ -470,6 +473,12 @@ static void gather_frame_objects(
 			iterator.index : object_get_ultimate_parent(iterator.index);
 		entry->cluster = object->object.location.cluster_index;
 		n64->model_tag_index = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(definition->object.model.index);
+		entry->hidden = n64_screen_cheat && n64_screen_cheat_hidden_object(object);
+		if (entry->hidden)
+		{
+			frame_object_count++;
+			continue;
+		}
 		n64->node_count = (short)model_definition_get(definition->object.model.index)->nodes.count;
 		n64->node_matrices = (const float *)object_get_node_matrices(iterator.index);
 		n64->obstacle_definition = TEST_FLAG(_object_mask_scenery | _object_mask_device, object->object.type) &&
@@ -676,6 +685,17 @@ static void render_objects_for_view(
 		if (viewer_vehicle != NONE && entry->ultimate_parent == viewer_vehicle &&
 			object_under_unit(entry->object_index, viewer_unit))
 			continue;
+		/* (SCREEN CHEAT: a body no view draws, counted seen where the eye's
+		clusters reach it -- the bots' and the bodies' rates go by what a
+		view shows: bot_detail, objects.c n64_far_ai_biped -- and its model
+		kept loaded, for its death: n64_render_keep_model) */
+		if (entry->hidden)
+		{
+			n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(entry->object_index) & (N64_SEEN_SLOTS - 1)] =
+				(unsigned short)render.frame_index;
+			n64_render_keep_model(entry->n64.model_tag_index);
+			continue;
+		}
 		if (n64_render_object(&entry->n64))
 		{
 			n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(entry->object_index) & (N64_SEEN_SLOTS - 1)] =

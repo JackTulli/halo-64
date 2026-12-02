@@ -47,6 +47,9 @@ symbols in this file:
 #include "../../port/n64/src/n64.h"
 #endif
 #include "game/aim_assist.h"
+#ifdef HALO_N64
+#include "../../port/n64/game/n64_screen_cheat_module.h"
+#endif
 
 #include "camera/director.h"
 #include "camera/observer.h"
@@ -678,7 +681,13 @@ long player_aim_projectile(
 		{
 			struct aim_assist_target target;
 
-			if (aim_assist(&parameters, &camera_position, &camera_direction, player->unit_index, player->team_index, &target))
+			if (aim_assist(&parameters, &camera_position, &camera_direction, player->unit_index, player->team_index, &target)
+#ifdef HALO_N64
+				/* (SCREEN CHEAT: no shot bent toward a body no one sees, and no
+				target for a homing round -- n64_screen_cheat_stub.c) */
+				&& !(n64_screen_cheat && n64_screen_cheat_hidden_unit(target.object_index))
+#endif
+				)
 			{
 				vector_from_points3d(position, &target.position, &target_direction);
 				if (normalize3d(&target_direction)==0.f)
@@ -769,6 +778,17 @@ long local_player_aim_assist(
 			if (aim_assist(&parameters, &camera->position, &camera->forward, aiming_unit_index, player->team_index, &target))
 			{
 				real_vector3d velocity, target_velocity, magnetism_velocity;
+
+#ifdef HALO_N64
+				/* (SCREEN CHEAT: on a body no one sees, the reticle's red alone --
+				its autoaim level; no magnetism and no target: no range, no name,
+				no hip cursor -- n64_screen_cheat_stub.c) */
+				if (n64_screen_cheat && n64_screen_cheat_hidden_unit(target.object_index))
+				{
+					*autoaim_level= target.autoaim_level;
+					return NONE;
+				}
+#endif
 
 				*autoaim_level= target.autoaim_level;
 				*magnetism_level= target.magnetism_level;

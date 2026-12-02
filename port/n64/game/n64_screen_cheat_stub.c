@@ -67,3 +67,39 @@ void n64_screen_cheat_map_begin(
 
 /* (projectiles.c's projectile datum flag: stuck where it hit) */
 #define PROJECTILE_ATTACHED_BIT 3
+
+/* a body, or what the nearest unit above it holds where that unit is a
+body (its weapon, a rider's too, a grenade in its hand before the throw:
+units.c unit_throw_grenade_move_to_hand); not a vehicle and what a vehicle
+holds (its gun), nor a projectile stuck in a body (a hit) */
+boolean n64_screen_cheat_hidden_object(
+	struct object_datum *object)
+{
+	short depth;
+
+	if (object->object.type == _object_type_projectile &&
+		TEST_FLAG(((struct projectile_datum *)object)->projectile.flags, PROJECTILE_ATTACHED_BIT))
+		return FALSE;
+	for (depth = 0; object && depth < 16; depth++)
+	{
+		if (TEST_FLAG(_object_mask_unit, object->object.type))
+		{
+			return object->object.type == _object_type_biped &&
+				!TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
+				((struct unit_datum *)object)->unit.player_index != NONE;
+		}
+		if (object->object.parent_object_index == NONE)
+			break;
+		object = object_try_and_get(object->object.parent_object_index);
+	}
+	return FALSE;
+}
+
+/* a living player's (or bot's) body */
+boolean n64_screen_cheat_hidden_unit(
+	long object_index)
+{
+	struct object_datum *object = object_try_and_get(object_index);
+
+	return object && object->object.type == _object_type_biped && n64_screen_cheat_hidden_object(object);
+}
