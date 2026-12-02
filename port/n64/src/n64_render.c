@@ -5167,6 +5167,10 @@ void n64_render_view(const struct n64_view *view)
 
 		particle_view(&marks, 0);
 		n64_paint_draw(&marks);
+		/* (SCREEN CHEAT: a shooter's shadow, its body unseen -- on the
+		level, under whatever stands in front of it, as the decals) */
+		if (n64_screen_cheat_shadows)
+			n64_screen_cheat_shadows(&marks);
 	}
 	render_phase(PHASE_OBJECTS);
 	renderer.first_person = 0;

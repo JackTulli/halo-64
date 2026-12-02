@@ -29,12 +29,14 @@ map. A game of any other type keeps none of the module.
 
 unsigned char n64_screen_cheat;
 const struct n64_screen_cheat_entries *n64_screen_cheat_entry;
+void (*n64_screen_cheat_shadows)(const struct n64_particle_view *view);
 static void *module;
 
 void n64_screen_cheat_module_end(
 	void)
 {
 	n64_screen_cheat_entry = NULL;
+	n64_screen_cheat_shadows = NULL;
 	n64_module_free(module);
 	module = NULL;
 }
@@ -63,6 +65,7 @@ void n64_screen_cheat_map_begin(
 	}
 	n64_screen_cheat_entry = (const struct n64_screen_cheat_entries *)address;
 	n64_screen_cheat_entry->begin();
+	n64_screen_cheat_shadows = n64_screen_cheat_entry->draw_shadows;
 }
 
 /* (projectiles.c's projectile datum flag: stuck where it hit) */

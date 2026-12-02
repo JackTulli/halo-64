@@ -175,6 +175,7 @@ symbols in this file:
 #ifdef HALO_N64
 #include "camera/observer.h"
 #include "../../port/n64/src/n64.h"
+#include "../../port/n64/game/n64_screen_cheat_module.h"
 
 /* at most this many of one emitter's particles an event, in one view and
 in more (the N64's particle pool is 128) */
@@ -2065,6 +2066,12 @@ static void effect_generate_particles(
 		DATUM_INDEX_TO_ABSOLUTE_INDEX(effect->definition_index),
 		effect->event_index,
 		&emitter_count);
+	/* (SCREEN CHEAT: an effect on a hidden player's body or what it holds
+	that neither its shot, its charge, its throw nor a hit drives -- a pilot
+	light, a shield's recharge, a powerup's -- makes none in the world; in
+	its own player's first-person view it does: n64_screen_cheat.c) */
+	boolean hidden = n64_screen_cheat_entry &&
+		n64_screen_cheat_entry->effect_hidden(effect->object_index, effect->owner_object_index);
 
 	if (effect->event_duration > 0.0f)
 		event_fraction = effect->event_time / effect->event_duration;
@@ -2175,7 +2182,7 @@ static void effect_generate_particles(
 				effect->local_player_index != NONE;
 			short k;
 
-			for (k = 0; k < count_delta; k++)
+			for (k = hidden && !first_person ? count_delta : 0; k < count_delta; k++)
 			{
 				static unsigned long n64_loop_thinning;
 				struct n64_particle_spawn spawn;

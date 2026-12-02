@@ -71,6 +71,7 @@ Firefight use too, and what lasts from game to game.
 #include "game/game_engine_race.h"
 
 #include "../src/n64.h"
+#include "n64_screen_cheat_module.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1431,15 +1432,21 @@ static boolean bot_behind_gate(
 away (horizontally): Halo's AI never sees one cloaked over half
 (actor_perception.c) but notices it when it fires (weapons.c makes the
 shot known, actors.c); a bot sees one within 2 units, or for 1 s after it
-fired */
-static boolean bot_camouflaged(
+fired. In SCREEN CHEAT every living player is hidden so, with what the
+module adds (n64_screen_cheat.c: the shot heard or its flash seen, a
+moving vehicle's riders, the place noticed kept) */
+static boolean bot_unnoticed(
+	struct bot const *bot,
 	long unit_index,
-	real distance)
+	real distance,
+	boolean enemy)
 {
 	struct unit_datum *unit = unit_get(unit_index);
 	long weapon_index;
 
-	if (unit->unit.active_camouflage <= 0.5f || distance < 2.f)
+	if (n64_screen_cheat && n64_screen_cheat_entry)
+		return n64_screen_cheat_entry->bot_unseen(bot->unit_index, unit_index, distance, enemy);
+	if ((!n64_screen_cheat && unit->unit.active_camouflage <= 0.5f) || distance < 2.f)
 		return FALSE;
 	weapon_index = unit_inventory_get_weapon(unit_index, unit->unit.current_weapon_index);
 	if (weapon_index != NONE)
@@ -1450,6 +1457,26 @@ static boolean bot_camouflaged(
 			return FALSE;
 	}
 	return TRUE;
+}
+
+/* (an enemy: SCREEN CHEAT's module keeps the place where it noticed one) */
+#define bot_camouflaged(bot, unit_index, distance) bot_unnoticed((bot), (unit_index), (distance), TRUE)
+
+/* SCREEN CHEAT: whether a bot does not notice a player's unit (from where
+the bot is), for what the bot would otherwise know of it: a teammate near,
+a person by a vehicle, a rider, another bot's plan (one call site each; the
+callers test n64_screen_cheat first) */
+static __attribute__((noinline)) boolean bot_screen_cheat_unnoticed(
+	struct bot const *bot,
+	long unit_index,
+	boolean enemy)
+{
+	real_point3d from, at;
+
+	/* (a rider's own position is its seat's, in its vehicle: objects.c,
+	object_get_origin) */
+	return bot_unnoticed(bot, unit_index, horizontal_distance(object_get_origin(bot->unit_index, &from),
+		object_get_origin(unit_index, &at)), enemy);
 }
 
 static long bot_hidden_enemy(struct bot const *bot); /* (the objectives section) */
@@ -1484,7 +1511,7 @@ static long nearest_enemy(
 		/* (a rider's own position is its seat's, in its vehicle: objects.c,
 		object_get_origin) */
 		d = horizontal_distance(from, object_get_origin(player->unit_index, &position));
-		if (bot_camouflaged(player->unit_index, d))
+		if (bot_camouflaged(bot, player->unit_index, d))
 			continue;
 		/* (none behind a gate -- the way to it goes round, far -- but the one it
 		fights while it sees it) */
@@ -1527,7 +1554,9 @@ static boolean teammate_near(
 		{
 			continue;
 		}
-		if (distance_squared3d(object_get_origin(player->unit_index, &position), point) < 3.f * 3.f)
+		/* (SCREEN CHEAT: a teammate it does not notice, none) */
+		if (distance_squared3d(object_get_origin(player->unit_index, &position), point) < 3.f * 3.f &&
+			!(n64_screen_cheat && bot_screen_cheat_unnoticed(bot, player->unit_index, FALSE)))
 			return TRUE;
 	}
 	return FALSE;
@@ -1783,7 +1812,8 @@ enum
 	_bot_role_hill, /* King: to the hill and on it */
 	_bot_role_ball, /* Oddball: to the ball lying free */
 	_bot_role_hunt, /* Oddball: after the ball's holder */
-	_bot_role_race /* Race: to its next checkpoint */
+	_bot_role_race, /* Race: to its next checkpoint */
+	_bot_role_roam /* SCREEN CHEAT: where it noticed an enemy last, else a spawn point */
 };
 
 /* what a team's bots can know of their own flag (CTF): at home (seen, or
@@ -1972,7 +2002,7 @@ static void bot_watch_own_flag(
 		object_get_origin(carrier, &at);
 		unit_get_camera_position(carrier, &carrier_eye);
 		if (bot_senses(bot, carrier, position) ||
-			(horizontal_distance(position, &at) < SIGHT_RANGE && !bot_camouflaged(carrier, horizontal_distance(position, &at)) &&
+			(horizontal_distance(position, &at) < SIGHT_RANGE && !bot_camouflaged(bot, carrier, horizontal_distance(position, &at)) &&
 			n64_ai_clusters_may_see(bot->unit_index, carrier) &&
 			line_of_sight_past(eye, &carrier_eye, ignore, object_get(carrier)->object.parent_object_index != NONE ?
 				object_get_ultimate_parent(carrier) : NONE)))
@@ -2236,6 +2266,9 @@ static boolean bot_role_point(
 		return TRUE;
 	case _bot_role_race:
 		return bot_next_checkpoint(bot->player_index, point) != NONE;
+	case _bot_role_roam:
+		/* (the module's: n64_screen_cheat.c) */
+		return n64_screen_cheat_entry && n64_screen_cheat_entry->bot_goal(bot->unit_index, position, point);
 	}
 	return FALSE;
 }
@@ -2287,7 +2320,7 @@ static long bot_objective_target(
 				continue;
 			}
 			d = horizontal_distance(&with, object_get_origin(player->unit_index, &at));
-			if (d < best_distance && !bot_camouflaged(player->unit_index, horizontal_distance(position, &at)))
+			if (d < best_distance && !bot_camouflaged(bot, player->unit_index, horizontal_distance(position, &at)))
 			{
 				best_distance = d;
 				best = player->unit_index;
@@ -2563,6 +2596,10 @@ static short bot_walk_objective(
 	case _bot_role_race:
 		/* (a racer races: it fires as it goes, and no fight stops it) */
 		break;
+	case _bot_role_roam:
+		/* (an enemy it notices: the fight) */
+		engage = bot->target_unit != NONE;
+		break;
 	}
 	if (!point)
 		return _bot_goal_fight;
@@ -2672,10 +2709,11 @@ static short bot_walk_objective(
 			}
 		}
 		bot->role_best = d;
-		/* (a carrier or a racer: a real search this time, not the straight
+		/* (a carrier, a racer or a roamer -- SCREEN CHEAT's, whose pause
+		would leave it standing: a real search this time, not the straight
 		test that led it here, and no pause) */
 		bot->direct_wait = DIRECT_PATH_RETRY_TICKS;
-		if (bot->role != _bot_role_carry && bot->role != _bot_role_race)
+		if (bot->role != _bot_role_carry && bot->role != _bot_role_race && bot->role != _bot_role_roam)
 		{
 			bot->role_pause = OBJECTIVE_PAUSE_TICKS;
 			return _bot_goal_fight;
@@ -3412,6 +3450,9 @@ static void bot_vehicle_riders(
 	struct bot_riders *riders)
 {
 	long child = object_get(vehicle_index)->object.first_child_object_index;
+	/* (SCREEN CHEAT: the riders of a vehicle the bot is not in, only those it
+	notices) */
+	boolean unseen = n64_screen_cheat && object_get_ultimate_parent(bot->unit_index) != vehicle_index;
 
 	riders->driver = NONE;
 	riders->seats = 0;
@@ -3420,7 +3461,8 @@ static void bot_vehicle_riders(
 	{
 		struct object_datum *object = object_get(child);
 
-		if (TEST_FLAG(_object_mask_unit, object->object.type) && child != bot->unit_index)
+		if (TEST_FLAG(_object_mask_unit, object->object.type) && child != bot->unit_index &&
+			!(unseen && bot_screen_cheat_unnoticed(bot, child, !bot_teammate(bot, child))))
 		{
 			short seat_index = unit_get(child)->unit.parent_seat_index;
 
@@ -3463,6 +3505,7 @@ static boolean bot_vehicle_still(
 /* whether a person (a player on a controller) on foot is within 4 units of
 a vehicle, or within 15 and walking to it: the vehicle is left to them */
 static boolean bot_vehicle_persons(
+	struct bot *bot,
 	long vehicle_index)
 {
 	real_point3d const *at = &object_get(vehicle_index)->object.position;
@@ -3479,6 +3522,9 @@ static boolean bot_vehicle_persons(
 			continue;
 		unit = unit_get(unit_index);
 		if (unit->object.parent_object_index != NONE)
+			continue;
+		/* (SCREEN CHEAT: a person the bot does not notice, none) */
+		if (n64_screen_cheat && bot_screen_cheat_unnoticed(bot, unit_index, !bot_teammate(bot, unit_index)))
 			continue;
 		dx = at->x - unit->object.position.x;
 		dy = at->y - unit->object.position.y;
@@ -3682,9 +3728,10 @@ static void find_vehicle(
 		if (d > VEHICLE_SEARCH_RANGE || fabsf(object->object.position.z - position->z) > 4.f)
 			continue;
 		bot_vehicle_riders(bot, vehicle_index, &riders);
-		if (riders.opponent || bot_vehicle_persons(vehicle_index))
+		if (riders.opponent || bot_vehicle_persons(bot, vehicle_index))
 			continue;
-		/* (a seat another bot goes for counts as taken) */
+		/* (a seat another bot goes for counts as taken; SCREEN CHEAT: a
+		teammate's, as teammates share their plans, or a noticed enemy's) */
 		{
 			short i;
 
@@ -3692,7 +3739,9 @@ static void find_vehicle(
 			{
 				if (&bots.bots[i] != bot && unit_alive(bots.bots[i].unit_index) &&
 					bots.bots[i].goal_vehicle == vehicle_index && bots.bots[i].goal_seat >= 0 &&
-					bots.bots[i].goal_seat < 32)
+					bots.bots[i].goal_seat < 32 &&
+					!(n64_screen_cheat && !bot_teammate(bot, bots.bots[i].unit_index) &&
+					bot_screen_cheat_unnoticed(bot, bots.bots[i].unit_index, TRUE)))
 				{
 					riders.seats |= 1UL << bots.bots[i].goal_seat;
 				}
@@ -3777,7 +3826,7 @@ static boolean bot_go_to_vehicle(
 	/* (still to be had: free, with no opponent, nobody's at the wheel to
 	drive it -- or its teammate driver's still there and near -- and no
 	person coming for it; not tried too long) */
-	wanted = !riders.opponent && !(riders.seats & (1UL << bot->goal_seat)) && !bot_vehicle_persons(vehicle_index) &&
+	wanted = !riders.opponent && !(riders.seats & (1UL << bot->goal_seat)) && !bot_vehicle_persons(bot, vehicle_index) &&
 		(bot->vehicle_ticks += step) <= VEHICLE_ENTRY_TICKS;
 	if (bot->goal_role == _bot_seat_driver)
 		wanted = wanted && riders.driver == NONE;
@@ -4000,7 +4049,9 @@ static boolean bot_teammate_on_foot_near(
 		{
 			continue;
 		}
-		if (horizontal_distance(position, &object_get(player->unit_index)->object.position) < VEHICLE_RIDE_RANGE)
+		/* (SCREEN CHEAT: a teammate it does not notice, none) */
+		if (horizontal_distance(position, &object_get(player->unit_index)->object.position) < VEHICLE_RIDE_RANGE &&
+			!(n64_screen_cheat && bot_screen_cheat_unnoticed(bot, player->unit_index, FALSE)))
 			return TRUE;
 	}
 	return FALSE;
@@ -4497,8 +4548,10 @@ static void bot_begin_life(
 	{
 		long player_index = bot->player_index;
 		short ghost_profile = bot->ghost_profile;
-		/* (its role, but a carrier's, and what it knew of its own flag) */
-		short role = bot->role == _bot_role_carry ? _bot_role_none : bot->role, role_rank = bot->role_rank;
+		/* (its role, but a carrier's, and what it knew of its own flag;
+		SCREEN CHEAT's, to look for an enemy it does not notice) */
+		short role = n64_screen_cheat ? _bot_role_roam : bot->role == _bot_role_carry ? _bot_role_none : bot->role;
+		short role_rank = bot->role_rank;
 		long role_unit = bot->role_unit, flag_known_time = bot->flag_known_time, flag_known_unit = bot->flag_known_unit;
 		real_point3d flag_known = bot->flag_known;
 
@@ -4681,6 +4734,16 @@ static void think(
 			bot->last_seen.x = bot->last_seen.y = bot->last_seen.z = 0.f;
 		}
 	}
+	/* (SCREEN CHEAT: one it no longer notices, dropped, each thought, in sight
+	or not -- it never follows one to where it truly is; its role takes it
+	to where it noticed it last) */
+	if (n64_screen_cheat && bot->target_unit != NONE && bot_screen_cheat_unnoticed(bot, bot->target_unit, TRUE))
+	{
+		bot->target_unit = NONE;
+		bot->target_visible = FALSE;
+		bot->path_valid = FALSE;
+		bot->last_seen.x = bot->last_seen.y = bot->last_seen.z = 0.f;
+	}
 	/* (CTF: its own flag's carrier, no longer known: another target, its
 	way found afresh) */
 	if (bot->target_unit != NONE && bot->target_unit == bot_hidden_enemy(bot))
@@ -4723,7 +4786,7 @@ static void think(
 
 			/* (one hidden by its camouflage: no ray) */
 			bot->sight_timer = 10;
-			bot->target_visible = range < SIGHT_RANGE && !bot_camouflaged(bot->target_unit, range) &&
+			bot->target_visible = range < SIGHT_RANGE && !bot_camouflaged(bot, bot->target_unit, range) &&
 				n64_ai_clusters_may_see(player->unit_index, bot->target_unit) &&
 				line_of_sight_past(&eye, &target_eye, sight_ignore, sight_end);
 		}
