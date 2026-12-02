@@ -561,11 +561,9 @@ source/items/projectiles.c) */
 void n64_projectiles_set_mode(int mode);
 /* SHIELD FLARE (SETTINGS): Halo's gold veins over a body whose shield was
 hit, for 2 s; the texture made at the map's load (n64_render.c) */
-enum { N64_SHIELD_FLARE_OFF, N64_SHIELD_FLARE_SIMPLE, N64_SHIELD_FLARE_STANDARD, N64_SHIELD_FLARE_FULL };
+enum { N64_SHIELD_FLARE_OFF, N64_SHIELD_FLARE_SIMPLE, N64_SHIELD_FLARE_STANDARD };
 void n64_render_set_shield_flare(int tier);
 int n64_render_shield_flare(void);
-/* (with three or four views: 1 the flash in place of the veins) */
-void n64_render_set_shield_flare_split(int flash);
 /* the colour (0xRRGGBB) of the next object's flare, before
 n64_render_object */
 void n64_render_set_flare_color(unsigned long rgb);

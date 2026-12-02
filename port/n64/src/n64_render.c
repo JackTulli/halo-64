@@ -385,8 +385,8 @@ static unsigned long tile_bytes(unsigned code)
 #define MODEL_SCALE 1024.0f
 #define MATRICES_PER_FRAME 640
 /* room in this frame's node matrices for count more, within a share of
-them (1: all): render_object, the stand-ins and the FULL flare's shell
-all ask here */
+them (1: all): render_object, the stand-ins and the flare's shell all
+ask here */
 #define MATRICES_FIT(count, share) (renderer.matrix_count + (count) <= MATRICES_PER_FRAME / (share))
 #define FRAMES_IN_FLIGHT 3
 
@@ -2193,8 +2193,8 @@ enum { MODEL_CLOAK_TEXTURED, MODEL_CLOAK_GLOW, MODEL_CLOAK_UNTEXTURED,
 	MODEL_CLOAK_KINDS, MODEL_CLOAK_FIRST = 2 * NUMBER_OF_MODEL_MODES,
 	/* the shield's flare, last in the order (n64_render_set_shield_flare):
 	over a drawn body as a decal (the same vertices, the same depth); over a
-	camouflaged body, which writes no depth, or on the FULL shell, a plain
-	depth test */
+	camouflaged body, which writes no depth, or on the shell, a plain depth
+	test */
 	MODEL_FLARE = MODEL_CLOAK_FIRST + 2 * MODEL_CLOAK_KINDS, MODEL_FLARE_DEPTH,
 	MODEL_MODE_COUNT };
 static rspq_block_t *model_modes[MODEL_MODE_COUNT];
@@ -5540,16 +5540,14 @@ damage, mapped by x^0.25), gone when the shield empties. The game's side
 (n64_render_game.c) gives each body its strength (n64_object.flare) and its
 colour (n64_render_set_flare_color). The tiers: SIMPLE, the body's
 palettes flashed toward the colour (no second draw); STANDARD, the body's
-batches drawn again with a scrolled vein texture, a decal over the drawn
-body; FULL, the veins on a shell, each piece scaled out about its node and
-pulled toward the eye (wisps past the outline, as Halo's pushed shell).
-A body too small for veins (FLARE_VEIN_PIXELS) gets the flash. OFF: no
+batches drawn again with a scrolled vein texture on a shell, each piece
+scaled out about its node and pulled toward the eye (wisps past the
+outline, as Halo's pushed shell), or as a decal over the drawn body where
+the frame's node matrices run short. A body too small for veins
+(FLARE_VEIN_PIXELS), and every body with three or four views (bodies are
+small there and a second draw costs the most), gets the flash. OFF: no
 texture, nothing queued. */
 static unsigned char shield_flare = N64_SHIELD_FLARE_OFF; /* (until a game's start gives it) */
-/* CHOICE, to be decided from the N64's measurements: 0 the veins in every
-view; 1 the flash in place of the veins with three or four views (bodies
-are small there and a second draw costs the most) */
-static unsigned char shield_flare_split_flash;
 static unsigned long next_flare_color = 0xFF8B3E;
 
 /* a body this many pixels across (2 r ppu / distance) or more: veins; less:
@@ -5563,7 +5561,7 @@ and more, FLARE_HAZE (of 15) at FLARE_HAZE_FULL and less */
 #define FLARE_HAZE_NONE 120.f
 #define FLARE_HAZE_FULL 60.f
 #define FLARE_HAZE 5
-/* (the FULL shells' share of the frame's node matrices: a half) */
+/* (the shells' share of the frame's node matrices: a half) */
 #define FLARE_SHELL_SHARE 2
 
 /* (the view's flashing bodies, by their node matrices, and their flash:
@@ -5646,8 +5644,8 @@ static int flare_mode_wanted(int mode)
 }
 
 /* the texture and the modes with the tier and the level: the texture made
-with a level loaded and STANDARD or FULL, freed otherwise; the modes'
-blocks recorded or freed with the tier */
+with a level loaded and STANDARD, freed otherwise; the modes' blocks
+recorded or freed with the tier */
 static void flare_veins_update(void)
 {
 	int wanted = level.data && shield_flare >= N64_SHIELD_FLARE_STANDARD, missing = 0;
@@ -5682,7 +5680,7 @@ static void flare_veins_update(void)
 
 void n64_render_set_shield_flare(int tier)
 {
-	shield_flare = (unsigned char)(tier < 0 ? 0 : tier > N64_SHIELD_FLARE_FULL ? N64_SHIELD_FLARE_FULL : tier);
+	shield_flare = (unsigned char)(tier < 0 ? 0 : tier > N64_SHIELD_FLARE_STANDARD ? N64_SHIELD_FLARE_STANDARD : tier);
 	flash_count = 0;
 	flare_veins_update();
 }
@@ -5690,11 +5688,6 @@ void n64_render_set_shield_flare(int tier)
 int n64_render_shield_flare(void)
 {
 	return shield_flare;
-}
-
-void n64_render_set_shield_flare_split(int flash)
-{
-	shield_flare_split_flash = flash != 0;
 }
 
 void n64_render_set_flare_color(unsigned long rgb)
@@ -6336,7 +6329,7 @@ static void flush_draws(void)
 }
 
 /* an object's node matrices in tiny3d's fixed point; shell: NULL, or the
-FULL flare's shell (render_object) */
+flare's shell (render_object) */
 static void convert_node_matrices(const struct n64_object *object, struct model_record *model, T3DMat4FP *matrices,
 	int node_count, const float *shell)
 {
@@ -6371,7 +6364,7 @@ static void convert_node_matrices(const struct n64_object *object, struct model_
 				rows[3][axis] = (head[10 + axis] + (m[10 + axis] - head[10 + axis]) * 1.8f) * (WORLD_SCALE * 65536.0f);
 			}
 		}
-		/* (the FULL flare's shell: each piece scaled about its own node by
+		/* (the flare's shell: each piece scaled about its own node by
 		shell[0], then pulled toward the eye by shell[1..3], world units) */
 		if (shell)
 		{
@@ -6438,7 +6431,7 @@ static void flare_prepare(const struct n64_object *object, struct model_record *
 		return;
 	flare->color = ((unsigned long)strength << 24) | next_flare_color;
 	if (shield_flare == N64_SHIELD_FLARE_SIMPLE || pixels < FLARE_VEIN_PIXELS || !flare_veins.buffer ||
-		(shield_flare_split_flash && renderer.view_total > 2))
+		renderer.view_total > 2)
 	{
 		flash_add(matrices, (unsigned)strength * 3 / 4, next_flare_color);
 		return;
@@ -6447,14 +6440,13 @@ static void flare_prepare(const struct n64_object *object, struct model_record *
 	flare->scale = pixels >= FLARE_DENSE_PIXELS ? -1 : pixels >= FLARE_DENSE_PIXELS / 2.f ? 0 : 1;
 	flare->haze = pixels >= FLARE_HAZE_NONE ? 0 : pixels <= FLARE_HAZE_FULL ? FLARE_HAZE :
 		(int)(FLARE_HAZE * (FLARE_HAZE_NONE - pixels) / (FLARE_HAZE_NONE - FLARE_HAZE_FULL) + 0.5f);
-	/* (FULL: the shell -- each piece 1 + 0.2 x Halo's value squared about
-	its node, as Halo pushes its shell by the value squared; all of it 0.04
+	/* (the shell -- each piece 1 + 0.2 x Halo's value squared about its
+	node, as Halo pushes its shell by the value squared; all of it 0.04
 	units toward the eye, so it covers its own body and the pieces' seams
 	without a decal; node matrices from the frame's, only while those stay
 	within FLARE_SHELL_SHARE of them, so no other object goes without:
 	else the plain veins) */
-	if (shield_flare == N64_SHIELD_FLARE_FULL && distance > 0.001f &&
-		MATRICES_FIT(model->node_count, FLARE_SHELL_SHARE))
+	if (distance > 0.001f && MATRICES_FIT(model->node_count, FLARE_SHELL_SHARE))
 	{
 		float value = (float)object->flare * (1.f / 255.f), pull = 0.04f / distance;
 		float shell[4] = {1.f + 0.2f * value * value, (renderer.eye[0] - object->center[0]) * pull,
