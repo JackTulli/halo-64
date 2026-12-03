@@ -513,6 +513,11 @@ enum
 	N64_PARTICLE_THIRD_PERSON_ONLY = 2, /* not in its local player's view */
 	N64_PARTICLE_ADDITIVE = 4, /* its colour's alpha left out */
 	N64_PARTICLE_FLAME = 8, /* source cloud-fire shape, hot core and warm edge */
+	/* a shield pop's particle drawn with its own picture (SHIELD FLARE on:
+	n64_pop_part); its cell holds the picture, the frame it starts on, the
+	way it runs, its mirroring */
+	N64_PARTICLE_POP = 16,
+	N64_PARTICLE_ALONG = 32, /* (a pop's) drawn along its motion, not facing the screen */
 };
 
 struct n64_particle_spawn
@@ -551,6 +556,17 @@ void n64_particles_load(const char *map_name);
 until the next call */
 const struct n64_fx_emitter *n64_fx_event(int effect_tag_index, int event_index, int *count);
 void n64_particle_spawn(const struct n64_particle_spawn *spawn);
+/* a shield pop's emitter's picture (the map's, from the converter: its
+bipeds' shield depleted effects; read at the first pop with SHIELD FLARE
+on): 1 and how it plays, or 0 (none: drawn as the other particles) */
+enum { N64_POP_BACKWARDS = 1, N64_POP_RANDOM_START = 2, N64_POP_MIRROR_ACROSS = 4, N64_POP_MIRROR_UP = 8,
+	N64_POP_ONCE = 16 /* its frames played once, then it is gone */ };
+struct n64_pop_part
+{
+	unsigned char picture, frames, flags, along;
+	float fps_low, fps_high; /* frames a second */
+};
+int n64_pop_part(int effect_tag_index, int event_index, int emitter_index, struct n64_pop_part *part);
 void n64_flame_trail(const float *position, const float *velocity);
 /* A sniper round's move this tick, visual only: joined into its ribbon from
 the muzzle (n64_particles.c). */
