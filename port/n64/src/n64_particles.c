@@ -50,6 +50,47 @@ the two colours by the texel), all drawn like the particles.
 /* a particle's largest half-size in pixels, in a full-screen view */
 #define MAXIMUM_PIXELS 20.f
 #define SPAWN_BURST 64.f
+
+/* ---------- a shield's pop (SHIELD FLARE): its particles' own pictures
+
+The converter writes, for each map, the pictures of its bipeds' shield
+depleted effects' particles (tools/n64/effects.py PopPictures):
+fx/<map>.pop gives each of those emitters one of the map's pictures, each
+in fx/pop-<CRC-32>.pic (a bitmap's frames, I4; once a cartridge). The
+table and the pictures' headers read at the map's load with SHIELD FLARE
+on and kept with the map; the frames read at a pop (a DMA) and given back
+when its last particle is gone, once the RDP has drawn it (the heap is the
+model cache's); with it OFF nothing is read. */
+#define POP_PICTURES 4
+#define POP_FRAMES 8
+#define POP_ENTRIES 32
+#define POP_HEADER 48
+#define POP_TEXELS 4096
+struct pop_picture
+{
+	uint8_t frames, along, flags, fps_low, fps_high, minimum;
+	uint16_t width, height, size; /* a frame's texels; the texels twice the radius spans */
+	int8_t anchor[POP_FRAMES][2]; /* each frame's registration point */
+	uint32_t rom; /* the frames' place on the cartridge */
+	uint8_t *pixels; /* the frames one after another, width / 2 x height bytes each (in the table's frames) */
+};
+/* (room for the record of the deferred call that frees a pop's frames:
+libdragon's rspq_deferred_call_t, 16 bytes, made by malloc) */
+#define POP_CALL_ROOM 32
+struct pop_table
+{
+	int entry_count, picture_count, loaded;
+	uint8_t *frames; /* every picture's frames, one block, while a pop plays */
+	void *room; /* held with them, given up for the deferred call that frees them */
+	struct { uint16_t effect; uint8_t event, emitter, picture; } entries[POP_ENTRIES];
+	uint32_t crc[POP_PICTURES];
+	struct pop_picture pictures[POP_PICTURES];
+};
+/* the map's pops: its table, then its pictures (NULL: none) */
+static struct pop_table *pops;
+static void pop_free(void);
+static void pop_find(const char *map_name);
+static void pop_pictures_release(void);
 #define MAXIMUM_EXPLOSIONS 8
 #define MAXIMUM_EXPLOSION_EFFECTS 16
 #define FIREBALL 32
@@ -329,6 +370,7 @@ void n64_particles_release(void)
 {
 	rspq_wait();
 	fx_free();
+	pop_free();
 	flame_cell = 0;
 	reset_sniper_ribbons();
 	projectiles_reset(0, 0);
@@ -471,6 +513,9 @@ void n64_particles_load(const char *map_name)
 
     reset_sniper_ribbons();
     projectiles_reset(projectile_mode, 1);
+    /* (a shield pop's table, with SHIELD FLARE on: its pictures at the
+    first pop) */
+    pop_find(map_name);
     n64_paint_reset(map_name);
     fx_free();
     flame_cell = 0;
@@ -720,9 +765,15 @@ void n64_particle_spawn(const struct n64_particle_spawn *spawn)
 	memcpy(p->velocity, spawn->velocity, sizeof(p->velocity));
 	p->age = 0.f;
 	/* (a muzzle flash lives ~30 ms, less than a frame: at least 80, so that
-	it is drawn at all) */
-	p->life = spawn->life > 0.08f ? spawn->life : 0.08f;
-	if (enhanced_fx && p->life < 0.11f) p->life = 0.11f;
+	it is drawn at all; a shield pop's picture plays its frames over its own
+	life, effects.c) */
+	if (spawn->flags & N64_PARTICLE_POP)
+		p->life = spawn->life > 0.01f ? spawn->life : 0.01f;
+	else
+	{
+		p->life = spawn->life > 0.08f ? spawn->life : 0.08f;
+		if (enhanced_fx && p->life < 0.11f) p->life = 0.11f;
+	}
 	p->fade_in = spawn->fade_in;
 	p->fade_out = spawn->fade_out;
 	p->radius = spawn->radius;
@@ -800,10 +851,14 @@ void n64_particles_update(float dt)
 		if (e->live && (e->age += n64_min_f(dt, 0.25f)) >= (e->paint ? .48f : SMOKE_START + SMOKE_TIME))
 			e->live = 0;
 	}
+	/* (a shield pop's pictures given back once no pop particle is left: below) */
+	if (!fx.live)
+		pop_pictures_release();
 	if (!fx.live || dt <= 0.f)
 		return;
 	if (dt > 0.25f)
 		dt = 0.25f;
+	int popping = 0;
 	for (int i = 0; i < MAXIMUM_PARTICLES; i++)
 	{
 		struct particle *p = &fx.particles[i];
@@ -818,6 +873,7 @@ void n64_particles_update(float dt)
 			fx.live--;
 			continue;
 		}
+		popping |= p->flags & N64_PARTICLE_POP;
 		if (!(p->flags & N64_PARTICLE_FIRST_PERSON))
 			p->velocity[2] -= p->gravity * dt;
 		keep = 1.f - p->drag * dt;
@@ -829,6 +885,8 @@ void n64_particles_update(float dt)
 			p->position[k] += p->velocity[k] * dt;
 		}
 	}
+	if (!popping)
+		pop_pictures_release();
 }
 
 struct drawn
@@ -848,8 +906,468 @@ static int compare_drawn(const void *a, const void *b)
 	return za < zb ? 1 : za > zb ? -1 : 0;
 }
 
+/* the table and its pictures freed: pictures never drawn (a failed read), or
+loaded ones once the RSP and the RDP are done with them (rspq_wait, which
+also runs the deferred frees of pop_pictures_release; n64_particles_release
+has waited already) */
+static void pop_free(void)
+{
+	if (pops)
+	{
+		if (pops->loaded)
+			rspq_wait();
+		free(pops->frames);
+		free(pops->room);
+	}
+	free(pops);
+	pops = NULL;
+}
+
+/* a pop's pictures given back once no pop particle is left
+(n64_particles_update): freed after the RDP has done every draw queued until
+now (rdpq_call_deferred, as the model cache's textures: at the frame's full
+sync); its record made in the room freed just before, so a full heap cannot
+stop it; read again at the next pop */
+static void pop_pictures_release(void)
+{
+	if (!pops || !pops->loaded)
+		return;
+	free(pops->room);
+	pops->room = NULL;
+	rdpq_call_deferred(free, pops->frames);
+	pops->frames = NULL;
+	for (int i = 0; i < POP_PICTURES; i++)
+		pops->pictures[i].pixels = NULL;
+	pops->loaded = 0;
+}
+
+/* a picture's header (fx/pop-<CRC-32>.pic), at the map's load: its frames'
+size checked against the file's, their place on the cartridge kept */
+static int pop_picture_find(struct pop_picture *picture, uint32_t crc)
+{
+	uint8_t header[POP_HEADER];
+	char path[40];
+	uint32_t bytes;
+	FILE *file;
+	int ok;
+
+	snprintf(path, sizeof(path), "rom:/fx/pop-%08lx.pic", (unsigned long)crc);
+	if (!(file = fopen(path, "rb")))
+		return 0;
+	ok = fx_file_bytes(file, &bytes) && bytes >= POP_HEADER && fx_read_at(file, 0, header, POP_HEADER) &&
+		!memcmp(header, "N64Q", 4) && header[4] == 1;
+	fclose(file);
+	if (!ok)
+		return 0;
+	picture->frames = header[5];
+	picture->along = header[6];
+	picture->flags = header[7];
+	picture->width = n64_fx_be16(header + 8);
+	picture->height = n64_fx_be16(header + 10);
+	picture->fps_low = header[12];
+	picture->fps_high = header[13];
+	picture->size = n64_fx_be16(header + 14);
+	picture->minimum = header[16];
+	memcpy(picture->anchor, header + 18, sizeof(picture->anchor));
+	picture->rom = dfs_rom_addr(path + 5);
+	/* (a frame at most a texture load, its sides within a tile's) */
+	return picture->rom && picture->frames && picture->frames <= POP_FRAMES && picture->along <= 1 && picture->width &&
+		!(picture->width & 15) && picture->width <= 240 && picture->height && !(picture->height & 1) &&
+		picture->height <= 254 && (uint32_t)picture->width * picture->height <= POP_TEXELS && picture->size &&
+		picture->fps_low <= picture->fps_high && (!(picture->flags & N64_POP_ONCE) || picture->fps_low) &&
+		bytes == POP_HEADER + (uint32_t)picture->width / 2 * picture->height * picture->frames &&
+		(picture->rom += POP_HEADER) != 0;
+}
+
+/* the map's table and its pictures' headers, at its load with SHIELD FLARE on
+(fx/<map>.pop and fx/pop-*.pic: a few hundred bytes; each size checked
+against its counts) */
+static void pop_find(const char *map_name)
+{
+	char path[48];
+	uint8_t table[8 + 8 * POP_ENTRIES + 4 * POP_PICTURES];
+	uint32_t bytes;
+	FILE *file;
+
+	pop_free();
+	if (!map_name || n64_render_shield_flare() == N64_SHIELD_FLARE_OFF ||
+		snprintf(path, sizeof(path), "rom:/fx/%s.pop", map_name) >= (int)sizeof(path) || !(file = fopen(path, "rb")))
+		return;
+	if (fx_file_bytes(file, &bytes) && bytes >= 8 && bytes <= sizeof(table) && fx_read_at(file, 0, table, bytes) &&
+		!memcmp(table, "N64P", 4) && table[4] == 1 && table[5] <= POP_ENTRIES && table[6] >= 1 &&
+		table[6] <= POP_PICTURES && bytes == 8 + 8u * table[5] + 4u * table[6] && (pops = calloc(1, sizeof(*pops))))
+	{
+		pops->entry_count = table[5];
+		pops->picture_count = table[6];
+		for (int i = 0; i < pops->entry_count; i++)
+		{
+			const uint8_t *e = table + 8 + 8 * i;
+
+			pops->entries[i].effect = n64_fx_be16(e);
+			pops->entries[i].event = e[2];
+			pops->entries[i].emitter = e[3];
+			pops->entries[i].picture = e[4];
+		}
+		for (int i = 0; i < pops->picture_count; i++)
+			pops->crc[i] = n64_fx_be32(table + 8 + 8 * pops->entry_count + 4 * i);
+	}
+	fclose(file);
+	if (!pops)
+		return;
+	for (int i = 0; i < pops->entry_count; i++)
+		if (pops->entries[i].picture >= pops->picture_count)
+		{
+			pop_free();
+			return;
+		}
+	for (int i = 0; i < pops->picture_count; i++)
+		if (!pop_picture_find(&pops->pictures[i], pops->crc[i]))
+		{
+			pop_free();
+			return;
+		}
+}
+
+/* the pictures' frames, at a pop: straight from the cartridge (their places
+and sizes found at the map's load) */
+static int pop_pictures_load(void)
+{
+	uint32_t total = 0, size;
+
+	for (int i = 0; i < pops->picture_count; i++)
+		total += (uint32_t)pops->pictures[i].width / 2 * pops->pictures[i].height * pops->pictures[i].frames;
+	/* (each picture's size a multiple of 16: its start stays aligned) */
+	if (!(pops->frames = memalign(16, total)) || !(pops->room = malloc(POP_CALL_ROOM)))
+		return 0;
+	/* (the cache's lines dropped first: the RDP reads the frames from memory,
+	where the DMA puts them) */
+	data_cache_hit_writeback_invalidate(pops->frames, total);
+	total = 0;
+	for (int i = 0; i < pops->picture_count; i++)
+	{
+		struct pop_picture *picture = &pops->pictures[i];
+
+		size = (uint32_t)picture->width / 2 * picture->height * picture->frames;
+		picture->pixels = pops->frames + total;
+		dma_read(picture->pixels, picture->rom, size);
+		total += size;
+	}
+	pops->loaded = 1;
+	return 1;
+}
+
+int n64_pop_part(int effect_tag_index, int event_index, int emitter_index, struct n64_pop_part *part)
+{
+	/* (the pictures read at a pop; a map whose pictures failed is not
+	asked again) */
+	if (!pops || (!pops->loaded && !pop_pictures_load()))
+	{
+		pop_free();
+		return 0;
+	}
+	for (int i = 0; i < pops->entry_count; i++)
+	{
+		struct pop_picture const *picture;
+
+		if (pops->entries[i].effect != effect_tag_index || pops->entries[i].event != event_index ||
+			pops->entries[i].emitter != emitter_index)
+			continue;
+		picture = &pops->pictures[pops->entries[i].picture];
+		part->picture = pops->entries[i].picture;
+		part->frames = picture->frames;
+		part->flags = picture->flags;
+		part->along = picture->along;
+		part->fps_low = picture->fps_low;
+		part->fps_high = picture->fps_high;
+		return 1;
+	}
+	return 0;
+}
+
+/* the frame a pop's particle shows: from the one it started on, in turn at
+its picture's rate (looping), or through those left over its life (once) */
+static int pop_frame(struct particle const *p, struct pop_picture const *picture)
+{
+	int frames = picture->frames, start = p->cell >> 2 & 7, n;
+
+	if (start >= frames)
+		start = frames - 1;
+	if (picture->flags & N64_POP_ONCE)
+	{
+		int left = (p->cell & 0x20) ? start + 1 : frames - start;
+
+		n = (int)(p->age / p->life * left);
+		if (n >= left)
+			n = left - 1;
+	}
+	else
+		n = (int)(p->age * (picture->fps_low + picture->fps_high) * 0.5f) % frames;
+	return (p->cell & 0x20) ? (start - n + frames) % frames : (start + n) % frames;
+}
+
+/* a shield pop's particles (N64_PARTICLE_POP, effects.c), as Halo draws
+them (render_particles.c, render_sprite.c): each its picture's frame, a
+texel 2 x radius / size world units (the radius growing as Halo's), its
+registration point on the particle; facing the screen (a texture
+rectangle), or along its motion (two triangles with perspective: the
+picture's across along the direction it flies, its head ahead). Colour: the tint, a quarter of the way to white in
+the bright texels (Halo adds them to the screen; the RDP's adding
+overflows), its alpha the texel's. Depth: the particle's. Drawn by picture
+and frame, a texture load each */
+static void draw_pops(const struct n64_particle_view *view, float m22, float m32)
+{
+	uint8_t order[MAXIMUM_PARTICLES], keys[MAXIMUM_PARTICLES];
+	float px = view->pixels_per_unit * view->x_scale, py = view->pixels_per_unit;
+	float tallest = view->y1 - view->y0;
+	int count = 0, started = 0, loaded = -1, persp = 0;
+
+	if (!pops || !pops->loaded)
+		return;
+	for (int i = 0; i < MAXIMUM_PARTICLES; i++)
+	{
+		struct particle const *p = &fx.particles[i];
+		int key, k;
+
+		if (!p->live || !(p->flags & N64_PARTICLE_POP) ||
+			((p->flags & N64_PARTICLE_THIRD_PERSON_ONLY) && p->local_player == view->local_player))
+			continue;
+		key = (p->cell & 3) * POP_FRAMES + pop_frame(p, &pops->pictures[p->cell & 3]);
+		for (k = count; k > 0 && keys[k - 1] > key; k--)
+		{
+			keys[k] = keys[k - 1];
+			order[k] = order[k - 1];
+		}
+		keys[k] = (uint8_t)key;
+		order[k] = (uint8_t)i;
+		count++;
+	}
+	for (int n = 0; n < count; n++)
+	{
+		struct particle const *p = &fx.particles[order[n]];
+		struct pop_picture const *picture = &pops->pictures[p->cell & 3];
+		int frame = keys[n] % POP_FRAMES, along = p->flags & N64_PARTICLE_ALONG, rect = !along;
+		float w = picture->width, h = picture->height, ax = picture->anchor[frame][0], ay = picture->anchor[frame][1];
+		float d[3] = {0.f, 0.f, 0.f}, end[2][3], screen[2][2], alpha, depth, texel, dx, dy, length, quad[4][5], z;
+		float s[2] = {0.f, w}, t[2] = {0.f, h};
+
+		if (p->cell & 0x40)
+		{
+			ax = w - ax;
+			s[0] = w;
+			s[1] = 0.f;
+		}
+		if (p->cell & 0x80)
+		{
+			ay = h - ay;
+			t[0] = h;
+			t[1] = 0.f;
+		}
+		if (along)
+		{
+			float speed = sqrtf(p->velocity[0] * p->velocity[0] + p->velocity[1] * p->velocity[1] +
+				p->velocity[2] * p->velocity[2]);
+
+			if (speed < 0.01f)
+				continue;
+			for (int k = 0; k < 3; k++)
+				d[k] = p->velocity[k] / speed;
+		}
+		/* (world units a texel: Halo's 2 x radius / size, the radius
+		growing; at least the tag's least size -- pixels of Halo's 480
+		lines, half that here -- at most the view's height) */
+		z = (p->position[0] - view->eye[0]) * view->forward[0] + (p->position[1] - view->eye[1]) *
+			view->forward[1] + (p->position[2] - view->eye[2]) * view->forward[2];
+		{
+			float across, least = picture->minimum * 0.5f, radius;
+
+			if (z < view->z_near * 2.f || (view->fog_end > 0.f && z > view->fog_end))
+				continue;
+			radius = p->radius * (1.f + (p->end_scale - 1.f) * (p->age / p->life));
+			texel = 2.f * radius / picture->size;
+			across = 2.f * radius * py / z;
+			if (across > 0.f && across < least)
+				texel *= least / across;
+			/* (neither side longer than the view is tall) */
+			if ((w > h ? w : h) * texel * py / z > tallest)
+				texel = tallest * z / ((w > h ? w : h) * py);
+			/* (a picture that plays once is not faded: Halo fades by a life it
+			never reaches) */
+			alpha = 1.f;
+			if (!(picture->flags & N64_POP_ONCE))
+			{
+				if (p->fade_in > 0.f && p->age < p->fade_in)
+					alpha *= p->age / p->fade_in;
+				if (p->fade_out > 0.f && p->life - p->age < p->fade_out)
+					alpha *= (p->life - p->age) / p->fade_out;
+			}
+			if (view->fog_end > 0.f && z > view->fog_start)
+				alpha *= 1.f - (z - view->fog_start) / (view->fog_end - view->fog_start);
+			if (!(p->flags & N64_PARTICLE_ADDITIVE))
+				alpha *= (p->color & 0xFF) * (1.f / 255.f);
+			if (alpha < 0.02f)
+				continue;
+			depth = (-m22 + m32 / (z * 0.995f)) * 0.5f + 0.5f;
+		}
+		if (rect)
+		{
+			/* (facing the screen: a texture rectangle -- the same pixels as
+			two triangles at one depth, without their setup) */
+			float rel[3], hx = texel * px / z, hy = texel * py / z;
+
+			for (int k = 0; k < 3; k++)
+				rel[k] = p->position[k] - view->eye[k];
+			quad[0][0] = view->center_x + (rel[0] * view->right[0] + rel[1] * view->right[1] + rel[2] * view->right[2]) *
+				px / z - ax * hx;
+			quad[0][1] = view->center_y - (rel[0] * view->up[0] + rel[1] * view->up[1] + rel[2] * view->up[2]) *
+				py / z - ay * hy;
+			quad[1][0] = quad[0][0] + w * hx;
+			quad[1][1] = quad[0][1] + h * hy;
+			if (quad[1][0] < view->x0 || quad[0][0] > view->x1 || quad[1][1] < view->y0 || quad[0][1] > view->y1 ||
+				fabsf(quad[0][0] - view->center_x) > 1000.f || fabsf(quad[1][0] - view->center_x) > 1000.f ||
+				fabsf(quad[0][1] - view->center_y) > 1000.f || fabsf(quad[1][1] - view->center_y) > 1000.f)
+				continue;
+			if (view->chunky)
+				for (int c = 0; c < 2; c++)
+					quad[c][0] = view->x0 + (quad[c][0] - view->x0) * view->chunky_scale;
+			/* (under 16 texels a pixel either way: a texture rectangle's
+			step stops short of 32, where it would wrap -- a small one
+			widened on whole pixels, as the RDP's quarter pixels truncate,
+			with a pixel to spare) */
+			for (int c = 0; c < 2; c++)
+			{
+				float least = (c ? h : w) * (1.f / 16.f) + 1.f;
+
+				if (quad[1][c] - quad[0][c] < least)
+				{
+					quad[0][c] = floorf((quad[0][c] + quad[1][c] - least) * 0.5f);
+					quad[1][c] = quad[0][c] + ceilf(least);
+				}
+			}
+		}
+		else
+		{
+			/* (the picture's two ends, its first texel column and past its last:
+			along its motion in the world, or across the screen) */
+			for (int e = 0; e < 2; e++)
+			{
+				float u = ((e ? w : 0.f) - ax) * texel, rel[3];
+
+				for (int k = 0; k < 3; k++)
+					rel[k] = p->position[k] - view->eye[k] + d[k] * u;
+				end[e][2] = rel[0] * view->forward[0] + rel[1] * view->forward[1] + rel[2] * view->forward[2];
+				if (end[e][2] < view->z_near * 2.f)
+					break;
+				end[e][0] = rel[0] * view->right[0] + rel[1] * view->right[1] + rel[2] * view->right[2];
+				end[e][1] = rel[0] * view->up[0] + rel[1] * view->up[1] + rel[2] * view->up[2];
+				if (!along)
+					end[e][0] += u;
+				screen[e][0] = view->center_x + end[e][0] * px / end[e][2];
+				screen[e][1] = view->center_y - end[e][1] * py / end[e][2];
+			}
+			if (end[0][2] < view->z_near * 2.f || end[1][2] < view->z_near * 2.f ||
+				(screen[0][0] < view->x0 - tallest && screen[1][0] < view->x0 - tallest) ||
+				(screen[0][0] > view->x1 + tallest && screen[1][0] > view->x1 + tallest) ||
+				(screen[0][1] < view->y0 - tallest && screen[1][1] < view->y0 - tallest) ||
+				(screen[0][1] > view->y1 + tallest && screen[1][1] > view->y1 + tallest))
+				continue;
+			/* (the picture's length on the screen, its x widened back: an
+			anamorphic view squeezes x) */
+			dx = (screen[1][0] - screen[0][0]) / view->x_scale;
+			dy = screen[1][1] - screen[0][1];
+			length = sqrtf(dx * dx + dy * dy);
+			if (length < 0.8f)
+			{
+				/* (seen end on: a short picture across the screen) */
+				screen[1][0] = screen[0][0] + 0.8f;
+				screen[1][1] = screen[0][1];
+				dx = 0.8f;
+				dy = 0.f;
+				length = 0.8f;
+			}
+			/* (the corners: each end's first row and past its last, across the
+			picture's length on the screen -- down for one facing it) */
+			for (int v = 0; v < 4; v++)
+			{
+				int e = v == 1 || v == 2, bottom = v >= 2;
+				float off = ((bottom ? h : 0.f) - ay) * texel * py / end[e][2];
+
+				quad[v][0] = screen[e][0] - dy / length * off * view->x_scale;
+				quad[v][1] = screen[e][1] + dx / length * off;
+				quad[v][2] = s[e];
+				quad[v][3] = t[bottom];
+				quad[v][4] = 1.f / end[e][2];
+				if (view->chunky)
+					quad[v][0] = view->x0 + (quad[v][0] - view->x0) * view->chunky_scale;
+			}
+			/* (a corner far off the view -- a large picture close to the eye, at
+			an angle -- and the quad is left out: the RDP's coordinates would
+			wrap) */
+			{
+				int far = 0;
+
+				for (int v = 0; v < 4; v++)
+					far |= fabsf(quad[v][0] - view->center_x) > 1000.f || fabsf(quad[v][1] - view->center_y) > 1000.f;
+				if (far)
+					continue;
+			}
+		}
+		if (!started)
+		{
+			rdpq_sync_pipe();
+			rdpq_mode_begin();
+			rdpq_set_mode_standard();
+			rdpq_mode_combiner(RDPQ_COMBINER1((ENV, PRIM, TEX0, PRIM), (TEX0, 0, PRIM, 0)));
+			rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+			rdpq_mode_zbuf(true, false);
+			rdpq_mode_zoverride(true, 0.f, 0);
+			rdpq_mode_filter(FILTER_BILINEAR);
+			rdpq_mode_end();
+			started = 1;
+		}
+		if (keys[n] != loaded)
+		{
+			surface_t frame_surface = surface_make_linear(picture->pixels +
+				(uint32_t)frame * picture->width / 2 * picture->height, FMT_I4, picture->width, picture->height);
+
+			rdpq_tex_upload(TILE0, &frame_surface, NULL);
+			loaded = keys[n];
+		}
+		{
+			uint32_t r = p->color >> 24, g = (p->color >> 16) & 0xFF, b = (p->color >> 8) & 0xFF;
+
+			rdpq_set_prim_color(RGBA32(r, g, b, (int)(alpha * 255.f)));
+			rdpq_set_env_color(RGBA32((3 * r + 255) / 4, (3 * g + 255) / 4, (3 * b + 255) / 4, 255));
+		}
+		/* (a hair nearer than the particle, as the glows) */
+		rdpq_set_prim_depth_raw(depth >= 1.f ? 0x7FFF : depth <= 0.f ? 0 : (uint16_t)(depth * 0x7FFF), 0);
+		/* (perspective for the triangles along a motion: their ends differ in
+		depth; none for a rectangle) */
+		if (!rect != persp)
+		{
+			rdpq_mode_persp(!rect);
+			persp = !rect;
+		}
+		if (rect)
+			rdpq_texture_rectangle_scaled(TILE0, quad[0][0], quad[0][1], quad[1][0], quad[1][1], s[0], t[0], s[1], t[1]);
+		else
+		{
+			rdpq_triangle(&TRIFMT_TEX, quad[0], quad[1], quad[2]);
+			rdpq_triangle(&TRIFMT_TEX, quad[0], quad[2], quad[3]);
+		}
+		fx.drawn++;
+	}
+	if (started)
+	{
+		if (persp)
+			rdpq_mode_persp(false);
+		rdpq_mode_zoverride(false, 0.f, 0);
+	}
+}
+
 static void draw_particles(const struct n64_particle_view *view)
 {
+	int popped = 0;
+
 	static struct drawn drawn[MAXIMUM_PARTICLES];
 	int count = 0;
 	float m22, m32, largest;
@@ -871,6 +1389,11 @@ static void draw_particles(const struct n64_particle_view *view)
 
 		if (!p->live || first_person != (view->first_person ? N64_PARTICLE_FIRST_PERSON : 0))
 			continue;
+		if (p->flags & N64_PARTICLE_POP)
+		{
+			popped = 1;
+			continue;
+		}
 		if (first_person ? p->local_player != view->local_player :
 			(p->flags & N64_PARTICLE_THIRD_PERSON_ONLY) && p->local_player == view->local_player)
 			continue;
@@ -957,7 +1480,11 @@ static void draw_particles(const struct n64_particle_view *view)
 		count++;
 	}
 	if (!count)
+	{
+		if (popped)
+			draw_pops(view, m22, m32);
 		return;
+	}
 	qsort(drawn, count, sizeof(drawn[0]), compare_drawn);
 	rdpq_sync_pipe();
 	/* (one batch of mode changes: the RSP works the render mode out once,
@@ -1004,6 +1531,8 @@ static void draw_particles(const struct n64_particle_view *view)
 	}
 	rdpq_mode_zoverride(false, 0.f, 0);
 	fx.drawn += count;
+	if (popped)
+		draw_pops(view, m22, m32);
 }
 
 struct puff

@@ -28,6 +28,7 @@ N64's own, kept on the cartridge and read when an effect plays:
 """
 
 import math
+import os
 import struct
 from pathlib import Path
 
@@ -321,3 +322,208 @@ class EffectParticles:
         Path(path).write_bytes(bytes(out))
         return {"effects": len(indices), "emitters": sum(struct.unpack_from(">H", r, 2)[0] for r in records.values()),
                 "cells": len(cells), "explosions": len(explosions), "bytes": len(out)}
+
+
+# ---------- a shield's pop: its particles' own pictures
+
+# (port/n64/src/n64_particles.c draw_pops: SHIELD FLARE's pop, drawn as Halo
+# draws its particles -- each one its bitmap's frames, in turn, screen-facing
+# or along its motion. Only the shield depleted effects of the map's bipeds.)
+#
+#     fx/<map>.pop: 'N64P', u8 version, entry count, picture count, pad;
+#         entries: u16 effect tag index, u8 event, u8 emitter, u8 picture,
+#         pad x3; then each picture's u32 CRC-32: its file
+#     fx/pop-<crc32, 8 hex digits>.pic (a picture, written once a cartridge
+#         whatever the maps that use it): 'N64Q', u8 version, frames (1-8),
+#         orientation (0 facing the screen, 1 along its motion), flags (1
+#         may run backwards, 2 starts on a random frame, 4 and 8 mirrored at
+#         random across and up, 16 plays once and is gone); u16 a frame's
+#         width (a multiple of 16) and height (even), in texels; u8 frames a
+#         second, least and most; u16 the sprite pixels twice the particle's
+#         radius spans (Halo's 1 / "sprite size"); u8 its least size in
+#         pixels, pad; s8 each frame's registration point in its frame
+#         (x, y; 8 pairs); pad to 48 bytes; then the frames, I4 (each
+#         width / 2 x height bytes)
+POP_MAGIC, POP_PICTURE_MAGIC = b"N64P", b"N64Q"
+POP_VERSION = 1
+POP_FRAMES = 8
+POP_PICTURES = 4
+POP_ENTRIES = 32
+POP_TEXELS = 4096  # a frame's texels at most: a texture load (TMEM) at most
+# (the pictures half again as bright: Halo adds them to the screen, the N64
+# blends them over it, which shows them fainter on a lit background)
+POP_GAIN = 1.5
+POP_HEADER = struct.Struct(">4sBBBBHHBBHBB16b14x")
+assert POP_HEADER.size == 48
+# (particle definition flags, source/effects/particles.c)
+_CAN_ANIMATE_BACKWARDS, _RANDOM_START_FRAME = 1 << 0, 1 << 2
+_RANDOM_H_MIRROR, _RANDOM_V_MIRROR = 1 << 10, 1 << 11
+
+
+class PopPictures:
+    """the pictures of the particles of the map's bipeds' shield depleted
+    effects, each its bitmap's frames (one sequence's sprites) as I4: Halo's
+    own, at full size, cropped to what they show"""
+
+    def __init__(self, xmap, defs):
+        self.map = xmap
+        self.defs = defs
+        self.particles = EffectParticles(xmap, defs)
+        self.bf = _fields(defs, "Bitmap")
+        self.sf = _fields(defs, "BitmapGroupSequence")
+        self.spf = _fields(defs, "BitmapGroupSprite")
+        self.pf = _fields(defs, "Particle")
+        self.object_fields = _fields(defs, "Object")
+        self.collision_fields = _fields(defs, "ModelCollisionGeometry")
+
+    def depletion_effects(self):
+        """the map's bipeds' shield depleted effects (tags), each once"""
+        found = {}
+        for tag in self.map.tags:
+            if tag.group_name != "bipd":
+                continue
+            collision = self.particles._dep(tag.address + self.object_fields["collision model"])
+            if collision is None or collision.group_name != "coll":
+                continue
+            effect = self.particles._dep(collision.address + self.collision_fields["shield depleted effect"])
+            if effect is not None and effect.group_name == "effe":
+                found[effect.index] = effect
+        return [found[i] for i in sorted(found)]
+
+    def picture(self, part):
+        """a particle's picture (the file's bytes), or None"""
+        pf = self.pf
+        raw = self.map.read(part.address, self.defs.size("Particle"))
+        bitmap = self.particles._dep(part.address + pf["bitmap"])
+        if bitmap is None or bitmap.group_name != "bitm":
+            return None
+        flags = struct.unpack_from("<I", raw, pf["flags"])[0]
+        rate = struct.unpack_from("<2f", raw, pf["animation rate"])
+        first, initial, looping, final = struct.unpack_from("<4h", raw, pf["first sequence index"])
+        sprite_size = struct.unpack_from("<f", raw, pf["sprite size"])[0]
+        orientation = struct.unpack_from("<H", raw, pf["orientation"])[0]
+        minimum = struct.unpack_from("<f", raw, pf["minimum size"])[0]
+        if sprite_size <= 0 or orientation > 1:
+            return None
+        try:
+            images = bitmap_images(self.map, bitmap, self.defs)
+            count, pointer = self.particles._block(bitmap.address + self.bf["bitmap group sequence"])
+            sequence = first if 0 <= first < count else 0
+            if count <= 0:
+                return None
+            sprite_count, sprites = self.particles._block(
+                pointer + sequence * self.defs.size("BitmapGroupSequence") + self.sf["sprites"])
+            frames = []
+            for k in range(min(max(sprite_count, 0), POP_FRAMES)):
+                sraw = self.map.read(sprites + k * self.defs.size("BitmapGroupSprite"),
+                                     self.defs.size("BitmapGroupSprite"))
+                index = struct.unpack_from("<h", sraw, self.spf["bitmap index"])[0]
+                if not 0 <= index < len(images):
+                    return None
+                left, right, top, bottom = (struct.unpack_from("<f", sraw, self.spf[q])[0]
+                                            for q in ("left", "right", "top", "bottom"))
+                rx, ry = struct.unpack_from("<2f", sraw, self.spf["registration point"])
+                full = decode(self.map, images[index], 1 << 16)
+                w, h = full.size
+                box = (int(round(left * w)), int(round(top * h)), int(round(right * w)), int(round(bottom * h)))
+                r, g, b, a = full.crop(box).split()
+                # brightness times coverage (an additive particle's picture:
+                # its colour is what it adds)
+                grey = Image.merge("RGB", (r, g, b)).convert("L")
+                grey = Image.frombytes("L", grey.size, bytes(v * c // 255 for v, c in zip(grey.tobytes(), a.tobytes())))
+                frames.append((grey, (rx * w, ry * h)))
+        except (ValueError, KeyError, IndexError, OSError):
+            return None
+        if not frames:
+            return None
+        # (each frame cropped to what it shows, its registration point kept;
+        # one frame size for all, a texture load each)
+        boxes = [f.point(lambda v: 255 if v * POP_GAIN >= 9 else 0).getbbox() or (0, 0, 1, 1) for f, _ in frames]
+        width = max(b[2] - b[0] for b in boxes)
+        height = max(b[3] - b[1] for b in boxes)
+        width = (width + 15) & ~15
+        height = (height + 1) & ~1
+        if width * height > POP_TEXELS or width > 255 or height > 255:
+            return None
+        pixels = bytearray()
+        anchors = []
+        for (grey, (rx, ry)), box in zip(frames, boxes):
+            cell = Image.new("L", (width, height))
+            cell.paste(grey.crop(box), (0, 0))
+            values = cell.tobytes()
+            levels = [min(15, (int(v * POP_GAIN) * 15 + 127) // 255) for v in values]
+            pixels += bytes(levels[i] << 4 | levels[i + 1] for i in range(0, len(levels), 2))
+            anchor = (int(round(rx - box[0])), int(round(ry - box[1])))
+            # (a registration point a byte cannot hold: no picture, the pop's
+            # round glows)
+            if not all(-128 <= v <= 127 for v in anchor):
+                return None
+            anchors += anchor
+        anchors += [0, 0] * (POP_FRAMES - len(frames))
+        once = initial > 0 and looping <= 0 and final <= 0
+        bits = ((1 if flags & _CAN_ANIMATE_BACKWARDS else 0) |
+                (2 if flags & _RANDOM_START_FRAME else 0) |
+                (4 if flags & _RANDOM_H_MIRROR else 0) | (8 if flags & _RANDOM_V_MIRROR else 0) |
+                (16 if once else 0))
+        low, high = (max(0, min(255, int(round(v)))) for v in (min(rate), max(rate)))
+        header = POP_HEADER.pack(POP_PICTURE_MAGIC, POP_VERSION, len(frames), orientation, bits, width, height,
+                                 low, high, max(1, min(65535, int(round(1.0 / sprite_size)))),
+                                 max(0, min(255, int(round(minimum)))), 0, *anchors)
+        return header + bytes(pixels)
+
+    def write(self, filesystem):
+        """fx/<map>.pop and the pictures it names (fx/pop-*.pic)"""
+        import zlib
+        filesystem = Path(filesystem)
+        entries, pictures, files = [], [], {}
+        by_part = {}
+        ep, ev = self.particles.ep, self.particles.ev
+        for effect in self.depletion_effects():
+            count, pointer = self.particles._block(effect.address + self.particles.ef["events"])
+            for e in range(max(count, 0)):
+                base = pointer + e * self.defs.size("EffectEvent")
+                pc, pp = self.particles._block(base + ev["particles"])
+                emitter = 0
+                # (the emitters as EffectParticles.build counts them)
+                for k in range(max(pc, 0))[:MAXIMUM_EMITTERS]:
+                    raw = self.map.read(pp + k * self.defs.size("EffectParticle"), self.defs.size("EffectParticle"))
+                    part = self.map.tag(struct.unpack_from("<I", raw, ep["particle type"] + 12)[0])
+                    if part is None or part.group_name != "part":
+                        continue
+                    if part.index not in by_part:
+                        by_part[part.index] = self.picture(part)
+                    data = by_part[part.index]
+                    if data is not None and e < 256 and emitter < 256 and len(entries) < POP_ENTRIES:
+                        crc = zlib.crc32(data)
+                        if crc not in pictures and len(pictures) < POP_PICTURES:
+                            pictures.append(crc)
+                            files[crc] = data
+                        if crc in pictures:
+                            entries.append((effect.index, e, emitter, pictures.index(crc)))
+                    emitter += 1
+        path = filesystem / "fx" / f"{self.map.name}.pop"
+        if not entries:
+            path.unlink(missing_ok=True)
+            return {"effects": 0, "pictures": 0, "bytes": 0}
+        out = bytearray(POP_MAGIC + struct.pack(">BBBB", POP_VERSION, len(entries), len(pictures), 0))
+        for index, event, emitter, picture in entries:
+            out += struct.pack(">HBBB3x", index, event, emitter, picture)
+        for crc in pictures:
+            out += struct.pack(">I", crc)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(bytes(out))
+        written = 0
+        for crc, data in files.items():
+            picture_path = filesystem / "fx" / f"pop-{crc:08x}.pic"
+            if not picture_path.exists() or picture_path.read_bytes() != data:
+                # (written whole, then named: maps converted at once share it)
+                temporary = picture_path.with_name(f".{picture_path.name}.{os.getpid()}")
+                try:
+                    temporary.write_bytes(data)
+                    os.replace(temporary, picture_path)
+                finally:
+                    # (no half-written file left behind when the write fails)
+                    temporary.unlink(missing_ok=True)
+            written += len(data)
+        return {"effects": len({e[0] for e in entries}), "emitters": len(entries), "pictures": len(pictures),
+                "bytes": len(out), "picture bytes": written}
