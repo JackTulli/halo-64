@@ -3939,8 +3939,24 @@ for the RDP to finish all it had been given first, and again in each view's
 first person: four stalls and four full-screen clears a frame with four
 views. The fill comes after what was drawn before it in the RDP's own
 order, and needs no fence (rdpq_detach's SYNC_FULL stays: libdragon's
-__rdpq_clear_z found the RDP needs it after drawing to the z-buffer) */
-static void clear_depth(void)
+__rdpq_clear_z found the RDP needs it after drawing to the z-buffer).
+
+A view narrower than the picture (the one- and two-view layouts' views are
+full width) resets its depth with a 1-cycle rectangle instead (narrow). This
+is a temporary workaround: one N64-compatible system (not the N64, where
+these fills are exact) writes fill-mode rectangles whose scissor starts
+mid-line past their scissor, each line running on into the next one (and,
+in the bottom-right view, past the z-buffer's end). 1-cycle drawing under
+the same scissor stays inside it. The colour is the fill's 0xFFFC, as PRIM;
+the 16-bit image's last bit is the coverage, which a full rectangle sets, so
+the z-buffer holds 0xFFFD: the same maximum depth (every z mode passes or
+fails against it as before), with a delta-z of 2^7 that widens the RDP's
+coverage-blend window ("farther": z + 8 x delta-z >= stored z) only to about
+1,000 below the maximum, which no first-person fragment reaches. No dither,
+blending, z test or z write; the view's scissor, as before. The cloaked and
+glowing models set PRIM in their modes: the caller forgets the cached model
+mode and opacity after it. */
+static void clear_depth(int narrow)
 {
 	uint32_t old_config;
 
@@ -3954,7 +3970,14 @@ static void clear_depth(void)
 	old_config = rdpq_config_disable(RDPQ_CFG_AUTOSCISSOR);
 	rdpq_attach(frame_zbuf, NULL);
 	rdpq_mode_push();
-	rdpq_set_mode_fill(color_from_packed16(0xFFFC));
+	if (narrow)
+	{
+		rdpq_set_other_modes_raw(SOM_CYCLE_1 | SOM_RGBDITHER_NONE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP);
+		rdpq_set_combiner_raw(RDPQ_COMBINER_FLAT);
+		rdpq_set_prim_color(color_from_packed16(0xFFFC));
+	}
+	else
+		rdpq_set_mode_fill(color_from_packed16(0xFFFC));
 	rdpq_fill_rectangle(0, 0, frame_zbuf->width, frame_zbuf->height);
 	rdpq_mode_pop();
 	rdpq_detach();
@@ -4031,7 +4054,7 @@ void n64_render_frame_begin(void)
 	t3d_frame_start();
 	/* past the draw distance: the fog's colour */
 	t3d_screen_clear_color(renderer.fog ? renderer.fog_color : renderer.clear_color);
-	clear_depth();
+	clear_depth(0);
 	renderer.view_count = 0;
 	renderer.frame_index++;
 	level.stream_reads_this_frame = 0;
@@ -5311,8 +5334,19 @@ void n64_render_first_person_begin(void)
 	t3d_viewport_set_perspective(viewport, renderer.fov, renderer.aspect, 0.01171875f * WORLD_SCALE, 16.0f * WORLD_SCALE);
 	t3d_viewport_attach(viewport);
 	apply_fog();
-	/* (the view's own rectangle: the viewport's scissor) */
-	clear_depth();
+	/* (the view's own rectangle: the viewport's scissor; a view narrower than
+	the picture -- its rectangle, not the 3D's width, which the 3D
+	resolution narrows in every layout -- as a 1-cycle rectangle, which sets
+	PRIM: the cloaked and glowing models set theirs again) */
+	if (frame_zbuf && renderer.view_count > 0 &&
+		renderer.rects[renderer.view_count - 1][2] - renderer.rects[renderer.view_count - 1][0] < frame_zbuf->width)
+	{
+		clear_depth(1);
+		current_model_mode = -1;
+		current_model_opacity = -1;
+	}
+	else
+		clear_depth(0);
 	renderer.current_texture = -2;
 	renderer.first_person = 1;
 	render_phase(PHASE_FIRST_PERSON);
