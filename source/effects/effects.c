@@ -181,6 +181,13 @@ in more (the N64's particle pool is 128) */
 #define N64_EMITTERS_PER_EVENT (n64_particles_enhanced() ? 3 : 2)
 /* emitters whose particles live longer than this are left out */
 #define N64_LONGEST_PARTICLE_MS (n64_particles_enhanced() ? 1200 : 500)
+
+/* set around the making of an effect to be shown whole (damage.c: a
+shield's depletion with SHIELD FLARE on -- Halo's pop, its 6 glows and 10
+sparks, the sparks' life cut to the world's 0.35 s as every particle's) */
+int n64_effect_whole;
+/* (the game's views: with three or four, a pop has fewer particles) */
+extern int n64_view_total;
 #endif
 #undef real_local_random
 
@@ -195,6 +202,11 @@ enum effect_flags
 	_effect_invisible_bit,
 	_effect_delete_on_stop_bit,
 	_effect_nonviolent_bit,
+#ifdef HALO_N64
+	/* (made while n64_effect_whole: every emitter at its full count, the
+	long-lived ones too) */
+	_effect_n64_whole_bit,
+#endif
 	NUMBER_OF_EFFECT_FLAGS
 };
 
@@ -1696,6 +1708,10 @@ static long effect_allocate(
 				effect->owner_object_index = owner_object_index;
 				effect->local_player_index = NONE;
 				effect->header.flags = 0;
+#ifdef HALO_N64
+				if (n64_effect_whole)
+					SET_FLAG(effect->header.flags, _effect_n64_whole_bit, TRUE);
+#endif
 
 				effect_set_event(effect_index, 0);
 			}
@@ -2145,7 +2161,7 @@ static void effect_generate_particles(
 		/* (only the quick ones -- flashes, sparks of an impact, puffs:
 		smoke, debris and lingering sparks hung in the air, Halo bounces and
 		settles them) */
-		if (emitter->life_min > N64_LONGEST_PARTICLE_MS)
+		if (emitter->life_min > N64_LONGEST_PARTICLE_MS && !TEST_FLAG(effect->header.flags, _effect_n64_whole_bit))
 			continue;
 		if (emitter->location >= definition->locations.count ||
 			!effect_part_allowed_by_disposition(
@@ -2179,6 +2195,7 @@ static void effect_generate_particles(
 			{
 				static unsigned long n64_loop_thinning;
 				struct n64_particle_spawn spawn;
+				struct n64_pop_part pop = {0};
 				real_vector3d random_direction, emission_offset, direction, velocity, forward;
 				real_point3d position;
 				real emission_radius;
@@ -2269,15 +2286,44 @@ static void effect_generate_particles(
 					get_global_local_random_seed_address(),
 					emitter->life_min * 0.001f,
 					emitter->life_max * 0.001f);
+				/* (a shield pop's particles (made whole, SHIELD FLARE on)
+				with their own pictures, drawn as Halo draws them,
+				n64_particles.c draw_pops: from a random frame, either way,
+				mirrored, as their tags say; one whose frames play once
+				lives as long as they last -- Halo's particles.c: it dies
+				when they run out, a spark long before its 2 s) */
+				spawn.cell = emitter->cell;
+				if (TEST_FLAG(effect->header.flags, _effect_n64_whole_bit) && !first_person &&
+					n64_pop_part(DATUM_INDEX_TO_ABSOLUTE_INDEX(effect->definition_index), effect->event_index,
+						emitter_index, &pop))
+				{
+					long bits = (long)(real_seed_random(get_global_local_random_seed_address()) * 65536.f);
+					int backwards = (pop.flags & N64_POP_BACKWARDS) && (bits & 0x100);
+					/* (a picture run backwards starts on its last frame, as
+					Halo's, but for a random start) */
+					int start = (pop.flags & N64_POP_RANDOM_START) ? (int)(bits & 0xFF) % pop.frames :
+						backwards ? pop.frames - 1 : 0;
+
+					spawn.cell = (unsigned char)(pop.picture | start << 2 | (backwards ? 0x20 : 0) |
+						((pop.flags & N64_POP_MIRROR_ACROSS) && (bits & 0x200) ? 0x40 : 0) |
+						((pop.flags & N64_POP_MIRROR_UP) && (bits & 0x400) ? 0x80 : 0));
+					spawn.flags |= N64_PARTICLE_POP | (pop.along ? N64_PARTICLE_ALONG : 0);
+					if (pop.flags & N64_POP_ONCE)
+						spawn.life = (backwards ? start + 1 : pop.frames - start) / real_seed_random_range(
+							get_global_local_random_seed_address(), pop.fps_low, pop.fps_high);
+				}
 				/* (short: a flash on your own gun a tenth of a second, the
-				rest a third) */
-				if (spawn.life > (first_person ? 0.12f : 0.35f))
-					spawn.life = first_person ? 0.12f : 0.35f;
+				rest a third; a pop's frames played once, as long as they
+				last) */
+				if (!(spawn.flags & N64_PARTICLE_POP) || !(pop.flags & N64_POP_ONCE))
+				{
+					if (spawn.life > (first_person ? 0.12f : 0.35f))
+						spawn.life = first_person ? 0.12f : 0.35f;
+				}
 				spawn.fade_in = emitter->fade_in * 0.001f;
 				spawn.fade_out = emitter->fade_out * 0.001f;
 				spawn.gravity = emitter->gravity * 0.125f;
 				spawn.drag = emitter->drag * (1.f / 16.f);
-				spawn.cell = emitter->cell;
 				t = real_seed_random(get_global_local_random_seed_address());
 				spawn.color = 0;
 				for (c = 0; c < 4; c++)
@@ -2867,6 +2913,25 @@ static void effect_update(
 					short slot;
 
 					effect->particle_counts[particle_index] = 0;
+					if (TEST_FLAG(effect->header.flags, _effect_n64_whole_bit))
+					{
+						/* (Halo's count, between the emitter's bounds: 6-8
+						glows and 10-20 sparks for a cyborg's pop; with three
+						or four views a third of the short-lived ones and a
+						quarter of the others, rounded up -- at most 3 + 5,
+						so four pops at once fit the particles' burst there,
+						n64_particles.c's SPAWN_BURST) */
+						if (emitter->location < definition->locations.count)
+						{
+							long count = (long)real_seed_random_range(get_global_local_random_seed_address(),
+								emitter->count_min, emitter->count_max);
+
+							if (n64_view_total > 2)
+								count = emitter->life_min > N64_LONGEST_PARTICLE_MS ? (count + 3) / 4 : (count + 2) / 3;
+							effect->particle_counts[particle_index] = (byte)count;
+						}
+						continue;
+					}
 					if (!emitter->count_max || emitter->life_min > N64_LONGEST_PARTICLE_MS ||
 						emitter->location >= definition->locations.count)
 					{
