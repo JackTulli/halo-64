@@ -5636,16 +5636,21 @@ static void flare_veins_make(void)
 	data_cache_hit_writeback(flare_veins.buffer, 32 * flare_veins.stride);
 }
 
-/* (a flare mode's recorded block only while its tier is on: OFF keeps
-none) */
+/* (every flare mode recorded with the others at the start, n64_render_initialize,
+and kept for good, whatever the tier: recorded at a game's start -- the tier
+set at the menu's end -- the flare modes' blocks lay in the middle of the
+heap, past the map's arena, which then could not grow for a larger map:
+"no memory to resize map arena: 3072 -> 4471 KB" on the PC Expansion's
+Death Island and Infinity. About 1 KB) */
 static int flare_mode_wanted(int mode)
 {
-	return mode < MODEL_FLARE || shield_flare >= N64_SHIELD_FLARE_STANDARD;
+	(void)mode;
+	return 1;
 }
 
-/* the texture and the modes with the tier and the level: the texture made
-with a level loaded and STANDARD, freed otherwise; the modes' blocks
-recorded or freed with the tier */
+/* the texture with the tier and the level: made with a level loaded and
+STANDARD, freed otherwise (the modes' blocks are recorded at the start and
+kept: flare_mode_wanted) */
 static void flare_veins_update(void)
 {
 	int wanted = level.data && shield_flare >= N64_SHIELD_FLARE_STANDARD, missing = 0;
