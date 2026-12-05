@@ -1342,7 +1342,7 @@ static void draw_pops(const struct n64_particle_view *view, float m22, float m32
 		rdpq_set_prim_depth_raw(depth >= 1.f ? 0x7FFF : depth <= 0.f ? 0 : (uint16_t)(depth * 0x7FFF), 0);
 		/* (perspective for the triangles along a motion: their ends differ in
 		depth; none for a rectangle) */
-		if (!rect != persp)
+		if ((!rect) != persp)
 		{
 			rdpq_mode_persp(!rect);
 			persp = !rect;
