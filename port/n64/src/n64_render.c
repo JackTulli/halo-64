@@ -2209,7 +2209,6 @@ with the others, drawn only in a Screen Cheat game, n64_screen_cheat_stub.c,
 set before the level's load) */
 static int flare_only;
 extern unsigned char n64_screen_cheat;
-static int flare_mode_wanted(int mode);
 
 static int model_mode(sprite_t *sprite, int flags, unsigned char opacity)
 {
@@ -2227,12 +2226,18 @@ static int model_mode(sprite_t *sprite, int flags, unsigned char opacity)
 }
 
 /* each mode not yet recorded; again: every mode recorded again, in its own
-block (n64_render_set_antialias) */
+block (n64_render_set_antialias). The flare modes too, at the start with the
+others, whatever SHIELD FLARE's tier, and kept (about 1-2 KB, with Screen
+Cheat's flat flare): recorded at a game's start -- the tier set at the menu's
+end -- their blocks lay in the middle of the heap, past the map's arena,
+which then could not grow for a larger map ("no memory to resize map arena:
+3072 -> 4199 KB" on the PC Expansion's Death Island, "3072 -> 4471 KB" on
+Infinity) */
 static void record_model_modes(int again)
 {
 	for (int mode = 0; mode < MODEL_MODE_COUNT; mode++)
 	{
-		if ((model_modes[mode] && !again) || !flare_mode_wanted(mode))
+		if (model_modes[mode] && !again)
 			continue;
 		if (mode == MODEL_FLARE_FLAT)
 		{
@@ -5686,38 +5691,13 @@ static void flare_veins_make(void)
 	data_cache_hit_writeback(flare_veins.buffer, 32 * flare_veins.stride);
 }
 
-/* (every flare mode recorded with the others at the start, n64_render_initialize,
-and kept for good, whatever the tier: recorded at a game's start -- the tier
-set at the menu's end -- the flare modes' blocks lay in the middle of the
-heap, past the map's arena, which then could not grow for a larger map:
-"no memory to resize map arena: 3072 -> 4471 KB" on the PC Expansion's
-Death Island and Infinity. About 1-2 KB: three modes with Screen Cheat's flat
-flare) */
-static int flare_mode_wanted(int mode)
-{
-	(void)mode;
-	return 1;
-}
-
 /* the texture with the tier and the level: made with a level loaded and
-STANDARD, freed otherwise (the modes' blocks are recorded at the start and
-kept: flare_mode_wanted) */
+STANDARD, freed otherwise (the flare modes' blocks are recorded at the start
+with the others and kept: record_model_modes) */
 static void flare_veins_update(void)
 {
-	int wanted = level.data && shield_flare >= N64_SHIELD_FLARE_STANDARD, missing = 0;
+	int wanted = level.data && shield_flare >= N64_SHIELD_FLARE_STANDARD;
 
-	for (int mode = MODEL_FLARE; mode < MODEL_MODE_COUNT; mode++)
-	{
-		if (model_modes[mode] && !flare_mode_wanted(mode))
-		{
-			rspq_wait();
-			rspq_block_free(model_modes[mode]);
-			model_modes[mode] = NULL;
-		}
-		missing |= !model_modes[mode] && flare_mode_wanted(mode);
-	}
-	if (missing && model_modes[0])
-		record_model_modes(0);
 	/* (the mode, texture and palette in force no longer known: set again by
 	the next draw, as after the particles) */
 	current_model_mode = -1;
@@ -6372,8 +6352,9 @@ static void flush_draws(void)
 		}
 		else if (draw_mode == MODEL_FLARE || draw_mode == MODEL_FLARE_DEPTH)
 		{
-			/* (the tier switched off since it was queued: none) */
-			if (!flare_veins.buffer || !model_modes[draw_mode])
+			/* (the tier switched off since it was queued: none; the modes'
+			blocks are recorded at the start, record_model_modes) */
+			if (!flare_veins.buffer)
 				continue;
 			flare_setup(draw_mode, draw->color, draw->order);
 			flared = 1;
