@@ -273,6 +273,9 @@ void n64_decal_submit(const struct n64_paint_vertex *vertices, int count, const 
 void n64_paint_update(float dt);
 struct n64_particle_view;
 void n64_paint_draw(const struct n64_particle_view *view);
+/* SCREEN CHEAT's shadows on a view, after the decals (its module's, while
+it is loaded; else NULL: port/n64/game/n64_screen_cheat_stub.c) */
+extern void (*n64_screen_cheat_shadows)(const struct n64_particle_view *view);
 /* Settings: DECALS -- the game's own (bullet holes, blood, scorch marks) on
 or off; paintball's paint is the game setup's */
 void n64_paint_set_decals(int on);
@@ -316,7 +319,11 @@ struct n64_object
 	short node_count;
 	const float *node_matrices;
 	const unsigned char *region_permutations;
-	short region_count;
+	unsigned char region_count; /* (at most MAXIMUM_REGIONS_PER_OBJECT, 8) */
+	/* the shield's flare: its strength, 0 (none) to 255 -- Halo's own value
+	for a biped whose plasma modifier shader glows (n64_render_game.c), its
+	colour given just before (n64_render_set_flare_color) */
+	unsigned char flare;
 	short head_node; /* -1: unchanged; renderer only, collision never changes */
 	unsigned long head_mask[2];
 	float center[3];
@@ -362,6 +369,7 @@ void n64_render_view(const struct n64_view *view);
 /* after n64_render_view: objects in that view */
 /* returns whether it is in the view (not culled) */
 int n64_render_object(const struct n64_object *object);
+void n64_render_keep_model(int model_tag_index);
 /* the model tags of the objects in the world, each once (n64_render_game.c) */
 int n64_render_game_world_models(short *tags, int most);
 /* n64_render_object for an object whose node matrices are in another order:
@@ -509,6 +517,11 @@ enum
 	N64_PARTICLE_THIRD_PERSON_ONLY = 2, /* not in its local player's view */
 	N64_PARTICLE_ADDITIVE = 4, /* its colour's alpha left out */
 	N64_PARTICLE_FLAME = 8, /* source cloud-fire shape, hot core and warm edge */
+	/* a shield pop's particle drawn with its own picture (SHIELD FLARE on:
+	n64_pop_part); its cell holds the picture, the frame it starts on, the
+	way it runs, its mirroring */
+	N64_PARTICLE_POP = 16,
+	N64_PARTICLE_ALONG = 32, /* (a pop's) drawn along its motion, not facing the screen */
 };
 
 struct n64_particle_spawn
@@ -547,6 +560,17 @@ void n64_particles_load(const char *map_name);
 until the next call */
 const struct n64_fx_emitter *n64_fx_event(int effect_tag_index, int event_index, int *count);
 void n64_particle_spawn(const struct n64_particle_spawn *spawn);
+/* a shield pop's emitter's picture (the map's, from the converter: its
+bipeds' shield depleted effects; read at the first pop with SHIELD FLARE
+on): 1 and how it plays, or 0 (none: drawn as the other particles) */
+enum { N64_POP_BACKWARDS = 1, N64_POP_RANDOM_START = 2, N64_POP_MIRROR_ACROSS = 4, N64_POP_MIRROR_UP = 8,
+	N64_POP_ONCE = 16 /* its frames played once, then it is gone */ };
+struct n64_pop_part
+{
+	unsigned char picture, frames, flags, along;
+	float fps_low, fps_high; /* frames a second */
+};
+int n64_pop_part(int effect_tag_index, int event_index, int emitter_index, struct n64_pop_part *part);
 void n64_flame_trail(const float *position, const float *velocity);
 /* A sniper round's move this tick, visual only: joined into its ribbon from
 the muzzle (n64_particles.c). */
@@ -555,6 +579,17 @@ void n64_sniper_ribbon(const float *start, const float *end);
 (n64_particles.c: bullets' tracers and bolts' glows, from
 source/items/projectiles.c) */
 void n64_projectiles_set_mode(int mode);
+/* SHIELD FLARE (SETTINGS): Halo's gold veins over a body whose shield was
+hit, for 2 s; the texture made at the map's load (n64_render.c) */
+enum { N64_SHIELD_FLARE_OFF, N64_SHIELD_FLARE_SIMPLE, N64_SHIELD_FLARE_STANDARD };
+void n64_render_set_shield_flare(int tier);
+int n64_render_shield_flare(void);
+/* the colour (0xRRGGBB) of the next object's flare, before
+n64_render_object */
+void n64_render_set_flare_color(unsigned long rgb);
+/* SCREEN CHEAT: a hidden body's flare alone, no body drawn
+(n64_render_object's result) */
+int n64_render_object_flare_only(const struct n64_object *object);
 /* the projectiles' module given back, before a model's or a HUD image's
 room is looked for (n64_render.c, n64_hud.c): 1 if it was in */
 int n64_projectiles_give_back(void);
@@ -725,7 +760,6 @@ const char *n64_menu_map_name(int map);
 int n64_menu_map_from_folder(const char *folder);
 const char *n64_menu_game_variant(int game_type);
 int n64_menu_game_teams(int game_type);
-int n64_menu_game_bots(int game_type);
 
 /* ---------- the HUD (n64_hud.c): drawn by the game's own HUD code
 (port/n64/game/n64_hud_game.c passes its quads, text and blips on).

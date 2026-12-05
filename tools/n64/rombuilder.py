@@ -116,9 +116,10 @@ def elf_files(cartridge):
 
 # the modules a program may have beside it, each in the ROM's files as it is:
 # HUD STYLE 64's (rom:/hud64.dso), the projectiles' tracers, trails and
-# glows (rom:/projectiles.dso) and PROJECTILES FULL's long contrails
-# (rom:/projectiles_full.dso)
-MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso")
+# glows (rom:/projectiles.dso), PROJECTILES FULL's long contrails
+# (rom:/projectiles_full.dso), the bots' (rom:/bots.dso) and SCREEN CHEAT's
+# (rom:/screencheat.dso)
+MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "screencheat.dso")
 
 
 def module_files(cartridge):
@@ -203,6 +204,13 @@ def elf_symbols(path):
                 at_name = strings + name
                 found[data[at_name:data.index(b"\0", at_name)].decode("ascii", "replace")] = value
     return found
+
+
+def screen_cheat_emblem():
+    """SCREEN CHEAT's game type picture (rom:/ui/gametype6.sprite): assets/gametype,
+    written by tools/n64/screen_cheat_emblem.py; project-original art, no Halo data"""
+    root = payload_root()
+    return root / "art" / "gametype" / "screen-cheat.png" if root else REPO / "assets" / "gametype" / "screen-cheat.png"
 
 
 def hud64_textures():
@@ -766,7 +774,8 @@ class RomBuilder:
         # MiB a cartridge may be, with no room for the maps' ambient sounds
         self.run_parallel([(f"Compressing {name} ({label})", "compress_map", [str(fsdir / "maps" / f"{name}.map")],
                             WEIGHTS["compress"]) for name in names])
-        self.run_worker(f"Converting the menu ({label})", "ui", [str(maps / "ui.map"), "--filesystem", str(fsdir)])
+        self.run_worker(f"Converting the menu ({label})", "ui", [str(maps / "ui.map"), "--filesystem", str(fsdir),
+                                                                 "--emblem", str(screen_cheat_emblem())])
         if cartridge == "pc_expansion":
             self.run_worker("Adding the PC map thumbnails", "pc_thumbnails",
                             ["--bitmap", str(self.pc_bitmap), "--output", str(fsdir / "ui")])

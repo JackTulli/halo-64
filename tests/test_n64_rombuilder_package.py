@@ -24,7 +24,7 @@ class PackageTests(unittest.TestCase):
         self.output = self.root / "output"
         for folder in [self.tools, self.elf / "campaign", self.pc_tools, self.pc_elf, self.notices,
                        self.repo / "tools" / "n64", self.repo / "assets" / "paintball",
-                       self.repo / "assets" / "hud64",
+                       self.repo / "assets" / "hud64", self.repo / "assets" / "gametype",
                        self.repo / "port" / "n64", self.invader / "src" / "tag" / "hek" / "definition",
                        self.invader / "include" / "invader" / "hek", self.invader / "src" / "bitmap" / "p8"]:
             folder.mkdir(parents=True, exist_ok=True)
@@ -41,6 +41,8 @@ class PackageTests(unittest.TestCase):
         (self.repo / "assets" / "paintball" / "paint-splatter-original.png").write_bytes(b"original art fixture")
         # (HUD STYLE 64's textures, which the package carries: assets/hud64)
         (self.repo / "assets" / "hud64" / "c000.bin").write_bytes(b"hud64 texture fixture")
+        # (SCREEN CHEAT's game type picture, which the package carries: assets/gametype)
+        (self.repo / "assets" / "gametype" / "screen-cheat.png").write_bytes(b"game type picture fixture")
         (self.repo / "port" / "n64" / "port.json").write_text("{}")
         (self.invader / "include" / "invader" / "hek" / "fourcc.hpp").write_text("// definitions")
         (self.invader / "LICENSE.md").write_text("Invader GPL licence fixture")
@@ -100,6 +102,7 @@ class PackageTests(unittest.TestCase):
         self.assertIn("elf/campaign/halo.elf.stripped", self.payload)
         self.assertFalse(any(k.startswith("pc-tools/") or "pc-expansion" in k for k in self.payload))
         self.assertIn("art/paint-splatter-original.png", self.payload)
+        self.assertIn("art/gametype/screen-cheat.png", self.payload)
         # (the programs' version, which the ROM builder on macOS and Linux checks)
         from tools.n64.version import VERSION
         self.assertEqual(self.payload["version.txt"], VERSION.encode() + b"\n")

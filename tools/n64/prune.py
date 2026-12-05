@@ -2,8 +2,10 @@
 
 The converter shares textures, HUD sprites, animation graphs and model data
 between maps by content (tex/, hud/, anim/, mdl/ in the cartridge's file
-tree, each map's list of what it uses beside them); conversions of earlier
-builds leave files behind. Run before the file system is packed:
+tree, each map's list of what it uses beside them), and the shield pop's
+pictures (fx/pop-<CRC-32>.pic, named by each map's fx/<map>.pop);
+conversions of earlier builds leave files behind. Run before the file
+system is packed:
 
     python3 -m tools.n64.prune <file tree> <map>...
 """
@@ -45,6 +47,35 @@ def main():
     # earlier builds' per-map animation files
     for path in (root / "maps").glob("*.anim"):
         path.unlink()
+    prune_shield_pop(root, maps)
+
+
+def prune_shield_pop(root, maps):
+    """the shield pop's pictures no map's table names, and the tables of maps
+    the cartridge no longer has (tools/n64/effects.py PopPictures: a table is
+    'N64P', a version, its entry and picture counts, a pad byte, 8 bytes an
+    entry, then each picture's CRC-32)"""
+    folder = root / "fx"
+    if not folder.exists():
+        return
+    used = set()
+    for m in maps:
+        table = folder / f"{m}.pop"
+        if not table.exists():
+            continue
+        data = table.read_bytes()
+        if len(data) < 8 or data[:4] != b"N64P":
+            continue
+        first = 8 + 8 * data[5]
+        for i in range(data[6]):
+            if first + 4 * i + 4 <= len(data):
+                used.add(f"pop-{int.from_bytes(data[first + 4 * i:first + 4 * i + 4], 'big'):08x}")
+    for path in folder.glob("pop-*.pic"):
+        if path.stem not in used:
+            path.unlink()
+    for path in folder.glob("*.pop"):
+        if path.stem not in maps:
+            path.unlink()
 
 
 if __name__ == "__main__":

@@ -131,6 +131,9 @@ symbols in this file:
 #include "rasterizer/rasterizer.h"
 #include "render/render.h"
 #include "scenario/scenario.h"
+#ifdef HALO_N64
+#include "../../port/n64/game/n64_screen_cheat_module.h"
+#endif
 #include "tag_files/tag_files.h"
 #include "text/draw_string.h"
 #include "units/unit_definitions.h"
@@ -669,9 +672,19 @@ void object_deplete_shield(
 			struct collision_model *collision_model =
 				collision_model_definition_get(collision_model_index);
 
+#ifdef HALO_N64
+			/* (SHIELD FLARE on: the depletion's pop whole, effects.c) */
+			extern int n64_effect_whole;
+			extern int n64_render_shield_flare(void);
+
+			n64_effect_whole = n64_render_shield_flare() != 0;
+#endif
 			damage_effect_new_on_object(
 				collision_model->resistance.shield_depleted_effect.index,
 				object_index);
+#ifdef HALO_N64
+			n64_effect_whole = 0;
+#endif
 		}
 
 		object->object.current_shield_damage = 0.f;
@@ -937,6 +950,13 @@ static void object_damage_shield(
 						object->object.damage_flags,
 						_object_shield_depleted_bit))
 				{
+#ifdef HALO_N64
+					/* (SCREEN CHEAT: the hit's timer started before its
+					effect, which the effects' rule reads as a hit's:
+					n64_screen_cheat.c) */
+					if (n64_screen_cheat && !negligible_damage)
+						object->object.shield_damage_decay_timer = 0;
+#endif
 					object_deplete_shield(object_index);
 					SET_FLAG(
 						*being_damaged_flags,
@@ -959,6 +979,10 @@ static void object_damage_shield(
 					object->object.shield_vitality <
 						damage_resistance->shield_damaged_effect_threshold)
 				{
+#ifdef HALO_N64
+					if (n64_screen_cheat && !negligible_damage)
+						object->object.shield_damage_decay_timer = 0;
+#endif
 					damage_effect_new_on_object(
 						damage_resistance->shield_damaged_effect.index,
 						object_index);

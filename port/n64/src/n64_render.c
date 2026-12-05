@@ -384,6 +384,10 @@ static unsigned long tile_bytes(unsigned code)
 
 #define MODEL_SCALE 1024.0f
 #define MATRICES_PER_FRAME 640
+/* room in this frame's node matrices for count more, within a share of
+them (1: all): render_object, the stand-ins and the flare's shell all
+ask here */
+#define MATRICES_FIT(count, share) (renderer.matrix_count + (count) <= MATRICES_PER_FRAME / (share))
 #define FRAMES_IN_FLIGHT 3
 
 struct models_header
@@ -2187,9 +2191,24 @@ enum { MODEL_MODE_TEXTURED, MODEL_MODE_GLOW, MODEL_MODE_UNTEXTURED, MODEL_MODE_C
 extra modes with and without fog; skies never inherit unit camouflage. */
 enum { MODEL_CLOAK_TEXTURED, MODEL_CLOAK_GLOW, MODEL_CLOAK_UNTEXTURED,
 	MODEL_CLOAK_KINDS, MODEL_CLOAK_FIRST = 2 * NUMBER_OF_MODEL_MODES,
-	MODEL_MODE_COUNT = MODEL_CLOAK_FIRST + 2 * MODEL_CLOAK_KINDS };
+	/* the shield's flare, last in the order (n64_render_set_shield_flare):
+	over a drawn body as a decal (the same vertices, the same depth); over a
+	camouflaged body, which writes no depth, or on the shell, a plain depth
+	test */
+	MODEL_FLARE = MODEL_CLOAK_FIRST + 2 * MODEL_CLOAK_KINDS, MODEL_FLARE_DEPTH,
+	/* (SCREEN CHEAT: a hidden body's flare where the flash would be -- its
+	shape in the flare's colour, a plain depth test) */
+	MODEL_FLARE_FLAT,
+	MODEL_MODE_COUNT };
 static rspq_block_t *model_modes[MODEL_MODE_COUNT];
 typedef char verify_model_mode_sort_bits[MODEL_MODE_COUNT <= 32 ? 1 : -1];
+static void flare_veins_update(void);
+/* (SCREEN CHEAT: the object drawn is its flare alone,
+n64_render_object_flare_only; the flat flare's mode, recorded at the start
+with the others, drawn only in a Screen Cheat game, n64_screen_cheat_stub.c,
+set before the level's load) */
+static int flare_only;
+extern unsigned char n64_screen_cheat;
 
 static int model_mode(sprite_t *sprite, int flags, unsigned char opacity)
 {
@@ -2207,13 +2226,52 @@ static int model_mode(sprite_t *sprite, int flags, unsigned char opacity)
 }
 
 /* each mode not yet recorded; again: every mode recorded again, in its own
-block (n64_render_set_antialias) */
+block (n64_render_set_antialias). The flare modes too, at the start with the
+others, whatever SHIELD FLARE's tier, and kept (about 1-2 KB, with Screen
+Cheat's flat flare): recorded at a game's start -- the tier set at the menu's
+end -- their blocks lay in the middle of the heap, past the map's arena,
+which then could not grow for a larger map ("no memory to resize map arena:
+3072 -> 4199 KB" on the PC Expansion's Death Island, "3072 -> 4471 KB" on
+Infinity) */
 static void record_model_modes(int again)
 {
 	for (int mode = 0; mode < MODEL_MODE_COUNT; mode++)
 	{
 		if (model_modes[mode] && !again)
 			continue;
+		if (mode == MODEL_FLARE_FLAT)
+		{
+			rspq_block_begin_reuse(model_modes[mode]);
+			rdpq_mode_begin();
+			rdpq_set_mode_standard();
+			rdpq_mode_zbuf(debug_fog_test != 4, false);
+			rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, PRIM), (0, 0, 0, PRIM)));
+			rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+			rdpq_mode_end();
+			model_modes[mode] = rspq_block_end();
+			continue;
+		}
+		if (mode == MODEL_FLARE || mode == MODEL_FLARE_DEPTH)
+		{
+			/* the colour from the tag's (PRIM) toward white with the vein
+			texture's intensity, its core; its alpha the texture's times
+			PRIM's, plus ENV's (the haze over a small body); blended toward
+			it, as the camouflage and the glows (the blender wraps on an
+			add); no depth written */
+			rspq_block_begin_reuse(model_modes[mode]);
+			rdpq_mode_begin();
+			rdpq_set_mode_standard();
+			rdpq_mode_zbuf(debug_fog_test != 4, false);
+			if (mode == MODEL_FLARE)
+				rdpq_mode_zmode(ZMODE_DECAL);
+			rdpq_mode_persp(true);
+			rdpq_mode_filter(FILTER_BILINEAR);
+			rdpq_mode_combiner(RDPQ_COMBINER1((ONE, PRIM, TEX0, PRIM), (TEX0, 0, PRIM, ENV)));
+			rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+			rdpq_mode_end();
+			model_modes[mode] = rspq_block_end();
+			continue;
+		}
 		int kind = mode % MODEL_MODES_WITH_DEPTH;
 		int depth = mode % NUMBER_OF_MODEL_MODES < MODEL_MODES_WITH_DEPTH;
 		int cloak = mode >= MODEL_CLOAK_FIRST;
@@ -3456,6 +3514,7 @@ void n64_render_unload_level(void)
 		free(level.index_sizes);
 		free(level.data);
 		memset(&level, 0, sizeof(level));
+		flare_veins_update();
 	}
 }
 
@@ -3892,6 +3951,7 @@ int n64_render_load_level(const char *map_name, int low)
 			load_models(map_name);
 	}
 	standin_load(map_name);
+	flare_veins_update();
 	debugf("n64: level %s: %d clusters, %d batches, %lu KB, %lu KB of heap left\n", map_name,
 		level.header->cluster_count, level.header->batch_count, (unsigned long)size / 1024,
 		n64_heap_free() / 1024);
@@ -5167,6 +5227,10 @@ void n64_render_view(const struct n64_view *view)
 
 		particle_view(&marks, 0);
 		n64_paint_draw(&marks);
+		/* (SCREEN CHEAT: a shooter's shadow, its body unseen -- on the
+		level, under whatever stands in front of it, as the decals) */
+		if (n64_screen_cheat_shadows)
+			n64_screen_cheat_shadows(&marks);
 	}
 	render_phase(PHASE_OBJECTS);
 	renderer.first_person = 0;
@@ -5184,10 +5248,16 @@ own, made for the draw, in a ring that lasts the frames in flight. */
 static unsigned long current_color;
 static uint16_t palettes[FRAMES_IN_FLIGHT][PALETTES_PER_FRAME][16] __attribute__((aligned(16)));
 
+/* the shield's flash on the draw use_setup is given (0: none; 1 to 255,
+the palette toward the flare's colour, flash_color: flush_draws) */
+static unsigned setup_flash;
+static unsigned long flash_color;
+
 static uint16_t *tinted_palette(sprite_t *sprite, unsigned long color)
 {
 	uint16_t *source = sprite_get_palette(sprite), *palette;
 	unsigned r = (color >> 16) & 0xFF, g = (color >> 8) & 0xFF, b = color & 0xFF;
+	int flash = (int)((color >> 24) & 0xFF);
 
 	if (!source || palette_count >= PALETTES_PER_FRAME)
 		return NULL;
@@ -5202,6 +5272,15 @@ static uint16_t *tinted_palette(sprite_t *sprite, unsigned long color)
 			unsigned cb = n64_div255(((c >> 1) & 31) * b);
 
 			c = (uint16_t)((cr << 11) | (cg << 6) | (cb << 1) | (c & 1));
+		}
+		if (flash)
+		{
+			int fr = (c >> 11) & 31, fg = (c >> 6) & 31, fb = (c >> 1) & 31;
+
+			fr += ((int)((flash_color >> 19) & 31) - fr) * flash >> 8;
+			fg += ((int)((flash_color >> 11) & 31) - fg) * flash >> 8;
+			fb += ((int)((flash_color >> 3) & 31) - fb) * flash >> 8;
+			c = (uint16_t)((fr << 11) | (fg << 6) | (fb << 1) | (c & 1));
 		}
 		palette[i] = c;
 	}
@@ -5226,6 +5305,18 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 
 	if (!(batch->flags & MATERIAL_CHANGE_COLOR))
 		color = 0xFFFFFF;
+	if (setup_flash)
+	{
+		static unsigned long palette_flash_color;
+
+		color |= (unsigned long)setup_flash << 24;
+		/* (the palette's flash colour too: another body's may differ) */
+		if ((flash_color & 0xFFFFFF) != palette_flash_color)
+		{
+			palette_flash_color = flash_color & 0xFFFFFF;
+			current_color = 0xFFFFFFFF;
+		}
+	}
 	if (renderer.current_texture == -2)
 		current_model_mode = -1;
 	if (mode != current_model_mode)
@@ -5336,6 +5427,31 @@ int n64_render_object(const struct n64_object *object)
 	object_in_view = 0;
 	render_object(object);
 	return object_in_view;
+}
+
+int n64_render_object_flare_only(const struct n64_object *object)
+{
+	int in_view;
+
+	flare_only = 1;
+	in_view = n64_render_object(object);
+	flare_only = 0;
+	return in_view;
+}
+
+/* SCREEN CHEAT (n64_render_game.c): the model of what no view draws -- a
+living player's body, what it holds -- kept loaded as a drawn actor's is,
+not drawn, so that a body that dies and a weapon it drops show at once:
+with three or four players no push-out makes room for a model (load_model) */
+void n64_render_keep_model(int model_tag_index)
+{
+	struct model_record *model;
+
+	if (models.data && model_tag_index >= 0 && model_tag_index < models.tag_count &&
+		(model = models.by_tag[model_tag_index]) != NULL)
+	{
+		load_model(model - models.models, N64_TIER_ACTOR, 0);
+	}
 }
 
 /* (the order render_object reads the node matrices in: NULL, their own) */
@@ -5469,6 +5585,231 @@ static void queue_draw(int model_index, int b, unsigned long color, T3DMat4FP *m
 	draw->batch = (uint16_t)b;
 	queued_order[queued_count] = (uint16_t)queued_count;
 	queued_count++;
+}
+
+/* ---------- the shield's flare (Settings: SHIELD FLARE)
+
+Halo draws a body whose shield was hit again through its plasma shader:
+gold veins for 2 s, the strength the biped's own function (recent shield
+damage, mapped by x^0.25), gone when the shield empties. The game's side
+(n64_render_game.c) gives each body its strength (n64_object.flare) and its
+colour (n64_render_set_flare_color). The tiers: SIMPLE, the body's
+palettes flashed toward the colour (no second draw); STANDARD, the body's
+batches drawn again with a scrolled vein texture on a shell, each piece
+scaled out about its node and pulled toward the eye (wisps past the
+outline, as Halo's pushed shell), or as a decal over the drawn body where
+the frame's node matrices run short. A body too small for veins
+(FLARE_VEIN_PIXELS), and every body with three or four views (bodies are
+small there and a second draw costs the most), gets the flash. OFF: no
+texture, nothing queued. */
+static unsigned char shield_flare = N64_SHIELD_FLARE_OFF; /* (until a game's start gives it) */
+static unsigned long next_flare_color = 0xFF8B3E;
+
+/* a body this many pixels across (2 r ppu / distance) or more: veins; less:
+the flash. Veins at least a pixel wide: the texture at half size (twice as
+dense) on a body FLARE_DENSE_PIXELS across or more, at twice the size
+under half that. The haze, the veins'
+glow over the whole body where they blur: none at FLARE_HAZE_NONE pixels
+and more, FLARE_HAZE (of 15) at FLARE_HAZE_FULL and less */
+#define FLARE_VEIN_PIXELS 40.f
+#define FLARE_DENSE_PIXELS 140.f
+#define FLARE_HAZE_NONE 120.f
+#define FLARE_HAZE_FULL 60.f
+#define FLARE_HAZE 5
+/* (the shells' share of the frame's node matrices: a half) */
+#define FLARE_SHELL_SHARE 2
+
+/* (the view's flashing bodies, by their node matrices, and their flash:
+another view may draw the same body's veins, at another fog) */
+#define FLASHES 16
+static struct
+{
+	T3DMat4FP *matrices;
+	unsigned long color;
+} flashes[FLASHES];
+static int flash_count;
+static unsigned long flash_frame = ~0UL;
+
+/* (the frame and its view) */
+#define FLASH_VIEW (renderer.frame_index * 8 + (unsigned long)renderer.view_count)
+
+static void flash_add(T3DMat4FP *matrices, unsigned strength, unsigned long color)
+{
+	if (flash_frame != FLASH_VIEW)
+	{
+		flash_frame = FLASH_VIEW;
+		flash_count = 0;
+	}
+	for (int i = 0; i < flash_count; i++)
+		if (flashes[i].matrices == matrices)
+			return;
+	if (flash_count < FLASHES)
+	{
+		flashes[flash_count].matrices = matrices;
+		flashes[flash_count++].color = ((unsigned long)strength << 24) | color;
+	}
+}
+
+/* (0 or the flash: its strength in the top byte, its colour below) */
+static unsigned long flash_of(T3DMat4FP *matrices)
+{
+	if (flash_frame != FLASH_VIEW)
+		return 0;
+	for (int i = 0; i < flash_count; i++)
+		if (flashes[i].matrices == matrices)
+			return flashes[i].color;
+	return 0;
+}
+
+/* the vein texture: 32x32 IA8, made at the map's load with STANDARD or
+FULL -- bright where two smooth periodic noises are about equal, as Halo's
+plasma shader makes its veins from two noises: the intensity a narrow core
+(white), the alpha a wider glow (the colour) */
+static surface_t flare_veins;
+
+static void flare_veins_make(void)
+{
+	flare_veins = surface_alloc(FMT_IA8, 32, 32);
+	if (!flare_veins.buffer)
+		return;
+	for (int y = 0; y < 32; y++)
+	{
+		uint8_t *row = (uint8_t *)flare_veins.buffer + y * flare_veins.stride;
+
+		for (int x = 0; x < 32; x++)
+		{
+			float u = (float)x * (6.2831853f / 32.f), v = (float)y * (6.2831853f / 32.f);
+			float a = sinf(u + 2.f * v) + 0.6f * sinf(3.f * u - v + 1.3f) + 0.4f * sinf(2.f * v - 4.f * u + 0.7f);
+			float c = sinf(2.f * u - v + 2.1f) + 0.6f * sinf(u + 3.f * v + 0.4f) + 0.4f * sinf(5.f * u + 2.f * v + 2.9f);
+			float d = fabsf(a - c), glow = 1.f - d * 1.25f, core = 1.f - d * 3.125f;
+
+			glow = glow < 0.f ? 0.f : glow;
+			core = core < 0.f ? 0.f : core;
+			row[x] = (uint8_t)(((int)(core * 15.f + 0.5f) << 4) | (int)(sqrtf(glow) * 15.f + 0.5f));
+		}
+	}
+	data_cache_hit_writeback(flare_veins.buffer, 32 * flare_veins.stride);
+}
+
+/* the texture with the tier and the level: made with a level loaded and
+STANDARD, freed otherwise (the flare modes' blocks are recorded at the start
+with the others and kept: record_model_modes) */
+static void flare_veins_update(void)
+{
+	int wanted = level.data && shield_flare >= N64_SHIELD_FLARE_STANDARD;
+
+	/* (the mode, texture and palette in force no longer known: set again by
+	the next draw, as after the particles) */
+	current_model_mode = -1;
+	renderer.current_texture = -2;
+	current_color = 0xFFFFFFFF;
+
+	if (wanted && !flare_veins.buffer)
+		flare_veins_make();
+	else if (!wanted && flare_veins.buffer)
+	{
+		rspq_wait();
+		surface_free(&flare_veins);
+		flare_veins = (surface_t){0};
+	}
+}
+
+void n64_render_set_shield_flare(int tier)
+{
+	shield_flare = (unsigned char)(tier < 0 ? 0 : tier > N64_SHIELD_FLARE_STANDARD ? N64_SHIELD_FLARE_STANDARD : tier);
+	flash_count = 0;
+	flare_veins_update();
+}
+
+int n64_render_shield_flare(void)
+{
+	return shield_flare;
+}
+
+void n64_render_set_flare_color(unsigned long rgb)
+{
+	next_flare_color = rgb & 0xFFFFFF;
+}
+
+/* a flare's draw: the batch again in its mode, coloured (0xAARRGGBB, the
+strength in alpha), the texture's scale (-1 to 1, its scale_log) and the
+haze (0 to 15) in the order's low bits */
+static void queue_flare(int model_index, int b, unsigned long color, T3DMat4FP *matrices, int mode, int scale, int haze)
+{
+	struct queued_draw *draw;
+
+	if (queued_count == MAXIMUM_QUEUED_DRAWS)
+		flush_draws();
+	draw = &queued_draws[queued_count];
+	draw->order = (1UL << 31) | ((uint32_t)mode << 26) | ((uint32_t)haze << 4) | (uint32_t)(scale + 8);
+	draw->color = color;
+	draw->matrices = matrices;
+	draw->model = (uint16_t)model_index;
+	draw->batch = (uint16_t)b;
+	queued_order[queued_count] = (uint16_t)queued_count;
+	queued_count++;
+}
+
+/* the flare's mode, tiny3d's flags (textured, back faces culled, whatever
+the batch before drew), the veins in TMEM (scrolled with time), the colour
+(PRIM, its alpha the strength less the haze) and the haze (ENV's alpha) */
+static uint32_t current_flare_color, current_flare_order;
+
+static void flare_setup(int mode, unsigned long color, uint32_t order)
+{
+	int scale = (int)(order & 15) - 8;
+
+	if (current_model_mode != mode || renderer.current_texture != -3 || (order & 15) != (current_flare_order & 15))
+	{
+		/* (scrolled 14.5 and 9 texels a second, wrapped at the 32-texel tile:
+		the tile's origin stays in its 0 to 32 range) */
+		float t = (float)(get_ticks() % (TICKS_PER_SECOND * 64)) / (float)TICKS_PER_SECOND;
+		rdpq_texparms_t parms = {.s.repeats = REPEAT_INFINITE, .t.repeats = REPEAT_INFINITE,
+			.s.translate = fmodf(t * 14.5f, 32.f), .t.translate = 32.f - fmodf(t * 9.f, 32.f),
+			.s.scale_log = scale, .t.scale_log = scale};
+
+		if (current_model_mode != mode || renderer.current_texture != -3)
+		{
+			rspq_block_run(model_modes[mode]);
+			t3d_state_set_drawflags(T3D_FLAG_DEPTH | T3D_FLAG_TEXTURED | T3D_FLAG_CULL_BACK);
+			current_model_mode = mode;
+		}
+		rdpq_tex_upload(TILE0, &flare_veins, &parms);
+		renderer.current_texture = -3;
+		current_color = 0xFFFFFFFF;
+		current_flare_color = 0;
+	}
+	if (color != current_flare_color || (order & 0xF0) != (current_flare_order & 0xF0))
+	{
+		unsigned strength = (unsigned)(color >> 24), haze = (order >> 4) & 15;
+		unsigned hazed = strength * haze / 15;
+
+		rdpq_set_prim_color(RGBA32((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF, strength - hazed));
+		rdpq_set_env_color(RGBA32(0xFF, 0xFF, 0xFF, hazed));
+		current_flare_color = (uint32_t)color;
+	}
+	current_flare_order = order;
+}
+
+/* (SCREEN CHEAT: the flat flare's mode and colour, faint: the far haze's
+share of the strength, 5/15, fading with it) */
+static void flare_flat_setup(unsigned long color)
+{
+	if (current_model_mode != MODEL_FLARE_FLAT || renderer.current_texture != -3)
+	{
+		rspq_block_run(model_modes[MODEL_FLARE_FLAT]);
+		t3d_state_set_drawflags(T3D_FLAG_DEPTH | T3D_FLAG_CULL_BACK);
+		current_model_mode = MODEL_FLARE_FLAT;
+		renderer.current_texture = -3;
+		current_color = 0xFFFFFFFF;
+		current_flare_color = 0;
+	}
+	if (color != current_flare_color)
+	{
+		rdpq_set_prim_color(RGBA32((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF,
+			(color >> 24) * FLARE_HAZE / 15));
+		current_flare_color = (uint32_t)color;
+	}
 }
 
 /* x goes before y: by mode and texture, colour, then node matrices (an
@@ -5837,7 +6178,7 @@ static int standin_queue(const struct n64_object *object)
 	int nodes = 0;
 	uint32_t chosen = standin_parts(object, type, &nodes);
 
-	if (!chosen || renderer.matrix_count + nodes > MATRICES_PER_FRAME)
+	if (!chosen || !MATRICES_FIT(nodes, 1))
 		return 0;
 	/* (a full queue drawn first, with the models queued before it: in a
 	flush, the models are drawn already) */
@@ -5980,6 +6321,8 @@ static void flush_draws(void)
 		standin_flush();
 		return;
 	}
+	int flared = 0;
+
 	sort_draws();
 	for (int i = 0; i < queued_count; i++)
 	{
@@ -5998,7 +6341,30 @@ static void flush_draws(void)
 		block): the first draw after rdpq's commands -- the paint's, the
 		first person's depth reset -- no longer goes to tiny3d's code and
 		back before them */
-		use_setup(loaded, draw->batch, batch, draw->color);
+		int draw_mode = (int)((draw->order >> 26) & 31);
+
+		if (draw_mode == MODEL_FLARE_FLAT)
+		{
+			/* (its mode's block is recorded at the start, record_model_modes) */
+			flare_flat_setup(draw->color);
+			flared = 1;
+		}
+		else if (draw_mode == MODEL_FLARE || draw_mode == MODEL_FLARE_DEPTH)
+		{
+			/* (the tier switched off since it was queued: none; the modes'
+			blocks are recorded at the start, record_model_modes) */
+			if (!flare_veins.buffer)
+				continue;
+			flare_setup(draw_mode, draw->color, draw->order);
+			flared = 1;
+		}
+		else
+		{
+			if (flash_count && shield_flare && (flash_color = flash_of(draw->matrices)) != 0)
+				setup_flash = (unsigned)(flash_color >> 24);
+			use_setup(loaded, draw->batch, batch, draw->color);
+			setup_flash = 0;
+		}
 		if (!current_matrices)
 		{
 			/* the blocks' place on tiny3d's matrix stack, one past the
@@ -6015,9 +6381,146 @@ static void flush_draws(void)
 	}
 	if (current_matrices)
 		t3d_matrix_pop(1);
+	/* (the flare's haze took ENV's alpha: white again, as the views set it) */
+	if (flared)
+	{
+		rdpq_set_env_color(RGBA32(0xFF, 0xFF, 0xFF, 0xFF));
+		current_flare_color = 0;
+	}
 	queued_count = 0;
 	standin_pending_flush();
 	standin_flush();
+}
+
+/* an object's node matrices in tiny3d's fixed point; shell: NULL, or the
+flare's shell (render_object) */
+static void convert_node_matrices(const struct n64_object *object, struct model_record *model, T3DMat4FP *matrices,
+	int node_count, const float *shell)
+{
+	for (int n = 0; n < node_count; n++)
+	{
+		const float *m = object->node_matrices + (object_node_remap ? object_node_remap[n] : n) * 13;
+		/* The matrix in tiny3d's 16.16 fixed point: t3d_mat4_to_fixed_3x4
+		multiplied each number by 65536 before truncating it; here that is in
+		the scales already (the node's times WORLD_SCALE / MODEL_SCALE, the
+		position's WORLD_SCALE). A power of two scales a float exactly and
+		rounds with it, so each product is the same number as before, 12
+		multiplications a node fewer (and its copy through the stack and the
+		call): where a product had been too small for a float's exponent its
+		fixed point is 0 either way */
+		float axes = m[0] * (WORLD_SCALE / MODEL_SCALE * 65536.0f);
+		float rows[4][3] = {
+			{m[1] * axes, m[2] * axes, m[3] * axes},
+			{m[4] * axes, m[5] * axes, m[6] * axes},
+			{m[7] * axes, m[8] * axes, m[9] * axes},
+			{m[10] * (WORLD_SCALE * 65536.0f), m[11] * (WORLD_SCALE * 65536.0f), m[12] * (WORLD_SCALE * 65536.0f)},
+		};
+
+		if (!renderer.first_person && n < 64 && object->head_node >= 0 && object->head_node < node_count &&
+			(object->head_mask[n >> 5] & (1UL << (n & 31))))
+		{
+			/* Render-only 1.8x head hierarchy, about its animated pivot. Head
+			and helmet vertices share the transform; gameplay matrices stay intact. */
+			const float *head = object->node_matrices + object->head_node * 13;
+			for (int axis = 0; axis < 3; axis++)
+			{
+				for (int k = 0; k < 3; k++) rows[axis][k] *= 1.8f;
+				rows[3][axis] = (head[10 + axis] + (m[10 + axis] - head[10 + axis]) * 1.8f) * (WORLD_SCALE * 65536.0f);
+			}
+		}
+		/* (the flare's shell: each piece scaled about its own node by
+		shell[0], then pulled toward the eye by shell[1..3], world units) */
+		if (shell)
+		{
+			for (int k = 0; k < 3; k++)
+			{
+				rows[0][k] *= shell[0];
+				rows[1][k] *= shell[0];
+				rows[2][k] *= shell[0];
+				rows[3][k] += shell[1 + k] * (WORLD_SCALE * 65536.0f);
+			}
+		}
+		/* (as t3d_mat4_to_fixed_3x4 packs them: the integer halves, then the
+		fractions, a row at a time; the last column 0, 0, 0, 1 -- written as
+		words that may alias the matrix's halves, which matrices[0]'s copy
+		below reads) */
+		for (int y = 0; y < 4; y++)
+		{
+			typedef uint64_t __attribute__((may_alias)) fixed_words;
+			uint32_t fixed0 = (uint32_t)(int32_t)rows[y][0];
+			uint32_t fixed1 = (uint32_t)(int32_t)rows[y][1];
+			uint32_t fixed2 = (uint32_t)(int32_t)rows[y][2];
+			uint64_t integers = (fixed0 & 0xFFFF0000) | (fixed1 >> 16);
+			uint64_t fractions = (fixed0 << 16) | (fixed1 & 0xFFFF);
+
+			integers <<= 32;
+			integers |= (fixed2 & 0xFFFF0000) | (y == 3);
+			fractions <<= 32;
+			fractions |= fixed2 << 16;
+			*(fixed_words *)matrices[n].m[y].i = integers;
+			*(fixed_words *)matrices[n].m[y].f = fractions;
+		}
+	}
+	/* nodes the game does not have (a model with more nodes than its
+	animation drives) keep the first node's matrix */
+	for (int n = node_count; n < model->node_count; n++)
+		matrices[n] = matrices[0];
+}
+
+/* a body's flare in this view (render_object): its mode (0: none, its
+flash only, or SIMPLE's), its matrices, colour, scale and haze */
+struct flare_draw
+{
+	int mode, scale, haze;
+	unsigned long color;
+	T3DMat4FP *matrices;
+};
+
+static void flare_prepare(const struct n64_object *object, struct model_record *model, int node_count,
+	T3DMat4FP *matrices, float distance_squared, struct flare_draw *flare)
+{
+	/* (the strength: Halo's 0 to 1 times 1.5, full for the flare's first 1.6
+	s; faded by the fog at the body, as its draw is) */
+	float strength = (float)object->flare * 1.5f, distance = sqrtf(distance_squared);
+	float pixels = distance > 0.001f ? object->radius * 2.f * renderer.pixels_per_unit / distance : 1000.f;
+
+	flare->mode = 0;
+	flare->matrices = matrices;
+	if (renderer.fog && distance > renderer.fog_start)
+		strength *= distance >= renderer.fog_end ? 0.f :
+			(renderer.fog_end - distance) / (renderer.fog_end - renderer.fog_start);
+	if (strength > 255.f)
+		strength = 255.f;
+	if (strength < 1.f)
+		return;
+	flare->color = ((unsigned long)strength << 24) | next_flare_color;
+	if (shield_flare == N64_SHIELD_FLARE_SIMPLE || pixels < FLARE_VEIN_PIXELS || !flare_veins.buffer ||
+		renderer.view_total > 2)
+	{
+		flash_add(matrices, (unsigned)strength * 3 / 4, next_flare_color);
+		return;
+	}
+	flare->mode = object->tint[3] == 255 ? MODEL_FLARE : MODEL_FLARE_DEPTH;
+	flare->scale = pixels >= FLARE_DENSE_PIXELS ? -1 : pixels >= FLARE_DENSE_PIXELS / 2.f ? 0 : 1;
+	flare->haze = pixels >= FLARE_HAZE_NONE ? 0 : pixels <= FLARE_HAZE_FULL ? FLARE_HAZE :
+		(int)(FLARE_HAZE * (FLARE_HAZE_NONE - pixels) / (FLARE_HAZE_NONE - FLARE_HAZE_FULL) + 0.5f);
+	/* (the shell -- each piece 1 + 0.2 x Halo's value squared about its
+	node, as Halo pushes its shell by the value squared; all of it 0.04
+	units toward the eye, so it covers its own body and the pieces' seams
+	without a decal; node matrices from the frame's, only while those stay
+	within FLARE_SHELL_SHARE of them, so no other object goes without:
+	else the plain veins) */
+	if (distance > 0.001f && MATRICES_FIT(model->node_count, FLARE_SHELL_SHARE))
+	{
+		float value = (float)object->flare * (1.f / 255.f), pull = 0.04f / distance;
+		float shell[4] = {1.f + 0.2f * value * value, (renderer.eye[0] - object->center[0]) * pull,
+			(renderer.eye[1] - object->center[1]) * pull, (renderer.eye[2] - object->center[2]) * pull};
+
+		flare->matrices = renderer.matrices[renderer.frame_index % FRAMES_IN_FLIGHT] + renderer.matrix_count;
+		renderer.matrix_count += model->node_count;
+		convert_node_matrices(object, model, flare->matrices, node_count, shell);
+		flare->mode = MODEL_FLARE_DEPTH;
+	}
 }
 
 static void render_object(const struct n64_object *object)
@@ -6027,6 +6530,7 @@ static void render_object(const struct n64_object *object)
 	T3DVec3 center;
 	int node_count;
 	int far;
+	float flare_distance_squared = 0.f;
 	/* (debug flags looked up once: asked for each object in each view) */
 	static int no_objects = -1, first_person_far = -1;
 
@@ -6056,6 +6560,8 @@ static void render_object(const struct n64_object *object)
 		float distance_squared = dx * dx + dy * dy + dz * dz;
 		float radius = object->radius;
 
+		flare_distance_squared = distance_squared;
+
 		/* wholly past the fog's end (before the frustum: the cheaper test) */
 		if (renderer.fog && distance_squared > (renderer.fog_end + radius) * (renderer.fog_end + radius))
 			return;
@@ -6077,7 +6583,7 @@ static void render_object(const struct n64_object *object)
 	object_in_view = 1;
 	node_count = object->node_count < model->node_count ? object->node_count : model->node_count;
 	standin_queueing = NULL;
-	if (node_count <= 0 || renderer.matrix_count + model->node_count > MATRICES_PER_FRAME)
+	if (node_count <= 0 || !MATRICES_FIT(model->node_count, 1))
 		return;
 	/* (the view models kept: the weapon, not the arms, n64_render_game.c;
 	on the PC Expansion cartridge only the arms rank with decoration in a
@@ -6178,66 +6684,26 @@ static void render_object(const struct n64_object *object)
 			}
 		}
 	}
-	for (int n = 0; n < node_count; n++)
-	{
-		const float *m = object->node_matrices + (object_node_remap ? object_node_remap[n] : n) * 13;
-		/* The matrix in tiny3d's 16.16 fixed point: t3d_mat4_to_fixed_3x4
-		multiplied each number by 65536 before truncating it; here that is in
-		the scales already (the node's times WORLD_SCALE / MODEL_SCALE, the
-		position's WORLD_SCALE). A power of two scales a float exactly and
-		rounds with it, so each product is the same number as before, 12
-		multiplications a node fewer (and its copy through the stack and the
-		call): where a product had been too small for a float's exponent its
-		fixed point is 0 either way */
-		float axes = m[0] * (WORLD_SCALE / MODEL_SCALE * 65536.0f);
-		float rows[4][3] = {
-			{m[1] * axes, m[2] * axes, m[3] * axes},
-			{m[4] * axes, m[5] * axes, m[6] * axes},
-			{m[7] * axes, m[8] * axes, m[9] * axes},
-			{m[10] * (WORLD_SCALE * 65536.0f), m[11] * (WORLD_SCALE * 65536.0f), m[12] * (WORLD_SCALE * 65536.0f)},
-		};
-
-		if (!renderer.first_person && n < 64 && object->head_node >= 0 && object->head_node < node_count &&
-			(object->head_mask[n >> 5] & (1UL << (n & 31))))
-		{
-			/* Render-only 1.8x head hierarchy, about its animated pivot. Head
-			and helmet vertices share the transform; gameplay matrices stay intact. */
-			const float *head = object->node_matrices + object->head_node * 13;
-			for (int axis = 0; axis < 3; axis++)
-			{
-				for (int k = 0; k < 3; k++) rows[axis][k] *= 1.8f;
-				rows[3][axis] = (head[10 + axis] + (m[10 + axis] - head[10 + axis]) * 1.8f) * (WORLD_SCALE * 65536.0f);
-			}
-		}
-		/* (as t3d_mat4_to_fixed_3x4 packs them: the integer halves, then the
-		fractions, a row at a time; the last column 0, 0, 0, 1 -- written as
-		words that may alias the matrix's halves, which matrices[0]'s copy
-		below reads) */
-		for (int y = 0; y < 4; y++)
-		{
-			typedef uint64_t __attribute__((may_alias)) fixed_words;
-			uint32_t fixed0 = (uint32_t)(int32_t)rows[y][0];
-			uint32_t fixed1 = (uint32_t)(int32_t)rows[y][1];
-			uint32_t fixed2 = (uint32_t)(int32_t)rows[y][2];
-			uint64_t integers = (fixed0 & 0xFFFF0000) | (fixed1 >> 16);
-			uint64_t fractions = (fixed0 << 16) | (fixed1 & 0xFFFF);
-
-			integers <<= 32;
-			integers |= (fixed2 & 0xFFFF0000) | (y == 3);
-			fractions <<= 32;
-			fractions |= fixed2 << 16;
-			*(fixed_words *)matrices[n].m[y].i = integers;
-			*(fixed_words *)matrices[n].m[y].f = fractions;
-		}
-	}
-	/* nodes the game does not have (a model with more nodes than its
-	animation drives) keep the first node's matrix */
-	for (int n = node_count; n < model->node_count; n++)
-		matrices[n] = matrices[0];
+	convert_node_matrices(object, model, matrices, node_count, NULL);
 converted_already:
 	renderer.objects++;
 	unsigned long color = ((unsigned long)object->tint[3] << 24) | ((unsigned long)object->tint[0] << 16) |
 		((unsigned long)object->tint[1] << 8) | object->tint[2];
+	struct flare_draw flare = {0};
+
+	if (object->flare && shield_flare && !renderer.first_person)
+		flare_prepare(object, model, node_count, matrices, flare_distance_squared, &flare);
+	/* (SCREEN CHEAT: no body; its veins with a plain depth test, or where the
+	flash would be, its shape flat in the colour) */
+	if (flare_only)
+	{
+		if (!flare.mode && !flare.color)
+		{
+			standin_queueing = NULL;
+			return;
+		}
+		flare.mode = !flare.mode ? MODEL_FLARE_FLAT : MODEL_FLARE_DEPTH;
+	}
 
 	/* (a run of batches alike drawn as one: its first's block holds them
 	all, mark_batch_runs) */
@@ -6246,7 +6712,10 @@ converted_already:
 		for (int b = model->far_first; b < model->far_first + model->far_count;
 			b += batch_run_length(model->first_batch + b))
 		{
-			queue_draw(model - models.models, b, color, matrices);
+			if (!flare_only)
+				queue_draw(model - models.models, b, color, matrices);
+			if (flare.mode)
+				queue_flare(model - models.models, b, flare.color, flare.matrices, flare.mode, flare.scale, flare.haze);
 		}
 		standin_queueing = NULL;
 		return;
@@ -6267,7 +6736,13 @@ converted_already:
 			continue;
 		geometry = &models.geometries[geometry_index];
 		for (int b = geometry->first_batch; b < geometry->first_batch + geometry->batch_count; b += batch_run_length(b))
-			queue_draw(model - models.models, b - model->first_batch, color, matrices);
+		{
+			if (!flare_only)
+				queue_draw(model - models.models, b - model->first_batch, color, matrices);
+			if (flare.mode)
+				queue_flare(model - models.models, b - model->first_batch, flare.color, flare.matrices, flare.mode,
+					flare.scale, flare.haze);
+		}
 	}
 	standin_queueing = NULL;
 }
