@@ -2204,8 +2204,9 @@ static rspq_block_t *model_modes[MODEL_MODE_COUNT];
 typedef char verify_model_mode_sort_bits[MODEL_MODE_COUNT <= 32 ? 1 : -1];
 static void flare_veins_update(void);
 /* (SCREEN CHEAT: the object drawn is its flare alone,
-n64_render_object_flare_only; the flat flare's mode only in a Screen Cheat
-game, n64_screen_cheat_stub.c, set before the level's load) */
+n64_render_object_flare_only; the flat flare's mode, recorded at the start
+with the others, drawn only in a Screen Cheat game, n64_screen_cheat_stub.c,
+set before the level's load) */
 static int flare_only;
 extern unsigned char n64_screen_cheat;
 static int flare_mode_wanted(int mode);
@@ -5690,7 +5691,8 @@ and kept for good, whatever the tier: recorded at a game's start -- the tier
 set at the menu's end -- the flare modes' blocks lay in the middle of the
 heap, past the map's arena, which then could not grow for a larger map:
 "no memory to resize map arena: 3072 -> 4471 KB" on the PC Expansion's
-Death Island and Infinity. About 1 KB) */
+Death Island and Infinity. About 1-2 KB: three modes with Screen Cheat's flat
+flare) */
 static int flare_mode_wanted(int mode)
 {
 	(void)mode;
