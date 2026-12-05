@@ -6345,8 +6345,7 @@ static void flush_draws(void)
 
 		if (draw_mode == MODEL_FLARE_FLAT)
 		{
-			if (!model_modes[MODEL_FLARE_FLAT])
-				continue;
+			/* (its mode's block is recorded at the start, record_model_modes) */
 			flare_flat_setup(draw->color);
 			flared = 1;
 		}
