@@ -141,8 +141,8 @@ enum
 	MATERIAL_WATER = 1024,
 	/* a model glow of one emitted colour (a teleporter's energy), drawn
 	translucent at GLOW_ALPHA (tools/n64/models.py glow_texture); in the
-	level, a teleporter's field: untextured, its colour on its vertices, as
-	water at GLOW_ALPHA (tools/n64/level.py field_colour) */
+	level, a teleporter's field: drawn as water is, at GLOW_ALPHA, its
+	texture's colour (tools/n64/level.py field_colour) */
 	MATERIAL_BLEND = 2048,
 	/* natural terrain whose colour map is in tiles, a batch's own with the
 	light baked in (tools/n64/terrain_tiles.py): drawn tile x (0.5 +
@@ -151,6 +151,19 @@ enum
 	/* a chicago water's falls (Damnation's and Timberland's waterfalls):
 	MATERIAL_WATER drawn at FALLS_ALPHA (tools/n64/level.py) */
 	MATERIAL_FALLS = 8192,
+	/* a texture that slides, at its rate in the file's slide table (Halo's
+	map animation "slide": a teleporter's field, a shield's noise, the falls'
+	streaks; slide_tile) */
+	MATERIAL_SLIDE = 16384,
+};
+
+/* a sliding texture's record (MATERIAL_SLIDE): its rates, the tile's origin
+moving 1/32 texel a second in s and t. A level's or the models' file has
+slide_count of them, after its batches (a level's) or its segments (the
+models') */
+struct texture_slide
+{
+	int16_t texture, s_rate, t_rate, pad;
 };
 
 /* the water's opacity (MATERIAL_WATER) */
@@ -175,7 +188,7 @@ struct level_header
 	uint32_t indices_offset, indices_size;
 	/* the clusters' owners: BSP cluster indices (level_cluster) */
 	uint32_t owners_offset;
-	uint16_t owner_total, pad;
+	uint16_t owner_total, slide_count;
 	/* (version 5, a streamed level: its chunks, level_chunk) */
 	uint32_t stream_offset;
 };
@@ -253,6 +266,8 @@ static struct
 	struct level_cluster *clusters;
 	uint16_t *owners;
 	struct level_batch *batches;
+	/* (its sliding textures' rates, texture_slide) */
+	struct texture_slide *slides;
 	T3DVertPacked *vertices;
 	/* each batch's triangle strips (draw_batch), chunks of tiny3d index
 	buffers converted in place */
@@ -457,7 +472,7 @@ struct models_header
 	char magic[4];
 	uint32_t version;
 	uint16_t texture_count, model_count, region_count, permutation_count;
-	uint16_t geometry_count, batch_count, segment_count, pad;
+	uint16_t geometry_count, batch_count, segment_count, slide_count;
 	uint32_t textures_offset, models_offset, regions_offset, permutations_offset;
 	uint32_t geometries_offset, batches_offset, segments_offset;
 	uint32_t vertices_offset, indices_offset;
@@ -574,6 +589,8 @@ static struct
 	struct geometry_record *geometries;
 	struct model_batch *batches;
 	struct model_segment *segments;
+	/* (the sliding textures' rates, texture_slide) */
+	struct texture_slide *slides;
 	char path[64], map_name[32];
 	struct loaded_model *loaded;
 	unsigned long loaded_bytes;
@@ -3707,6 +3724,13 @@ static void load_models(const char *map_name)
 	models.geometries = (struct geometry_record *)(models.data + models.header->geometries_offset);
 	models.batches = (struct model_batch *)(models.data + models.header->batches_offset);
 	models.segments = (struct model_segment *)(models.data + models.header->segments_offset);
+	/* (the sliding textures' rates follow the segments) */
+	models.slides = NULL;
+	if (models.header->slide_count && file_span(models.header->vertices_offset, models.header->segments_offset +
+		(unsigned long)models.header->segment_count * sizeof(struct model_segment), models.header->slide_count,
+		sizeof(struct texture_slide)))
+		models.slides = (struct texture_slide *)(models.data + models.header->segments_offset +
+			models.header->segment_count * sizeof(struct model_segment));
 	models.sprites = calloc(models.header->texture_count, sizeof(sprite_t *));
 	models.texture_users = calloc(models.header->texture_count, sizeof(unsigned short));
 	models.texture_size = calloc(models.header->texture_count, sizeof(unsigned long));
@@ -4193,6 +4217,17 @@ int n64_render_load_level(const char *map_name, int low)
 	level.clusters = (struct level_cluster *)(level.data + level.header->clusters_offset);
 	level.owners = (uint16_t *)(level.data + level.header->owners_offset);
 	level.batches = (struct level_batch *)(level.data + level.header->batches_offset);
+	/* (the sliding textures' rates follow the batches) */
+	level.slides = NULL;
+	if (level.header->slide_count)
+	{
+		unsigned long slides_offset = level.header->batches_offset +
+			(unsigned long)level.header->batch_count * sizeof(struct level_batch);
+
+		if (!file_span(level.header->vertices_offset, slides_offset, level.header->slide_count, sizeof(struct texture_slide)))
+			n64_fatal("invalid native level slide table");
+		level.slides = (struct texture_slide *)(level.data + slides_offset);
+	}
 	if (level.stream)
 	{
 		memset(level.batch_chunk, 0xff, level.header->batch_count * sizeof(uint16_t));
@@ -4484,6 +4519,37 @@ void n64_render_frame_begin(void)
 
 static void record_material(int index);
 
+/* a sliding texture (MATERIAL_SLIDE) after its setup -- a material's or a
+model batch's recorded block, which uploaded it with its tile at 0: the
+tile's origin at its rates (texture_slide, 1/32 texel a second) times the
+time, within the texture (its repeats wrap it) */
+static void slide_tile(const struct texture_slide *slides, int count, int texture, int width, int height)
+{
+	for (int i = 0; slides && i < count; i++)
+	{
+		if (slides[i].texture != texture)
+			continue;
+		/* (in 10.2 fixed point: 1/32 texel a second x 4 / 1000 a ms) */
+		int64_t ms = (int64_t)(get_ticks() / (TICKS_PER_SECOND / 1000));
+		int s = (int)((slides[i].s_rate * ms / 8000) % (width * 4));
+		int t = (int)((slides[i].t_rate * ms / 8000) % (height * 4));
+
+		rdpq_set_tile_size_fx(TILE0, s < 0 ? s + width * 4 : s, t < 0 ? t + height * 4 : t,
+			s < 0 ? s + width * 4 : s, t < 0 ? t + height * 4 : t);
+		return;
+	}
+}
+
+/* (a level material's: its texture drawn, MATERIAL_SLIDE) */
+static void slide_level_material(int index)
+{
+	int texture = level.materials[index].texture;
+
+	if (texture >= 0 && level.sprites[texture] && !debug_untextured)
+		slide_tile(level.slides, level.header->slide_count, texture, level.textures[texture].width,
+			level.textures[texture].height);
+}
+
 /* a material's mode and texture: recorded the first time it is used (the
 CPU's work of working out the RDP's modes and texture upload, once) */
 static void set_material(int index)
@@ -4497,6 +4563,8 @@ static void set_material(int index)
 		/* Same native commands without a recording when its table cannot
 		   be allocated. Never dereference the failed allocation. */
 		record_material(index);
+		if (level.materials[index].flags & MATERIAL_SLIDE)
+			slide_level_material(index);
 		return;
 	}
 	if (!level.material_blocks[fog][index])
@@ -4506,6 +4574,8 @@ static void set_material(int index)
 		level.material_blocks[fog][index] = rspq_block_end();
 	}
 	rspq_block_run(level.material_blocks[fog][index]);
+	if (level.materials[index].flags & MATERIAL_SLIDE)
+		slide_level_material(index);
 }
 
 /* a natural material's detail map over what its own pass drew (that pass
@@ -4651,8 +4721,12 @@ static void record_material(int index)
 	if (material->flags & (MATERIAL_WATER | MATERIAL_BLEND))
 	{
 		/* water, a teleporter's field: the vertices' colour at a constant
-		opacity (the shade's alpha is the fog) */
-		rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, SHADE), (0, 0, 0, ENV)));
+		opacity (the shade's alpha is the fog); textured, both by the
+		texel's (the falls' streaks, the field's noise in its colour) */
+		if (textured)
+			rdpq_mode_combiner(RDPQ_COMBINER1((TEX0, 0, SHADE, 0), (TEX0, 0, ENV, 0)));
+		else
+			rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, SHADE), (0, 0, 0, ENV)));
 	}
 	else if (tiled)
 	{
@@ -5754,6 +5828,9 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	if (key != renderer.current_texture || (color == 0xFFFFFF && current_color != 0xFFFFFF))
 	{
 		rspq_block_run(loaded->setups[b]);
+		if ((batch->flags & MATERIAL_SLIDE) && sprite)
+			slide_tile(models.slides, models.header->slide_count, batch->texture,
+				models.textures[batch->texture].width, models.textures[batch->texture].height);
 		renderer.current_texture = key;
 		current_color = 0xFFFFFF;
 	}
