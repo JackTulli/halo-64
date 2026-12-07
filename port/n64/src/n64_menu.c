@@ -277,6 +277,9 @@ static struct
 	int standard_video;
 	/* PROJECTILES: 0 off, 1 light, 2 heavy, 3 full (n64_projectiles_set_mode) */
 	int projectiles;
+	/* SHIELD FLARE: 0 off, 1 simple, 2 standard
+	(n64_render_set_shield_flare) */
+	int shield_flare;
 	/* HUD STYLE 64: the HUD redrawn for the N64 (n64_hud_set_style) */
 	int hud_style;
 	/* ZOOM SHADE (HUD STYLE 64's): N64_ZOOM_SHADE_*, one of zoom_shades
@@ -1011,7 +1014,7 @@ enum { TITLE_MULTIPLAYER, TITLE_FIREFIGHT, TITLE_CONTROLS, TITLE_SETTINGS, TITLE
 #define RUMBLE_PULSE_FRAMES 12
 static const char *const difficulties[4] = {"EASY", "NORMAL", "HEROIC", "LEGENDARY"};
 enum { SETTING_CHUNKY, SETTING_HUD, SETTING_VIDEO, SETTING_HUD_STYLE, SETTING_ZOOM_SHADE, SETTING_MARKERS, SETTING_FIELD_OF_VIEW,
-	SETTING_WIDESCREEN, SETTING_ANIMATIONS, SETTING_PARTICLES, SETTING_PROJECTILES, SETTING_DECALS, SETTING_VIEW_MODEL,
+	SETTING_WIDESCREEN, SETTING_ANIMATIONS, SETTING_PARTICLES, SETTING_PROJECTILES, SETTING_SHIELD_FLARE, SETTING_DECALS, SETTING_VIEW_MODEL,
 	SETTING_ARMS, SETTING_TERRAIN, SETTING_STANDINS, SETTING_ANTIALIAS, SETTING_DEDITHER, SETTING_HUD_INSET,
 	SETTING_COUNTER, SETTING_SOUND_QUALITY, SETTING_BACK, SETTING_COUNT };
 /* (the speed measure's answer kept in the record: none yet, fast, slow) */
@@ -1074,6 +1077,7 @@ static int resolution_step(int chunky, int step)
 }
 static const char *const terrain_details[4] = {"FULL", "HIGH", "MEDIUM", "LOW"};
 static const char *const projectile_values[4] = {"OFF", "LIGHT", "HEAVY", "FULL"};
+static const char *const shield_flare_values[3] = {"OFF", "SIMPLE", "STANDARD"};
 
 static int terrain_step(int value, int step)
 {
@@ -1113,7 +1117,9 @@ static __attribute__((cold)) void settings_pack(unsigned char *bytes)
 	bytes[5] = (unsigned char)menu.chunky;
 	bytes[6] = (unsigned char)menu.half_animation;
 	bytes[7] = (unsigned char)menu.no_particles;
-	bytes[8] = (unsigned char)menu.view_model;
+	/* (SHIELD FLARE in bits 6 and 7, kept as 0 STANDARD, 2 OFF, 3 SIMPLE: 0,
+	STANDARD, in the records kept before it; 1 is read as STANDARD) */
+	bytes[8] = (unsigned char)(menu.view_model | (menu.shield_flare ^ 2) << 6);
 	/* (byte 9 was the display's 480i, then high detail when that was 480i:
 	set with ultra detail, so a record from then -- 3 with byte 9 -- is read
 	as the ultra detail it was) */
@@ -1198,7 +1204,10 @@ static __attribute__((cold)) int settings_unpack(const unsigned char *bytes)
 		menu.chunky = RESOLUTION_ULTRA;
 	menu.half_animation = bytes[6] != 0;
 	menu.no_particles = bytes[7] != 0;
-	menu.view_model = bytes[8] <= 3 ? bytes[8] : 0;
+	menu.view_model = (bytes[8] & 0x3F) <= 3 ? bytes[8] & 0x3F : 0;
+	menu.shield_flare = (bytes[8] >> 6 & 3) ^ 2;
+	if (menu.shield_flare > N64_SHIELD_FLARE_STANDARD)
+		menu.shield_flare = N64_SHIELD_FLARE_STANDARD;
 	menu.widescreen = bytes[10] != 0;
 	menu.hud_inset = bytes[11] <= HUD_INSET_MAXIMUM && !(bytes[11] % HUD_INSET_STEP) ? bytes[11] : 0;
 	menu.fps_counter = bytes[12] != 0;
@@ -1259,6 +1268,7 @@ static __attribute__((cold)) void settings_load(void)
 	saved_read = 1;
 	menu.field_of_view = FOV_DEFAULT;
 	menu.projectiles = 1;
+	menu.shield_flare = N64_SHIELD_FLARE_STANDARD;
 	saved_present = eeprom_present() != EEPROM_NONE;
 	if (!saved_present)
 	{
@@ -2321,6 +2331,7 @@ static void draw_settings(int item)
 		[SETTING_ANIMATIONS] = {"HALF: POSES, YOUR GUN'S TOO, AT HALF THE RATE", "(HALVED AGAIN WITH 3 OR 4 PLAYERS)"},
 		[SETTING_PARTICLES] = {"MUZZLE FLASHES, SPARKS, DUST AND BLOOD", ""},
 		[SETTING_PROJECTILES] = {"TRACERS AND GLOWING BOLTS; HEAVY: SHORT TRAILS,", "FULL: LONG TRAILS TOO (SLOWER; LESS IF NO ROOM)"},
+		[SETTING_SHIELD_FLARE] = {"THE GOLD VEINS AND WISPS OVER A SHIELD THAT IS", "HIT; SIMPLE: A GOLD FLASH (FASTER); OFF: NONE"},
 		[SETTING_DECALS] = {"BULLET HOLES, BLOOD AND SCORCH MARKS ON", "WALLS AND FLOORS (OFF: A LITTLE FASTER)"},
 		[SETTING_VIEW_MODEL] = {"YOUR GUN AND ARMS: HIGHER HAS MORE TRIANGLES;", "OFF IN SPLIT: LOW, NONE WITH 3-4 PLAYERS (FASTER)"},
 		[SETTING_ARMS] = {"THE ARMS THAT HOLD YOUR GUN; OFF: THE GUN ALONE", "(FASTER); AUTO: OFF AT THE N64'S DRAWING SPEED"},
@@ -2414,6 +2425,11 @@ static void draw_settings(int item)
 		case SETTING_PROJECTILES:
 			label = "PROJECTILES";
 			snprintf(value, sizeof(value), "%s", projectile_values[menu.projectiles]);
+			break;
+		case SETTING_SHIELD_FLARE:
+			label = "SHIELD FLARE";
+			snprintf(value, sizeof(value), "%s", shield_flare_values[menu.shield_flare <= N64_SHIELD_FLARE_STANDARD ?
+				menu.shield_flare : N64_SHIELD_FLARE_STANDARD]);
 			break;
 		case SETTING_DECALS:
 			label = "DECALS";
@@ -3296,6 +3312,10 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 				if (setting == SETTING_PROJECTILES && (pad->left || pad->right || pad->pressed.a))
 					menu.projectiles = pad->left ? (menu.projectiles ? menu.projectiles - 1 : 3) :
 						menu.projectiles < 3 ? menu.projectiles + 1 : 0;
+				if (setting == SETTING_SHIELD_FLARE && (pad->left || pad->right || pad->pressed.a))
+					menu.shield_flare = pad->left ?
+						(menu.shield_flare ? menu.shield_flare - 1 : N64_SHIELD_FLARE_STANDARD) :
+						menu.shield_flare < N64_SHIELD_FLARE_STANDARD ? menu.shield_flare + 1 : 0;
 				if (setting == SETTING_DECALS && (pad->left || pad->right || pad->pressed.a))
 					menu.no_decals = !menu.no_decals;
 				if (setting == SETTING_ANTIALIAS && (pad->left || pad->right || pad->pressed.a))
@@ -3550,6 +3570,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			n64_render_set_standins(!menu.no_standins);
 			n64_render_set_markers(!menu.no_markers);
 			n64_projectiles_set_mode(menu.projectiles);
+			n64_render_set_shield_flare(menu.shield_flare);
 			n64_paint_set_decals(!menu.no_decals);
 			n64_render_set_antialias(menu.antialias);
 			n64_render_set_standard_video(menu.standard_video);

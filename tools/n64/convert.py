@@ -638,6 +638,18 @@ INTERIOR_MODELS = ("lifepod_crashed",)
 INTERIOR_BUDGET = 2000
 
 
+def write_shield_pop(xmap, defs, filesystem):
+    """a shield pop's particles' own pictures (SHIELD FLARE: effects.py
+    PopPictures); optional, so a map whose pictures fail is converted all the
+    same, without its table (its pops are drawn as round glows)"""
+    from .effects import PopPictures
+    try:
+        stats = PopPictures(xmap, defs).write(filesystem)
+        print(f"{xmap.name} shield pop pictures: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+    except Exception as error:  # noqa: BLE001 (any failure: the round glows)
+        (Path(filesystem) / "fx" / f"{xmap.name}.pop").unlink(missing_ok=True)
+        print(f"{xmap.name} shield pop pictures: left out ({type(error).__name__}: {error})")
+
 def write_campaign_assets(xmap, repacker, filesystem):
     """a campaign level's render geometry, models and particles: the level
     streamed by cluster (level.py, version 5: too big to keep in memory),
@@ -684,6 +696,7 @@ def write_campaign_assets(xmap, repacker, filesystem):
     print(f"{xmap.name} stand-ins: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
     stats = EffectParticles(xmap, repacker.defs).write(filesystem / "fx" / f"{xmap.name}.fx")
     print(f"{xmap.name} particles: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+    write_shield_pop(xmap, repacker.defs, filesystem)
     write_list(filesystem / "tex" / f"{xmap.name}.list",
                sorted(builder.used_textures.union(*(m.textures.used_textures for m in model_sets))))
 
@@ -794,6 +807,7 @@ def main():
         from . import dynamic
         stats = dynamic.write(xmap, repacker.defs, args.filesystem / "fx" / f"{xmap.name}.dyn")
         print(f"{xmap.name} dynamic geometry: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+        write_shield_pop(xmap, repacker.defs, args.filesystem)
         # the shared files the map uses (tools/n64/prune.py removes the rest)
         from .level import write_list
         # (the lighter level's own textures too: without them prune.py
