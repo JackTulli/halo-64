@@ -122,10 +122,16 @@ enum
 	light baked in (tools/n64/terrain_tiles.py): drawn tile x (0.5 +
 	detail), with MATERIAL_DETAIL's texture its detail map */
 	MATERIAL_TILED = 4096,
+	/* a chicago water's falls (Damnation's and Timberland's waterfalls):
+	MATERIAL_WATER drawn at FALLS_ALPHA (tools/n64/level.py) */
+	MATERIAL_FALLS = 8192,
 };
 
 /* the water's opacity (MATERIAL_WATER) */
 #define WATER_ALPHA 128
+/* the falls' (MATERIAL_FALLS): about 0.70, Halo's sheet over its middle (the
+shader's data); at WATER_ALPHA they were a thin veil */
+#define FALLS_ALPHA 179
 /* a translucent glow's (MATERIAL_BLEND) */
 #define GLOW_ALPHA 112
 
@@ -4584,7 +4590,7 @@ static void record_material(int index)
 		rdpq_mode_blender(RDPQ_BLENDER((IN_RGB, ZERO, IN_RGB, ONE)));
 	rdpq_mode_end();
 	if (material->flags & MATERIAL_WATER)
-		rdpq_set_env_color(RGBA32(255, 255, 255, WATER_ALPHA));
+		rdpq_set_env_color(RGBA32(255, 255, 255, material->flags & MATERIAL_FALLS ? FALLS_ALPHA : WATER_ALPHA));
 	else if (textured && (material->flags & MATERIAL_DETAIL))
 		rdpq_set_env_color(RGBA32(128, 128, 128, 255));
 	else if (textured && (material->flags & MATERIAL_DOUBLE))
