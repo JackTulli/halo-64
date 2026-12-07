@@ -155,6 +155,14 @@ OVERLAY_MEAN = 0.88
 # smudges on these passes away from the eye; whatever goes wrong there, a
 # texel darkens by a third at most
 OVERLAY_FLOOR_LEVEL = 5
+# a multiplayer level's unlit chicago map whose alpha is soft (Death Island's
+# shore waves: the mask of their band, fading at its edges) as an IA8 texture
+# of that alpha times this, its colour on the vertices (unlit_colour): the sea
+# shows through, as it shows between Halo's foam streaks (the foam map's alpha
+# averages 0.45 under the mask). IA8 32x32 is 1 KB, as the CI4 32x64 it
+# replaces is (with its palette, a little more)
+UNLIT_SOFT_ALPHA = 0.5
+UNLIT_SOFT_BOX = (32, 32)
 
 # natural terrain: an environment shader with detail maps whose base map
 # spans at least TERRAIN_REPEAT_UNITS world units a repeat -- a colour map
@@ -682,6 +690,18 @@ class LevelBuilder:
         # (a Custom Edition map's level: its transparent shaders' materials,
         # drawn unlit -- unlit_first_map)
         self.unlit_materials = set()
+        # a multiplayer level's (convert.py: not the campaign's) alpha-blended
+        # chicago shaders drawn unlit too, as Halo draws them, except those
+        # with water, river or stream in their name (WATER_NAMES). Lit by
+        # their material's summary, the PC maps' were dark: Death Island's
+        # shore waves and Gephyrophobia's light strips have no lightmap, and
+        # their summary is black. Their first map as it is, blended as
+        # before; a map white everywhere drawn white (Gephyrophobia's halogen
+        # strips: a10's light), as there is no Custom Edition stand-in here;
+        # a soft alpha kept (UNLIT_SOFT_ALPHA)
+        self.unlit_chicago = False
+        # (those soft maps' colours, by texture: their vertices')
+        self.unlit_colour = {}
 
     def fields(self, struct_name):
         return {f.name: o for o, f in self.defs.fields(struct_name)}
@@ -1040,6 +1060,14 @@ class LevelBuilder:
                     if texture is not None:
                         if opaque:
                             flags &= ~MATERIAL_TRANSPARENT
+                        index = self.add_material(texture, flags, shade, tint=tint)
+                        self.unlit_materials.add(index)
+                        self.material_by_shader[shader_datum] = index
+                        return index
+                elif self.unlit_chicago and group == "schi" and not any(
+                        word in tag.name.split("\\")[-1].lower() for word in WATER_NAMES):
+                    texture, _ = self.unlit_first_map(tag, multiplayer=True)
+                    if texture is not None:
                         index = self.add_material(texture, flags, shade, tint=tint)
                         self.unlit_materials.add(index)
                         self.material_by_shader[shader_datum] = index
@@ -1498,7 +1526,7 @@ class LevelBuilder:
             return self.texture(found[0], fmt="RGBA16", box=(64, 32))
         return self.texture(found[0], dither=choice is not None and choice.option == "ci4-64x64" and choice.dither)
 
-    def unlit_first_map(self, tag):
+    def unlit_first_map(self, tag, multiplayer=False):
         """a Custom Edition level's transparent shader (an alpha-blended
         generic, chicago or chicago extended one: those dropped_shader
         keeps): (texture, opaque), or (None, False).
@@ -1519,7 +1547,12 @@ class LevelBuilder:
         (ce_prepare.py) for a bitmap only Custom Edition's bitmaps.map has
         (No Remorse's surf; surfaces on Area 53, H2 Zanzibar and
         Hydrolysis): unlit, it would be a white slab. A map that is really
-        white everywhere is left as it was too."""
+        white everywhere is left as it was too.
+
+        multiplayer (a multiplayer level's unlit_chicago), where there is no
+        stand-in: a map white everywhere is drawn white, and a map whose
+        alpha is soft is an IA8 texture of that alpha, x UNLIT_SOFT_ALPHA,
+        its colour (by its alpha) on the vertices (unlit_colour)."""
         found = []
 
         def on_dependency(t, address, f, path, group, datum):
@@ -1530,7 +1563,7 @@ class LevelBuilder:
         Walker(self.map, self.defs).walk(tag, on_dependency=on_dependency)
         if not found:
             return None, False
-        key = ("unlit", found[0])
+        key = ("unlit", found[0], multiplayer)
         if key not in self.texture_by_bitmap:
             bitmap = self.map.tag(found[0])
             images = bitmap_images(self.map, bitmap, self.defs) if bitmap is not None else []
@@ -1542,8 +1575,24 @@ class LevelBuilder:
                 img = img.convert("RGBA")
             # (white and opaque everywhere: the stand-in -- or a map that is
             # really white everywhere, left as it was too)
-            if img is None or all(low >= 255 for low, _ in img.getextrema()):
+            if img is None or (not multiplayer and all(low >= 255 for low, _ in img.getextrema())):
                 self.texture_by_bitmap[key] = (None, False)
+            elif multiplayer and any(0 < a < 255 for a in img.getchannel("A").getdata()):
+                # (a soft alpha: UNLIT_SOFT_ALPHA)
+                alpha = img.getchannel("A")
+                weights = list(alpha.getdata())
+                total = sum(weights) or 1
+                colour = tuple(sum(c * w for c, w in zip(channel.getdata(), weights)) / total / 255.0
+                               for channel in img.split()[:3])
+                soft = Image.new("RGBA", img.size, (255, 255, 255, 0))
+                soft.putalpha(alpha.point(lambda a: int(round(a * UNLIT_SOFT_ALPHA))))
+                brightness, self.texture_brightness = self.texture_brightness, 1.0
+                try:
+                    index = self.write_texture(soft, bitmap.name, fmt="IA8", box=UNLIT_SOFT_BOX)
+                finally:
+                    self.texture_brightness = brightness
+                self.unlit_colour[index] = colour
+                self.texture_by_bitmap[key] = (index, False)
             else:
                 opaque = img.getchannel("A").getextrema()[0] >= 255
                 choice = self.texture_choice(found[0])
@@ -1635,8 +1684,10 @@ class LevelBuilder:
                         color, lightmap = list(self.water_colour[material]), None
                     elif material in self.unlit_materials:
                         # (a Custom Edition level's transparent shader: unlit,
-                        # its texture as it is -- unlit_first_map)
-                        color, lightmap = [1.0, 1.0, 1.0], None
+                        # its texture as it is -- unlit_first_map; a soft
+                        # map's colour on the vertices, unlit_colour)
+                        color = list(self.unlit_colour.get(self.materials[material][0], (1.0, 1.0, 1.0)))
+                        lightmap = None
                     vertex =((px, py, pz), n, (u, vv), tuple(min(1.0, max(0.0, c)) for c in color), lightmap)
                     # the same vertex twice (position, texture coordinate,
                     # light): one, so that batches share it
