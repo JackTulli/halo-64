@@ -25,7 +25,9 @@ models' quality (n64_render_set_view_model_quality), the animation rate
 the screen's edges for a television's overscan (n64_hud_set_inset), the FPS
 counter (off unless turned on); the settings and controls are kept in the
 cartridge's EEPROM (settings_load, settings_save). After a
-game, its results first. n64_menu_run returns the choices; the
+game's end, its setup again (the game's own results table showed the
+scores; after Firefight's end, its results page first; the pause menu's
+MAIN MENU goes to the title). n64_menu_run returns the choices; the
 game side (port/n64/game/n64_game.c) makes the game.
 */
 
@@ -876,7 +878,8 @@ static struct pad pads[4];
 
 /* testing (port.json flag "debug_menu=<script>"): a press every 20 frames,
 one character each: u d l r (d-pad), a b z s (A, B, Z, START) on port 1,
-upper case on port 2, '.' none */
+upper case on port 2, '.' none; right after a game, the next press waits
+until the setup has settled (n64_menu_run), so none is lost */
 static char script[64];
 static int script_position = -1;
 
@@ -948,7 +951,6 @@ static void read_pads(void)
 		pad->left |= direction == 3;
 		pad->right |= direction == 4;
 	}
-	scripted_press();
 }
 
 /* ---------- the screens */
@@ -2952,24 +2954,24 @@ static int team_setup_input(struct n64_menu_choice *c, int *screen, int automate
 	return start;
 }
 
+/* Firefight's results page (n64_game.c n64_game_results): the wave reached,
+the score, each player's Covenant. A multiplayer game has none: its results
+table showed the scores before the menu (n64_score_table.h) */
 static void draw_results(const char *const *lines, int count)
 {
-	/* (more than eight players and bots: a taller panel, from higher up) */
-	int top = count > 9 ? 52 : 92, bottom = count > 9 ? 440 : 400;
+	int top = 92, bottom = 400;
 
 	panel(112, top, 528, bottom, 0xC0001028);
 	frame_line(112, top, 528, bottom, FRAME_COLOR);
 	text_centered(menu.large, SCREEN_W / 2, top + 44, TEXT_BRIGHT, "GAME OVER");
 	panel(152, top + 58, 488, top + 58 + LINE, 0x808CC0FF);
-	/* (the winner, then each player and bot: up to twelve) */
-	for (int i = 0; i < count && i < 13; i++)
+	/* (the wave, then the score and each player: up to six lines) */
+	for (int i = 0; i < count && i < 6; i++)
 	{
 		if (i == 0)
 			text_centered(menu.large, SCREEN_W / 2, top + 94, TEXT_BRIGHT, lines[i]);
-		else if (count > 9)
-			text_centered(menu.small, SCREEN_W / 2, top + 108 + i * 20, TEXT_COLOR, lines[i]);
 		else
-			text_centered(menu.small, SCREEN_W / 2, 200 + i * (count > 6 ? 20 : 26), TEXT_COLOR, lines[i]);
+			text_centered(menu.small, SCREEN_W / 2, 200 + i * 26, TEXT_COLOR, lines[i]);
 	}
 	text_centered(menu.small, SCREEN_W / 2, bottom - 12, TEXT_DIM, "PRESS A");
 }
@@ -3058,6 +3060,13 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		n64_debug_text("debug_map", cycle_text, sizeof(cycle_text)) ||
 		n64_debug_text("debug_players", cycle_text, sizeof(cycle_text));
 	float cycle_frame = menu.frame;
+	/* (right after a game, on its setup: what a controller pressed while
+	the menu loaded -- the A or START that left the game's results table, one
+	more, a B, Z, R or a push of the stick -- does nothing. A controller's
+	input is taken once the setup has shown for 10 frames, counted from
+	cycle_frame, the menu's first, and that controller's A and START are up.
+	setup_settling has one bit for each controller still settling) */
+	int setup_settling = screen == SCREEN_SETUP ? 0xF : 0;
 	setup_normalize_bots(c, automated_roster);
 
 	if (cycle)
@@ -3076,6 +3085,24 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 
 		menu.frame += 1.f;
 		read_pads();
+		for (int p = 0; p < 4 && setup_settling; p++)
+		{
+			joypad_buttons_t held = joypad_get_buttons(p);
+
+			if (!(setup_settling & (1 << p)))
+				continue;
+			memset(&pads[p].pressed, 0, sizeof(pads[p].pressed));
+			pads[p].up = pads[p].down = pads[p].left = pads[p].right = 0;
+			/* (a stick held meanwhile steps again only once let go) */
+			if (pads[p].stick_held)
+				pads[p].stick_timer = 1 << 30;
+			if (!held.a && !held.start && menu.frame >= cycle_frame + 10.f)
+				setup_settling &= ~(1 << p);
+		}
+		/* (a debug_menu script's press waits until every controller has
+		settled) */
+		if (!setup_settling)
+			scripted_press();
 #ifdef HALO_N64_ONLINE
 		{
 			static enum n64_link_state was;
