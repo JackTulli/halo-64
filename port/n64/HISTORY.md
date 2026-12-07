@@ -5,6 +5,62 @@ The running log of the N64 port's state, newest first, as it was kept in
 building and playing). Each entry says what changed and why; the
 technical detail (functions, files, measurements) is here.
 
+7 December: version 0.8.0, forty pull requests by jz-k, #53 to #92
+(details, tests and measurements in each pull request's description).
+
+- Settings and options: the GAMECUBE control style, a GameCube controller's
+  two sticks (#53); HUD STYLE 64's own reticles and its ZOOM SHADE row
+  (#55); ARMS, the first-person arms AUTO, ON or OFF (#58); SOUND QUALITY,
+  the mixing rate AUTO, CLEAN or CRUNCHY (#62); TEAMMATE MARKERS in team
+  games (#85, with the objectives' nav points of #78); HIGH DETAIL VIDEO,
+  SAFE by default (#87, a temporary workaround); SHIELD FLARE, Halo's gold
+  flare on a hit shield and its pop, OFF, SIMPLE or STANDARD (#90, merged
+  with #91); each player's colour on the pause menu (#61); SHIELDS, a
+  content option for every game type (#89).
+- Game types: SCREEN CHEAT and TEAM SCREEN CHEAT, in which no player sees
+  another (#88), a hidden player's shield flare shown alone (#91); BOT
+  MATCH removed, SLAYER with bots plays the same game (#77). The bots' and
+  SCREEN CHEAT's code are modules of their own, `bots.dso` and
+  `screencheat.dso` (`tools/n64_build.py`, `tools/n64/rombuilder.py`
+  MODULES), and SCREEN CHEAT's game type picture is
+  `assets/gametype/screen-cheat.png` (the ROM Builder's payload carries it).
+- Bots: they pick up and switch weapons, throw grenades, fire the plasma
+  pistol at Halo's pace, see riders and respect active camouflage (#54);
+  drive vehicles and ride with a teammate driver (#72); play the
+  objectives of Capture the Flag, King of the Hill, Oddball and Race (#79).
+- The HUD: the sniper rifle's angle ticks and range readouts where the Xbox
+  has them with HUD STYLE ORIGINAL (#56); HUD STYLE 64's 3-4 player shield
+  bar in WIDESCREEN (#68) and its score (#81); the scores' table at a game's
+  end (#83); King of the Hill's hill band and the CTF flags' cloth (#80);
+  the pickup prompt names the flamethrower and the energy sword (#67).
+- Drawing: zoomed views keep the level in the RSP's fixed-point range
+  (#64); a seated Spartan keeps its armour colour (#65) and the Warthog's
+  driver no longer shakes (#66); the VI's resample filter alone with
+  ANTI-ALIASING and DEDITHER off (#60); one full RDP sync a frame (#86);
+  four-player depth resets as 1-cycle rectangles (#92, a temporary
+  workaround for the Analogue 3D); the frame's matrix room checked after a
+  flush and smaller on a short heap (#69); the animation cache in 1 KB
+  chunks (#57); the path state's heap sized to the search (#75).
+- Maps: Damnation's and Timberland's waterfalls as water (#82); Death
+  Island's shore waves and Gephyrophobia's light strips unlit, not dark
+  (#84); Custom Edition: room for a player's respawn (#63), a model's
+  identical geometries stored once (#59), no black squares round additive
+  reticles (#70), the campaign maps given to the conversion (#71), flat
+  base maps drawn with their detail maps (#73), shared textures from the
+  Halo PC data (#74). The README's debug_game_type (#76).
+- Merged in one go in the order the descriptions give (#54, #72, #69, #79,
+  #77, #88; #55 before #56, #58 and #62; #78 before #85; #91 bringing #90).
+  The conflicts were resolved as the descriptions say: every new Settings
+  row kept; the settings record's byte 14 holds TERRAIN DETAIL in bits 0-5,
+  HIGH DETAIL VIDEO in bit 6 and TEAMMATE MARKERS in bit 7, byte 8 VIEW
+  MODEL and SHIELD FLARE in bits 6-7, byte 13 the Rumble Paks and SOUND
+  QUALITY; `n64_menu_game_bots` gone with BOT MATCH; HUD STYLE 64's
+  generated header and context files made again by
+  `tools/n64/hud64/hud64_gen.py` on the merged sources (it reproduces both
+  sides' files exactly); `MATRICES_FIT` reads `renderer.matrix_room` (#69's
+  smaller room on a short heap); `clear_depth(int narrow)` with #86's
+  comment and #92's.
+
 18 November: version 0.7.0: the two-controller schemes below, the ROM
 Builder on macOS and Linux (pull request 52 by jz-k:
 `tools/n64/rombuilder_unix.py` takes the release's programs from its

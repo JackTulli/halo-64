@@ -2,4 +2,4 @@
 window title and on the game's title page (tools/n64_build.py compiles it
 into port/n64/src/n64_menu.c as HALO64_VERSION)"""
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
