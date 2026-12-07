@@ -272,6 +272,9 @@ static struct
 	int no_standins;
 	/* TEAMMATE MARKERS off (n64_render_set_markers) */
 	int no_markers;
+	/* HIGH DETAIL VIDEO STANDARD; 0, SAFE, the default (a temporary
+	workaround: n64_render_set_standard_video) */
+	int standard_video;
 	/* PROJECTILES: 0 off, 1 light, 2 heavy, 3 full (n64_projectiles_set_mode) */
 	int projectiles;
 	/* HUD STYLE 64: the HUD redrawn for the N64 (n64_hud_set_style) */
@@ -1007,7 +1010,7 @@ enum { TITLE_MULTIPLAYER, TITLE_FIREFIGHT, TITLE_CONTROLS, TITLE_SETTINGS, TITLE
 /* the buzz a controller gives when its rumble is turned on (frames) */
 #define RUMBLE_PULSE_FRAMES 12
 static const char *const difficulties[4] = {"EASY", "NORMAL", "HEROIC", "LEGENDARY"};
-enum { SETTING_CHUNKY, SETTING_HUD, SETTING_HUD_STYLE, SETTING_ZOOM_SHADE, SETTING_MARKERS, SETTING_FIELD_OF_VIEW,
+enum { SETTING_CHUNKY, SETTING_HUD, SETTING_VIDEO, SETTING_HUD_STYLE, SETTING_ZOOM_SHADE, SETTING_MARKERS, SETTING_FIELD_OF_VIEW,
 	SETTING_WIDESCREEN, SETTING_ANIMATIONS, SETTING_PARTICLES, SETTING_PROJECTILES, SETTING_DECALS, SETTING_VIEW_MODEL,
 	SETTING_ARMS, SETTING_TERRAIN, SETTING_STANDINS, SETTING_ANTIALIAS, SETTING_DEDITHER, SETTING_HUD_INSET,
 	SETTING_COUNTER, SETTING_SOUND_QUALITY, SETTING_BACK, SETTING_COUNT };
@@ -1118,9 +1121,12 @@ static __attribute__((cold)) void settings_pack(unsigned char *bytes)
 	bytes[10] = (unsigned char)menu.widescreen;
 	bytes[11] = (unsigned char)menu.hud_inset;
 	bytes[12] = (unsigned char)menu.fps_counter;
-	/* (TEAMMATE MARKERS off in bit 7 over TERRAIN DETAIL's 0-3: 0, on, in the
-	records kept before the row) */
-	bytes[14] = (unsigned char)(menu.terrain_detail | (menu.no_markers != 0) << 7);
+	/* (byte 14: TERRAIN DETAIL in bits 0-5; HIGH DETAIL VIDEO STANDARD in
+	bit 6, 0 in the records kept before it, so that they read SAFE; TEAMMATE
+	MARKERS off in bit 7, 0, on, in the records kept before the row. A build
+	from before the rows reads a record with either set as TERRAIN DETAIL out
+	of range: its default) */
+	bytes[14] = (unsigned char)(menu.terrain_detail | (menu.standard_video != 0) << 6 | (menu.no_markers != 0) << 7);
 	/* (byte 15, a bit each, 0 in the records kept before them: DECALS off,
 	ANTI-ALIASING on, DEDITHER on, HUD RESOLUTION STANDARD, HUD STYLE 64,
 	bit 4; OBSTACLE STAND-INS off, bit 5, so that a record from before the
@@ -1196,7 +1202,8 @@ static __attribute__((cold)) int settings_unpack(const unsigned char *bytes)
 	menu.widescreen = bytes[10] != 0;
 	menu.hud_inset = bytes[11] <= HUD_INSET_MAXIMUM && !(bytes[11] % HUD_INSET_STEP) ? bytes[11] : 0;
 	menu.fps_counter = bytes[12] != 0;
-	menu.terrain_detail = (bytes[14] & 0x7F) <= 3 ? bytes[14] & 0x7F : 0;
+	menu.terrain_detail = (bytes[14] & 0x3F) <= 3 ? bytes[14] & 0x3F : 0;
+	menu.standard_video = (bytes[14] >> 6) & 1;
 	menu.no_markers = bytes[14] >> 7;
 	menu.no_decals = bytes[15] & 1;
 	menu.antialias = (bytes[15] >> 1) & 1;
@@ -2307,6 +2314,7 @@ static void draw_settings(int item)
 	/* what the chosen row does, under the list */
 	static const char *const help[SETTING_COUNT][2] = {
 		[SETTING_CHUNKY] = {"MEDIUM 256 ACROSS, CHUNKY HALF, HIGH 640X240,", "ULTRA 480I (LESS WHERE THE MAP LEAVES NO ROOM)"},
+		[SETTING_VIDEO] = {"SAFE AVOIDS A FREEZE SOME FAST SYSTEMS SHOW AT", "HIGH DETAIL 3D OR HUD (LESS SMOOTHING, NO DEDITHER)"},
 		[SETTING_HUD_STYLE] = {"ORIGINAL: HALO'S OWN HUD; 64: HALO'S HUD REDRAWN", "FOR THE N64'S SCREEN (LARGER TEXT AND NUMBERS)"},
 		[SETTING_ZOOM_SHADE] = {"OUTSIDE A ZOOMED SCOPE: BLEND SHADES (SLOWER),", "DITHER STIPPLES; AUTO MEASURES THE DRAWING SPEED"},
 		[SETTING_FIELD_OF_VIEW] = {"HOW WIDE YOU SEE IN FIRST PERSON, IN DEGREES", "ACROSS (70 AS IN HALO; WIDER DRAWS MORE: SLOWER)"},
@@ -2326,8 +2334,8 @@ static void draw_settings(int item)
 #endif
 		[SETTING_WIDESCREEN] = {"ANAMORPHIC: A 16:9 PICTURE, FOR A SCREEN", "THAT STRETCHES THE IMAGE TO 16:9"},
 		[SETTING_MARKERS] = {"A GREEN TRIANGLE OVER EACH TEAMMATE IN TEAM GAMES", "(OFF: NONE, AND NO TIME OR MEMORY SPENT ON THEM)"},
-		[SETTING_ANTIALIAS] = {"SMOOTHS THE EDGES OF WALLS, GROUND AND OBJECTS", "(THE N64'S OWN ANTI-ALIASING: SLOWER)"},
-		[SETTING_DEDITHER] = {"THE N64'S FILTER THAT SMOOTHS THE DITHER", "OUT OF THE PICTURE'S COLOURS"},
+		[SETTING_ANTIALIAS] = {"SMOOTHS THE EDGES OF WALLS, GROUND AND OBJECTS", "(SLOWER; LESS AT HIGH DETAIL 3D/HUD WITH SAFE VIDEO)"},
+		[SETTING_DEDITHER] = {"THE N64'S FILTER THAT SMOOTHS THE DITHER OUT OF", "COLOURS (OFF AT HIGH DETAIL 3D/HUD WITH SAFE VIDEO)"},
 		[SETTING_HUD_INSET] = {"MOVES THE HUD IN FROM THE SCREEN'S EDGES, FOR", "TELEVISIONS THAT CUT THEM OFF"},
 		[SETTING_COUNTER] = {"FRAMES A SECOND AND TIMINGS AT THE TOP", ""},
 		[SETTING_SOUND_QUALITY] = {"CRUNCHY MIXES AT 11 KHZ: A ROUGHER SOUND; AUTO:", "11 KHZ AT THE N64'S DRAWING SPEED, ELSE 22 KHZ"},
@@ -2367,6 +2375,10 @@ static void draw_settings(int item)
 			nothing to choose) */
 			snprintf(value, sizeof(value), "%s", menu.chunky >= RESOLUTION_HIGH ? "SAME AS 3D" :
 				menu.hud_standard ? "STANDARD" : "HIGH DETAIL");
+			break;
+		case SETTING_VIDEO:
+			label = "HIGH DETAIL VIDEO";
+			snprintf(value, sizeof(value), "%s", menu.standard_video ? "STANDARD" : "SAFE");
 			break;
 		case SETTING_HUD_STYLE:
 			label = "HUD STYLE";
@@ -3258,6 +3270,8 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 					menu.chunky = resolution_step(menu.chunky, 1);
 				if (setting == SETTING_HUD && menu.chunky < RESOLUTION_HIGH && (pad->left || pad->right || pad->pressed.a))
 					menu.hud_standard = !menu.hud_standard;
+				if (setting == SETTING_VIDEO && (pad->left || pad->right || pad->pressed.a))
+					menu.standard_video = !menu.standard_video;
 				if (setting == SETTING_HUD_STYLE && (pad->left || pad->right || pad->pressed.a))
 					menu.hud_style = !menu.hud_style;
 				if (setting == SETTING_ZOOM_SHADE && pad->left)
@@ -3529,6 +3543,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			n64_projectiles_set_mode(menu.projectiles);
 			n64_paint_set_decals(!menu.no_decals);
 			n64_render_set_antialias(menu.antialias);
+			n64_render_set_standard_video(menu.standard_video);
 			n64_render_set_high_detail(menu.chunky == RESOLUTION_ULTRA ? N64_DETAIL_ULTRA :
 				menu.chunky == RESOLUTION_HIGH ? N64_DETAIL_HIGH : 0);
 			n64_render_set_hud_detail(!CAMPAIGN_CARTRIDGE && !menu.hud_standard);

@@ -44,6 +44,23 @@ VI's filter smooths the edges with) and DEDITHER (the VI rebuilding colour
 from the 16-bit picture's dither; libdragon takes it at 320 across only
 with the VI's anti-aliasing filter): the VI's filters, display_filters */
 static int want_antialias, want_dedither;
+/* Settings: HIGH DETAIL VIDEO, SAFE (the default) or STANDARD. A TEMPORARY
+WORKAROUND, to remove once the stop below is fixed where it happens: outside
+the emulator, on one system's fastest mode, a progressive display 640 pixels
+across stopped the whole system for good (black or frozen picture, sound
+stopped) when the VI's anti-aliasing filter was on, the RDP was filling
+pictures, and the shown or filled picture lay in the first 4 MB of memory.
+With the VI's resampling only (no anti-aliasing filter, no divot, no
+dedither) the same pictures did not stop it; on the N64 and in the emulator
+(ares) neither setting stops. SAFE: every progressive display wider than 320
+-- high detail's (640, or its 520 and 480 fallbacks: not tried there, taken
+as the same) and HUD RESOLUTION HIGH DETAIL's -- gets the resampling only;
+ANTI-ALIASING then smooths only the edges the RDP blends itself, and DEDITHER
+does nothing on those displays. Nothing else changes: the same buffers in
+the same places, no memory and no work a frame. STANDARD: the filters as
+before. The 320x240 display, ultra detail's 480i and the menu's are never
+touched (a 320-wide picture and 640x480 interlaced did not stop it) */
+static int want_standard_video;
 /* Settings: HUD RESOLUTION HIGH DETAIL (n64_render_set_hud_detail): the
 game's display at 640x240 at 240p, as high detail's, while its 3D stays at
 320x240, drawn into a picture of its own (hud3d, with game_zbuf), and each
@@ -78,6 +95,13 @@ static filter_options_t display_filters(void)
 	if (!want_antialias && !want_dedither)
 		return FILTERS_RESAMPLE;
 	return want_dedither ? FILTERS_RESAMPLE_ANTIALIAS_DEDITHER : FILTERS_RESAMPLE_ANTIALIAS;
+}
+
+/* (a game display's filters: display_filters, or with HIGH DETAIL VIDEO
+SAFE the resampling only on a progressive display wider than 320) */
+static filter_options_t wide_display_filters(int width, interlace_mode_t interlaced)
+{
+	return !want_standard_video && width > 320 && interlaced == INTERLACE_OFF ? FILTERS_RESAMPLE : display_filters();
 }
 #define SCREEN_WIDTH screen_width
 #define SCREEN_HEIGHT screen_height
@@ -1471,6 +1495,13 @@ void n64_render_set_anamorphic(int on)
 	anamorphic = on != 0;
 }
 
+/* Settings: HIGH DETAIL VIDEO (temporary: want_standard_video), from the
+next display made */
+void n64_render_set_standard_video(int on)
+{
+	want_standard_video = on != 0;
+}
+
 /* Settings: DEDITHER, from the next display made (the game's at a map's
 start, the menu's when it comes back) */
 void n64_render_set_dedither(int on)
@@ -1687,7 +1718,7 @@ static int try_hud_detail(void)
 	/* (240p, as high detail: no interlaced picture for the HUD; 480i is
 	ultra detail's alone) */
 	display_init((resolution_t){.width = 640, .height = 240, .interlaced = INTERLACE_OFF}, DEPTH_16_BPP, 2,
-		GAMMA_NONE, display_filters());
+		GAMMA_NONE, wide_display_filters(640, INTERLACE_OFF));
 	hud3d = surface_alloc(FMT_RGBA16, width, height);
 	game_zbuf = surface_alloc(FMT_RGBA16, width, height);
 	n64_display_lend(NULL, 0);
@@ -1792,7 +1823,8 @@ static void try_high_detail(void)
 			}
 			display_init((resolution_t){.width = modes[i].width, .height = modes[i].height,
 				.interlaced = modes[i].interlaced ? INTERLACE_FULL : INTERLACE_OFF},
-				DEPTH_16_BPP, modes[i].buffers, GAMMA_NONE, display_filters());
+				DEPTH_16_BPP, modes[i].buffers, GAMMA_NONE,
+				wide_display_filters(modes[i].width, modes[i].interlaced ? INTERLACE_FULL : INTERLACE_OFF));
 			n64_display_lend(NULL, 0);
 			screen_width = modes[i].width;
 			screen_height = modes[i].height;
