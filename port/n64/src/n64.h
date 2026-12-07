@@ -806,6 +806,9 @@ struct n64_menu_choice
 	int enhanced_fx; /* enum n64_impact_fx */
 	int big_head;
 	int paintball;
+	/* SHIELDS OFF: Halo's own no-shields game option, for the whole game
+	(0, the default: shields on) */
+	int no_shields;
 	/* an online game (the online cartridge, HALO_N64_ONLINE): the Link's
 	game played, the map its; whether it has teams and the player's team.
 	to_online: the next menu opens on ONLINE */
@@ -1025,6 +1028,10 @@ struct n64_hud64_state
 	/* shield 0-1, above 1 the overshield (Halo's overcharge levels, to 5);
 	health 0-1 */
 	float shield, health;
+	/* a game with no shields (Halo's no-shields game option: the game
+	setup's SHIELDS OFF): the health gauge drawn alone, in its place, as
+	Halo's hud_unit.c draws the health meter and no shield meter then */
+	unsigned char health_alone;
 	/* the health's colour as Halo picks it (its unit HUD's cutoffs: the
 	middle colour, the low one), 0xRRGGBB with the top byte set; 0: the
 	design's */

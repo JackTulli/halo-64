@@ -191,6 +191,12 @@ static void n64_game_start(
 		snprintf(variant_name, sizeof(variant_name), "%.*s", n64_pro_weapons ? length - 4 : length, name);
 		variant = *game_engine_get_variant_by_name(&temporary_variant, variant_name);
 	}
+	/* SHIELDS OFF: Halo's own NO SHIELDS game option, for every game type
+	(game_engine.c holds each player's shield at 0; Halo's HUD shows no
+	shield meter). Firefight keeps its shields */
+	if (!n64_choice.firefight && n64_choice.no_shields)
+		SET_FLAG(variant.universal_variant.flags, _game_variant_no_shields_bit, TRUE);
+
 	if (n64_choice.firefight)
 		variant.universal_variant.score_to_win = N64_SCORE_TO_WIN_NONE;
 	else if (n64_choice.score > 0)
@@ -310,6 +316,8 @@ void n64_game_setup(
 #endif
 	n64_choice.big_head = n64_debug_flag("debug_big_head");
 	n64_choice.paintball = n64_debug_flag("debug_paintball");
+	/* (port.json flag "debug_no_shields": SHIELDS OFF) */
+	n64_choice.no_shields = n64_debug_flag("debug_no_shields");
 	if (n64_debug_flag("debug_golden_style"))
 		for (i = 0; i < 4; i++) n64_controls[i].scheme = N64_SCHEME_GOLDEN_STYLE;
 	/* (port.json flags "debug_high_detail", "debug_ultra_detail": the 3D in

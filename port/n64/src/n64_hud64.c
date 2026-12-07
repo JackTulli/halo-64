@@ -1583,7 +1583,11 @@ static void shield(const struct n64_hud64_state *st, int R, int Tp, int split)
 	uint32_t outline = st->shield_flash ? blend(HUD64_OUTLINE, st->shield_flash_colour, st->shield_flash) : HUD64_OUTLINE;
 	uint32_t tray = st->shield_flash ? blend(HUD64_BLUE, st->shield_flash_colour, st->shield_flash) : HUD64_BLUE;
 
-	draw_ref(&set->ref[split ? HUD64_REF_SHIELD_S_FRAME : HUD64_REF_SHIELD_FRAME], sx0, Tp, outline, 1, tray, 255, 0, 0);
+	/* (a game with no shields, health_alone: the health gauge alone, in its
+	place -- no shield frame, meter or badge, as Halo's hud_unit.c draws no
+	shield meter then) */
+	if (st->show_shield)
+		draw_ref(&set->ref[split ? HUD64_REF_SHIELD_S_FRAME : HUD64_REF_SHIELD_FRAME], sx0, Tp, outline, 1, tray, 255, 0, 0);
 	/* (640 across: the shield's own meter there, a column a pixel, so that
 	the recharge moves a pixel at a time, not 2) */
 	int meter = split ? HUD64_METER_SHIELD_S : HUD64_METER_SHIELD;
@@ -1598,7 +1602,8 @@ static void shield(const struct n64_hud64_state *st, int R, int Tp, int split)
 	flat; the level's meter over it leaves the lost part showing */
 	float held = st->shield_ghost ? st->shield_held : 0.f;
 
-	for (int level = 0; level < 5 && (level == 0 || st->shield > (float)level || held > (float)level); level++)
+	for (int level = 0; st->show_shield && level < 5 && (level == 0 || st->shield > (float)level || held > (float)level);
+		level++)
 	{
 		uint32_t c = level ? hud64_overcharge[level] : HUD64_BLUE;
 		float v = st->shield - (float)level, h = held - (float)level;
@@ -1624,7 +1629,7 @@ static void shield(const struct n64_hud64_state *st, int R, int Tp, int split)
 	/* (the badge left of the bar at 1-2 players -- its
 	outline, its unlit slot, and lit at any shield its fill and crest in
 	each level's colour in turn, as the meter's levels) */
-	if (!split)
+	if (!split && st->show_shield)
 	{
 		draw_ref(&set->ref[HUD64_REF_BADGE_EDGE], sx0, Tp, outline, 0, 0, HUD64_ALPHA_EDGE, 0, 0);
 		draw_ref(&set->ref[HUD64_REF_BADGE_SLOT], sx0, Tp, HUD64_BLUE, 0, 0, HUD64_ALPHA_BADGE_SLOT, 0, 0);
@@ -2438,7 +2443,7 @@ void n64_hud64_draw(const struct n64_hud64_state *st, int x0, int y0, int x1, in
 
 		if (st->show_ammo || st->show_grenades)
 			ammo_full(st, L, Tp);
-		if (st->show_shield)
+		if (st->show_shield || st->health_alone)
 			shield(st, R, Tp, 0);
 		/* (not where the frame shows Halo's own -- label_halo) */
 		if (st->show_sensor && ar->sensor_label && !n64_hud64_label_halo)
@@ -2479,7 +2484,7 @@ void n64_hud64_draw(const struct n64_hud64_state *st, int x0, int y0, int x1, in
 			keep++;
 		if (st->show_ammo || st->show_grenades)
 			ammo_split(st, L, Tp, R);
-		if (st->show_shield)
+		if (st->show_shield || st->health_alone)
 			shield(st, R, Tp, 1);
 		sc_w = score_column(f, st);
 		if (st->show_score)

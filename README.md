@@ -558,7 +558,11 @@ gamepad that has motors).
 
 A multiplayer game's **CONTENT** screen (game setup) sets the WEAPONS
 players and bots start with, the VEHICLES (map default, or none at all),
-IMPACT FX (enhanced, original or off), BIG HEAD and PAINTBALL.
+SHIELDS (on, or off: Halo's own no-shields option, in every game type; hits
+take health at once, only health packs heal, and the HUD shows the health
+alone), IMPACT FX (enhanced, original or off), BIG HEAD and PAINTBALL.
+Like the other content options, SHIELDS stays as chosen for the session:
+a new session starts with shields on.
 
 ## Editing the campaign level
 
@@ -686,7 +690,8 @@ Builder carries, are built without them: `python3 tools/n64_build.py
   ultra detail without the menu), `debug_hud_detail` (HUD RESOLUTION high
   detail in the games `debug_map` and `debug_cycle` start),
   `debug_view_model=<0-3>`, `debug_no_counter` (no frames-a-second counter
-  in a game `debug_map` starts).
+  in a game `debug_map` starts), `debug_no_shields` (the session starts
+  with SHIELDS OFF: games the menu starts and games `debug_map` starts).
 - Drawing: `debug_chase` (view 1 follows its player), `debug_overview`,
   `debug_untextured`, `debug_no_level`, `debug_no_objects`,
   `debug_no_first_person`, `debug_no_hud` (a plain crosshair instead),
