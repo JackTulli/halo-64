@@ -1464,6 +1464,9 @@ void n64_game_free_map(
 	n64_bots_module_end();
 	n64_screen_cheat_module_end();
 	n64_particles_release();
+	/* (the looks of King of the Hill's band and the flags' cloth, when a
+	game read them: n64_dynamic.c) */
+	n64_dynamic_release();
 #ifdef HALO_N64_CAMPAIGN
 	n64_campaign_stop();
 #endif
