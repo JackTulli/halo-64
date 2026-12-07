@@ -4640,9 +4640,11 @@ void game_engine_update_non_deterministic(
 				game_engine_globals.postgame_progress = 1.0f;
 
 #ifdef HALO_N64
-			/* back to the N64's own menu (port/n64/src/n64_menu.c), which
-			shows the results: any player's A or START once the scores are
-			up, or by itself after fifteen seconds */
+			/* back to the N64's own menu (port/n64/src/n64_menu.c), on its
+			setup screen with the game's choices (the results table showed
+			the scores; after Firefight, which has no table, its results
+			page comes first): any player's A or START once the scores are
+			up, or by itself fifteen seconds into state 3 */
 			game_engine_globals.postgame_timer -= delta_seconds;
 			if (game_engine_globals.postgame_progress >= 1.0f &&
 				(test_any_gamepad_button(_gamepad_analog_button_a) ||

@@ -25,7 +25,8 @@ models' quality (n64_render_set_view_model_quality), the animation rate
 the screen's edges for a television's overscan (n64_hud_set_inset), the FPS
 counter (off unless turned on); the settings and controls are kept in the
 cartridge's EEPROM (settings_load, settings_save). After a
-game, its results first. n64_menu_run returns the choices; the
+game, its setup again (the game's own results table showed the scores;
+after Firefight, its results page first). n64_menu_run returns the choices; the
 game side (port/n64/game/n64_game.c) makes the game.
 */
 
@@ -2952,24 +2953,24 @@ static int team_setup_input(struct n64_menu_choice *c, int *screen, int automate
 	return start;
 }
 
+/* Firefight's results page (n64_game.c n64_game_results): the wave reached,
+the score, each player's Covenant. A multiplayer game has none: its results
+table showed the scores before the menu (n64_score_table.h) */
 static void draw_results(const char *const *lines, int count)
 {
-	/* (more than eight players and bots: a taller panel, from higher up) */
-	int top = count > 9 ? 52 : 92, bottom = count > 9 ? 440 : 400;
+	int top = 92, bottom = 400;
 
 	panel(112, top, 528, bottom, 0xC0001028);
 	frame_line(112, top, 528, bottom, FRAME_COLOR);
 	text_centered(menu.large, SCREEN_W / 2, top + 44, TEXT_BRIGHT, "GAME OVER");
 	panel(152, top + 58, 488, top + 58 + LINE, 0x808CC0FF);
-	/* (the winner, then each player and bot: up to twelve) */
-	for (int i = 0; i < count && i < 13; i++)
+	/* (the wave, then the score and each player: up to six lines) */
+	for (int i = 0; i < count && i < 6; i++)
 	{
 		if (i == 0)
 			text_centered(menu.large, SCREEN_W / 2, top + 94, TEXT_BRIGHT, lines[i]);
-		else if (count > 9)
-			text_centered(menu.small, SCREEN_W / 2, top + 108 + i * 20, TEXT_COLOR, lines[i]);
 		else
-			text_centered(menu.small, SCREEN_W / 2, 200 + i * (count > 6 ? 20 : 26), TEXT_COLOR, lines[i]);
+			text_centered(menu.small, SCREEN_W / 2, 200 + i * 26, TEXT_COLOR, lines[i]);
 	}
 	text_centered(menu.small, SCREEN_W / 2, bottom - 12, TEXT_DIM, "PRESS A");
 }
@@ -3058,6 +3059,12 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		n64_debug_text("debug_map", cycle_text, sizeof(cycle_text)) ||
 		n64_debug_text("debug_players", cycle_text, sizeof(cycle_text));
 	float cycle_frame = menu.frame;
+	/* (right after a game, on its setup: the A or START that left the
+	game's results table, or one more pressed while the menu loaded, starts
+	nothing -- the setup takes A and START once it has shown for 10 frames,
+	counted from cycle_frame, the menu's first, and every controller's A
+	and START are up) */
+	int setup_settling = screen == SCREEN_SETUP;
 	setup_normalize_bots(c, automated_roster);
 
 	if (cycle)
@@ -3076,6 +3083,20 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 
 		menu.frame += 1.f;
 		read_pads();
+		if (setup_settling)
+		{
+			int held = 0;
+
+			for (int p = 0; p < 4; p++)
+			{
+				joypad_buttons_t buttons = joypad_get_buttons(p);
+
+				held |= buttons.a || buttons.start;
+				pads[p].pressed.a = pads[p].pressed.start = 0;
+			}
+			if (!held && menu.frame >= cycle_frame + 10.f)
+				setup_settling = 0;
+		}
 #ifdef HALO_N64_ONLINE
 		{
 			static enum n64_link_state was;

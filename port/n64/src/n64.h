@@ -860,8 +860,9 @@ void n64_menu_free(void *p);
 void *n64_menu_sprite_load(const char *path);
 void n64_menu_sprite_free(void *p);
 
-/* runs the menu until a game is chosen (after a game, its results first:
-lines of text); the choice keeps what was chosen last time */
+/* runs the menu until a game is chosen (after a Firefight game, its
+results page first: lines of text; after any other game, its setup); the
+choice keeps what was chosen last time */
 int n64_menu_run(struct n64_menu_choice *choice, const char *const *results, int result_count);
 /* One stable automatic bot roster is shared by lobby previews and spawn. */
 void n64_bots_prepare_lobby(void);

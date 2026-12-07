@@ -368,8 +368,18 @@ void n64_game_cycle_frame(
 
 /* ---------- the menu's games (main.c's main_menu_load, HALO_N64) */
 
-/* the winner, then up to 12 players (4 on the controllers, 8 bots) */
-#define N64_RESULT_LINES 13
+/* A game's end, three steps (n64_score_table.h names the two tables):
+1. the ending table, each view's own (postgame state 1, 7 seconds);
+2. the results table, one view, every player and bot (states 2 and 3)
+   until a player's A or START (taken from its sixth second on), or
+   by itself after 20 seconds (game_engine.c);
+3. the menu's setup screen with the game's choices (n64_menu.c): no
+   results of its own -- the results table showed them.
+Firefight shows neither table: its results (the wave reached, the score,
+each player's Covenant) are the menu's results page, then setup. The
+pause menu's MAIN MENU goes to the menu's title, no table. */
+/* (Firefight's lines: the wave, the score, then 4 players) */
+#define N64_RESULT_LINES 6
 
 static char n64_result_text[N64_RESULT_LINES][64];
 static char const *n64_result_lines[N64_RESULT_LINES];
@@ -390,7 +400,7 @@ static void n64_ascii(
 	out[i] = 0;
 }
 
-/* ---------- the scoreboard (the pause menu's, the results') */
+/* ---------- the scoreboard (the pause menu's) */
 
 /* a row ahead of another: in a team game the leading team's first (red
 when tied), then by score, kills and fewest deaths */
@@ -410,11 +420,9 @@ static boolean n64_score_ahead(
 	return row->deaths < other->deaths;
 }
 
-/* every player and bot of the game as the scoreboard's rows, sorted (and
-their players, if asked) */
+/* every player and bot of the game as the scoreboard's rows, sorted */
 static int n64_score_rows(
 	struct n64_score_row *rows,
-	long *player_indices,
 	int maximum)
 {
 	struct data_iterator iterator;
@@ -470,27 +478,21 @@ static int n64_score_rows(
 		{
 			rows[at] = rows[at - 1];
 			scores[at] = scores[at - 1];
-			if (player_indices)
-				player_indices[at] = player_indices[at - 1];
 		}
 		rows[at] = row;
 		scores[at] = score;
-		if (player_indices)
-			player_indices[at] = player_index;
 		count++;
 	}
 	return count;
 }
 
-/* the game that just ended, for the menu: who won, then each player's
-score, kills and deaths, the best first */
+/* the game that just ended, for the menu: Firefight's results page; after
+any other game none (the results table showed the scores: the menu opens
+on its setup screen) */
 void n64_game_results(
 	void)
 {
-	struct n64_score_row rows[N64_SCORE_ROWS];
-	long player_indices[N64_SCORE_ROWS];
-	char winner[48] = "";
-	int count = 1, row_count, i;
+	int count;
 
 	n64_result_count = 0;
 	if (n64_quit_to_title)
@@ -513,31 +515,10 @@ void n64_game_results(
 #endif
 	if (n64_firefight_active())
 	{
-		n64_result_count = n64_firefight_results(n64_result_text, 6);
+		n64_result_count = n64_firefight_results(n64_result_text, N64_RESULT_LINES);
 		for (count = 0; count < n64_result_count; count++)
 			n64_result_lines[count] = n64_result_text[count];
-		return;
 	}
-	if (!game_engine)
-		return;
-	row_count = n64_score_rows(rows, player_indices, N64_RESULT_LINES - 1);
-	for (i = 0; i < row_count; i++)
-	{
-		snprintf(n64_result_text[count], sizeof(n64_result_text[count]), "%s   %s   (%d KILLS, %d DEATHS)",
-			rows[i].name, rows[i].score, rows[i].kills, rows[i].deaths);
-		n64_result_lines[count] = n64_result_text[count];
-		count++;
-		if (game_engine_did_player_win(player_indices[i]) == TRUE && !winner[0])
-		{
-			if (n64_menu_game_teams(n64_choice.game_type))
-				snprintf(winner, sizeof(winner), "%s TEAM WINS", rows[i].team ? "BLUE" : "RED");
-			else
-				snprintf(winner, sizeof(winner), "%s WINS", rows[i].name);
-		}
-	}
-	snprintf(n64_result_text[0], sizeof(n64_result_text[0]), "%s", winner[0] ? winner : "TIE GAME");
-	n64_result_lines[0] = n64_result_text[0];
-	n64_result_count = count;
 }
 
 /* ---------- the pause menu: START during a game stops its clock and shows
@@ -843,7 +824,7 @@ void n64_game_pause_frame(
 		screen.note = note;
 	}
 	screen.rows = rows;
-	screen.row_count = n64_score_rows(rows, NULL, N64_SCORE_ROWS);
+	screen.row_count = n64_score_rows(rows, N64_SCORE_ROWS);
 	screen.selected = n64_pause_selected;
 	screen.options = 2 + n64_pause_colours();
 	n64_hud_pause(&screen);
