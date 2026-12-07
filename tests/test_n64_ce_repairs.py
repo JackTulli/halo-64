@@ -283,7 +283,9 @@ class ResourceSourceTests(unittest.TestCase):
             self.addCleanup(gc.enable)
         tags = [("bitm", "bloodgulch", True), ("bitm", "a10", True), ("bitm", "nowhere", True)]
         with mock.patch.object(ce_prepare, "xbox_tag_names", tag_names):
-            found = ce_prepare.resource_sources(tags, maps, lambda _: None)
+            # (the Xbox maps' sources; no Halo PC maps given, so none of those)
+            found, from_pc = ce_prepare.resource_sources(tags, maps, lambda _: None)
+        self.assertEqual(from_pc, {})
         self.assertEqual(found, {("bitm", "bloodgulch"): maps / "bloodgulch.map", ("bitm", "a10"): maps / "a10.map"})
         self.assertEqual(held, [0, 0])
         self.assertEqual([ref() for ref in reads], [None, None])
