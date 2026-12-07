@@ -270,6 +270,8 @@ static struct
 	int hud_standard;
 	/* OBSTACLE STAND-INS off (n64_render_set_standins) */
 	int no_standins;
+	/* TEAMMATE MARKERS off (n64_render_set_markers) */
+	int no_markers;
 	/* PROJECTILES: 0 off, 1 light, 2 heavy, 3 full (n64_projectiles_set_mode) */
 	int projectiles;
 	/* HUD STYLE 64: the HUD redrawn for the N64 (n64_hud_set_style) */
@@ -1005,10 +1007,10 @@ enum { TITLE_MULTIPLAYER, TITLE_FIREFIGHT, TITLE_CONTROLS, TITLE_SETTINGS, TITLE
 /* the buzz a controller gives when its rumble is turned on (frames) */
 #define RUMBLE_PULSE_FRAMES 12
 static const char *const difficulties[4] = {"EASY", "NORMAL", "HEROIC", "LEGENDARY"};
-enum { SETTING_CHUNKY, SETTING_HUD, SETTING_HUD_STYLE, SETTING_ZOOM_SHADE, SETTING_FIELD_OF_VIEW, SETTING_WIDESCREEN,
-	SETTING_ANIMATIONS, SETTING_PARTICLES, SETTING_PROJECTILES, SETTING_DECALS, SETTING_VIEW_MODEL, SETTING_ARMS,
-	SETTING_TERRAIN, SETTING_STANDINS, SETTING_ANTIALIAS, SETTING_DEDITHER, SETTING_HUD_INSET, SETTING_COUNTER,
-	SETTING_SOUND_QUALITY, SETTING_BACK, SETTING_COUNT };
+enum { SETTING_CHUNKY, SETTING_HUD, SETTING_HUD_STYLE, SETTING_ZOOM_SHADE, SETTING_MARKERS, SETTING_FIELD_OF_VIEW,
+	SETTING_WIDESCREEN, SETTING_ANIMATIONS, SETTING_PARTICLES, SETTING_PROJECTILES, SETTING_DECALS, SETTING_VIEW_MODEL,
+	SETTING_ARMS, SETTING_TERRAIN, SETTING_STANDINS, SETTING_ANTIALIAS, SETTING_DEDITHER, SETTING_HUD_INSET,
+	SETTING_COUNTER, SETTING_SOUND_QUALITY, SETTING_BACK, SETTING_COUNT };
 /* (the speed measure's answer kept in the record: none yet, fast, slow) */
 enum { SOUND_MEASURE_NONE, SOUND_MEASURE_FAST, SOUND_MEASURE_SLOW };
 
@@ -1116,7 +1118,9 @@ static __attribute__((cold)) void settings_pack(unsigned char *bytes)
 	bytes[10] = (unsigned char)menu.widescreen;
 	bytes[11] = (unsigned char)menu.hud_inset;
 	bytes[12] = (unsigned char)menu.fps_counter;
-	bytes[14] = (unsigned char)menu.terrain_detail;
+	/* (TEAMMATE MARKERS off in bit 7 over TERRAIN DETAIL's 0-3: 0, on, in the
+	records kept before the row) */
+	bytes[14] = (unsigned char)(menu.terrain_detail | (menu.no_markers != 0) << 7);
 	/* (byte 15, a bit each, 0 in the records kept before them: DECALS off,
 	ANTI-ALIASING on, DEDITHER on, HUD RESOLUTION STANDARD, HUD STYLE 64,
 	bit 4; OBSTACLE STAND-INS off, bit 5, so that a record from before the
@@ -1192,7 +1196,8 @@ static __attribute__((cold)) int settings_unpack(const unsigned char *bytes)
 	menu.widescreen = bytes[10] != 0;
 	menu.hud_inset = bytes[11] <= HUD_INSET_MAXIMUM && !(bytes[11] % HUD_INSET_STEP) ? bytes[11] : 0;
 	menu.fps_counter = bytes[12] != 0;
-	menu.terrain_detail = bytes[14] <= 3 ? bytes[14] : 0;
+	menu.terrain_detail = (bytes[14] & 0x7F) <= 3 ? bytes[14] & 0x7F : 0;
+	menu.no_markers = bytes[14] >> 7;
 	menu.no_decals = bytes[15] & 1;
 	menu.antialias = (bytes[15] >> 1) & 1;
 	menu.dedither = (bytes[15] >> 2) & 1;
@@ -2320,6 +2325,7 @@ static void draw_settings(int item)
 		[SETTING_STANDINS] = {"SIMPLE SHAPES FOR OBSTACLES WHEN MEMORY IS SHORT", "(OFF: OBSTACLES MAY VANISH WHEN MEMORY IS SHORT)"},
 #endif
 		[SETTING_WIDESCREEN] = {"ANAMORPHIC: A 16:9 PICTURE, FOR A SCREEN", "THAT STRETCHES THE IMAGE TO 16:9"},
+		[SETTING_MARKERS] = {"A GREEN TRIANGLE OVER EACH TEAMMATE IN TEAM GAMES", "(OFF: NONE, AND NO TIME OR MEMORY SPENT ON THEM)"},
 		[SETTING_ANTIALIAS] = {"SMOOTHS THE EDGES OF WALLS, GROUND AND OBJECTS", "(THE N64'S OWN ANTI-ALIASING: SLOWER)"},
 		[SETTING_DEDITHER] = {"THE N64'S FILTER THAT SMOOTHS THE DITHER", "OUT OF THE PICTURE'S COLOURS"},
 		[SETTING_HUD_INSET] = {"MOVES THE HUD IN FROM THE SCREEN'S EDGES, FOR", "TELEVISIONS THAT CUT THEM OFF"},
@@ -2421,6 +2427,10 @@ static void draw_settings(int item)
 			label = "TERRAIN DETAIL";
 			snprintf(value, sizeof(value), "%s",
 				terrain_details[menu.terrain_detail >= 0 && menu.terrain_detail <= 3 ? menu.terrain_detail : 0]);
+			break;
+		case SETTING_MARKERS:
+			label = "TEAMMATE MARKERS";
+			snprintf(value, sizeof(value), "%s", menu.no_markers ? "OFF" : "ON");
 			break;
 		case SETTING_STANDINS:
 			label = "OBSTACLE STAND-INS";
@@ -3269,6 +3279,8 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 					menu.antialias = !menu.antialias;
 				if (setting == SETTING_STANDINS && (pad->left || pad->right || pad->pressed.a))
 					menu.no_standins = !menu.no_standins;
+				if (setting == SETTING_MARKERS && (pad->left || pad->right || pad->pressed.a))
+					menu.no_markers = !menu.no_markers;
 				if (setting == SETTING_DEDITHER && (pad->left || pad->right || pad->pressed.a))
 				{
 					menu.dedither = !menu.dedither;
@@ -3513,6 +3525,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			n64_render_set_terrain_detail(menu.terrain_detail);
 			/* (read at the map's load) */
 			n64_render_set_standins(!menu.no_standins);
+			n64_render_set_markers(!menu.no_markers);
 			n64_projectiles_set_mode(menu.projectiles);
 			n64_paint_set_decals(!menu.no_decals);
 			n64_render_set_antialias(menu.antialias);
