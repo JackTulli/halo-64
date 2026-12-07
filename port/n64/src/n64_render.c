@@ -5232,6 +5232,10 @@ void n64_render_view(const struct n64_view *view)
 
 		particle_view(&marks, 0);
 		n64_paint_draw(&marks);
+		/* (SCREEN CHEAT: a shooter's shadow, its body unseen -- on the
+		level, under whatever stands in front of it, as the decals) */
+		if (n64_screen_cheat_shadows)
+			n64_screen_cheat_shadows(&marks);
 	}
 	render_phase(PHASE_OBJECTS);
 	renderer.first_person = 0;
@@ -5408,6 +5412,21 @@ int n64_render_object(const struct n64_object *object)
 	object_in_view = 0;
 	render_object(object);
 	return object_in_view;
+}
+
+/* SCREEN CHEAT (n64_render_game.c): the model of what no view draws -- a
+living player's body, what it holds -- kept loaded as a drawn actor's is,
+not drawn, so that a body that dies and a weapon it drops show at once:
+with three or four players no push-out makes room for a model (load_model) */
+void n64_render_keep_model(int model_tag_index)
+{
+	struct model_record *model;
+
+	if (models.data && model_tag_index >= 0 && model_tag_index < models.tag_count &&
+		(model = models.by_tag[model_tag_index]) != NULL)
+	{
+		load_model(model - models.models, N64_TIER_ACTOR, 0);
+	}
 }
 
 /* (the order render_object reads the node matrices in: NULL, their own) */

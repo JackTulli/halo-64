@@ -10,7 +10,11 @@ Halo it takes:
 - pictures: the Halo logo, the multiplayer maps' and game types' pictures
   (ui/<name>.sprite).
 
-    python3 -m tools.n64.ui <ui.map> --filesystem <file tree>
+With --emblem, a game type picture of the port's own is added beside Halo's:
+SCREEN CHEAT's (ui/gametype6.sprite, from assets/gametype/screen-cheat.png:
+project-original art, tools/n64/screen_cheat_emblem.py).
+
+    python3 -m tools.n64.ui <ui.map> --filesystem <file tree> [--emblem <png>]
 """
 
 import argparse
@@ -230,6 +234,22 @@ def export_pictures(xmap, defs, out):
             png.unlink()
             written.append(png.stem)
     return written
+
+
+# the port's own game type pictures after Halo's (0-5): SCREEN CHEAT's
+EMBLEM_PICTURE = "gametype6"
+
+
+def export_emblem(png, out):
+    """SCREEN CHEAT's picture (port/n64/src/n64_menu.c, picture 6): the
+    project-original PNG as it is (already 92 wide, its colours RGBA5551's),
+    as RGBA16 like the other game types' pictures"""
+    out.mkdir(parents=True, exist_ok=True)
+    copy = out / f"{EMBLEM_PICTURE}.png"
+    copy.write_bytes(Path(png).read_bytes())
+    toolpaths.run([MKSPRITE, "--format", "RGBA16", "--compress", "1", "-o", str(out), str(copy)], check=True,
+                  capture_output=True)
+    copy.unlink()
 
 
 def export_scene(xmap, defs, out):
@@ -631,12 +651,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("map", type=Path)
     parser.add_argument("--filesystem", type=Path, required=True)
+    parser.add_argument("--emblem", type=Path, help="SCREEN CHEAT's picture (assets/gametype/screen-cheat.png)")
     args = parser.parse_args()
     xmap = XboxMap(args.map)
     defs = TagDefinitions()
     fonts = [export_font(xmap, defs, t, args.filesystem / "fonts") for t in xmap.tags
              if t.group_name == "font" and t.name in FONTS]
     pictures = export_pictures(xmap, defs, args.filesystem / "ui")
+    if args.emblem:
+        export_emblem(args.emblem, args.filesystem / "ui")
+        pictures.append(EMBLEM_PICTURE)
     cameras = export_scene(xmap, defs, args.filesystem / "ui")
     models = UIModels(xmap, Repacker(xmap, None).defs, "ui", args.filesystem)
     sky = [t for t in xmap.tags if t.group_name == "mode" and t.name == SKY]

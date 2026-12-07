@@ -137,7 +137,7 @@ static const struct
 {
 	const char *variant, *name;
 	int teams;
-	int picture; /* in ui/game_type_grafix's order */
+	int picture; /* in ui/game_type_grafix's order (6: Screen Cheat's own, ui.py --emblem) */
 	const char *unit;
 	int scores[5];
 	int default_score;
@@ -155,6 +155,11 @@ static const struct
 	{"team_oddball", "TEAM ODDBALL", 1, 3, "MINUTES", {1, 2, 3, 5, 10}, 1},
 	{"race", "RACE", 0, 4, "LAPS", {1, 3, 5, 7, 10}, 1},
 	{"team_race", "TEAM RACE", 1, 4, "LAPS", {1, 3, 5, 7, 10}, 1},
+	/* (Slayer and Team Slayer in which no player sees another: port/n64/
+	game/n64_screen_cheat_stub.c; their picture assets/gametype, original
+	art, tools/n64/ui.py --emblem) */
+	{"screen_cheat", "SCREEN CHEAT", 0, 6, "KILLS", {5, 10, 15, 25, 50}, 1},
+	{"team_screen_cheat", "TEAM SCREEN CHEAT", 1, 6, "KILLS", {10, 25, 50, 75, 100}, 1},
 };
 #define GAME_TYPE_COUNT ((int)(sizeof(game_types) / sizeof(game_types[0])))
 

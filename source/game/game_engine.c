@@ -580,6 +580,9 @@ symbols in this file:
 #include "text/unicode.h"
 #include "units/bipeds.h"
 #include "units/units.h"
+#ifdef HALO_N64
+#include "../../port/n64/game/n64_screen_cheat_module.h"
+#endif
 
 #ifdef HALO_LINUX
 /* network_game_globals.c's */
@@ -2958,6 +2961,11 @@ static boolean find_closest_player_callback(
 	if (!TEST_FLAG(object->object.flags, _object_invisible_bit) &&
 		TEST_FLAG(_object_mask_biped, object->object.type) &&
 		!TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
+#ifdef HALO_N64
+		/* (SCREEN CHEAT: no name for a body no one sees, a teammate's
+		either -- n64_screen_cheat_stub.c) */
+		!n64_screen_cheat &&
+#endif
 		player_index_from_unit_index(object_index) != excluded_player)
 	{
 		result = TRUE;

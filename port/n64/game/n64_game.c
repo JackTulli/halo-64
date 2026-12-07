@@ -37,6 +37,7 @@ units (it sees the game's headers):
 #include "tag_files/tag_groups.h"
 
 #include "../src/n64.h"
+#include "n64_screen_cheat_module.h"
 #include "errors.h"
 
 #include <stdio.h>
@@ -90,7 +91,11 @@ static void n64_game_start(
 	struct game_variant variant, temporary_variant;
 	char const *folder = n64_menu_map_folder(n64_choice.map);
 	char line[96];
+	/* (SCREEN CHEAT and TEAM SCREEN CHEAT: Slayer and Team Slayer in which
+	no player sees another -- n64_screen_cheat_stub.c) */
+	int screen_cheat = FALSE;
 
+	n64_screen_cheat_begin(FALSE);
 #ifdef HALO_N64_ONLINE
 	/* an online game (port/n64/game/n64_online_game.c): the Link's map, a
 	game of slayer (team slayer if the Link's has teams) for the player
@@ -176,8 +181,12 @@ static void n64_game_start(
 		and an assault rifle -- n64_game_pro_weapons) */
 		char variant_name[32];
 		char const *name = n64_choice.firefight ? "team_slayer" : n64_menu_game_variant(n64_choice.game_type);
-		int length = (int)strlen(name);
+		int length;
 
+		screen_cheat = strstr(name, "screen_cheat") != NULL;
+		if (screen_cheat)
+			name = n64_menu_game_teams(n64_choice.game_type) ? "team_slayer" : "slayer";
+		length = (int)strlen(name);
 		n64_pro_weapons = length > 4 && !strcmp(name + length - 4, "_pro");
 		snprintf(variant_name, sizeof(variant_name), "%.*s", n64_pro_weapons ? length - 4 : length, name);
 		variant = *game_engine_get_variant_by_name(&temporary_variant, variant_name);
@@ -195,6 +204,17 @@ static void n64_game_start(
 	vehicle NONE; Race's set "none"). Firefight keeps its own */
 	if (!n64_choice.firefight && n64_choice.vehicle_set == N64_VEHICLES_NONE)
 		variant.universal_variant.vehicle_set = 1;
+	/* Screen Cheat: Halo's OTHER PLAYERS ON RADAR and FRIEND INDICATORS ON
+	SCREEN off -- no motion sensor (in Slayer, without its blips, none at
+	all: game_engine.c) and no teammates' markers; the bodies are the
+	program's (n64_render_game.c), the shadows and the bots' notice its
+	module's */
+	if (screen_cheat)
+	{
+		variant.universal_variant.flags &= ~(FLAG(_game_variant_draw_object_in_motion_sensor_bit) |
+			FLAG(_game_variant_unknown1_bit));
+		n64_screen_cheat_begin(TRUE);
+	}
 	game_set_game_variant(&variant);
 	n64_particles_set_enhanced(n64_choice.enhanced_fx == N64_IMPACT_FX_ENHANCED);
 	n64_modifiers_set(!n64_choice.firefight && n64_choice.big_head, !n64_choice.firefight && n64_choice.paintball);
@@ -1362,6 +1382,7 @@ void n64_game_free_map(
 	their path search's memory) */
 	n64_hud64_module_end();
 	n64_bots_module_end();
+	n64_screen_cheat_module_end();
 	n64_particles_release();
 #ifdef HALO_N64_CAMPAIGN
 	n64_campaign_stop();
