@@ -340,6 +340,36 @@ struct n64_view
 	const unsigned long *visible_clusters;
 };
 
+/* An object drawn away from where the game keeps it (n64_vehicle_smooth.c:
+a vehicle between its physics steps, and what rides it). Each node is
+turned by turn (rows; only if turns) about pivot, then moved by move. The
+vehicle's own nodes in held_nodes[g] (a gunned turret, held on its aim)
+are moved by held_move[g] alone. Draw only: the game's matrices stay as
+they are. */
+#define N64_MOTION_GROUPS 4
+struct n64_motion
+{
+	float turn[9], pivot[3], move[3];
+	int turns;
+	int held_count;
+	unsigned long held_nodes[N64_MOTION_GROUPS][2];
+	float held_move[N64_MOTION_GROUPS][3];
+};
+/* a motion's group for one object (n64_render_set_motion): the vehicle
+itself (its held nodes moved alone, the rest turned and moved); a rider
+(every node turned and moved); 0 and up, every node moved by that held
+group's move alone (a gunner on a held turret) */
+#define N64_MOTION_VEHICLE (-1)
+#define N64_MOTION_RIDER (-2)
+/* the objects drawn next (n64_render_object and the others) drawn moved
+by motion, by group's rule, until NULL: set around one object's draw. The
+game's matrices are not changed; its bounding sphere stays the game's (a
+view culls by the game's places and eye, n64_render_view_cull_eye) */
+void n64_render_set_motion(const struct n64_motion *motion, int group);
+/* point p (world units) moved as a rider's point by motion (group: a held
+group's move alone, else turned and moved) */
+void n64_motion_point(const struct n64_motion *motion, int group, const float *p, float *out);
+
 /* an object to draw in the current view: its model (the model tag's index),
 its node matrices as the game keeps them (real_matrix4x3: scale, forward,
 left, up, position; world units), the permutation of each region, and its
@@ -413,6 +443,9 @@ void n64_render_set_players(int count);
 int n64_render_load_level(const char *map_name, int low);
 void n64_render_frame_begin(void);
 void n64_render_view(const struct n64_view *view);
+/* the eye the view's objects are culled from, if not the drawn eye (after
+n64_render_view: n64_render.c) */
+void n64_render_view_cull_eye(const float *eye);
 /* after n64_render_view: objects in that view */
 /* returns whether it is in the view (not culled) */
 int n64_render_object(const struct n64_object *object);
@@ -655,6 +688,10 @@ animations at seconds; rgba the colour where the shader has no look. key
 names the grid in its frame (its vertices are made once a frame) */
 void n64_dynamic_grid(unsigned long key, long shader_index, const float *points, int stride, int columns, int rows,
 	const float *u, const float *v, const short *cells, float seconds, unsigned long rgba);
+/* the grids drawn next are an object's that is drawn moved (its motion and
+group, n64_render_set_motion: a flag's cloth that a rider carries), until
+NULL */
+void n64_dynamic_motion(const struct n64_motion *motion, int group);
 /* the view's camera for that, its fog's colour (RGBA) and the frame's
 number (n64_render.c); 0: no view. n64_render_dynamic_begin then draws the
 view's objects first, before a grid is drawn */

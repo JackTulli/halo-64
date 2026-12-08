@@ -663,6 +663,9 @@ static struct
 	/* the view's eye (world units) and how many pixels a unit at distance
 	one covers, for leaving out objects too small to see */
 	float eye[3], pixels_per_unit;
+	/* the eye its objects are culled from, and the drawn eye minus it
+	(n64_render_view_cull_eye; else the drawn eye and 0) */
+	float cull_eye[3], cull_shift[3];
 	color_t clear_color;
 	T3DMat4FP *matrices[FRAMES_IN_FLIGHT];
 	int matrix_count, matrix_room;
@@ -5598,6 +5601,8 @@ void n64_render_view(const struct n64_view *view)
 		renderer.up[k] = viewport->matCamera.m[k][1];
 		renderer.forward[k] = -viewport->matCamera.m[k][2];
 		renderer.eye[k] = eye.v[k] / WORLD_SCALE;
+		renderer.cull_eye[k] = renderer.eye[k];
+		renderer.cull_shift[k] = 0.f;
 	}
 	{
 		/* the frustum's far plane from the eye and its direction: tiny3d
@@ -6633,6 +6638,103 @@ static uint32_t standin_parts(const struct n64_object *object, const struct stan
 	return chosen;
 }
 
+/* (n64.h) the eye the view's objects are culled from (after n64_render_view):
+the game's, where the drawn eye moved with a vehicle (n64_vehicle_smooth.c).
+So a view draws the objects it would draw from the game's eye, and the game,
+which counts what a view draws as seen (n64_object_recently_seen: unseen
+Covenant, bodies and bots are updated less), counts the same; only where
+they are drawn moves */
+void n64_render_view_cull_eye(const float *eye)
+{
+	/* (a test's overview replaced the drawn eye: it culls from its own) */
+	if (debug_overview && renderer.view_count == 1)
+		return;
+	for (int k = 0; k < 3; k++)
+	{
+		renderer.cull_eye[k] = eye[k];
+		renderer.cull_shift[k] = renderer.eye[k] - eye[k];
+	}
+}
+
+/* (n64.h) point p moved as a rider's point: a held group's move alone, else
+turned about the pivot and moved */
+void n64_motion_point(const struct n64_motion *motion, int group, const float *p, float *out)
+{
+	float q[3];
+
+	if (group >= 0 && group < N64_MOTION_GROUPS)
+	{
+		for (int k = 0; k < 3; k++)
+			out[k] = p[k] + motion->held_move[group][k];
+		return;
+	}
+	for (int k = 0; k < 3; k++)
+		q[k] = p[k] - motion->pivot[k];
+	if (motion->turns)
+	{
+		const float *r = motion->turn;
+		float x = q[0], y = q[1], z = q[2];
+
+		q[0] = r[0] * x + r[1] * y + r[2] * z;
+		q[1] = r[3] * x + r[4] * y + r[5] * z;
+		q[2] = r[6] * x + r[7] * y + r[8] * z;
+	}
+	for (int k = 0; k < 3; k++)
+		out[k] = q[k] + motion->pivot[k] + motion->move[k];
+}
+
+/* the object drawn now is drawn moved (n64.h n64_render_set_motion), or NULL */
+static const struct n64_motion *object_motion;
+static int object_motion_group;
+
+void n64_render_set_motion(const struct n64_motion *motion, int group)
+{
+	object_motion = motion;
+	object_motion_group = group;
+}
+
+/* node's matrix m as drawn when the object is drawn moved (object_motion:
+n64_vehicle_smooth.c), written to out and returned: a held turret's node
+moved only, every other node turned about the pivot and moved */
+static const float *moved_node(int node, const float *m, float *out)
+{
+	const struct n64_motion *motion = object_motion;
+	int group = object_motion_group;
+
+	if (group == N64_MOTION_VEHICLE)
+	{
+		group = -1;
+		for (int g = 0; g < motion->held_count && node >= 0 && node < 64; g++)
+			if (motion->held_nodes[g][node >> 5] & (1UL << (node & 31)))
+			{
+				group = g;
+				break;
+			}
+	}
+	out[0] = m[0];
+	if (motion->turns && !(group >= 0 && group < N64_MOTION_GROUPS))
+	{
+		const float *r = motion->turn;
+
+		/* (the node's forward, left and up) */
+		for (int axis = 0; axis < 3; axis++)
+		{
+			const float *v = m + 1 + 3 * axis;
+
+			out[1 + 3 * axis] = r[0] * v[0] + r[1] * v[1] + r[2] * v[2];
+			out[2 + 3 * axis] = r[3] * v[0] + r[4] * v[1] + r[5] * v[2];
+			out[3 + 3 * axis] = r[6] * v[0] + r[7] * v[1] + r[8] * v[2];
+		}
+	}
+	else
+	{
+		for (int k = 1; k < 10; k++)
+			out[k] = m[k];
+	}
+	n64_motion_point(motion, group, m + 10, out + 10);
+	return out;
+}
+
 /* an obstacle whose model was not drawn: its stand-in's parts that the
 object collides as (standin_parts) queued with its nodes' matrices; 0: none */
 static int standin_queue(const struct n64_object *object)
@@ -6661,7 +6763,9 @@ static int standin_queue(const struct n64_object *object)
 	renderer.matrix_count += nodes;
 	for (int n = 0; n < nodes; n++)
 	{
-		/* (as render_object converts a node's matrix) */
+		/* (as render_object converts a node's matrix; an obstacle is never
+		drawn moved -- none rides a vehicle -- and its stand-in may be queued
+		while another object is drawn: object_motion is not its) */
 		const float *m = object->node_matrices + n * 13;
 		float axes = m[0] * (WORLD_SCALE / MODEL_SCALE * 65536.0f);
 		float rows[4][3] = {
@@ -6864,9 +6968,18 @@ flare's shell (render_object) */
 static void convert_node_matrices(const struct n64_object *object, struct model_record *model, T3DMat4FP *matrices,
 	int node_count, const float *shell)
 {
+	/* (an object drawn moved, object_motion: each node's matrix moved here,
+	the game's left as they are; the big head's pivot moved once) */
+	float moved[13], moved_head[13];
+	const float *head = NULL;
+
 	for (int n = 0; n < node_count; n++)
 	{
-		const float *m = object->node_matrices + (object_node_remap ? object_node_remap[n] : n) * 13;
+		int game_node = object_node_remap ? object_node_remap[n] : n;
+		const float *m = object->node_matrices + game_node * 13;
+
+		if (object_motion)
+			m = moved_node(game_node, m, moved);
 		/* The matrix in tiny3d's 16.16 fixed point: t3d_mat4_to_fixed_3x4
 		multiplied each number by 65536 before truncating it; here that is in
 		the scales already (the node's times WORLD_SCALE / MODEL_SCALE, the
@@ -6888,7 +7001,12 @@ static void convert_node_matrices(const struct n64_object *object, struct model_
 		{
 			/* Render-only 1.8x head hierarchy, about its animated pivot. Head
 			and helmet vertices share the transform; gameplay matrices stay intact. */
-			const float *head = object->node_matrices + object->head_node * 13;
+			if (!head)
+			{
+				head = object->node_matrices + object->head_node * 13;
+				if (object_motion)
+					head = moved_node(object->head_node, head, moved_head);
+			}
 			for (int axis = 0; axis < 3; axis++)
 			{
 				for (int k = 0; k < 3; k++) rows[axis][k] *= 1.8f;
@@ -7022,8 +7140,8 @@ static void render_object(const struct n64_object *object)
 		FAR_PIXELS: its far version, if it has one -- its size in pixels,
 		2 r ppu / distance, compared squared (no square root or division,
 		for each object in each view) */
-		float dx = object->center[0] - renderer.eye[0], dy = object->center[1] - renderer.eye[1];
-		float dz = object->center[2] - renderer.eye[2];
+		float dx = object->center[0] - renderer.cull_eye[0], dy = object->center[1] - renderer.cull_eye[1];
+		float dz = object->center[2] - renderer.cull_eye[2];
 		float distance_squared = dx * dx + dy * dy + dz * dz;
 		float radius = object->radius;
 
@@ -7044,7 +7162,10 @@ static void render_object(const struct n64_object *object)
 			far = model->far_count && size < far_pixels * far_pixels * distance_squared;
 		}
 	}
-	center = (T3DVec3){{object->center[0] * WORLD_SCALE, object->center[1] * WORLD_SCALE, object->center[2] * WORLD_SCALE}};
+	/* (the frustum is the drawn eye's: the centre moved as far, so that the
+	test is the culling eye's) */
+	center = (T3DVec3){{(object->center[0] + renderer.cull_shift[0]) * WORLD_SCALE,
+		(object->center[1] + renderer.cull_shift[1]) * WORLD_SCALE, (object->center[2] + renderer.cull_shift[2]) * WORLD_SCALE}};
 	if (!t3d_frustum_vs_sphere(&renderer.viewport->viewFrustum, &center, object->radius * WORLD_SCALE + 8.0f))
 		return;
 	object_in_view = 1;

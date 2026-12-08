@@ -1401,7 +1401,13 @@ void hud_n64_draw_players(
 			continue;
 		if (!mate->sphere_known)
 		{
+			/* (a teammate in a vehicle drawn moved between its physics steps:
+			his marker, and the sphere it is culled by, moved with him --
+			port/n64/game/n64_vehicle_smooth.c) */
+			extern void n64_vehicle_smooth_point(long object_index, float *point);
+
 			object_get_bounding_sphere(mate->unit_index, &mate->center, &mate->radius);
+			n64_vehicle_smooth_point(mate->unit_index, &mate->center.x);
 			mate->sphere_known = TRUE;
 		}
 		if (!n64_render_view_may_see(&mate->center, mate->radius + 1.0f))
@@ -1409,7 +1415,10 @@ void hud_n64_draw_players(
 		n64_render_frustum_needed();
 		if (!mate->head_known)
 		{
+			extern void n64_vehicle_smooth_point(long object_index, float *point);
+
 			unit_get_head_position(mate->unit_index, &mate->head);
+			n64_vehicle_smooth_point(mate->unit_index, &mate->head.x);
 			mate->head.z += 0.30000001f;
 			mate->head_known = TRUE;
 		}
