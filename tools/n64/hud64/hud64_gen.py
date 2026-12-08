@@ -1544,6 +1544,13 @@ class Data:
         return 0 if worst is None or worst >= S.s else S.s - worst
 
     @staticmethod
+    def _lean(S, key):
+        """a panel's lean, this set's pixels: its top row's first inked column
+        less its bottom row's (the panel's outline, which bounds it)"""
+        ink = S.T[key].A > 0
+        return int(np.nonzero(ink[0])[0].min()) - int(np.nonzero(ink[-1])[0].min())
+
+    @staticmethod
     def _gren_room(S, gren_dx):
         """the narrow views' fallback (gren4_e): the narrowest view (R - L, this set's
         pixels) in which the wider 3-4p grenade panel keeps the panels' gap (s
@@ -1588,6 +1595,10 @@ class Data:
             "full_pnum_dx": X(12 + sum(GREN_EXTRA[("full", S.sx != 1.0)][1:])), "full_cross_dx": X(3), "full_cross_dy": 9 * s, "full_label_h": f.cap + 3 * s,
             "full_label_base": 2 * s, "full_msg_dx": X(5), "full_msg_gap": X(8),
             "full_pips": GAUGE[("s240", 0)][1], "split_pips": GAUGE[("s240", 1)][1],
+            # (the ammunition panels' lean: how far right of the panel's bottom-left corner its top-left corner is.
+            # The round grid's plate -- and a battery's or a vehicle gun's bar on it -- moved left by it sits under
+            # the panel's bottom corners, not its top ones: n64_hud64.c ammo_full, ammo_split)
+            "full_pip_lean": self._lean(S, "weapon_edge"), "split_pip_lean": self._lean(S, "ammo4_edge"),
             # 3-4 players (compose_4p, top_left with "ammo4")
             "split_num_dx": X(4), "split_num_dy": (p4h - 7 * s) // 2, "split_num_gap": s - lean,
             "split_ticks_dy": p4h + (1 if s == 2 else 0), "split_gren_dx": sdx, "split_frag_dx": X(4 + GREN_LEAD["split"]),
@@ -1598,7 +1609,7 @@ class Data:
             "split_msg_dx": s, "split_msg_pad": 2 * s,
             # score (draw_score)
             "score_row_h": f.cap + 4 * s, "score_dx": s, "score_base_dy": 4 * s, "score_row_gap": s,
-            "score_bar_dy": s,
+            "score_bar_dy": s, "score_bar_h": S.T["bar_slot"].h,
             # messages (message_lines, line_pitch, band_for)
             "pitch": f.cap + 2 * s, "msg_base_dy": s,
             "lift": s if S.T["button"].h - s > f.cap else 0,
