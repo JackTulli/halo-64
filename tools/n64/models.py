@@ -373,9 +373,33 @@ class ModelConverter:
         self.budgets.update(self.budget_overrides)
         return found
 
-    def shader_texture(self, shader_datum):
+    def shader_v_floor(self, geometries, count, shader_index, v_scale):
+        """the whole repeats under the lowest texture v (the model's base map
+        v scale applied) of a model's parts drawn with one of its shaders (by
+        index), 0 if none (cone_texture: the cone's v runs from 1 to 2)"""
+        gf, pf = self.f("ModelGeometry"), self.f("ModelGeometryPart")
+        gsize, psize = self.defs.size("ModelGeometry"), self.defs.size("ModelGeometryPart")
+        lowest = None
+        for g in range(max(count, 0)):
+            pc, pp = self.block(geometries + g * gsize + gf["parts"])
+            for p in range(max(pc, 0)):
+                raw = self.map.read(pp + p * psize, psize)
+                if struct.unpack_from("<h", raw, pf["shader index"])[0] != shader_index:
+                    continue
+                vertex_count = struct.unpack_from("<I", raw, pf["vertex count"])[0]
+                vertex_entry = struct.unpack_from("<I", raw, pf["vertex offset"])[0]
+                if not vertex_count or not vertex_entry:
+                    continue
+                vertex_pointer = struct.unpack("<I", self.map.read(vertex_entry + 4, 4))[0]
+                data = self.map.read(vertex_pointer, vertex_count * 32)
+                low = min(struct.unpack_from("<h", data, v * 32 + 26)[0] for v in range(vertex_count)) / 32767.0 * v_scale
+                lowest = low if lowest is None else min(lowest, low)
+        return math.floor(lowest + 1e-3) if lowest is not None else 0
+
+    def shader_texture(self, shader_datum, v_floor=lambda: 0):
         """(texture, material flags, base map's bitmap or None) of a model's shader (tools/n64/level.py's
-        MATERIAL_* bits): two-sided shaders are drawn without culling"""
+        MATERIAL_* bits): two-sided shaders are drawn without culling. (v_floor: shader_v_floor of the parts
+        drawn with it, asked for by a receiver's cone)"""
         tag = self.map.tag(shader_datum)
         if tag is None:
             return -1, 0, None
@@ -502,7 +526,7 @@ class ModelConverter:
         # solid green block (the original game's shader: one emitted colour)
         # or an opaque grey speckle (the PC version's: none)
         if not self.custom and tag.group_name == "schi" and is_teleporter_cone(tag.name):
-            texture = self.textures.cone_texture(tag)
+            texture = self.textures.cone_texture(tag, v_floor())
             if texture >= 0:
                 return texture, flags | MATERIAL_BLEND | (MATERIAL_SLIDE if texture in self.textures.slides else 0), None
         texture = self.glow_texture(tag)
@@ -1218,11 +1242,11 @@ class ModelConverter:
                 trans = struct.unpack_from("<3f", raw, nf["translation"])
                 nodes_inverse.append(matrix4x3((scale,) + rot + trans))
             sc, sp = self.block(a + mf["shaders"])
+            gc, gp = self.block(a + mf["geometries"])
             shaders = []
             for i in range(sc):
                 datum = struct.unpack("<I", self.map.read(sp + i * 32 + 12, 4))[0]
-                shaders.append(self.shader_texture(datum))
-            gc, gp = self.block(a + mf["geometries"])
+                shaders.append(self.shader_texture(datum, lambda i=i: self.shader_v_floor(gp, gc, i, v_scale)))
             geometry_map = {}
             # this model's geometries by their converted contents (geometry)
             geometry_by_contents = {}

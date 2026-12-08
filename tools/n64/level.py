@@ -1381,7 +1381,7 @@ class LevelBuilder:
         self.texture_by_bitmap[key] = index
         return index
 
-    def cone_texture(self, tag):
+    def cone_texture(self, tag, v_floor=0):
         """a teleporter receiver's cone (is_teleporter_cone) as Halo adds it
         to the frame: its first map (a dust noise, sliding) times its second
         (the same dust, sliding the other way) times its last (a gradient
@@ -1394,12 +1394,14 @@ class LevelBuilder:
         ENERGY_ALPHA, as the teleporters' fields) -- the N64's blend adds as
         much colour as Halo's add where the frame behind is dark; about 6% opaque on average at its brightest height, at
         most about 22%.
-        The cone's texture coordinates run over one repeat up it (1 to 2 in
-        the receiver's model); the gradient at its own scale (1.05: its
-        black top wraps under the cone's foot). The texture slides across
+        The cone's texture coordinates run over one repeat up it, from
+        v_floor (models.py shader_v_floor: 1 in the receiver's model, v 1 to
+        2); the gradient is read where Halo reads it there, at its own scale
+        (1.05: from 0.05 of it at the cone's top, its black top wrapped under
+        the cone's foot). The texture slides across
         as the first map does (its u), not up: the gradient holds the
         height. (Not drawn: that fade.) The texture, or -1"""
-        key = ("cone", tag.index)
+        key = ("cone", tag.index, v_floor)
         if key in self.texture_by_bitmap:
             return self.texture_by_bitmap[key]
         self.texture_by_bitmap[key] = -1
@@ -1435,7 +1437,7 @@ class LevelBuilder:
         texels = []
         for y in range(32):
             # (the gradient's brightness at this row, bilinear, wrapped)
-            g = ((y + 0.5) / 32.0 * v_scale % 1.0) * 32.0 - 0.5
+            g = ((v_floor + (y + 0.5) / 32.0) * v_scale % 1.0) * 32.0 - 0.5
             low = math.floor(g)
             w = g - low
             level = (1.0 - w) * max(rows[low % 32]) + w * max(rows[(low + 1) % 32])
