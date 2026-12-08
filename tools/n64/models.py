@@ -55,7 +55,7 @@ from .level import is_light_volume
 from .stages import evaluate as evaluate_stages
 from .decimate import decimate
 from .level import (LevelBuilder, MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_CHANGE_COLOR, MATERIAL_GLOW,
-                    MATERIAL_SLIDE, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS,
+                    MATERIAL_SHIELD, MATERIAL_SLIDE, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS,
                     Texture, fit_shade, is_energy_shield, is_teleporter_field, pack_normal, unpack_normal,
                     texture_choices)
 
@@ -489,7 +489,8 @@ class ModelConverter:
                 (is_teleporter_field(tag.name) or is_energy_shield(tag.name)):
             texture = self.textures.energy_texture(tag, self.textures.energy_colour(tag))
             if texture >= 0:
-                return texture, flags | MATERIAL_BLEND | (MATERIAL_SLIDE if texture in self.textures.slides else 0), None
+                return texture, flags | MATERIAL_BLEND | (MATERIAL_SLIDE if texture in self.textures.slides else 0) | \
+                    (MATERIAL_SHIELD if is_energy_shield(tag.name) else 0), None
         texture = self.glow_texture(tag)
         # a glow of one emitted colour (a teleporter's energy) is drawn
         # translucent: solid, Sidewinder's teleporters were opaque green slabs

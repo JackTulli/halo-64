@@ -118,6 +118,9 @@ MATERIAL_FALLS = 8192
 # table (Halo's map animation "slide": a teleporter's field, the shields'
 # noise, the falls' streaks; slide_rates)
 MATERIAL_SLIDE = 16384
+# a shield's energy (a model batch: is_energy_shield): drawn more opaque than
+# the other glows (the renderer's SHIELD_ALPHA)
+MATERIAL_SHIELD = 32768
 # Halo's map animation function "slide": the map's offset moves a whole
 # repeat (its animation scale) in its period
 ANIMATION_SLIDE = 6
@@ -132,12 +135,15 @@ SLIDE_RATE_UNITS = 32
 # undamaged: the Minor Jackals', the only ones a30 places)
 TELEPORTER_GREEN = (0.0627, 0.8196, 0.0196)
 ENERGY_COLOURS = {
-    "generator shield": (0.72, 0.84, 1.0),
-    "jackal shield": (0.0, 1.0, 1.0),
+    "generator shield": (0.85, 0.92, 1.0),
+    "jackal shield": (0.5, 1.0, 1.0),
 }
 # an energy texture's opacity: its noise stretched over this range (Halo
-# adds the noise to the frame; blended, its faint texels still show a little)
+# adds the noise to the frame; blended, its faint texels still show a little).
+# The shields' from higher: Halo's light glow over the noise, which at the
+# teleporters' range read as smoky grey over dark walls
 ENERGY_ALPHA_FLOOR = 0.2
+SHIELD_ALPHA_FLOOR = 0.4
 # the falls' streaks (falls_texture): I8, their mean this bright (the colour
 # map's mean is about half: the falls would darken by as much)
 FALLS_STREAK_MEAN = 0.85
@@ -1298,7 +1304,8 @@ class LevelBuilder:
         """a teleporter's field or a shield (models.py, field_colour) as its
         first map's noise in one colour, sliding: RGBA32 32x32, the colour
         everywhere, the noise in the alpha (the map's alpha where it varies,
-        else its brightness) stretched over ENERGY_ALPHA_FLOOR to 1 -- Halo
+        else its brightness) stretched over ENERGY_ALPHA_FLOOR (a shield's
+        SHIELD_ALPHA_FLOOR) to 1 -- Halo
         adds the noise to the frame, the N64 blends it (the renderer's
         GLOW_ALPHA), clear where the noise is faint. Its slide is the map's
         (slide_rates). The texture, or -1"""
@@ -1330,8 +1337,9 @@ class LevelBuilder:
             span = max(1, hi - lo)
             out = Image.new("RGBA", (32, 32))
             rgb = tuple(int(round(max(0.0, min(1.0, c)) * 255)) for c in colour)
-            out.putdata([rgb + (int(round(255 * (ENERGY_ALPHA_FLOOR + (1.0 - ENERGY_ALPHA_FLOOR) *
-                                                 max(0.0, min(1.0, (n - lo) / span))))),) for n in noise])
+            floor = SHIELD_ALPHA_FLOOR if is_energy_shield(tag.name) else ENERGY_ALPHA_FLOOR
+            out.putdata([rgb + (int(round(255 * (floor + (1.0 - floor) * max(0.0, min(1.0, (n - lo) / span))))),)
+                         for n in noise])
             brightness, self.texture_brightness = self.texture_brightness, 1.0
             try:
                 index = self.write_texture(out, tag.name, fmt="RGBA32")

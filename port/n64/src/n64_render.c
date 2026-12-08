@@ -155,6 +155,9 @@ enum
 	map animation "slide": a teleporter's field, a shield's noise, the falls'
 	streaks; slide_tile) */
 	MATERIAL_SLIDE = 16384,
+	/* a model glow that is a shield's energy (a stand's, a Jackal's): drawn at
+	SHIELD_ALPHA, not GLOW_ALPHA (tools/n64/level.py is_energy_shield) */
+	MATERIAL_SHIELD = 32768,
 };
 
 /* a sliding texture's record (MATERIAL_SLIDE): its rates, the tile's origin
@@ -173,6 +176,9 @@ shader's data); at WATER_ALPHA they were a thin veil */
 #define FALLS_ALPHA 179
 /* a translucent glow's (MATERIAL_BLEND) */
 #define GLOW_ALPHA 112
+/* a shield's (MATERIAL_SHIELD): Halo adds its light, brightest where its
+noise is; blended, at GLOW_ALPHA it read as smoke over dark walls */
+#define SHIELD_ALPHA 160
 
 /* ---------- the level file */
 
@@ -5799,6 +5805,9 @@ player's colour on a MATERIAL_CHANGE_COLOR texture (color 0xRRGGBB; white
 leaves it as it is) */
 static int current_model_mode = -1;
 static int current_model_opacity = -1;
+/* (the translucent glows' PRIM alpha in force: GLOW_ALPHA as their mode's
+block sets it, SHIELD_ALPHA for a shield's) */
+static int current_glow_alpha = GLOW_ALPHA;
 
 static void use_setup(struct loaded_model *loaded, int b, struct model_batch *batch, unsigned long color)
 {
@@ -5830,6 +5839,7 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 		rspq_block_run(model_modes[mode]);
 		current_model_mode = mode;
 		current_model_opacity = -1;
+		current_glow_alpha = GLOW_ALPHA;
 	}
 	if (mode >= MODEL_CLOAK_FIRST)
 	{
@@ -5838,6 +5848,17 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 		{
 			rdpq_set_prim_color(RGBA32(255, 255, 255, alpha));
 			current_model_opacity = alpha;
+		}
+	}
+	else if (mode % MODEL_MODES_WITH_DEPTH == MODEL_MODE_BLEND)
+	{
+		/* (a shield's energy more opaque than the other glows) */
+		int alpha = batch->flags & MATERIAL_SHIELD ? SHIELD_ALPHA : GLOW_ALPHA;
+
+		if (alpha != current_glow_alpha)
+		{
+			rdpq_set_prim_color(RGBA32(255, 255, 255, alpha));
+			current_glow_alpha = alpha;
 		}
 	}
 	if (key != renderer.current_texture || (color == 0xFFFFFF && current_color != 0xFFFFFF))
