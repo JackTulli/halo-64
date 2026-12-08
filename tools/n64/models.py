@@ -36,6 +36,9 @@ The output file (big-endian):
     geometries[]  first batch, batch count
     batches[]     texture, flags, segment count, triangle count, first segment, index offset
     segments[]    node, cache slot, vertex count, vertex pair offset
+    slides[]      after the segments: the sliding textures (MATERIAL_SLIDE; the
+                  header's slide count): texture, rates s and t (1/32 texel a
+                  second), pad
     model data    per model, a file of its own: its vertices (T3DVertPacked,
                   positions in node space * MODEL_SCALE), then its indices
                   (three u8 per triangle: cache slots); a batch's segments and

@@ -20,6 +20,8 @@ The output file (big-endian):
     owners[]       u16 BSP cluster indices, padded to 4 bytes
     batches[]      material, vertex count, triangle count, vertex pair offset, index offset,
                    bounds min[3], max[3] (s16, N64 units)
+    slides[]       the sliding textures (MATERIAL_SLIDE; the header's slide count): texture,
+                   rates s and t (1/32 texel a second), pad
     vertices       tiny3d T3DVertPacked, two vertices per 32 bytes
     indices        each batch's triangles as tiny3d strips (strip_chunks), in chunks
                    of an 8-byte head (u16 index count, u16 another chunk follows)
@@ -1116,16 +1118,19 @@ class LevelBuilder:
                 if self.dropped_shader(tag):
                     field = self.field_colour(tag)
                     if field is not None:
-                        # (a teleporter's field: its noise in its colour,
-                        # sliding, translucent, as the teleporters' models
-                        # draw theirs; its vertices white)
+                        # (a teleporter's field: its noise, sliding,
+                        # translucent, as the teleporters' models draw
+                        # theirs; its colour on the vertices, the noise an
+                        # IA16 texture's alpha, white: half the RGBA32's
+                        # memory, the same picture -- the combiner's colour
+                        # is texel x vertex either way)
                         colour, two_sided = field
-                        texture = self.energy_texture(tag, colour)
+                        texture = self.energy_texture(tag, colour, white=True)
                         index = self.add_material(texture, flags | MATERIAL_BLEND |
                                                   (MATERIAL_SLIDE if texture in self.slides else 0) |
                                                   (MATERIAL_UNTEXTURED if texture < 0 else 0) |
                                                   (MATERIAL_TWO_SIDED if two_sided else 0))
-                        self.water_colour[index] = colour if texture < 0 else (1.0, 1.0, 1.0)
+                        self.water_colour[index] = colour
                         self.material_by_shader[shader_datum] = index
                         return index
                     index = self.add_material(-1, flags | MATERIAL_UNTEXTURED)
@@ -1300,7 +1305,7 @@ class LevelBuilder:
                               "schi": ("ShaderTransparentChicago", "shader transparent chicago flags")}[tag.group_name]
         return bool(self.map.read(tag.address + self.fields(struct_name)[field], 1)[0] & 4)
 
-    def energy_texture(self, tag, colour):
+    def energy_texture(self, tag, colour, white=False):
         """a teleporter's field or a shield (models.py, field_colour) as its
         first map's noise in one colour, sliding: RGBA32 32x32, the colour
         everywhere, the noise in the alpha (the map's alpha where it varies,
@@ -1308,8 +1313,9 @@ class LevelBuilder:
         SHIELD_ALPHA_FLOOR) to 1 -- Halo
         adds the noise to the frame, the N64 blends it (the renderer's
         GLOW_ALPHA), clear where the noise is faint. Its slide is the map's
-        (slide_rates). The texture, or -1"""
-        key = ("energy", tag.index, colour)
+        (slide_rates). White (the level's fields, their colour on their
+        vertices): IA16, white, the same alpha. The texture, or -1"""
+        key = ("energy", tag.index, colour, white)
         if key in self.texture_by_bitmap:
             return self.texture_by_bitmap[key]
         found = []
@@ -1336,13 +1342,13 @@ class LevelBuilder:
             lo, hi = ordered[len(ordered) // 50], ordered[-1 - len(ordered) // 50]
             span = max(1, hi - lo)
             out = Image.new("RGBA", (32, 32))
-            rgb = tuple(int(round(max(0.0, min(1.0, c)) * 255)) for c in colour)
+            rgb = (255, 255, 255) if white else tuple(int(round(max(0.0, min(1.0, c)) * 255)) for c in colour)
             floor = SHIELD_ALPHA_FLOOR if is_energy_shield(tag.name) else ENERGY_ALPHA_FLOOR
             out.putdata([rgb + (int(round(255 * (floor + (1.0 - floor) * max(0.0, min(1.0, (n - lo) / span))))),)
                          for n in noise])
             brightness, self.texture_brightness = self.texture_brightness, 1.0
             try:
-                index = self.write_texture(out, tag.name, fmt="RGBA32")
+                index = self.write_texture(out, tag.name, fmt="IA16" if white else "RGBA32")
             finally:
                 self.texture_brightness = brightness
             self.slide_rates(index, map_slide(self.map, self.defs, tag, 0), scaled=False)
