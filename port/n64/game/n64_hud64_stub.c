@@ -384,6 +384,16 @@ void n64_hud64_game_tracker_clip(
 	return;
 }
 
+void n64_hud64_game_tracker_shift(
+	int *dx,
+	int *dy)
+{
+	*dx = *dy = 0;
+	if (entry)
+		entry->game_tracker_shift(dx, dy);
+	return;
+}
+
 int n64_hud64_game_prompt(
 	char const *name,
 	int swap)

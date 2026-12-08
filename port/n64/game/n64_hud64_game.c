@@ -203,7 +203,8 @@ static void main_cooldown(
 }
 
 /* the weapon's ammunition: rounds (the reserve as the number, the magazine
-as the grid, one tick a round up to 60, else in proportion), a battery
+as the grid, one tick a round up to 60, else in proportion -- below 60
+until full), a battery
 (its percent, the grid in proportion; the plasma weapons' magazine holds no
 rounds), or neither (the panel alone: the flag, the ball) */
 void n64_hud64_game_weapon(
@@ -234,9 +235,12 @@ void n64_hud64_game_weapon(
 
 		view.ammo_kind = N64_HUD64_ROUNDS;
 		view.total = (short)weapon->weapon.magazines[0].rounds_total;
+		/* (a magazine over 60 rounds: the grid's 60 in proportion, full only
+		when the magazine is full and empty only when it is empty, so that a
+		missing round always shows) */
 		if (maximum > 60)
 		{
-			loaded = (loaded * 60 + maximum - 1) / maximum;
+			loaded = loaded >= maximum ? 60 : loaded <= 0 ? 0 : PIN(loaded * 60 / maximum, 1, 59);
 			maximum = 60;
 		}
 		view.loaded = (short)PIN(loaded, 0, 60);
@@ -485,6 +489,28 @@ void n64_hud64_game_unit(
 	return;
 }
 
+/* (the style's move of Halo's tracker in this view, whole pixels down:
+n64_hud64_game_tracker_shift; the foreground's cut below follows it) */
+static int tracker_dy;
+
+/* Halo's tracker at the style's place (n64_hud64.c tracker_box): the move,
+whole pixels of the view's HUD across and down, which the game's HUD adds
+to the tracker's every draw (hud_unit.c, n64_hud_game.c n64_hud_game_shift) */
+void n64_hud64_game_tracker_shift(
+	int *dx,
+	int *dy)
+{
+	int rect[4];
+
+	*dx = *dy = tracker_dy = 0;
+	if (!n64_hud64_active)
+		return;
+	n64_hud_view_rect(rect);
+	n64_hud64_tracker_shift(rect, local_player_count(), dx, dy);
+	tracker_dy = *dy;
+	return;
+}
+
 /* Halo's tracker foreground (its marker and its small range label at the
 plate's bottom left) drawn above 0.78 of the blip disc's radius under its
 centre -- the label left out, the marker kept (HUD STYLE 64 draws its own
@@ -506,7 +532,7 @@ void n64_hud64_game_tracker_clip(
 	if (center)
 	{
 		bottom = (int)(((real)center->y + render.camera.viewport_bounds.y0 +
-			0.78f * 32.f * (local_player_count() > 1 ? 0.75f : 1.f)) * n64_render_layout_scale_y());
+			0.78f * 32.f * (local_player_count() > 1 ? 0.75f : 1.f)) * n64_render_layout_scale_y()) + tracker_dy;
 		bottom = bottom < rect[3] ? (bottom > rect[1] ? bottom : rect[1]) : rect[3];
 	}
 	n64_hud64_scissor(rect[0], rect[1], rect[2], bottom);
@@ -916,6 +942,7 @@ const struct n64_hud64_entries n64_hud64_entries =
 	n64_hud64_game_grenade_switch,
 	n64_hud64_game_unit,
 	n64_hud64_game_tracker_clip,
+	n64_hud64_game_tracker_shift,
 	n64_hud64_game_prompt,
 	n64_hud64_game_collect,
 	n64_hud64_game_collect_string,

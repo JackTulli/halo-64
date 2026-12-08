@@ -1113,6 +1113,9 @@ int n64_hud64_prepare(int views);
 void n64_hud64_scissor(int x0, int y0, int x1, int y1);
 /* a view's HUD, its rectangle in the HUD's pixels (after n64_hud_begin) */
 void n64_hud64_draw(const struct n64_hud64_state *state, int x0, int y0, int x1, int y1, int views);
+/* the style's move of Halo's motion tracker in a view (its rectangle in the
+HUD's pixels, n64_hud_view_rect): whole pixels across and down */
+void n64_hud64_tracker_shift(const int rect[4], int views, int *dx, int *dy);
 /* (HUD STYLE 64's module) the start of Halo's struct unit_hud_state
 (hud_unit.c, which checks that the two match): the view's unit HUD state
 the style reads and sets as Halo's own drawing would -- the shield's value
