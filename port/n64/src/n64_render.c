@@ -693,7 +693,7 @@ static struct
 	int view_total;
 	/* the next frame's views in the game's 640x480 layout
 	(n64_render_set_view_bounds), and whether this frame's colour clear
-	was left out (the space sky's stars cover every view) */
+	was left out, and for which sky (CLEAR_BY_SPACE, CLEAR_BY_GRADIENT) */
 	short view_bounds[MAXIMUM_VIEWS][4];
 	int view_bounds_count;
 	int clear_left_out;
@@ -779,20 +779,29 @@ void n64_render_set_view_bounds(const short *bounds, int count)
 		renderer.view_bounds[i / 4][i % 4] = bounds[i];
 }
 
+/* the frame's colour clear left out: each view's stars write every pixel
+of it (draw_space_sky); each view's sky gradient and a fill of the rows
+below its horizon do (draw_sky) */
+#define CLEAR_BY_SPACE 1
+#define CLEAR_BY_GRADIENT 2
+
 /* whether the views given for this frame (n64_render_set_view_bounds),
 placed as render_frame places them (n64_render_layout_scale_x, _y), cover
 the whole picture: inside it, none over another, their areas adding up to
 its area. Halo's layouts for one to four players all do (three: a half
-over two quarters); a layout that does not keeps its clear */
-static int views_tile_picture(void)
+over two quarters); a layout that does not keeps its clear. full_width:
+whether every view is as wide as the picture (one and two views) */
+static int views_tile_picture(int *full_width)
 {
 	float scale_x = n64_render_layout_scale_x(), scale_y = n64_render_layout_scale_y();
 	short rects[MAXIMUM_VIEWS][4];
 	long area = 0;
 	int count = renderer.view_bounds_count;
 
+	*full_width = 0;
 	if (count < 1 || !renderer.surface)
 		return 0;
+	*full_width = 1;
 	for (int i = 0; i < count; i++)
 	{
 		short *r = rects[i];
@@ -810,6 +819,7 @@ static int views_tile_picture(void)
 				return 0;
 		}
 		area += (long)(r[2] - r[0]) * (r[3] - r[1]);
+		*full_width &= r[0] == 0 && r[2] == renderer.surface->width;
 	}
 	return area == (long)renderer.surface->width * renderer.surface->height;
 }
@@ -868,10 +878,16 @@ static void sky_color_at(float degrees, float *rgb)
 sky's colour at their height (the eye's up is the world's, but for a
 vehicle's tilt). Below the horizon the frame is cleared to the fog's
 colour, the sky's at the horizon (the game's table: n64_render_game.c),
-so the level fades into it where it ends */
+so the level fades into it where it ends. In one and two views (as wide
+as the picture) the frame's clear is left out (CLEAR_BY_GRADIENT): the
+rows no strip draws are filled with that colour here, as the clear would
+have left them, a row more into the strips, which draw over it -- the
+same pixels; the fill-mode clear then writes only below the horizon, not
+again under the strips */
 #define SKY_STRIPS 12
 
 static int chunky_width(int width);
+static void clear_view_color(const struct n64_view *view);
 
 static void draw_sky(const struct n64_view *view)
 {
@@ -881,7 +897,13 @@ static void draw_sky(const struct n64_view *view)
 	float rows[SKY_STRIPS + 1], degrees[SKY_STRIPS + 1], colors[SKY_STRIPS + 1][3];
 
 	if (!sky_set || !renderer.fog || renderer.pixels_per_unit <= 0.f)
+	{
+		/* (the frame's clear left out for a gradient that cannot be
+		drawn: the view cleared as the frame would have been) */
+		if (renderer.clear_left_out == CLEAR_BY_GRADIENT)
+			clear_view_color(view);
 		return;
+	}
 	for (int k = 0; k <= SKY_STRIPS; k++)
 	{
 		/* the row's direction: forward, and up by its distance from the
@@ -894,6 +916,26 @@ static void draw_sky(const struct n64_view *view)
 		sky_color_at(degrees[k], colors[k]);
 	}
 	rdpq_mode_push();
+	if (renderer.clear_left_out == CLEAR_BY_GRADIENT)
+	{
+		/* each run of strips left out (below the horizon), filled */
+		rdpq_set_mode_fill(renderer.fog_color);
+		for (int k = 0; k < SKY_STRIPS;)
+		{
+			int end = k;
+
+			while (end < SKY_STRIPS && degrees[end] <= 0.f && degrees[end + 1] <= 0.f)
+				end++;
+			if (end > k)
+			{
+				int top = (int)floorf(rows[k]) - 1, bottom = (int)ceilf(rows[end]) + 1;
+
+				rdpq_fill_rectangle(view->x0, top < view->y0 ? view->y0 : top, view->x1,
+					bottom > view->y1 ? view->y1 : bottom);
+			}
+			k = end + 1;
+		}
+	}
 	rdpq_set_mode_standard();
 	rdpq_mode_combiner(RDPQ_COMBINER_SHADE);
 	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
@@ -1397,7 +1439,7 @@ static void draw_space_sky(const struct n64_view *view)
 	{
 		/* (the frame's clear left out for these stars, which cannot be
 		drawn: the view cleared as the frame would have been) */
-		if (renderer.clear_left_out)
+		if (renderer.clear_left_out == CLEAR_BY_SPACE)
 			clear_view_color(view);
 		return;
 	}
@@ -5109,11 +5151,18 @@ void n64_render_frame_begin(void)
 	rdpq_attach(renderer.surface, frame_zbuf);
 	debug_rdpq_mark("frame begin");
 	t3d_frame_start();
-	/* past the draw distance: the fog's colour -- left out where the space
-	sky's stars will write every pixel of every view, and the views cover
-	the picture (the clear's fill costs the RDP 0.7 to 1.2 ms a frame on the
-	N64) */
-	renderer.clear_left_out = display_mode != DISPLAY_MENU && space_sky_covers() && views_tile_picture();
+	/* past the draw distance: the fog's colour -- left out where the views
+	cover the picture and each view's sky writes every pixel of it: the
+	space sky's stars, or (one and two views) the sky gradient with its fill
+	below the horizon (the clear's fill costs the RDP 0.7 to 1.2 ms a frame
+	on the N64). Elsewhere nothing is known to write every pixel (the level
+	ends at the draw distance): the clear stays */
+	{
+		int full_width = 0, tiled = display_mode != DISPLAY_MENU && views_tile_picture(&full_width);
+
+		renderer.clear_left_out = !tiled ? 0 : space_sky_covers() ? CLEAR_BY_SPACE :
+			full_width && sky_set && renderer.fog ? CLEAR_BY_GRADIENT : 0;
+	}
 	renderer.view_bounds_count = 0;
 	if (!renderer.clear_left_out)
 		t3d_screen_clear_color(renderer.fog ? renderer.fog_color : renderer.clear_color);
