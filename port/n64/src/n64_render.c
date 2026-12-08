@@ -691,6 +691,12 @@ static struct
 	float aspect;
 	/* the views this frame (n64_render_set_view_count) */
 	int view_total;
+	/* the next frame's views in the game's 640x480 layout
+	(n64_render_set_view_bounds), and whether this frame's colour clear
+	was left out (the space sky's stars cover every view) */
+	short view_bounds[MAXIMUM_VIEWS][4];
+	int view_bounds_count;
+	int clear_left_out;
 	/* the draw distance and its fog (n64_render_set_fog) */
 	int fog;
 	color_t fog_color;
@@ -764,6 +770,48 @@ void n64_render_set_view_count(int count)
 	renderer.view_total = count;
 	n64_view_total = count;
 	n64_particles_set_view_count(count);
+}
+
+void n64_render_set_view_bounds(const short *bounds, int count)
+{
+	renderer.view_bounds_count = count < 0 || count > MAXIMUM_VIEWS ? 0 : count;
+	for (int i = 0; i < renderer.view_bounds_count * 4; i++)
+		renderer.view_bounds[i / 4][i % 4] = bounds[i];
+}
+
+/* whether the views given for this frame (n64_render_set_view_bounds),
+placed as render_frame places them (n64_render_layout_scale_x, _y), cover
+the whole picture: inside it, none over another, their areas adding up to
+its area. Halo's layouts for one to four players all do (three: a half
+over two quarters); a layout that does not keeps its clear */
+static int views_tile_picture(void)
+{
+	float scale_x = n64_render_layout_scale_x(), scale_y = n64_render_layout_scale_y();
+	short rects[MAXIMUM_VIEWS][4];
+	long area = 0;
+	int count = renderer.view_bounds_count;
+
+	if (count < 1 || !renderer.surface)
+		return 0;
+	for (int i = 0; i < count; i++)
+	{
+		short *r = rects[i];
+
+		r[0] = (short)(renderer.view_bounds[i][0] * scale_x);
+		r[1] = (short)(renderer.view_bounds[i][1] * scale_y);
+		r[2] = (short)(renderer.view_bounds[i][2] * scale_x);
+		r[3] = (short)(renderer.view_bounds[i][3] * scale_y);
+		if (r[0] < 0 || r[1] < 0 || r[2] > renderer.surface->width || r[3] > renderer.surface->height ||
+			r[2] <= r[0] || r[3] <= r[1])
+			return 0;
+		for (int j = 0; j < i; j++)
+		{
+			if (r[0] < rects[j][2] && rects[j][0] < r[2] && r[1] < rects[j][3] && rects[j][1] < r[3])
+				return 0;
+		}
+		area += (long)(r[2] - r[0]) * (r[3] - r[1]);
+	}
+	return area == (long)renderer.surface->width * renderer.surface->height;
 }
 
 void n64_render_set_fog(unsigned long rgb, float start, float end)
@@ -862,6 +910,337 @@ static void draw_sky(const struct n64_view *view)
 			continue;
 		rdpq_triangle(&TRIFMT_SHADE, v0, v1, v2);
 		rdpq_triangle(&TRIFMT_SHADE, v1, v3, v2);
+	}
+	rdpq_mode_pop();
+}
+
+/* a view's colour cleared as the frame's start clears the picture (when
+that clear was left out for a sky that cannot draw): a 1-cycle rectangle
+under the view's scissor, its colour the fill's (no dither, the coverage
+bit set), as clear_depth's narrow rectangle */
+static void clear_view_color(const struct n64_view *view)
+{
+	rdpq_mode_push();
+	rdpq_set_other_modes_raw(SOM_CYCLE_1 | SOM_RGBDITHER_NONE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP);
+	rdpq_set_combiner_raw(RDPQ_COMBINER_FLAT);
+	rdpq_set_prim_color(renderer.fog ? renderer.fog_color : renderer.clear_color);
+	rdpq_fill_rectangle(view->x0, view->y0, view->x1, view->y1);
+	rdpq_mode_pop();
+}
+
+/* ---------- a space map's sky (levels/<map>.sky, tools/n64/sky.py)
+
+Halo draws Boarding Action's and Derelict's sky model about the eye: a dome
+of stars, the planet Threshold, the moon Basis and a galaxy band. Here: the
+dome as one repeating star tile, a screen-space rectangle per view (copy
+mode: four pixels a clock, as the frame's clear), slid by the view's yaw and
+pitch; the other parts with their own geometry and small cut-out textures,
+projected with the camera's rotation alone (no depth test or write), in front
+of the stars, before the level. The stars write every pixel of the view, so
+the frame's colour clear is left out where they cover every view
+(n64_render_set_view_bounds). Memory: the file, its sprites and recorded
+blocks, only on a map that has one, taken once the map's display is settled
+(the high and ultra detail buffers are made at the first frame) and only
+with room to spare. */
+
+struct space_feature
+{
+	sprite_t *sprite;
+	int vertex_count, triangle_count, flags, width, height;
+	const float *vertices; /* x y z s t */
+	const uint8_t *triangles;
+	float center[3], cosine;
+	/* the vertices for tiny3d (uncached): position x SPACE_FIXED, uv */
+	T3DVertPacked *pairs;
+	/* recorded once: its texture, vertices and triangles */
+	rspq_block_t *block;
+};
+
+/* the features' positions (the model's / 20,000: about 0.3 to 1.4) in
+tiny3d's 16 bits, and the radius (world units) the matrix puts them at,
+about the eye: inside the far plane, no depth tested or written, no fog */
+#define SPACE_FIXED 16384.f
+#define SPACE_RADIUS 30.f
+
+static struct
+{
+	int count;
+	color_t backdrop;
+	sprite_t *stars;
+	struct space_feature *features;
+	uint8_t *data;
+	unsigned long bytes;
+	/* each view's matrix, a set a frame in flight (the RSP may still read
+	an earlier frame's while this one is built) */
+	T3DMat4FP *matrices;
+	/* recorded once: the stars' mode and texture (copy mode), the
+	features' mode */
+	rspq_block_t *stars_block, *features_mode;
+	/* the map whose sky is still to be loaded (space_sky_load_pending) */
+	char pending[32];
+} space;
+
+static void space_sky_unload(void)
+{
+	if (!space.data)
+		return;
+	rspq_wait();
+	for (int i = 0; space.features && i < space.count; i++)
+	{
+		if (space.features[i].sprite)
+			sprite_free(space.features[i].sprite);
+		if (space.features[i].pairs)
+			free_uncached(space.features[i].pairs);
+		if (space.features[i].block)
+			rspq_block_free(space.features[i].block);
+	}
+	if (space.stars_block)
+		rspq_block_free(space.stars_block);
+	if (space.features_mode)
+		rspq_block_free(space.features_mode);
+	if (space.stars)
+		sprite_free(space.stars);
+	if (space.matrices)
+		free_uncached(space.matrices);
+	free(space.features);
+	free(space.data);
+	memset(&space, 0, sizeof(space));
+}
+
+static void space_sky_load(const char *map_name)
+{
+	char path[64];
+	FILE *file;
+	long size;
+	uint8_t *p, *end;
+	unsigned long before = n64_heap_free();
+
+	space_sky_unload();
+	snprintf(path, sizeof(path), "rom:/levels/%s.sky", map_name);
+	file = fopen(path, "rb");
+	if (!file)
+		return;
+	fseek(file, 0, SEEK_END);
+	size = ftell(file);
+	fseek(file, 0, SEEK_SET);
+	/* (decoration: only with room to spare) */
+	if (size < 64 || n64_heap_free() < (unsigned long)size + 256 * 1024 ||
+		!(space.data = malloc(size)) || fread(space.data, 1, size, file) != (size_t)size ||
+		memcmp(space.data, "H64K", 4) || ((space.data[4] << 8) | space.data[5]) != 1)
+	{
+		fclose(file);
+		free(space.data);
+		space.data = NULL;
+		debugf("n64: no space sky (%ld B, %lu KB free)\n", size, n64_heap_free() / 1024);
+		return;
+	}
+	fclose(file);
+	space.count = (space.data[6] << 8) | space.data[7];
+	space.backdrop = RGBA32(space.data[9], space.data[10], space.data[11], 0xFF);
+	space.data[16 + 47] = 0;
+	space.stars = sprite_load((const char *)space.data + 16);
+	space.features = calloc(space.count ? space.count : 1, sizeof(struct space_feature));
+	if (!space.features)
+	{
+		space.count = 0;
+		space_sky_unload();
+		debugf("n64: no space sky (no room for its parts)\n");
+		return;
+	}
+	p = space.data + 64;
+	end = space.data + size;
+	for (int i = 0; i < space.count && space.features; i++)
+	{
+		struct space_feature *f = &space.features[i];
+		float sum[3] = {0, 0, 0}, length;
+
+		if (p + 60 > end)
+		{
+			space.count = i;
+			break;
+		}
+		p[47] = 0;
+		f->sprite = sprite_load((const char *)p);
+		f->vertex_count = (p[48] << 8) | p[49];
+		f->triangle_count = (p[50] << 8) | p[51];
+		f->flags = (p[52] << 8) | p[53];
+		f->width = (p[54] << 8) | p[55];
+		f->height = (p[56] << 8) | p[57];
+		p += 60;
+		f->vertices = (const float *)p;
+		p += f->vertex_count * 20;
+		f->triangles = p;
+		p += (f->triangle_count * 3 + 3) & ~3;
+		if (p > end)
+		{
+			space.count = i;
+			break;
+		}
+		/* a cone about its directions that holds it, for the views' culling */
+		for (int v = 0; v < f->vertex_count; v++)
+		{
+			const float *x = f->vertices + v * 5;
+			float n = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+
+			for (int k = 0; k < 3; k++)
+				sum[k] += x[k] / n;
+		}
+		length = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+		for (int k = 0; k < 3; k++)
+			f->center[k] = length > 0.f ? sum[k] / length : 0.f;
+		f->cosine = 1.f;
+		for (int v = 0; v < f->vertex_count; v++)
+		{
+			const float *x = f->vertices + v * 5;
+			float n = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+			float c = (x[0] * f->center[0] + x[1] * f->center[1] + x[2] * f->center[2]) / n;
+
+			if (c < f->cosine)
+				f->cosine = c;
+		}
+		f->pairs = malloc_uncached(sizeof(T3DVertPacked) * ((f->vertex_count + 1) / 2));
+		for (int v = 0; f->pairs && v < f->vertex_count; v++)
+		{
+			const float *x = f->vertices + v * 5;
+			T3DVertPacked *pair = &f->pairs[v / 2];
+			int16_t *pos = v & 1 ? pair->posB : pair->posA;
+			int16_t *st = v & 1 ? pair->stB : pair->stA;
+
+			for (int k = 0; k < 3; k++)
+				pos[k] = (int16_t)(x[k] * SPACE_FIXED);
+			st[0] = (int16_t)(x[3] * 32.f);
+			st[1] = (int16_t)(x[4] * 32.f);
+			*(v & 1 ? &pair->normB : &pair->normA) = 0;
+			*(v & 1 ? &pair->rgbaB : &pair->rgbaA) = 0xFFFFFFFF;
+		}
+	}
+	space.matrices = malloc_uncached(sizeof(T3DMat4FP) * FRAMES_IN_FLIGHT * MAXIMUM_VIEWS);
+	if (space.stars)
+	{
+		rspq_block_begin();
+		rdpq_set_mode_copy(false);
+		rdpq_sprite_upload(TILE0, space.stars, &(rdpq_texparms_t){.s.repeats = REPEAT_INFINITE,
+			.t.repeats = REPEAT_INFINITE});
+		space.stars_block = rspq_block_end();
+	}
+	rspq_block_begin();
+	rdpq_set_mode_standard();
+	rdpq_mode_combiner(RDPQ_COMBINER_TEX);
+	rdpq_mode_alphacompare(128);
+	rdpq_mode_persp(true);
+	rdpq_mode_filter(FILTER_BILINEAR);
+	t3d_state_set_drawflags(T3D_FLAG_TEXTURED);
+	space.features_mode = rspq_block_end();
+	for (int i = 0; i < space.count && space.features; i++)
+	{
+		struct space_feature *f = &space.features[i];
+
+		if (!f->sprite || !f->pairs)
+			continue;
+		rspq_block_begin();
+		rdpq_sprite_upload(TILE0, f->sprite, NULL);
+		t3d_vert_load(f->pairs, 0, f->vertex_count);
+		for (int t = 0; t < f->triangle_count; t++)
+			t3d_tri_draw(f->triangles[t * 3], f->triangles[t * 3 + 1], f->triangles[t * 3 + 2]);
+		t3d_tri_sync();
+		f->block = rspq_block_end();
+	}
+	space.bytes = before > n64_heap_free() ? before - n64_heap_free() : 0;
+	debugf("n64: space sky %s: %d features, %ld B file, %lu B of heap\n", map_name, space.count, size, space.bytes);
+}
+
+/* the sky asked for at the level's load, loaded at the first frame whose
+display is settled (n64_render_frame_begin, before the frame's commands) */
+static void space_sky_load_pending(void)
+{
+	char map_name[sizeof(space.pending)];
+
+	if (!space.pending[0])
+		return;
+	memcpy(map_name, space.pending, sizeof(map_name));
+	space.pending[0] = 0;
+	space_sky_load(map_name);
+}
+
+/* whether the space sky's stars will write every pixel of each view */
+static int space_sky_covers(void)
+{
+	return space.data && space.stars_block;
+}
+
+static void draw_space_sky(const struct n64_view *view)
+{
+	int width, x0, y0, x1, y1;
+	float fh, fv, th, tv;
+
+	if (!space.data || renderer.pixels_per_unit <= 0.f)
+	{
+		/* (the frame's clear left out for these stars, which cannot be
+		drawn: the view cleared as the frame would have been) */
+		if (renderer.clear_left_out)
+			clear_view_color(view);
+		return;
+	}
+	width = chunky_width(view->x1 - view->x0);
+	x0 = view->x0, y0 = view->y0, x1 = view->x0 + width, y1 = view->y1;
+	tv = tanf(renderer.fov * 0.5f);
+	th = tv * renderer.aspect;
+	fv = (y1 - y0) * 0.5f / tv;
+	fh = width * 0.5f / th;
+	rdpq_mode_push();
+	if (space.stars_block)
+	{
+		/* the stars slid by the view's yaw and pitch: at the view's middle
+		they move as the sky would (no turn about the view's axis: at a
+		steep pitch, the stars slide where Halo's would turn) */
+		float yaw = atan2f(renderer.forward[1], renderer.forward[0]);
+		float sine = renderer.forward[2] > 1.f ? 1.f : renderer.forward[2] < -1.f ? -1.f : renderer.forward[2];
+		float pitch = asinf(sine);
+		float s = fmodf(-yaw * fh, 64.f), t = fmodf(-pitch * fv, 64.f);
+
+		if (s < 0.f)
+			s += 64.f;
+		if (t < 0.f)
+			t += 64.f;
+		rspq_block_run(space.stars_block);
+		rdpq_texture_rectangle(TILE0, x0, y0, x1, y1, (int)s, (int)t);
+	}
+	if (space.count)
+	{
+		float view_cosine = 1.f / sqrtf(1.f + th * th + tv * tv);
+		float view_sine = sqrtf(1.f - view_cosine * view_cosine);
+
+		T3DMat4FP *matrix = &space.matrices[(renderer.frame_index % FRAMES_IN_FLIGHT) * MAXIMUM_VIEWS +
+			(renderer.view_count - 1 < 0 ? 0 : renderer.view_count - 1) % MAXIMUM_VIEWS];
+		float scale = SPACE_RADIUS * WORLD_SCALE / SPACE_FIXED;
+		float scales[3] = {scale, scale, scale}, turn[3] = {0.f, 0.f, 0.f};
+		float at[3] = {renderer.eye[0] * WORLD_SCALE, renderer.eye[1] * WORLD_SCALE, renderer.eye[2] * WORLD_SCALE};
+		int begun = 0;
+
+		for (int i = 0; i < space.count && space.matrices && space.features_mode; i++)
+		{
+			struct space_feature *f = &space.features[i];
+			float c = f->center[0] * renderer.forward[0] + f->center[1] * renderer.forward[1] +
+				f->center[2] * renderer.forward[2];
+			float fs = sqrtf(f->cosine < 1.f ? 1.f - f->cosine * f->cosine : 0.f);
+
+			/* (in view when the angle to its middle is under its cone's
+			and the view's half angles together: cos(a) > cos(b + v)) */
+			if (!f->block || c < f->cosine * view_cosine - fs * view_sine)
+				continue;
+			if (!begun)
+			{
+				/* about the eye: its position, the camera's turn (tiny3d's
+				camera matrix, under it on the stack) */
+				t3d_mat4fp_from_srt_euler(matrix, scales, turn, at);
+				rspq_block_run(space.features_mode);
+				t3d_matrix_push(matrix);
+				begun = 1;
+			}
+			rspq_block_run(f->block);
+		}
+		if (begun)
+			t3d_matrix_pop(1);
 	}
 	rdpq_mode_pop();
 }
@@ -3753,6 +4132,8 @@ static void load_models(const char *map_name)
 void n64_render_unload_level(void)
 {
 	standin_unload();
+	space_sky_unload();
+	space.pending[0] = 0;
 	if (level.data)
 	{
 		rspq_wait();
@@ -4277,6 +4658,8 @@ int n64_render_load_level(const char *map_name, int low)
 			load_models(map_name);
 	}
 	standin_load(map_name);
+	/* (its sky once the display is settled: space_sky_load_pending) */
+	snprintf(space.pending, sizeof(space.pending), "%s", map_name);
 	flare_veins_update();
 	debugf("n64: level %s: %d clusters, %d batches, %lu KB, %lu KB of heap left\n", map_name,
 		level.header->cluster_count, level.header->batch_count, (unsigned long)size / 1024,
@@ -4438,7 +4821,10 @@ void n64_render_frame_begin(void)
 	when first asked for: the bytes the converter left out of its image
 	are the heap's) */
 	if (level.data && display_mode != DISPLAY_MENU && (tried_high_detail || !(want_high_detail || want_hud_detail)))
+	{
 		n64_map_give_back();
+		space_sky_load_pending();
+	}
 	if (debug_rdpq_log_frame)
 	{
 		/* (rdpq_debug_log counts: on once, off once) */
@@ -4451,8 +4837,14 @@ void n64_render_frame_begin(void)
 	rdpq_attach(renderer.surface, frame_zbuf);
 	debug_rdpq_mark("frame begin");
 	t3d_frame_start();
-	/* past the draw distance: the fog's colour */
-	t3d_screen_clear_color(renderer.fog ? renderer.fog_color : renderer.clear_color);
+	/* past the draw distance: the fog's colour -- left out where the space
+	sky's stars will write every pixel of every view, and the views cover
+	the picture (the clear's fill costs the RDP 0.7 to 1.2 ms a frame on the
+	N64) */
+	renderer.clear_left_out = display_mode != DISPLAY_MENU && space_sky_covers() && views_tile_picture();
+	renderer.view_bounds_count = 0;
+	if (!renderer.clear_left_out)
+		t3d_screen_clear_color(renderer.fog ? renderer.fog_color : renderer.clear_color);
 	clear_depth(0);
 	renderer.view_count = 0;
 	renderer.frame_index++;
@@ -5631,6 +6023,7 @@ void n64_render_view(const struct n64_view *view)
 	t3d_light_set_count(0);
 	apply_fog();
 	draw_sky(view);
+	draw_space_sky(view);
 	rdpq_set_env_color(RGBA32(0xFF, 0xFF, 0xFF, 0xFF));
 	render_phase(PHASE_LEVEL);
 	draw_level(viewport, view);
@@ -7352,6 +7745,8 @@ void n64_profile_poll(void);
 void n64_render_frame_end(void)
 {
 	renderer.frame_open = 0;
+	/* (views given for a frame that had already begun: not the next one's) */
+	renderer.view_bounds_count = 0;
 	n64_sound_poll();
 	/* (measuring, "debug_fog_test=5": each frame's counts) */
 	if (debug_fog_test == 5)

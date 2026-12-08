@@ -1133,12 +1133,27 @@ void render_frame(
 	render.time_delta_since_tick_sec = time_delta_since_tick_sec;
 	{
 		short views = 0;
+		short bounds[4][4];
 
 		for (window_index = 0; window_index < window_count; window_index++)
-			views += !windows[window_index].console_window;
+		{
+			rectangle2d const *r = &windows[window_index].render_camera.viewport_bounds;
+
+			if (windows[window_index].console_window)
+				continue;
+			if (views < 4)
+			{
+				bounds[views][0] = r->x0;
+				bounds[views][1] = r->y0;
+				bounds[views][2] = r->x1;
+				bounds[views][3] = r->y1;
+			}
+			views++;
+		}
 		n64_fog_for_views(views);
 		n64_hud_set_view_count(views);
 		n64_render_set_view_count(views);
+		n64_render_set_view_bounds(&bounds[0][0], views <= 4 ? views : 0);
 	}
 	render_frame_begin();
 	for (window_index = 0; window_index < window_count; window_index++)
