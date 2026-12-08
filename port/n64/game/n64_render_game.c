@@ -243,8 +243,13 @@ static void n64_fog_for_new_map(
 
 		/* (a black one too: a sky whose fog is black or near black is
 		space -- Derelict's, with no fog at all, and Boarding Action's --
-		whose open sky and windows the default grey filled) */
-		n64_fog.color = (r << 16) | (g << 8) | b;
+		whose open sky and windows the default grey filled; the distance
+		fades to it too. Custom Edition keeps v0.8.0's rule: such a sky
+		the default grey, Rainbow Road black by name below) */
+#ifdef HALO_N64_CUSTOM_MAPS
+		if (r + g + b > 48)
+#endif
+			n64_fog.color = (r << 16) | (g << 8) | b;
 		if (sky->outdoor_fog.maximum_density >= 1.f && sky->outdoor_fog.opaque_distance > 1.f)
 			n64_fog.opaque_distance = sky->outdoor_fog.opaque_distance;
 		snprintf(line, sizeof(line), "n64: fog %06lx (Halo's: density %.2f, %.1f to %.1f)", n64_fog.color,
@@ -261,11 +266,14 @@ static void n64_fog_for_new_map(
 		}
 	}
 #ifdef HALO_N64_CUSTOM_MAPS
-	/* (Custom Edition's Rainbow Road, in space, has black fog too: black.
-	Not The Pillar of Autumn (Space): its hull is nearly black as converted,
-	and only the default grey outlines it) */
-	if (!strcmp(n64_loaded_map_name(), "thepillarofautumnspace"))
-		n64_fog.color = 0x60708C;
+	/* (a map named rainbow_road, Custom Edition's Rainbow Road, in space:
+	its sky is a model of stars on black, which the N64 does not draw, and
+	it has no fog, which gave it the default grey: black fog instead, and
+	so a black clear colour, with no sky drawn over it. Not The Pillar of
+	Autumn (Space): its hull is nearly black as converted, and only the
+	grey outlines it) */
+	if (!strcmp(n64_loaded_map_name(), "rainbow_road"))
+		n64_fog.color = 0x000000;
 #endif
 }
 
