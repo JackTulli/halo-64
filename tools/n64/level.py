@@ -679,6 +679,14 @@ def is_teleporter_field(shader_name):
     return shader_name.lower().rsplit("\\", 1)[-1] == "teleporter_shield"
 
 
+def is_teleporter_cone(shader_name):
+    """a teleporter receiver's cone of light by its shader's name
+    (scenery\\teleporter_base\\shaders\\teleporter_cone: the receivers'
+    model, scenery\\teleporter_base, on Blood Gulch, Chill Out, Sidewinder,
+    Danger Canyon, Death Island and Ice Fields)"""
+    return shader_name.lower().rsplit("\\", 1)[-1] == "teleporter_cone"
+
+
 class LevelBuilder:
     def __init__(self, xmap, defs, map_name, out_dir, split_depth=None):
         self.map = xmap
@@ -1370,6 +1378,79 @@ class LevelBuilder:
             finally:
                 self.texture_brightness = brightness
             self.slide_rates(index, map_slide(self.map, self.defs, tag, 0), scaled=False)
+        self.texture_by_bitmap[key] = index
+        return index
+
+    def cone_texture(self, tag):
+        """a teleporter receiver's cone (is_teleporter_cone) as Halo adds it
+        to the frame: its first map (a dust noise, sliding) times its second
+        (the same dust, sliding the other way) times its last (a gradient
+        up the cone: green near its foot, black at its top), its faces
+        fading where they face the camera (fade when parallel). Here: RGBA32
+        32x32, the gradient's colour at full
+        brightness everywhere, the alpha that product (the second map read
+        half a texture on, as its slide moves it against the first) times
+        the gradient's brightness (drawn at full alpha, the renderer's
+        ENERGY_ALPHA, as the teleporters' fields) -- the N64's blend adds as
+        much colour as Halo's add where the frame behind is dark; about 6% opaque on average at its brightest height, at
+        most about 22%.
+        The cone's texture coordinates run over one repeat up it (1 to 2 in
+        the receiver's model); the gradient at its own scale (1.05: its
+        black top wraps under the cone's foot). The texture slides across
+        as the first map does (its u), not up: the gradient holds the
+        height. (Not drawn: that fade.) The texture, or -1"""
+        key = ("cone", tag.index)
+        if key in self.texture_by_bitmap:
+            return self.texture_by_bitmap[key]
+        self.texture_by_bitmap[key] = -1
+        f = self.fields("ShaderTransparentChicago")
+        mf = self.fields("ShaderTransparentChicagoMap")
+        size = self.defs.size("ShaderTransparentChicagoMap")
+        count, pointer = struct.unpack("<iI", self.map.read(tag.address + f["maps"], 8))
+        if count < 3:
+            return -1
+
+        def image(i, mode):
+            datum = struct.unpack("<I", self.map.read(pointer + i * size + mf["map"] + 12, 4))[0]
+            bitmap = self.map.tag(datum) if datum != 0xFFFFFFFF else None
+            images = bitmap_images(self.map, bitmap, self.defs) if bitmap is not None else []
+            try:
+                img = decode(self.map, images[0], 32) if images else None
+            except ValueError:
+                return None
+            return img.convert(mode).resize((32, 32), Image.LANCZOS) if img is not None else None
+
+        first, second, ramp = image(0, "L"), image(1, "L"), image(count - 1, "RGB")
+        if first is None or second is None or ramp is None:
+            return -1
+        v_scale = struct.unpack("<f", self.map.read(pointer + (count - 1) * size + mf["map v scale"], 4))[0] or 1.0
+        # (the gradient's rows, each its mean: it runs up the texture's v)
+        rows = [tuple(sum(ramp.getpixel((x, y))[c] for x in range(32)) / (32 * 255.0) for c in range(3))
+                for y in range(32)]
+        peak = max(rows, key=max)
+        if max(peak) <= 0.0:
+            return -1
+        colour = tuple(int(round(255 * c / max(peak))) for c in peak)
+        out = Image.new("RGBA", (32, 32))
+        texels = []
+        for y in range(32):
+            # (the gradient's brightness at this row, bilinear, wrapped)
+            g = ((y + 0.5) / 32.0 * v_scale % 1.0) * 32.0 - 0.5
+            low = math.floor(g)
+            w = g - low
+            level = (1.0 - w) * max(rows[low % 32]) + w * max(rows[(low + 1) % 32])
+            for x in range(32):
+                noise = first.getpixel((x, y)) / 255.0 * second.getpixel(((x + 16) % 32, (y + 16) % 32)) / 255.0
+                texels.append(colour + (min(255, int(round(255 * noise * level))),))
+        out.putdata(texels)
+        brightness, self.texture_brightness = self.texture_brightness, 1.0
+        try:
+            index = self.write_texture(out, tag.name, fmt="RGBA32")
+        finally:
+            self.texture_brightness = brightness
+        slide = map_slide(self.map, self.defs, tag, 0)
+        if slide is not None and slide[0][0]:
+            self.slide_rates(index, ((slide[0][0], 0.0), slide[1]), scaled=False)
         self.texture_by_bitmap[key] = index
         return index
 

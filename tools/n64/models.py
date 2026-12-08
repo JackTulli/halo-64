@@ -59,7 +59,8 @@ from .stages import evaluate as evaluate_stages
 from .decimate import decimate
 from .level import (LevelBuilder, MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_CHANGE_COLOR, MATERIAL_GLOW,
                     MATERIAL_SHIELD, MATERIAL_SLIDE, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS,
-                    Texture, fit_shade, is_energy_shield, is_teleporter_field, pack_normal, unpack_normal,
+                    Texture, fit_shade, is_energy_shield, is_teleporter_cone, is_teleporter_field, pack_normal,
+                    unpack_normal,
                     texture_choices)
 
 MODEL_SCALE = 1024.0
@@ -495,6 +496,15 @@ class ModelConverter:
             if texture >= 0:
                 return texture, flags | MATERIAL_BLEND | (MATERIAL_SLIDE if texture in self.textures.slides else 0) | \
                     (MATERIAL_SHIELD if is_energy_shield(tag.name) else 0), None
+        # a teleporter receiver's cone of light (Halo adds two sliding dust
+        # maps times a green gradient: a faint haze over the pad, brightest
+        # near its foot): level.py cone_texture, sliding, translucent. It was a
+        # solid green block (the original game's shader: one emitted colour)
+        # or an opaque grey speckle (the PC version's: none)
+        if not self.custom and tag.group_name == "schi" and is_teleporter_cone(tag.name):
+            texture = self.textures.cone_texture(tag)
+            if texture >= 0:
+                return texture, flags | MATERIAL_BLEND | (MATERIAL_SLIDE if texture in self.textures.slides else 0), None
         texture = self.glow_texture(tag)
         # a glow of one emitted colour (a teleporter's energy) is drawn
         # translucent: solid, Sidewinder's teleporters were opaque green slabs
