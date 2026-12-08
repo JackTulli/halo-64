@@ -266,8 +266,6 @@ static struct
 	struct level_cluster *clusters;
 	uint16_t *owners;
 	struct level_batch *batches;
-	/* (its sliding textures' rates, texture_slide) */
-	struct texture_slide *slides;
 	T3DVertPacked *vertices;
 	/* each batch's triangle strips (draw_batch), chunks of tiny3d index
 	buffers converted in place */
@@ -325,6 +323,9 @@ static struct
 	int stream_waiting, stream_waited;
 	int16_t *slot_chunk;
 	int16_t *chunk_slot;
+	/* (its sliding textures' rates, texture_slide: last, so that no
+	member before it moves) */
+	struct texture_slide *slides;
 } level;
 
 struct level_group
@@ -589,8 +590,6 @@ static struct
 	struct geometry_record *geometries;
 	struct model_batch *batches;
 	struct model_segment *segments;
-	/* (the sliding textures' rates, texture_slide) */
-	struct texture_slide *slides;
 	char path[64], map_name[32];
 	struct loaded_model *loaded;
 	unsigned long loaded_bytes;
@@ -622,6 +621,9 @@ static struct
 	/* by batch: the batches alike from it on (RUN_LENGTH) and whether a run
 	starts there (RUN_HEAD) -- see mark_batch_runs */
 	uint8_t *runs;
+	/* (the sliding textures' rates, texture_slide: last, so that no member
+	before it moves) */
+	struct texture_slide *slides;
 } models;
 
 #define RUN_HEAD 0x80
@@ -3726,11 +3728,18 @@ static void load_models(const char *map_name)
 	models.segments = (struct model_segment *)(models.data + models.header->segments_offset);
 	/* (the sliding textures' rates follow the segments) */
 	models.slides = NULL;
-	if (models.header->slide_count && file_span(models.header->vertices_offset, models.header->segments_offset +
-		(unsigned long)models.header->segment_count * sizeof(struct model_segment), models.header->slide_count,
-		sizeof(struct texture_slide)))
-		models.slides = (struct texture_slide *)(models.data + models.header->segments_offset +
-			models.header->segment_count * sizeof(struct model_segment));
+	if (models.header->slide_count)
+	{
+		unsigned long slides_offset = models.header->segments_offset +
+			(unsigned long)models.header->segment_count * sizeof(struct model_segment);
+
+		/* (out of range: the textures drawn still, as the other tables are
+		checked above -- a log line, no stop) */
+		if (file_span(models.header->vertices_offset, slides_offset, models.header->slide_count, sizeof(struct texture_slide)))
+			models.slides = (struct texture_slide *)(models.data + slides_offset);
+		else
+			debugf("n64: models' slide table out of range %s: the textures drawn still\n", models.path);
+	}
 	models.sprites = calloc(models.header->texture_count, sizeof(sprite_t *));
 	models.texture_users = calloc(models.header->texture_count, sizeof(unsigned short));
 	models.texture_size = calloc(models.header->texture_count, sizeof(unsigned long));
@@ -4523,6 +4532,7 @@ static void record_material(int index);
 model batch's recorded block, which uploaded it with its tile at 0: the
 tile's origin at its rates (texture_slide, 1/32 texel a second) times the
 time, within the texture (its repeats wrap it) */
+__attribute__((cold, noinline))
 static void slide_tile(const struct texture_slide *slides, int count, int texture, int width, int height)
 {
 	for (int i = 0; slides && i < count; i++)
@@ -4534,13 +4544,18 @@ static void slide_tile(const struct texture_slide *slides, int count, int textur
 		int s = (int)((slides[i].s_rate * ms / 8000) % (width * 4));
 		int t = (int)((slides[i].t_rate * ms / 8000) % (height * 4));
 
-		rdpq_set_tile_size_fx(TILE0, s < 0 ? s + width * 4 : s, t < 0 ? t + height * 4 : t,
-			s < 0 ? s + width * 4 : s, t < 0 ? t + height * 4 : t);
+		if (s < 0)
+			s += width * 4;
+		if (t < 0)
+			t += height * 4;
+		/* (as rdpq_tex_upload sets it: the far corner a texture on) */
+		rdpq_set_tile_size_fx(TILE0, s, t, s + width * 4, t + height * 4);
 		return;
 	}
 }
 
 /* (a level material's: its texture drawn, MATERIAL_SLIDE) */
+__attribute__((cold, noinline))
 static void slide_level_material(int index)
 {
 	int texture = level.materials[index].texture;

@@ -2034,6 +2034,14 @@ class LevelBuilder:
                 su, sv = su / 2, sv / 2
             if (su, sv) != scale and side > DETAIL_SIZE:
                 print(f"{self.map_name}: {self.textures[texture].name}: detail scale halved to fit (its {side} texels)")
+            if (su, sv) != scale and texture in self.slides:
+                # (a sliding texture -- the falls' streaks, slide_rates --
+                # spread wider: its slide slowed as much, to move over the
+                # surface as fast as before)
+                self.slides[texture] = tuple(int(round(rate * new / old))
+                                             for rate, new, old in zip(self.slides[texture], (su, sv), scale))
+                print(f"{self.map_name}: {self.textures[texture].name}: a sliding texture's scale halved to fit: "
+                      f"{scale} -> {(su, sv)}, its slide {self.slides[texture]}")
             self.material_uv_scale[material] = (su, sv)
 
     def split_by_lightmap(self, triangle, depth=0):
