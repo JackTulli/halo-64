@@ -65,8 +65,9 @@ MAXIMUM_CACHE = 70
 # 0: s10.5 holds +-1024), where a part's span more (build_batches)
 MODEL_UV_EXTENT = 1792.0
 # (the converter's own flag, not written: a part of an alpha-blended decal
-# shader, left out of the far version)
-DECAL = 0x8000
+# shader, left out of the far version; above the file's 16 bits of flags,
+# where MATERIAL_SHIELD is the top one)
+DECAL = 0x10000
 VERSION = 4
 LOD_PREFERENCE = ("low", "super low", "medium", "high", "super high")
 OBJECT_GROUPS = ("bipd", "vehi", "weap", "eqip", "garb", "proj", "scen", "mach", "ctrl", "lifi", "plac", "ssce")
