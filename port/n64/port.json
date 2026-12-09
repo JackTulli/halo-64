@@ -53,7 +53,10 @@
   ],
   "libraries": [],
   "source_flags": {
-    "source/shell/shell_xbox.c": "-Dmain=halo_shell_main"
+    "source/shell/shell_xbox.c": "-Dmain=halo_shell_main",
+    "port/n64/src/n64_menu.c": "-Os",
+    "port/n64/src/n64_module.c": "-Os",
+    "port/n64/src/n64_menu_memory.c": "-Os"
   },
   "extra_game_sources": [
     "source/saved games/game_state.c",
@@ -138,7 +141,9 @@
     "flags": []
   },
   "ldflags": ["-Wl,--wrap,malloc_uncached", "-Wl,--wrap,malloc_uncached_aligned", "-Wl,--wrap,free_uncached",
-    "-Wl,--wrap,console_init", "-Wl,--wrap,rspq_wait"],
+    "-Wl,--wrap,console_init", "-Wl,--wrap,rspq_wait", "-Wl,--wrap,printf", "-Wl,--wrap,fprintf", "-Wl,--wrap,vprintf",
+    "-Wl,--wrap,vfprintf", "-Wl,--wrap,mallinfo"],
+  "linker_script": "port/n64/halo64.ld",
   "lto": true,
   "small_data": 8
 }

@@ -54,6 +54,9 @@ static inline unsigned n64_div255(unsigned x)
 }
 unsigned long n64_heap_describe(char *text, unsigned long size);
 int n64_heap_pieces(unsigned long *sizes, int max, unsigned long least);
+/* up to max whole numbers of text: how many were read, as sscanf's
+"%d %d ..." counts them (n64_cold.c) */
+int n64_read_numbers(const char *text, int *numbers, int max);
 unsigned long n64_heap_top(char **start);
 void *n64_uncached_block(int align, unsigned long size, int reserve);
 /* such a block from the heap (malloc_uncached's too) resized where it is:

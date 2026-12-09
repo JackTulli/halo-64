@@ -148,7 +148,7 @@ class BuildGraphTests(unittest.TestCase):
         links = [line for line in s.splitlines() if ': link ' in line]
         self.assertEqual(len(links), 3)
         for line in links:
-            for name in ('libdragon.a', 'libm.a', 'libdragonsys.a', 'libc.a', 'n64.ld', 'crt0.o', 'libt3d.a'):
+            for name in ('libdragon.a', 'libm.a', 'libdragonsys.a', 'libc.a', 'port/n64/halo64.ld', 'crt0.o', 'libt3d.a'):
                 self.assertIn(name, line)
         map_edges = [line for line in s.splitlines() if ': convert_map ' in line]
         self.assertTrue(all('p8_palette' in line for line in map_edges))
