@@ -9,9 +9,17 @@ the planet Threshold, the moon Basis and a galaxy band. The N64 draws:
   down to 64 texels, each texel the brightest it covers (the stars stay single
   bright texels), times the star mask's mean, on a backdrop colour (black, or
   the nebula's mean on Derelict). The renderer slides it with the view;
-- Threshold and Basis with their own geometry and small cut-out CI4
-  textures: Threshold in 2 x 2 cells of 64x64 (a texel of margin all round),
-  Basis 32x32;
+- Threshold and Basis each as an opaque disc and a soft rim on the plane
+  of their quad in the model. The disc is a polygon with a CI8 texture of
+  the bitmap's colours (Threshold 124x124, Basis 32x32; one 256-colour
+  palette each), drawn in horizontal strips whose texels fit the RDP's
+  texture memory; the strips' borders pass through the polygon's corners,
+  so the pieces share their corners and no crack opens between them. The
+  rim is rings of corners about the disc, from its edge out to where
+  Halo's bitmap is fully transparent, each corner with the bitmap's colour
+  and alpha there (the thin glow: violet on the lit side, blue on the
+  dark); the renderer blends it over the stars. Its first ring is the
+  disc's outline;
 - the galaxy band, which Halo adds to what is behind it, with its own
   geometry and a soft I4 128x64 texture: each texel its brightest channel.
   The renderer blends it over the stars with that intensity as the alpha,
@@ -27,15 +35,24 @@ maps include "stars"; on other maps nothing is written (and an earlier
 build's files are removed). Only the original game's maps (not Custom
 Edition's, not the campaign's).
 
-levels/<map>.sky (big-endian): 'H64K', u16 version 1, u16 feature count, u32
+levels/<map>.sky (big-endian): 'H64K', u16 version 2, u16 feature count, u32
 backdrop colour (0x00RRGGBB), u16 tile size, u16 0, char star sprite[48]; per
-feature: char sprite[48], u16 vertex count, u16 triangle count, u16 flags (1
-cut out, 2 the galaxy's soft blend), u16 texture width, u16 texture height,
-u16 0, u32 ramp colours at intensity 0 and 1 (0x00RRGGBB; 0 when cut out);
-vertices (float x, y, z: the model's position / SKY_UNIT; float s, t in
-texels); triangles (u8 x 3, padded to 4 bytes a feature). The sprites:
+feature: char sprite[48], u16 vertex count, u16 triangle count, u16 flags (2
+the galaxy's soft blend, 4 a planet), u16 texture width, u16 texture height,
+u16 0, u32 ramp colours at intensity 0 and 1 (0x00RRGGBB; 0 for a planet).
+Then the galaxy: vertices (float x, y, z: the model's position / SKY_UNIT;
+float s, t in texels); triangles (u8 x 3, padded to 4 bytes). A planet
+(the vertex count is its outline's corners, A; the triangle count its
+disc's, T): u16 rings R, u16 strips S; float O[3], U[3], V[3] (a position
+on its quad: O + u U + v V, u and v 0 to 1 over the bitmap); float
+radius[R] (of the bitmap's width, about its middle); float cos, sin[A] (the
+corners' directions); u32 colour[R][A] (0xRRGGBBAA, ring after ring); S
+strips (u16 s0, t0, s1, t1: the texels to load, the ends excluded; u16 its
+triangles' count), padded to 4 bytes; the disc's triangles (u8 x 3: corner
+indices, strip after strip), padded to 4 bytes. The sprites:
 sky/<map>-<part>.sprite."""
 
+import itertools
 import math
 import shutil
 import struct
@@ -46,21 +63,23 @@ from PIL import Image
 
 from . import toolpaths
 from .bitmaps import bitmap_images, decode
-from .level import MKSPRITE, cutout_palette
+from .level import MKSPRITE
 from .models import strip_triangles
 
 SKY_UNIT = 20000.0
 TILE = 64
-# Threshold: a 124-texel image in 2 x 2 cells of 62 texels, each a 64x64
-# texture with a texel of margin all round (no seams with the filtering)
-CELL = 62
-CELLS = 2
 GALAXY = (128, 64)
-BASIS = 32
+# a planet: its texture's size (texels) and its outline's corners
+PLANETS = {"threshold": (124, 48), "basis": (32, 24)}
+# the rim's rings (the disc's outline the first)
+RINGS = 4
+# the texture memory a CI8 texture may take (the palette takes the rest)
+TMEM_CI8 = 2048
+# tiny3d's vertex cache: the disc's corners load at once
+VERTEX_CACHE = 70
 # how far past a texel the bilinear filter reaches (texels)
 GROW = 1.5
-CUT_OUT, GLOW = 1, 2
-
+GLOW, PLANET = 2, 4
 
 
 def f32(x):
@@ -75,6 +94,7 @@ class SpaceSky:
         self.root = Path(filesystem)
         self.name = name
         self.sizes = {}
+        self.rims = {}
 
     def offsets(self, struct_name):
         return {f.name: o for o, f in self.defs.fields(struct_name)}
@@ -120,18 +140,15 @@ class SpaceSky:
             return None
         return self.dependency(sky.address + self.offsets("Sky")["model"])
 
-    def sprite(self, img, part, fmt, cut):
-        """a sprite of img: CI4 of RGBA, cut out (entry 15 transparent:
-        level.py cutout_palette) or 16 colours (median cut); I4 of a grey
-        image (its values multiples of 17: the N64's I4 levels)"""
+    def sprite(self, img, part, fmt):
+        """a sprite of img: CI4 of RGBA, 16 colours (median cut); CI8 of a
+        paletted image (its palette 256 colours); I4 of a grey image (its
+        values multiples of 17: the N64's I4 levels)"""
         name = f"{self.name}-{part}"
         work = Path(tempfile.mkdtemp(prefix="n64sky-"))
         png = work / f"{name}.png"
-        if fmt == "I4":
+        if fmt in ("I4", "CI8"):
             img.save(png)
-        elif cut:
-            paletted, transparency = cutout_palette(img)
-            paletted.save(png, transparency=transparency)
         else:
             q = img.convert("RGB").quantize(colors=16, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
             palette = q.getpalette()[:48]
@@ -190,21 +207,9 @@ class SpaceSky:
         return out.convert("RGBA"), count
 
     @staticmethod
-    def premultiplied(img):
-        """over black: the colour times its alpha (in 32-bit floats), the
-        alpha kept (for the cut)"""
-        scale = [f32(a / 255.0) for a in range(256)]
-        table = [[int(min(255.0, f32(c * scale[a]))) for c in range(256)] for a in range(256)]
-        out = Image.new("RGBA", img.size)
-        out.putdata([(table[a][r], table[a][g], table[a][b], a) for r, g, b, a in img.getdata()])
-        return out
-
-    def threshold(self, img, positions, uvs, triangles, features):
-        img = self.premultiplied(img).resize((CELL * CELLS, CELL * CELLS), Image.LANCZOS)
-        edged = Image.new("RGBA", (CELL * CELLS + 2, CELL * CELLS + 2))
-        edged.paste(img, (1, 1))
-        # the quad's plane: a position from (u, v) by one triangle (the quad
-        # is planar, its uv affine)
+    def plane(positions, uvs, triangles):
+        """a quad's plane by one triangle (the quad is planar, its uv
+        affine): O, U, V, a position O + u U + v V"""
         a, b, c = triangles[0]
         m00, m01 = uvs[b][0] - uvs[a][0], uvs[c][0] - uvs[a][0]
         m10, m11 = uvs[b][1] - uvs[a][1], uvs[c][1] - uvs[a][1]
@@ -216,18 +221,201 @@ class SpaceSky:
             du, dv = u - uvs[a][0], v - uvs[a][1]
             w0 = inverse[0][0] * du + inverse[0][1] * dv
             w1 = inverse[1][0] * du + inverse[1][1] * dv
-            return tuple(pa[k] + w0 * (pb[k] - pa[k]) + w1 * (pc[k] - pa[k]) for k in range(3))
+            return [pa[k] + w0 * (pb[k] - pa[k]) + w1 * (pc[k] - pa[k]) for k in range(3)]
 
-        for j in range(CELLS):
-            for i in range(CELLS):
-                crop = edged.crop((i * CELL, j * CELL, i * CELL + CELL + 2, j * CELL + CELL + 2))
-                name = self.sprite(crop, f"threshold{i}{j}", "CI4", True)
-                u0, u1 = i / CELLS, (i + 1) / CELLS
-                v0, v1 = j / CELLS, (j + 1) / CELLS
-                corners = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
-                vertices = [at(u, v) + (u * CELL * CELLS - i * CELL + 1, v * CELL * CELLS - j * CELL + 1)
-                            for u, v in corners]
-                features.append((name, vertices, [(0, 1, 2), (0, 2, 3)], CUT_OUT, 64, 64, 0, 0))
+        o = at(0.0, 0.0)
+        return o, [x - y for x, y in zip(at(1.0, 0.0), o)], [x - y for x, y in zip(at(0.0, 1.0), o)]
+
+    @staticmethod
+    def profile(img):
+        """the rim's rings: (radius, alpha), RINGS of them, a share of the
+        bitmap's width about its middle. From the bitmap's alpha by radius
+        (its mean in rings a quarter of a texel wide), from the last radius
+        still opaque (alpha 0.995 or more) to the first transparent one
+        (0.005 or less): the straight lines through the rings that fit it
+        best (least squares; the alpha falls in steps of 1/15, a 4-bit
+        alpha, which the fit smooths)"""
+        n = img.width
+        alpha = img.getchannel("A").tobytes()
+        sums, counts = {}, {}
+        for y in range(n):
+            dy = y + 0.5 - n / 2
+            for x in range(n):
+                k = int(math.hypot(x + 0.5 - n / 2, dy) * 4)
+                sums[k] = sums.get(k, 0) + alpha[y * n + x]
+                counts[k] = counts.get(k, 0) + 1
+        points = [((k + 0.5) / 4 / n, sums[k] / counts[k] / 255.0) for k in sorted(sums)]
+        first = next(i for i, (_, a) in enumerate(points) if a < 0.995)
+        last = next(i for i in range(first, len(points)) if points[i][1] <= 0.005)
+        curve = points[first - 1:last + 1]
+        ends = (curve[0][0], curve[-1][0])
+
+        def fit(knots):
+            """the inner rings' alphas for rings at these radii (with the
+            ends at 1 and 0) by least squares, and the squared error"""
+            rs = [ends[0]] + [curve[i][0] for i in knots] + [ends[1]]
+            m = len(knots)
+            rows = []
+            for r, a in curve:
+                j = max(q for q in range(len(rs) - 1) if rs[q] <= r) if r < rs[-1] else len(rs) - 2
+                f = (r - rs[j]) / (rs[j + 1] - rs[j])
+                basis = [0.0] * (m + 2)
+                basis[j], basis[j + 1] = 1.0 - f, f
+                rows.append((basis[1:m + 1], a - basis[0]))
+            ata = [[sum(b[i] * b[k] for b, _ in rows) for k in range(m)] for i in range(m)]
+            atb = [sum(b[i] * y for b, y in rows) for i in range(m)]
+            # (Gauss-Jordan; the matrix is tridiagonal, positive definite)
+            for i in range(m):
+                for k in range(m):
+                    if k != i and ata[i][i]:
+                        q = ata[k][i] / ata[i][i]
+                        ata[k] = [x - q * y for x, y in zip(ata[k], ata[i])]
+                        atb[k] -= q * atb[i]
+            values = [min(1.0, max(0.0, atb[i] / ata[i][i])) for i in range(m)]
+            error = sum((y - sum(x * v for x, v in zip(b, values))) ** 2 for b, y in rows)
+            return error, values
+
+        best = min(((fit(k), k) for k in itertools.combinations(range(1, len(curve) - 1), RINGS - 2)),
+                   key=lambda e: e[0][0])
+        (_, values), knots = best
+        return [(ends[0], 1.0)] + [(curve[i][0], v) for i, v in zip(knots, values)] + [(ends[1], 0.0)]
+
+    @staticmethod
+    def bled(img, radius):
+        """the bitmap's colours, those outside its opaque disc (alpha under
+        250) replaced by the disc's at the same direction a texel inside
+        radius (of the width): the texture filtered at the disc's outline
+        reads the disc's colours alone (not darkened by the transparent
+        texels' black)"""
+        n = img.width
+        pixels = list(img.getdata())
+        inner = radius * n - 1.0
+        c = n / 2.0
+        out = []
+        for i, (r, g, b, a) in enumerate(pixels):
+            if a >= 250:
+                out.append((r, g, b))
+                continue
+            dx, dy = i % n + 0.5 - c, i // n + 0.5 - c
+            d = math.hypot(dx, dy) or 1.0
+            x = min(n - 1, max(0, int(c + dx * inner / d)))
+            y = min(n - 1, max(0, int(c + dy * inner / d)))
+            out.append(pixels[y * n + x][:3])
+        bled = Image.new("RGB", img.size)
+        bled.putdata(out)
+        return bled
+
+    @staticmethod
+    def load_rect(size, smin, smax, tmin, tmax):
+        """the texels to load for a piece whose texture coordinates span
+        these (the filter reads a texel past each; the RDP may step up to
+        0.7 texel past a triangle's edge), and their bytes in TMEM (CI8:
+        rows of 8-byte words)"""
+        s0, t0 = max(0, math.floor(smin - 0.7)), max(0, math.floor(tmin - 0.7))
+        s1, t1 = min(size, math.floor(smax + 0.7) + 2), min(size, math.floor(tmax + 0.7) + 2)
+        return (s0, t0, s1, t1), (s1 - s0 + 7) // 8 * 8 * (t1 - t0)
+
+    def planet(self, part, img, positions, uvs, triangles):
+        """Threshold or Basis (see the module's text): its feature"""
+        size, sides = PLANETS[part]
+        rings = self.profile(img)
+        r0 = rings[0][0]
+        # the strips: borders on whole rows (t = v x size - 0.5), each strip
+        # as tall as its load fits in TMEM (planned on the circle, which
+        # holds the polygon)
+        middle, reach = (size - 1) / 2.0, r0 * size
+        top, bottom = middle - reach, middle + reach
+
+        def fits(a, b):
+            near = 0.0 if a <= middle <= b else min(abs(a - middle), abs(b - middle))
+            half = math.sqrt(max(0.0, reach * reach - near * near))
+            return self.load_rect(size, middle - half, middle + half, a, b)[1] <= TMEM_CI8
+
+        borders, a = [], top
+        while not fits(a, bottom):
+            b = math.floor(a) + 1
+            if not fits(a, b):
+                raise ValueError(f"{part}: a strip of one row does not fit TMEM")
+            while fits(a, b + 1):
+                b += 1
+            borders.append(b)
+            a = b
+        # the corners: evenly spaced, and where each border meets the
+        # circle (a regular corner closer than 0.3 of a step to one left out)
+        step = 2 * math.pi / sides
+        cuts = []
+        for b in borders:
+            e = math.asin(((b + 0.5) / size - 0.5) / r0)
+            cuts += [e % (2 * math.pi), (math.pi - e) % (2 * math.pi)]
+
+        def gap(x, y):
+            d = abs(x - y) % (2 * math.pi)
+            return min(d, 2 * math.pi - d)
+
+        angles = sorted(cuts + [k * step for k in range(sides) if all(gap(k * step, c) >= 0.3 * step for c in cuts)])
+        if len(angles) > VERTEX_CACHE:
+            raise ValueError(f"{part}: {len(angles)} corners")
+        st = [((0.5 + r0 * math.cos(x)) * size - 0.5, (0.5 + r0 * math.sin(x)) * size - 0.5) for x in angles]
+        # each strip's piece: the corners between its borders, in the
+        # polygon's order (the piece is convex), as a fan
+        limits = [-math.inf] + borders + [math.inf]
+        strips, disc = [], []
+        for lo, hi in zip(limits, limits[1:]):
+            piece = [k for k, (_, t) in enumerate(st) if lo - 1e-6 <= t <= hi + 1e-6]
+            if len(piece) < 3:
+                raise ValueError(f"{part}: a strip of {len(piece)} corners")
+            rect, used = self.load_rect(size, min(st[k][0] for k in piece), max(st[k][0] for k in piece),
+                                        min(st[k][1] for k in piece), max(st[k][1] for k in piece))
+            if used > TMEM_CI8:
+                raise ValueError(f"{part}: a strip of {used} B")
+            fan = [(piece[0], piece[i], piece[i + 1]) for i in range(1, len(piece) - 1)]
+            strips.append(rect + (len(fan),))
+            disc += fan
+        # the rim's colours: each ring's corner the bitmap's colour about it
+        # (alpha weighted: the colour Halo blends; the first ring the opaque
+        # texels'), from the texels whose direction is closest to the
+        # corner's and whose radius is within 0.004 of the ring's
+        n = img.width
+        pixels = list(img.getdata())
+        sums = [[[0.0, 0.0, 0.0, 0.0] for _ in angles] for _ in rings]
+        lo, hi = rings[0][0] - 0.004, rings[-1][0] + 0.004
+        for i, (r, g, b, a) in enumerate(pixels):
+            dx, dy = i % n + 0.5 - n / 2, i // n + 0.5 - n / 2
+            d = math.hypot(dx, dy) / n
+            if d < lo or d > hi:
+                continue
+            x = math.atan2(dy, dx) % (2 * math.pi)
+            k = min(range(len(angles)), key=lambda q: gap(angles[q], x))
+            for j, (radius, _) in enumerate(rings):
+                if abs(d - radius) < 0.004:
+                    w = (1.0 if a >= 253 else 0.0) if j == 0 else a / 255.0
+                    acc = sums[j][k]
+                    acc[0], acc[1], acc[2], acc[3] = acc[0] + r * w, acc[1] + g * w, acc[2] + b * w, acc[3] + w
+        colours = []
+        for j, (_, alpha) in enumerate(rings):
+            row = []
+            for k in range(len(angles)):
+                acc = sums[j][k]
+                rgb = [int(acc[q] / acc[3] + 0.5) for q in range(3)] if acc[3] > 0 else colours[j - 1][k][:3]
+                row.append(rgb + [int(alpha * 255 + 0.5)])
+            colours.append(row)
+        # the texture: the bled colours at size x size, 256 colours
+        small = self.bled(img, r0).resize((size, size), Image.LANCZOS)
+        paletted = small.quantize(colors=256, method=Image.Quantize.MEDIANCUT, kmeans=3, dither=Image.Dither.NONE)
+        palette = paletted.getpalette()[:768]
+        paletted.putpalette(palette + [0] * (768 - len(palette)))
+        name = self.sprite(paletted, part, "CI8")
+        o, u, v = self.plane(positions, uvs, triangles)
+        body = struct.pack(">HH9f", len(rings), len(strips), *o, *u, *v)
+        body += struct.pack(f">{len(rings)}f", *(radius for radius, _ in rings))
+        body += b"".join(struct.pack(">2f", math.cos(x), math.sin(x)) for x in angles)
+        body += b"".join(struct.pack(">4B", *c) for row in colours for c in row)
+        packed = b"".join(struct.pack(">5H", *strip) for strip in strips)
+        body += packed + b"\0" * (-len(packed) % 4)
+        packed = b"".join(struct.pack(">3B", *t) for t in disc)
+        body += packed + b"\0" * (-len(packed) % 4)
+        self.rims[part] = (len(angles), len(strips), [round(r, 4) for r, _ in rings])
+        return name, len(angles), len(disc), PLANET, size, size, 0, 0, body
 
     def galaxy(self, img, positions, uvs, triangles):
         """the galaxy band (see the module's text): its feature"""
@@ -236,7 +424,7 @@ class SpaceSky:
         levels = [int(max(p) / 17.0 + 0.5) for p in rgb]
         grey = Image.new("L", GALAXY)
         grey.putdata([v * 17 for v in levels])
-        name = self.sprite(grey, "galaxy", "I4", False)
+        name = self.sprite(grey, "galaxy", "I4")
         # the ramp: each channel out = I x (low + (high - low) x I), least
         # squares over the texels above zero (I the texel's level / 15)
         ramp = []
@@ -347,35 +535,32 @@ class SpaceSky:
                     rgb = list(self.bitmap(space).convert("RGB").getdata())
                     backdrop = tuple(int(sum(p[k] for p in rgb) / len(rgb)) for k in range(3))
                 tile, count = self.star_tile(maps, backdrop)
-                star_sprite = self.sprite(tile, "stars", "CI4", False)
+                star_sprite = self.sprite(tile, "stars", "CI4")
                 continue
             if not maps or part not in ("threshold", "basis", "galaxy"):
                 continue
             img = self.bitmap(maps[0])
-            if part == "threshold":
-                self.threshold(img, positions, uvs, triangles, features)
-                continue
             if part == "galaxy":
-                features.append(self.galaxy(img, positions, uvs, triangles))
+                name, vertices, kept, flags, w, h, low, high = self.galaxy(img, positions, uvs, triangles)
+                body = b"".join(struct.pack(">5f", *v) for v in vertices)
+                packed = b"".join(struct.pack(">BBB", *t) for t in kept)
+                features.append((name, len(vertices), len(kept), flags, w, h, low, high,
+                                 body + packed + b"\0" * (-len(packed) % 4)))
                 continue
-            img = self.premultiplied(img).resize((BASIS, BASIS), Image.LANCZOS)
-            name = self.sprite(img, "basis", "CI4", True)
-            vertices = [positions[i] + (uvs[i][0] * BASIS, uvs[i][1] * BASIS) for i in range(len(positions))]
-            features.append((name, vertices, triangles, CUT_OUT, BASIS, BASIS, 0, 0))
-        out = bytearray(b"H64K" + struct.pack(">HHI", 1, len(features),
+            features.append(self.planet(part, img, positions, uvs, triangles))
+        out = bytearray(b"H64K" + struct.pack(">HHI", 2, len(features),
                                               (backdrop[0] << 16) | (backdrop[1] << 8) | backdrop[2]))
         out += struct.pack(">HH", TILE, 0) + star_sprite.encode().ljust(48, b"\0")
-        for name, vertices, triangles, flags, w, h, low, high in features:
-            out += name.encode().ljust(48, b"\0") + struct.pack(">HHHHHHII", len(vertices), len(triangles), flags, w,
-                                                                 h, 0, low, high)
-            for v in vertices:
-                out += struct.pack(">5f", *v)
-            packed = b"".join(struct.pack(">BBB", *t) for t in triangles)
-            out += packed + b"\0" * (-len(packed) % 4)
+        for name, vertex_count, triangle_count, flags, w, h, low, high, body in features:
+            out += name.encode().ljust(48, b"\0") + struct.pack(">HHHHHHII", vertex_count, triangle_count, flags, w,
+                                                                 h, 0, low, high) + body
         sky_file.parent.mkdir(parents=True, exist_ok=True)
         sky_file.write_bytes(out)
-        return {"space sky": f"{len(features)} features", "file": len(out), "sprites": sum(self.sizes.values()),
-                "stars above 24": count}
+        stats = {"space sky": f"{len(features)} features", "file": len(out), "sprites": sum(self.sizes.values()),
+                 "stars above 24": count}
+        for part, (corners, strips, radii) in sorted(self.rims.items()):
+            stats[part] = f"{corners} corners, {strips} strips, rings at {radii}"
+        return stats
 
 
 def write(xmap, defs, filesystem, name):

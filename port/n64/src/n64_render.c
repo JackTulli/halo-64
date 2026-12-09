@@ -936,20 +936,26 @@ dome as one repeating star tile, a screen-space rectangle per view (copy
 mode: four pixels a clock, as the frame's clear), slid by the view's yaw and
 pitch; the other parts with their own geometry and small textures, projected
 with the camera's rotation alone (no depth test or write), in front of the
-stars, before the level: Threshold and Basis cut out, the galaxy (which Halo
-adds to what is behind it) blended over the stars by its texels' intensity,
-its colour on a ramp between two colours by the same intensity. The stars write every pixel of the view, so
-the frame's colour clear is left out where they cover every view
-(n64_render_set_view_bounds). Memory: the file, its sprites and recorded
-blocks, only on a map that has one, taken once the map's display is settled
-(the high and ultra detail buffers are made at the first frame) and only
-with room to spare. */
+stars, before the level: the galaxy (which Halo adds to what is behind it)
+blended over the stars by its texels' intensity, its colour on a ramp
+between two colours by the same intensity; Threshold and Basis each an
+opaque disc and a soft rim blended over what is behind it. The stars write
+every pixel of the view, so the frame's colour clear is left out where they
+cover every view (n64_render_set_view_bounds). Memory: the file, its sprites
+and recorded blocks, only on a map that has one, taken once the map's
+display is settled (the high and ultra detail buffers are made at the first
+frame) and only with room to spare. */
 
-/* a feature's flags (levels/<map>.sky): cut out (alpha compare), or the
-galaxy's soft blend: an intensity texture, I, as the blend's alpha, the
-colour (ENV - PRIM) x I + PRIM: out = colour x I + behind x (1 - I) */
-#define SPACE_CUT_OUT 1
+/* a feature's flags (levels/<map>.sky):
+- the galaxy's soft blend: an intensity texture, I, as the blend's alpha,
+  the colour (ENV - PRIM) x I + PRIM: out = colour x I + behind x (1 - I);
+- a planet: an opaque disc (a polygon, its CI8 texture loaded in strips
+  that fit TMEM beside the palette, dithered), then its rim: rings of
+  corners about the disc, their colours and alphas Halo's bitmap's there
+  (a thin glow), blended over what is behind it. The rim's first ring is
+  the disc's outline: the same corners, so no crack opens between them */
 #define SPACE_GLOW 2
+#define SPACE_PLANET 4
 
 struct space_feature
 {
@@ -960,10 +966,18 @@ struct space_feature
 	const float *vertices; /* x y z s t */
 	const uint8_t *triangles;
 	float center[3], cosine;
-	/* the vertices for tiny3d (uncached): position x SPACE_FIXED, uv */
+	/* the vertices for tiny3d (uncached): position x SPACE_FIXED, uv; a
+	planet's disc: its outline's corners */
 	T3DVertPacked *pairs;
-	/* recorded once: its texture, vertices and triangles */
-	rspq_block_t *block;
+	/* (SPACE_PLANET) its rings' count, its strips (u16 s0 t0 s1 t1, the
+	texels to load, and the count of the triangles that follow), and its
+	rim's corners: corner after corner (the first again at the end), each
+	ring's, with its colour */
+	int rings, strip_count;
+	const uint8_t *strips;
+	T3DVertPacked *rim;
+	/* recorded once: its texture, vertices and triangles; a planet's rim */
+	rspq_block_t *block, *rim_block;
 };
 
 /* the features' positions (the model's / 20,000: about 0.3 to 1.4) in
@@ -984,8 +998,8 @@ static struct
 	an earlier frame's while this one is built) */
 	T3DMat4FP *matrices;
 	/* recorded once: the stars' mode and texture (copy mode), the
-	features' modes (cut out; the galaxy's blend) */
-	rspq_block_t *stars_block, *features_mode, *glow_mode;
+	features' modes (SPACE_MODE_*) */
+	rspq_block_t *stars_block, *modes[3];
 	/* the map whose sky is still to be loaded (space_sky_load_pending) */
 	char pending[32];
 } space;
@@ -1001,15 +1015,20 @@ static void space_sky_unload(void)
 			sprite_free(space.features[i].sprite);
 		if (space.features[i].pairs)
 			free_uncached(space.features[i].pairs);
+		if (space.features[i].rim)
+			free_uncached(space.features[i].rim);
 		if (space.features[i].block)
 			rspq_block_free(space.features[i].block);
+		if (space.features[i].rim_block)
+			rspq_block_free(space.features[i].rim_block);
 	}
 	if (space.stars_block)
 		rspq_block_free(space.stars_block);
-	if (space.features_mode)
-		rspq_block_free(space.features_mode);
-	if (space.glow_mode)
-		rspq_block_free(space.glow_mode);
+	for (int i = 0; i < 3; i++)
+	{
+		if (space.modes[i])
+			rspq_block_free(space.modes[i]);
+	}
 	if (space.stars)
 		sprite_free(space.stars);
 	if (space.matrices)
@@ -1017,6 +1036,138 @@ static void space_sky_unload(void)
 	free(space.features);
 	free(space.data);
 	memset(&space, 0, sizeof(space));
+}
+
+/* the features' modes: the galaxy's blend, a planet's disc, its rim */
+enum
+{
+	SPACE_MODE_GLOW,
+	SPACE_MODE_DISC,
+	SPACE_MODE_RIM
+};
+
+/* vertex v of a tiny3d pair array: a position (x SPACE_FIXED), texture
+coordinates (texels) and a colour (0xRRGGBBAA) */
+static void space_vertex(T3DVertPacked *pairs, int v, const float *x, float s, float t, uint32_t rgba)
+{
+	T3DVertPacked *pair = &pairs[v / 2];
+	int16_t *pos = v & 1 ? pair->posB : pair->posA;
+	int16_t *st = v & 1 ? pair->stB : pair->stA;
+
+	for (int k = 0; k < 3; k++)
+		pos[k] = (int16_t)(x[k] * SPACE_FIXED);
+	st[0] = (int16_t)(s * 32.f);
+	st[1] = (int16_t)(t * 32.f);
+	*(v & 1 ? &pair->normB : &pair->normA) = 0;
+	*(v & 1 ? &pair->rgbaB : &pair->rgbaA) = rgba;
+}
+
+/* a cone about its directions that holds these points (x y z, stride
+floats apart), for the views' culling */
+static void space_cone(struct space_feature *f, const float *points, int count, int stride)
+{
+	float sum[3] = {0, 0, 0}, length;
+
+	for (int v = 0; v < count; v++)
+	{
+		const float *x = points + v * stride;
+		float n = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+
+		for (int k = 0; k < 3; k++)
+			sum[k] += x[k] / n;
+	}
+	length = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+	for (int k = 0; k < 3; k++)
+		f->center[k] = length > 0.f ? sum[k] / length : 0.f;
+	f->cosine = 1.f;
+	for (int v = 0; v < count; v++)
+	{
+		const float *x = points + v * stride;
+		float n = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+		float c = (x[0] * f->center[0] + x[1] * f->center[1] + x[2] * f->center[2]) / n;
+
+		if (c < f->cosine)
+			f->cosine = c;
+	}
+}
+
+/* a planet's body (levels/<map>.sky, tools/n64/sky.py): its corners made
+on its quad's plane (O + u U + v V, u and v 0 to 1 over its bitmap): the
+disc's (its outline, with texture coordinates: texel k's value at k + 0.5,
+as Halo's) and the rim's (each ring's, with its colour); the cone that
+holds the outer ring. The body's end, or NULL when it does not fit or its
+strips or triangles do not fit the texture and the outline; without its
+texture, or memory for the corners, f->pairs or f->rim stays NULL (not
+drawn) */
+static uint8_t *space_planet_load(struct space_feature *f, uint8_t *p, const uint8_t *end)
+{
+	int corners = f->vertex_count, rings, total = 0;
+	const float *plane, *radius, *cs;
+	const uint8_t *colours, *strip, *triangle;
+	float outer[T3D_VERTEX_CACHE_SIZE * 3];
+
+	if (p + 4 > end)
+		return NULL;
+	rings = (p[0] << 8) | p[1];
+	f->strip_count = (p[2] << 8) | p[3];
+	plane = (const float *)(p + 4);
+	radius = plane + 9;
+	cs = radius + rings;
+	colours = (const uint8_t *)(cs + corners * 2);
+	f->strips = colours + rings * corners * 4;
+	triangle = f->strips + ((f->strip_count * 10 + 3) & ~3);
+	p = (uint8_t *)triangle + ((f->triangle_count * 3 + 3) & ~3);
+	if (p > end || rings < 2 || rings > T3D_VERTEX_CACHE_SIZE / 3 || corners < 3 || corners > T3D_VERTEX_CACHE_SIZE)
+		return NULL;
+	f->rings = rings;
+	/* (each strip inside the texture, its load within TMEM's 2 KB beside
+	the palette; every triangle's corners on the outline) */
+	strip = f->strips;
+	for (int s = 0; s < f->strip_count; s++, strip += 10)
+	{
+		int s0 = (strip[0] << 8) | strip[1], t0 = (strip[2] << 8) | strip[3];
+		int s1 = (strip[4] << 8) | strip[5], t1 = (strip[6] << 8) | strip[7];
+
+		if (s0 >= s1 || t0 >= t1 || s1 > f->width || t1 > f->height || ((s1 - s0 + 7) & ~7) * (t1 - t0) > 2048)
+			return NULL;
+		total += (strip[8] << 8) | strip[9];
+	}
+	if (total != f->triangle_count)
+		return NULL;
+	for (int t = 0; t < f->triangle_count * 3; t++)
+	{
+		if (triangle[t] >= corners)
+			return NULL;
+	}
+	f->triangles = triangle;
+	/* (its texture as the strips expect it, or the planet is not drawn) */
+	if (!f->sprite || sprite_get_format(f->sprite) != FMT_CI8 || f->sprite->width != f->width ||
+		f->sprite->height != f->height)
+		return p;
+	f->pairs = malloc_uncached(sizeof(T3DVertPacked) * ((corners + 1) / 2));
+	f->rim = malloc_uncached(sizeof(T3DVertPacked) * (((corners + 1) * rings + 1) / 2));
+	for (int k = 0; k <= corners; k++)
+	{
+		const float *d = cs + (k % corners) * 2;
+
+		for (int j = 0; j < rings; j++)
+		{
+			const uint8_t *c = colours + (j * corners + k % corners) * 4;
+			float u = 0.5f + radius[j] * d[0], v = 0.5f + radius[j] * d[1], x[3];
+
+			for (int q = 0; q < 3; q++)
+				x[q] = plane[q] + u * plane[3 + q] + v * plane[6 + q];
+			if (f->rim)
+				space_vertex(f->rim, k * rings + j, x, 0.f, 0.f,
+					((uint32_t)c[0] << 24) | ((uint32_t)c[1] << 16) | ((uint32_t)c[2] << 8) | c[3]);
+			if (j == 0 && k < corners && f->pairs)
+				space_vertex(f->pairs, k, x, u * f->width - 0.5f, v * f->height - 0.5f, 0xFFFFFFFF);
+			if (j == rings - 1 && k < corners)
+				memcpy(&outer[k * 3], x, sizeof(x));
+		}
+	}
+	space_cone(f, outer, corners, 3);
+	return p;
 }
 
 static void space_sky_load(const char *map_name)
@@ -1038,7 +1189,7 @@ static void space_sky_load(const char *map_name)
 	/* (decoration: only with room to spare) */
 	if (size < 64 || n64_heap_free() < (unsigned long)size + 256 * 1024 ||
 		!(space.data = malloc(size)) || fread(space.data, 1, size, file) != (size_t)size ||
-		memcmp(space.data, "H64K", 4) || ((space.data[4] << 8) | space.data[5]) != 1)
+		memcmp(space.data, "H64K", 4) || ((space.data[4] << 8) | space.data[5]) != 2)
 	{
 		fclose(file);
 		free(space.data);
@@ -1064,7 +1215,6 @@ static void space_sky_load(const char *map_name)
 	for (int i = 0; i < space.count && space.features; i++)
 	{
 		struct space_feature *f = &space.features[i];
-		float sum[3] = {0, 0, 0}, length;
 
 		if (p + 68 > end)
 		{
@@ -1081,6 +1231,15 @@ static void space_sky_load(const char *map_name)
 		f->low = RGBA32(p[61], p[62], p[63], 0xFF);
 		f->high = RGBA32(p[65], p[66], p[67], 0xFF);
 		p += 68;
+		if (f->flags & SPACE_PLANET)
+		{
+			if (!(p = space_planet_load(f, p, end)))
+			{
+				space.count = i;
+				break;
+			}
+			continue;
+		}
 		f->vertices = (const float *)p;
 		p += f->vertex_count * 20;
 		f->triangles = p;
@@ -1090,42 +1249,13 @@ static void space_sky_load(const char *map_name)
 			space.count = i;
 			break;
 		}
-		/* a cone about its directions that holds it, for the views' culling */
-		for (int v = 0; v < f->vertex_count; v++)
-		{
-			const float *x = f->vertices + v * 5;
-			float n = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
-
-			for (int k = 0; k < 3; k++)
-				sum[k] += x[k] / n;
-		}
-		length = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
-		for (int k = 0; k < 3; k++)
-			f->center[k] = length > 0.f ? sum[k] / length : 0.f;
-		f->cosine = 1.f;
-		for (int v = 0; v < f->vertex_count; v++)
-		{
-			const float *x = f->vertices + v * 5;
-			float n = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
-			float c = (x[0] * f->center[0] + x[1] * f->center[1] + x[2] * f->center[2]) / n;
-
-			if (c < f->cosine)
-				f->cosine = c;
-		}
+		space_cone(f, f->vertices, f->vertex_count, 5);
 		f->pairs = malloc_uncached(sizeof(T3DVertPacked) * ((f->vertex_count + 1) / 2));
 		for (int v = 0; f->pairs && v < f->vertex_count; v++)
 		{
 			const float *x = f->vertices + v * 5;
-			T3DVertPacked *pair = &f->pairs[v / 2];
-			int16_t *pos = v & 1 ? pair->posB : pair->posA;
-			int16_t *st = v & 1 ? pair->stB : pair->stA;
 
-			for (int k = 0; k < 3; k++)
-				pos[k] = (int16_t)(x[k] * SPACE_FIXED);
-			st[0] = (int16_t)(x[3] * 32.f);
-			st[1] = (int16_t)(x[4] * 32.f);
-			*(v & 1 ? &pair->normB : &pair->normA) = 0;
-			*(v & 1 ? &pair->rgbaB : &pair->rgbaA) = 0xFFFFFFFF;
+			space_vertex(f->pairs, v, x, x[3], x[4], 0xFFFFFFFF);
 		}
 	}
 	space.matrices = malloc_uncached(sizeof(T3DMat4FP) * FRAMES_IN_FLIGHT * MAXIMUM_VIEWS);
@@ -1139,27 +1269,86 @@ static void space_sky_load(const char *map_name)
 	}
 	rspq_block_begin();
 	rdpq_set_mode_standard();
-	rdpq_mode_combiner(RDPQ_COMBINER_TEX);
-	rdpq_mode_alphacompare(128);
-	rdpq_mode_persp(true);
-	rdpq_mode_filter(FILTER_BILINEAR);
-	t3d_state_set_drawflags(T3D_FLAG_TEXTURED);
-	space.features_mode = rspq_block_end();
-	rspq_block_begin();
-	rdpq_set_mode_standard();
 	rdpq_mode_combiner(RDPQ_COMBINER1((ENV, PRIM, TEX0, PRIM), (0, 0, 0, TEX0)));
 	rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
 	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
 	rdpq_mode_persp(true);
 	rdpq_mode_filter(FILTER_BILINEAR);
 	t3d_state_set_drawflags(T3D_FLAG_TEXTURED);
-	space.glow_mode = rspq_block_end();
+	space.modes[SPACE_MODE_GLOW] = rspq_block_end();
+	rspq_block_begin();
+	rdpq_set_mode_standard();
+	rdpq_mode_combiner(RDPQ_COMBINER_TEX);
+	rdpq_mode_tlut(TLUT_RGBA16);
+	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
+	rdpq_mode_persp(true);
+	rdpq_mode_filter(FILTER_BILINEAR);
+	t3d_state_set_drawflags(T3D_FLAG_TEXTURED);
+	space.modes[SPACE_MODE_DISC] = rspq_block_end();
+	rspq_block_begin();
+	rdpq_set_mode_standard();
+	rdpq_mode_combiner(RDPQ_COMBINER_SHADE);
+	rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
+	t3d_state_set_drawflags(T3D_FLAG_SHADED);
+	space.modes[SPACE_MODE_RIM] = rspq_block_end();
 	for (int i = 0; i < space.count && space.features; i++)
 	{
 		struct space_feature *f = &space.features[i];
 
 		if (!f->sprite || !f->pairs)
 			continue;
+		if (f->flags & SPACE_PLANET)
+		{
+			/* the disc: its palette, its outline's corners, then each strip's
+			texels and triangles; the rim: its corners a few columns at a time
+			(an even count of corners to each load's start: tiny3d loads
+			pairs), each column with the next by two triangles a ring.
+			tiny3d's triangles are synced after each strip and each load's
+			triangles: before rdpq's next texture load, and before tiny3d's
+			next vertex load (a clipped triangle swaps in tiny3d's clipping
+			code, which stays until the sync) */
+			surface_t surface = sprite_get_pixels(f->sprite);
+			const uint8_t *strip = f->strips, *triangle = f->triangles;
+			int columns = (T3D_VERTEX_CACHE_SIZE / f->rings - 1) & ~1;
+
+			if (!f->rim)
+				continue;
+			rspq_block_begin();
+			rdpq_tex_upload_tlut(sprite_get_palette(f->sprite), 0, 256);
+			t3d_vert_load(f->pairs, 0, f->vertex_count);
+			for (int s = 0; s < f->strip_count; s++, strip += 10)
+			{
+				int count = (strip[8] << 8) | strip[9];
+
+				rdpq_tex_upload_sub(TILE0, &surface, NULL, (strip[0] << 8) | strip[1], (strip[2] << 8) | strip[3],
+					(strip[4] << 8) | strip[5], (strip[6] << 8) | strip[7]);
+				for (int t = 0; t < count; t++, triangle += 3)
+					t3d_tri_draw(triangle[0], triangle[1], triangle[2]);
+				t3d_tri_sync();
+			}
+			f->block = rspq_block_end();
+			rspq_block_begin();
+			for (int k = 0; k < f->vertex_count; k += columns)
+			{
+				int last = k + columns < f->vertex_count ? k + columns : f->vertex_count;
+
+				t3d_vert_load(f->rim + k * f->rings / 2, 0, (last - k + 1) * f->rings);
+				for (int c = 0; c < last - k; c++)
+				{
+					for (int j = 0; j + 1 < f->rings; j++)
+					{
+						int a = c * f->rings + j, b = a + f->rings;
+
+						t3d_tri_draw(a, b, b + 1);
+						t3d_tri_draw(a, b + 1, a + 1);
+					}
+				}
+				t3d_tri_sync();
+			}
+			f->rim_block = rspq_block_end();
+			continue;
+		}
 		rspq_block_begin();
 		if (f->flags & SPACE_GLOW)
 		{
@@ -1245,9 +1434,9 @@ static void draw_space_sky(const struct n64_view *view)
 		float scale = SPACE_RADIUS * WORLD_SCALE / SPACE_FIXED;
 		float scales[3] = {scale, scale, scale}, turn[3] = {0.f, 0.f, 0.f};
 		float at[3] = {renderer.eye[0] * WORLD_SCALE, renderer.eye[1] * WORLD_SCALE, renderer.eye[2] * WORLD_SCALE};
-		int begun = 0, glow = -1;
+		int begun = 0, mode = -1, fog_off = 0;
 
-		for (int i = 0; i < space.count && space.matrices && space.features_mode && space.glow_mode; i++)
+		for (int i = 0; i < space.count && space.matrices && space.modes[0] && space.modes[1] && space.modes[2]; i++)
 		{
 			struct space_feature *f = &space.features[i];
 			float c = f->center[0] * renderer.forward[0] + f->center[1] * renderer.forward[1] +
@@ -1263,20 +1452,33 @@ static void draw_space_sky(const struct n64_view *view)
 				/* about the eye: its position, the camera's turn (tiny3d's
 				camera matrix, under it on the stack) */
 				t3d_mat4fp_from_srt_euler(matrix, scales, turn, at);
-				glow = (f->flags & SPACE_GLOW) != 0;
-				rspq_block_run(glow ? space.glow_mode : space.features_mode);
 				t3d_matrix_push(matrix);
 				begun = 1;
 			}
-			else if (glow != ((f->flags & SPACE_GLOW) != 0))
+			if (mode != (f->flags & SPACE_PLANET ? SPACE_MODE_DISC : SPACE_MODE_GLOW))
 			{
-				glow = !glow;
-				rspq_block_run(glow ? space.glow_mode : space.features_mode);
+				mode = f->flags & SPACE_PLANET ? SPACE_MODE_DISC : SPACE_MODE_GLOW;
+				rspq_block_run(space.modes[mode]);
 			}
 			rspq_block_run(f->block);
+			if (f->rim_block)
+			{
+				/* (the rim's alpha is its corners': tiny3d's fog would
+				write its own into the shade's alpha) */
+				if (renderer.fog && !fog_off)
+				{
+					t3d_fog_set_enabled(false);
+					fog_off = 1;
+				}
+				mode = SPACE_MODE_RIM;
+				rspq_block_run(space.modes[mode]);
+				rspq_block_run(f->rim_block);
+			}
 		}
 		if (begun)
 			t3d_matrix_pop(1);
+		if (fog_off)
+			t3d_fog_set_enabled(true);
 	}
 	rdpq_mode_pop();
 }
