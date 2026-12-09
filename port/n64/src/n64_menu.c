@@ -615,25 +615,43 @@ static void update_camera(void)
 		camera.field_of_view = point[9];
 }
 
+/* The scene is drawn about the eye and SCENE_SCALE times larger: the same
+picture. The RSP works in 16.16 fixed point; the ring's node matrix (axes
+of 1/16: WORLD_SCALE / MODEL_SCALE) times the camera's is rounded to 16
+fractional bits each frame, and the ring's vertices lie up to ~19,600 of
+its model units from its centre, so as the camera turned that rounding
+moved them back and forth by up to ~0.9 N64 units: measured in the emulator
+(ares), whose RSP does the N64's arithmetic, up to ~7 pixels at 640x480 for
+the hull close to the eye, while the ring moved under a pixel a frame (the
+title ring's wobble). With
+the eye at the origin the camera has no translation, so every coordinate
+of the view (x, y, z and w alike) scales with the scene's matrices and the
+projected place is unchanged; four times larger, each rounding is four
+times smaller against them (the near hull's steps ~7 -> ~2 pixels, the
+rest near the RSP's own quarter-pixel step). The near and far planes scale
+with it (the same depth and w). Four keeps the ring's far side (~42 units
+from the eye) well inside the RSP's +-32,768 after the projection
+(42 x 64 x 4 x 1.91 = 20,500) and inside the far plane; a power of two
+scales a float exactly */
+#define SCENE_SCALE 4.f
+
 static void draw_scene(void)
 {
 	struct n64_view view;
-	float c[3];
+	float c[3] = {0.f, 0.f, 0.f};
 
 	update_camera();
-	memcpy(c, camera.position, sizeof(c));
 	memset(&view, 0, sizeof(view));
 	for (int k = 0; k < 3; k++)
 	{
-		view.position[k] = camera.position[k];
 		view.forward[k] = camera.forward[k];
 		view.up[k] = camera.up[k];
 	}
 	/* the camera point's field of view is horizontal */
 	view.vertical_field_of_view = camera.field_of_view > 0.1f ?
 		2.f * atanf(tanf(camera.field_of_view * 0.5f) * 0.75f) : 0.9f;
-	view.z_near = 0.02f;
-	view.z_far = 200.f;
+	view.z_near = 0.02f * SCENE_SCALE;
+	view.z_far = 200.f * SCENE_SCALE;
 	/* the whole screen (the menu's 640x480; 320x240 for the loading frame
 	once the game's display is back) */
 	view.x0 = 0;
@@ -647,7 +665,7 @@ static void draw_scene(void)
 	{
 		/* the sky about the eye */
 		static const unsigned char permutations[16];
-		float matrix[13] = {1.f, 1, 0, 0, 0, 1, 0, 0, 0, 1, c[0], c[1], c[2]};
+		float matrix[13] = {SCENE_SCALE, 1, 0, 0, 0, 1, 0, 0, 0, 1, c[0], c[1], c[2]};
 		struct n64_object sky = {
 			.model_tag_index = (short)menu.sky_model, .node_count = 1, .node_matrices = matrix,
 			.region_permutations = permutations, .region_count = 0,
@@ -660,10 +678,20 @@ static void draw_scene(void)
 	if (menu.ring_model >= 0)
 	{
 		static const unsigned char permutations[16];
+		/* (its place from the eye, scaled with the scene; the centre for
+		the culling from the eye, unscaled: the view's frustum is) */
+		float placed[13];
+
+		memcpy(placed, menu.ring, sizeof(placed));
+		placed[0] *= SCENE_SCALE;
+		for (int k = 0; k < 3; k++)
+			placed[10 + k] = (menu.ring[10 + k] - camera.position[k]) * SCENE_SCALE;
 		struct n64_object ring = {
-			.model_tag_index = (short)menu.ring_model, .node_count = 1, .node_matrices = menu.ring,
+			.model_tag_index = (short)menu.ring_model, .node_count = 1, .node_matrices = placed,
 			.region_permutations = permutations, .region_count = 0,
-			.center = {menu.ring[10], menu.ring[11], menu.ring[12]}, .radius = 40.f, .tint = {0xFF, 0xFF, 0xFF, 0xFF},
+			.center = {menu.ring[10] - camera.position[0], menu.ring[11] - camera.position[1],
+				menu.ring[12] - camera.position[2]},
+			.radius = 40.f, .tint = {0xFF, 0xFF, 0xFF, 0xFF},
 			.tier = N64_TIER_DECORATION,
 		};
 
