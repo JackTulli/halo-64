@@ -82,8 +82,9 @@ static int custom_maps(void)
 		name[strcspn(name, "\r\n")] = 0;
 		if (!line[0] || strlen(line) >= sizeof(maps[0].folder))
 			continue;
-		snprintf(maps[custom_map_count].folder, sizeof(maps[0].folder), "%s", line);
-		snprintf(maps[custom_map_count].name, sizeof(maps[0].name), "%s", name[0] ? name : line);
+		snprintf(maps[custom_map_count].folder, sizeof(maps[0].folder), "%.*s", (int)sizeof(maps[0].folder) - 1, line);
+		snprintf(maps[custom_map_count].name, sizeof(maps[0].name), "%.*s", (int)sizeof(maps[0].name) - 1,
+			name[0] ? name : line);
 		maps[custom_map_count].picture = -1;
 		custom_map_count++;
 	}

@@ -53,7 +53,10 @@
   ],
   "libraries": [],
   "source_flags": {
-    "source/shell/shell_xbox.c": "-Dmain=halo_shell_main"
+    "source/shell/shell_xbox.c": "-Dmain=halo_shell_main",
+    "port/n64/src/n64_menu.c": "-Os",
+    "port/n64/src/n64_module.c": "-Os",
+    "port/n64/src/n64_menu_memory.c": "-Os"
   },
   "extra_game_sources": [
     "source/saved games/game_state.c",
