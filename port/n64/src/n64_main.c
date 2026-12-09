@@ -927,22 +927,22 @@ than the 64 KB libdragon keeps for main's stack at the top of RAM (~97 KB
 in Wizard), and the heap grows up to it. The game runs on main's stack
 made deeper: the heap's top is lowered by GAME_STACK_EXTRA (libdragon's
 sbrk_top, the call its display makes for the Z buffer), right under those
-64 KB, so the stack goes on down into it -- 160 KB of stack for 96 KB of
+64 KB, so the stack goes on down into it -- 112 KB of stack for 48 KB of
 heap (a stack of its own from the heap, as before, cost all of it and left
 libdragon's 64 KB idle). Filled with a pattern so that its deepest use can
 be reported (n64_stack_used).
 
-160 KB: the deepest use measured in the emulator (ares) is 122 KB, when a
-unit leaves a vehicle's seat: collision_fix_pill, with its 43 KB feature
-list, under the vehicle's physics (physics_compute_unit_collisions, 52 KB
-of its own). Most games stay under 75 KB. The deepest chain of direct calls
-(a vehicle's collision killing a seated unit: vehicle_update,
-physics_update, physics_compute_unit_collisions, unit_died,
-unit_exit_seat_end, biped_fix_position, collision_fix_pill, the BSP's
-sphere test) is about 124 KB with what is above it. The size is the deepest
-known use plus a quarter, rounded up to 16 KB; the 32 KB that 192 KB kept
-unused are the heap's. */
-#define GAME_STACK_SIZE (160 * 1024)
+112 KB: the deepest use measured in the emulator (ares) is 79 KB, when a
+unit leaves a vehicle's seat under the vehicle's physics
+(physics_compute_unit_collisions, a 52 KB frame); most games stay under
+75 KB. The deepest chain of direct calls (a vehicle's collision killing a
+seated unit: vehicle_update, physics_update,
+physics_compute_unit_collisions, unit_died, unit_exit_seat_end,
+biped_fix_position, collision_fix_pill, the BSP's sphere test) is about
+81 KB with what is above it. The size is the deepest known use plus a
+quarter, rounded up to 16 KB. (192 KB, then 160 KB, held collision_fix_pill's
+43 KB feature list too: collisions.c) */
+#define GAME_STACK_SIZE (112 * 1024)
 #define GAME_STACK_EXTRA (GAME_STACK_SIZE - 64 * 1024)
 #define GAME_STACK_FILL 0xA5A5A5A5u
 
