@@ -1369,9 +1369,11 @@ static void read_packed(const char *path)
 
 	while (file && hud.packed_count < MAXIMUM_PACKED_SPRITES && fgets(line, sizeof(line), file))
 	{
-		int image, sprite, s0, t0, s1, t1, whole = 0;
+		int numbers[7] = {0}, count = n64_read_numbers(line, numbers, 7);
+		int image = numbers[0], sprite = numbers[1], s0 = numbers[2], t0 = numbers[3], s1 = numbers[4],
+			t1 = numbers[5], whole = numbers[6];
 
-		if (sscanf(line, "%d %d %d %d %d %d %d", &image, &sprite, &s0, &t0, &s1, &t1, &whole) < 6 ||
+		if (count < 6 ||
 			image < 0 || image >= hud.name_count || sprite < 0 || sprite >= hud.name_count ||
 			s1 <= s0 || t1 <= t0)
 			continue;

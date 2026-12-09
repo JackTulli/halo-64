@@ -139,6 +139,7 @@
   },
   "ldflags": ["-Wl,--wrap,malloc_uncached", "-Wl,--wrap,malloc_uncached_aligned", "-Wl,--wrap,free_uncached",
     "-Wl,--wrap,console_init", "-Wl,--wrap,rspq_wait"],
+  "linker_script": "port/n64/halo64.ld",
   "lto": true,
   "small_data": 8
 }
