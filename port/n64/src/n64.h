@@ -421,6 +421,13 @@ void n64_render_view(const struct n64_view *view);
 /* after n64_render_view: objects in that view */
 /* returns whether it is in the view (not culled) */
 int n64_render_object(const struct n64_object *object);
+/* before a frame's views draw its objects, each object of an attachment
+tree -- one that rides, is carried or carries something (a seated unit, a
+held weapon, a vehicle with riders, a body with its weapon) -- with its
+tree, the key of the tree's root (its ultimate parent): every object of the
+tree is then drawn as near as the nearest of them, beside a wall panel
+drawn nearer (n64_render.c; nothing is kept on a level without them) */
+void n64_render_object_tree(const struct n64_object *object, unsigned long tree);
 void n64_render_keep_model(int model_tag_index);
 /* the model tags of the objects in the world, each once (n64_render_game.c) */
 int n64_render_game_world_models(short *tags, int most);

@@ -303,6 +303,11 @@ static struct
 	less one; NULL without */
 	struct nearer_cached *nearer_cache;
 	unsigned long nearer_cache_mask;
+	/* the frame's attachment trees (n64_render_object_tree), with the
+	cache; NULL without. The frame whose tree pass ran last, and the last
+	frame a table was full in */
+	struct nearer_trees *nearer_trees;
+	unsigned long nearer_trees_frame, nearer_trees_full;
 	/* each material's render mode and texture, recorded once without fog
 	and once with (set_material) */
 	rspq_block_t **material_blocks[2];
@@ -377,6 +382,32 @@ struct nearer_cached
 	float center[3], radius;
 	unsigned long layer;
 };
+
+/* a frame's attachment trees (n64_render_object_tree), kept only on a
+level with nearer panels: each tree's highest layer met (key: the tree's
+root), and each object of a tree (key: the object's, value: its tree), at
+the key's low bits and the next free entries, an entry of an earlier
+frame free. NEARER_TREES trees that meet a panel (a few players and
+vehicles) and NEARER_TREE_OBJECTS objects of trees (two a player, a
+vehicle and its riders); with more, the frame's objects keep their own
+layers. A bit for each tree object's key's low 8 bits spares most other
+objects the look-up in the views */
+#define NEARER_TREES 32
+#define NEARER_TREE_OBJECTS 64
+
+struct nearer_slot
+{
+	unsigned long key, frame, value;
+};
+
+struct nearer_trees
+{
+	struct nearer_slot trees[NEARER_TREES], objects[NEARER_TREE_OBJECTS];
+	uint32_t marked[8];
+};
+
+/* whether a key's low 8 bits are marked in this frame's tree objects */
+#define NEARER_MARKED(trees, key) (((trees)->marked[((key) >> 5) & 7] >> ((key) & 31)) & 1)
 
 static void link_nearer_materials(void);
 
@@ -3846,6 +3877,8 @@ void n64_render_unload_level(void)
 		level.nearer_batch_count = level.nearer_run_count = 0;
 		free(level.nearer_cache);
 		level.nearer_cache = NULL;
+		free(level.nearer_trees);
+		level.nearer_trees = NULL;
 		free(level.groups);
 		free(level.group_batches);
 		free(level.cluster_first_group);
@@ -5345,6 +5378,7 @@ static void link_nearer_materials(void)
 	level.nearer_boxes = NULL;
 	level.nearer_batch_count = level.nearer_run_count = 0;
 	level.nearer_cache = NULL;
+	level.nearer_trees = NULL;
 	for (int m = 0; m < count; m++)
 		any |= level.materials[m].flags & MATERIAL_NEARER_LAYERS;
 	if (!any)
@@ -5414,6 +5448,9 @@ static void link_nearer_materials(void)
 			for (int c = 0; c < cache; c++)
 				level.nearer_cache[c].radius = -1.f;
 		}
+		/* (no key in an entry yet: 0 is none; no pass in this frame) */
+		level.nearer_trees = calloc(1, sizeof(struct nearer_trees));
+		level.nearer_trees_frame = level.nearer_trees_full = renderer.frame_index - 1;
 	}
 	if (!(level.nearer = malloc(count * sizeof(struct level_nearer))))
 		return;
@@ -7517,16 +7554,22 @@ equipment and garbage on the ground and projectiles are tested. On the
 online cartridge only the player's own unit and what it carries: the
 objects an online game sends come without their type (n64_online.c), and
 a door must not be drawn over its frame; a remote player against a panel
-stays as the panels alone draw it (a few pixels lost past 20 units) */
-static int object_nearer_layer(const struct n64_object *object)
+stays as the panels alone draw it (a few pixels lost past 20 units). The
+objects of one attachment tree (a vehicle, its riders, what they carry; a
+body and its weapon) take the highest layer any of them meets
+(n64_render_object_tree): a vehicle's sphere can meet a panel's box where
+its riders' do not, and its seats, drawn nearer, then covered them */
+static inline int object_pulled(const struct n64_object *object)
+{
+	return object->tier == N64_TIER_ACTOR || object->tier == N64_TIER_ITEM || object->lowest;
+}
+
+/* the highest layer an object's own sphere meets */
+static int object_sphere_layer(const struct n64_object *object)
 {
 	struct nearer_cached *cached = NULL;
 	int low[3], high[3], layer;
 
-	if (!level.nearer_batch_count || renderer.first_person)
-		return 0;
-	if (object->tier != N64_TIER_ACTOR && object->tier != N64_TIER_ITEM && !object->lowest)
-		return 0;
 	/* (its last look-up, if it has not moved since: the weapons on their
 	places, and every object in a frame's later views; the
 	layer depends on the sphere alone, so the same sphere is the same
@@ -7551,6 +7594,86 @@ static int object_nearer_layer(const struct n64_object *object)
 		cached->layer = (unsigned long)layer;
 	}
 	return layer;
+}
+
+/* a key's entry in this frame among count (power of two), or the free
+entry it would take; NULL: neither (every entry taken by other keys) */
+static struct nearer_slot *nearer_slot(struct nearer_slot *slots, unsigned long count, unsigned long key)
+{
+	for (unsigned long probe = 0; probe < count; probe++)
+	{
+		struct nearer_slot *slot = &slots[(key + probe) & (count - 1)];
+
+		if (slot->key == key || !slot->key || slot->frame != renderer.frame_index)
+			return slot;
+	}
+	return NULL;
+}
+
+void n64_render_object_tree(const struct n64_object *object, unsigned long tree)
+{
+	struct nearer_slot *slot;
+	int layer;
+
+	if (!level.nearer_trees || !tree || !object->key || !object_pulled(object))
+		return;
+	/* (this frame's pass: each object of a tree tested here, none again in
+	the views, object_nearer_layer; the first of the frame clears the
+	marks) */
+	if (level.nearer_trees_frame != renderer.frame_index)
+	{
+		memset(level.nearer_trees->marked, 0, sizeof(level.nearer_trees->marked));
+		level.nearer_trees_frame = renderer.frame_index;
+	}
+	/* (the object's tree, found by its key in the views) */
+	if (!(slot = nearer_slot(level.nearer_trees->objects, NEARER_TREE_OBJECTS, object->key)))
+	{
+		/* (a table full: this frame's objects of trees are tested in the
+		views, each with its own layer, as without trees) */
+		level.nearer_trees_full = renderer.frame_index;
+		return;
+	}
+	slot->key = object->key;
+	slot->frame = renderer.frame_index;
+	slot->value = tree;
+	level.nearer_trees->marked[(object->key >> 5) & 7] |= (uint32_t)1 << (object->key & 31);
+	if (!(layer = object_sphere_layer(object)))
+		return;
+	if (!(slot = nearer_slot(level.nearer_trees->trees, NEARER_TREES, tree)))
+	{
+		level.nearer_trees_full = renderer.frame_index;
+		return;
+	}
+	if (slot->key != tree || slot->frame != renderer.frame_index)
+	{
+		slot->key = tree;
+		slot->frame = renderer.frame_index;
+		slot->value = 0;
+	}
+	if ((unsigned long)layer > slot->value)
+		slot->value = (unsigned long)layer;
+}
+
+static int object_nearer_layer(const struct n64_object *object)
+{
+	if (!level.nearer_batch_count || renderer.first_person || !object_pulled(object))
+		return 0;
+	/* (an object of a tree, after this frame's pass, which tested each
+	object of the frame's trees before the views: its tree's layer, 0 for a
+	tree that met none; else, before the pass, its own) */
+	if (level.nearer_trees && object->key && level.nearer_trees_frame == renderer.frame_index &&
+		level.nearer_trees_full != renderer.frame_index && NEARER_MARKED(level.nearer_trees, object->key))
+	{
+		const struct nearer_slot *member = nearer_slot(level.nearer_trees->objects, NEARER_TREE_OBJECTS, object->key);
+
+		if (member && member->key == object->key && member->frame == renderer.frame_index)
+		{
+			const struct nearer_slot *tree = nearer_slot(level.nearer_trees->trees, NEARER_TREES, member->value);
+
+			return tree && tree->key == member->value && tree->frame == renderer.frame_index ? (int)tree->value : 0;
+		}
+	}
+	return object_sphere_layer(object);
 }
 
 static void render_object(const struct n64_object *object)

@@ -621,6 +621,11 @@ static void gather_frame_objects(
 			n64->tint[1] = (unsigned char)PIN(color->green * 255.f, 0.f, 255.f);
 			n64->tint[2] = (unsigned char)PIN(color->blue * 255.f, 0.f, 255.f);
 		}
+		/* (a rider, a gunner, what a unit carries and what they hang on:
+		one tree, drawn as near as the nearest of its objects beside a
+		panel drawn nearer, n64_render_object_tree) */
+		if (object->object.parent_object_index != NONE || object->object.first_child_object_index != NONE)
+			n64_render_object_tree(n64, (unsigned long)entry->ultimate_parent);
 		frame_object_count++;
 	}
 }
