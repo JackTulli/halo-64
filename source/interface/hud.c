@@ -991,6 +991,8 @@ void hud_autosave(
 (n64_render_game.c) */
 extern void n64_render_frustum_needed(void);
 extern float n64_render_hud_squeeze(void);
+/* (N64) a pause screen covers this frame (n64_render.c) */
+extern int n64_render_pause_covered(void);
 /* (N64) 0 where a sphere is certainly not in the view (n64_render_game.c) */
 extern int n64_render_view_may_see(real_point3d const *center, real radius);
 
@@ -1501,6 +1503,11 @@ void hud_draw_screen(
 			hud_play_unit_sounds(player, FALSE);
 		}
 
+#ifdef HALO_N64
+		/* (N64) not under the pause screens (n64_hud.c): their panels are
+		translucent, and a message would show through their text */
+		if (!n64_render_pause_covered())
+#endif
 		hud_messaging_update(render.local_player_index);
 	}
 

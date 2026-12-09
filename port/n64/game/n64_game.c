@@ -554,6 +554,10 @@ static boolean n64_paused;
 /* (n64_pause_controls: the page open, 0 none, 1 Controls, 2 Color) */
 static int n64_pause_controls, n64_pause_selected;
 static int n64_pause_control_rows[4];
+/* (the scoreboard's scroll (n64_pause_screen's row_scroll), and the rows
+it could not show at the last frame: while there are some, up and down
+scroll the rows, left and right alone step the options) */
+static int n64_pause_row_scroll, n64_pause_rows_hidden;
 static signed char n64_pause_stick[4];
 static unsigned long long n64_pause_repeat[4];
 
@@ -664,13 +668,13 @@ static void n64_pause_end(
 	n64_sound_pause(0);
 }
 
-/* render_frame_present's (n64_render_game.c), each frame before it is shown */
-void n64_game_pause_frame(
+/* the pause's input: START begins or ends the pause, the pads step the
+menu. Each frame before its views are drawn (n64_game_pause_input), so that
+their HUD knows whether a pause screen covers the frame (Halo's messages are
+left out under it: n64_render_set_pause_covered) */
+static void n64_pause_input_step(
 	void)
 {
-	struct n64_score_row rows[N64_SCORE_ROWS];
-	struct n64_pause_screen screen;
-	char note[64];
 	unsigned short pressed = 0, presses[4];
 	int port;
 
@@ -708,6 +712,8 @@ void n64_game_pause_frame(
 		}
 		n64_pause_controls = 0;
 		n64_pause_selected = 0;
+		n64_pause_row_scroll = N64_PAUSE_ROW_START;
+		n64_pause_rows_hidden = 0;
 		memset(n64_pause_stick, 0, sizeof(n64_pause_stick));
 		pressed = 0;
 		memset(presses, 0, sizeof(presses));
@@ -748,8 +754,13 @@ void n64_game_pause_frame(
 			if (n64_pause_player(port) < 0) continue;
 			buttons = presses[port] | n64_pause_directions(port);
 			/* (a step left or right, stopping at either end; the last
-			option is Main Menu) */
-			if (buttons & (N64_BUTTON_D_LEFT | N64_BUTTON_D_UP)) n64_pause_selected = MAX(n64_pause_selected - 1, 0);
+			option is Main Menu. Up and down the same, unless the rows
+			scroll: then a row up or down, n64_hud_pause keeping it in range) */
+			if (n64_pause_rows_hidden && (buttons & N64_BUTTON_D_UP))
+				n64_pause_row_scroll--;
+			else if (n64_pause_rows_hidden && (buttons & N64_BUTTON_D_DOWN))
+				n64_pause_row_scroll++;
+			else if (buttons & (N64_BUTTON_D_LEFT | N64_BUTTON_D_UP)) n64_pause_selected = MAX(n64_pause_selected - 1, 0);
 			else if (buttons & (N64_BUTTON_D_RIGHT | N64_BUTTON_D_DOWN))
 				n64_pause_selected = MIN(n64_pause_selected + 1, 1 + n64_pause_colours());
 			if (!(buttons & N64_BUTTON_A)) continue;
@@ -777,6 +788,35 @@ void n64_game_pause_frame(
 			break;
 		}
 	}
+}
+
+/* (the input taken this frame: n64_game_pause_frame then draws) */
+static boolean n64_pause_input_taken;
+
+/* render_frame's (n64_render_game.c), each frame before its views */
+void n64_game_pause_input(
+	void)
+{
+	n64_pause_input_step();
+	n64_pause_input_taken = TRUE;
+	n64_render_set_pause_covered(n64_paused);
+}
+
+/* render_frame_present's (n64_render_game.c), each frame before it is shown:
+the pause screen (its input taken first where render_frame did not) */
+void n64_game_pause_frame(
+	void)
+{
+	struct n64_score_row rows[N64_SCORE_ROWS];
+	struct n64_pause_screen screen;
+	char note[64];
+	int port;
+
+	if (!n64_pause_input_taken)
+		n64_game_pause_input();
+	n64_pause_input_taken = FALSE;
+	if (!n64_paused)
+		return;
 	for (port = 0; port < 4; port++)
 		n64_input_rumble(port, 0.f, 0.f);
 	if (N64_PLAYER_COLOURS && n64_pause_controls == 2)
@@ -813,7 +853,8 @@ void n64_game_pause_frame(
 		screen.row_count = scores->valid ? scores->count : 0;
 		screen.selected = n64_pause_selected;
 		screen.options = 2;
-		n64_hud_pause(&screen);
+		screen.row_scroll = &n64_pause_row_scroll;
+		n64_pause_rows_hidden = n64_hud_pause(&screen);
 		return;
 	}
 #endif
@@ -846,7 +887,8 @@ void n64_game_pause_frame(
 	screen.row_count = n64_score_rows(rows, NULL, N64_SCORE_ROWS);
 	screen.selected = n64_pause_selected;
 	screen.options = 2 + n64_pause_colours();
-	n64_hud_pause(&screen);
+	screen.row_scroll = &n64_pause_row_scroll;
+	n64_pause_rows_hidden = n64_hud_pause(&screen);
 }
 
 /* the menu, then the game it chose */
