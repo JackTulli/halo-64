@@ -491,6 +491,17 @@ a smaller one (n64_render.c load_model) */
 void n64_render_view_model_arms(int on);
 /* the FPS counter in the corner (off in the menu) */
 void n64_render_show_counter(int on);
+/* the line below the FPS counter's last line at the last frame (0: none
+drawn): the pause screens keep below it */
+int n64_render_counter_bottom(void);
+/* a pause screen covers this frame's picture (n64_hud.c): the line between
+two views, drawn after the HUD, is left out of it */
+void n64_render_pause_covers(void);
+/* whether a pause screen covers this frame, from the game's pause input
+before the views are drawn (n64_game.c): Halo's HUD leaves its messages out
+under it (hud.c hud_draw_screen) */
+void n64_render_set_pause_covered(int on);
+int n64_render_pause_covered(void);
 /* the menu's display, 640x480 interlaced (two buffers and a z-buffer of
 that size), or back to the game's 320x240: the old display's memory freed
 first, the game's buffers where they were before the menu */
@@ -964,6 +975,11 @@ void n64_render_set_standins(int on);
 overscan (Settings: HUD INSET; port.json flag "debug_hud_inset=<pixels>") */
 void n64_hud_set_inset(int pixels);
 int n64_hud_inset(void);
+/* the original-style HUD's elements' window across, over all the views, in
+the 320x240 display's units, the views' HUD squeezed by squeeze (0.75 with
+the anamorphic picture); the views' count, 0 without a view (n64_hud_game.c;
+the pause menu's width) */
+int n64_hud_elements_window(float squeeze, float *x0, float *x1);
 void n64_hud_quad(const struct n64_hud_quad *quad);
 /* a teammate's marker (n64_hud.c; n64_hud_game.c n64_hud_game_marker) */
 void n64_hud_marker_quad(const struct n64_hud_quad *quad);
@@ -1185,12 +1201,19 @@ struct n64_pause_screen
 	const struct n64_score_row *rows;
 	int row_count;
 	int selected; /* 0 Controls, then Color (with 3 options), the last Main Menu */
-	/* (3: the options are Controls, Color and Main Menu, selected 0 to 2,
-	two shown at a time; else 2: Controls and Main Menu) */
+	/* (3: the options are Controls, Color and Main Menu, selected 0 to 2;
+	else 2: Controls and Main Menu) */
 	int options;
+	/* where the rows don't all fit, the first row shown, counted from the
+	row of the first player on a controller (n64_hud_pause keeps it in range
+	and writes it back; N64_PAUSE_ROW_START: as far down as shows that row) */
+	int *row_scroll;
 };
 
-void n64_hud_pause(const struct n64_pause_screen *screen);
+#define N64_PAUSE_ROW_START (-1000)
+
+/* the scoreboard; the rows that did not fit (0: all shown) */
+int n64_hud_pause(const struct n64_pause_screen *screen);
 void n64_hud_pause_controls(const int *ports, int count, const int *selected_rows);
 /* the COLOR page: each player's panel, its colour (a Halo colour) */
 void n64_hud_pause_colours(const int *ports, int count, const signed char *colours);

@@ -1123,6 +1123,13 @@ void render_frame(
 		n64_online_game_frame();
 	}
 #endif
+	{
+		/* START: the pause's input, before the views (their HUD leaves
+		Halo's messages out under a pause screen: n64_game.c) */
+		extern void n64_game_pause_input(void);
+
+		n64_game_pause_input();
+	}
 	render.frame_index++;
 	render.time_delta_since_tick_sec = time_delta_since_tick_sec;
 	{

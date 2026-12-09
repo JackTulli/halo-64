@@ -17,6 +17,7 @@ pixels_offset; the others have none, and the game skips them
 
 #include "bitmaps/bitmap_group.h"
 #include "rasterizer/rasterizer.h"
+#include "main/main_runtime.h"
 #include "render/render.h"
 
 #include "../src/n64.h"
@@ -64,6 +65,42 @@ static real hud_y(
 	real y)
 {
 	return y * n64_render_layout_scale_y();
+}
+
+/* The original-style HUD's elements' window across, for the pause menu
+(n64_hud.c pause_room): from the left edge of the leftmost (the motion
+tracker's range label) to the right edge of the rightmost (the weapon
+panel), over all the views, in the 320x240 display's units across the
+screen, squeezed about each view's middle by squeeze (hud_x: the anamorphic
+picture's 0.75, or 1). As Halo places them: in each view's window
+(compute_window_bounds: the frame's safe area, split views 4 units apart)
+less the HUD's inset (n64_render_game.c), the label at the window's left
+edge (a unit in with split views), the panels' right edge 8 units in from
+its right edge (13 with split views) -- the stock HUD's places (its tags), with
+every weapon and in both HUD styles (HUD STYLE 64's menu keeps ORIGINAL's
+size). The views' count (0 without a view) */
+int n64_hud_elements_window(float squeeze, float *x0, float *x1)
+{
+	long count = main_get_window_count(), i;
+	short inset = (short)(n64_hud_inset() * 2);
+
+	if (count < 1)
+		return 0;
+	*x0 = 1e9f;
+	*x1 = -1e9f;
+	for (i = 0; i < count; i++)
+	{
+		rectangle2d view, window;
+		real middle, left, right;
+
+		compute_window_bounds(i, count, &view, &window);
+		middle = (view.x0 + view.x1) * 0.5f;
+		left = window.x0 + inset + (count > 1 ? 1 : 0);
+		right = window.x1 - inset - (count > 1 ? 13 : 8);
+		*x0 = MIN(*x0, (middle + (left - middle) * squeeze) * 0.5f);
+		*x1 = MAX(*x1, (middle + (right - middle) * squeeze) * 0.5f);
+	}
+	return (int)count;
 }
 
 void *_texture_cache_bitmap_get_hardware_format(
