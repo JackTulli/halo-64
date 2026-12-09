@@ -70,6 +70,9 @@ LAYERS = 3
 CLEAR = 1.0 / 256
 # the view directions tried (hidden_caps): even over the sphere
 VIEWS = 96
+# two triangles sharing an edge are on one plane: their normals' cosine
+# at least (assemblies)
+COPLANAR = 0.9999
 
 
 def _sub(a, b):
@@ -351,6 +354,46 @@ def nearer_layers(panels, triangles, caps=None):
     return layers
 
 
+def assemblies(panels, layers):
+    """the triangles drawn nearer (layers > 0) in assemblies: a panel's
+    face (triangles on one plane joined by a shared edge: a panel's two
+    halves) and the nearer panels it lies on (panels.walls: a piece on a
+    stacked panel and the panel under it); a side face's triangles on one
+    plane apart (a side face follows its panel: same_layers). Two
+    triangles that meet at an angle along an edge are left apart: no view
+    sees one through the other. draw_nearer moves an assembly as one
+    -> {triangle: assembly number}"""
+    nearer = [t for t, layer in layers.items() if layer > 0]
+    parent = {t: t for t in nearer}
+
+    def root(t):
+        while parent[t] is not t:
+            parent[t] = parent[parent[t]]
+            t = parent[t]
+        return t
+
+    def join(a, b):
+        a, b = root(a), root(b)
+        if a is not b:
+            parent[a] = b
+    edges = {}
+    for t in nearer:
+        keys = [_vkey(v[0]) for v in t.v]
+        for i in range(3):
+            edges.setdefault(frozenset((keys[i], keys[(i + 1) % 3])), []).append(t)
+    for shared in edges.values():
+        for i, t in enumerate(shared):
+            for u in shared[i + 1:]:
+                if _dot(t.n, u.n) > COPLANAR and (t in panels.sides) == (u in panels.sides):
+                    join(t, u)
+    for t in nearer:
+        for u, gap, area in panels.walls.get(t, ()):
+            if u in parent and u not in panels.sides:
+                join(t, u)
+    numbers = {}
+    return {t: numbers.setdefault(id(root(t)), len(numbers)) for t in nearer}
+
+
 def _clip_plane(poly, n, d, limit):
     """the part of a convex polygon (3D) where n.p - d >= limit"""
     if not poly:
@@ -607,27 +650,71 @@ def hidden_caps(panels, layers, occludes, two_sided):
     return caps
 
 
+def same_layers(panels, base, group, caps):
+    """base's layers with each assembly that holds a capped triangle moved
+    down as one: by the most any of its triangles must go (caps) while
+    every one of them stays nearer, else all of them back to layer 0; a
+    side face no nearer than its panel. An assembly so keeps the panels'
+    order, or is drawn as before: a stacked piece lowered alone onto the
+    layer of the panel behind it fought it again in a band up to 9 pixels
+    wide in the emulator (ares) seen along the wall 3.6 units away, and a
+    panel refused one triangle at a time looked cut along its diagonal"""
+    move = {}
+    for t, cap in caps.items():
+        if t in group and base[t] - cap > move.get(group[t], 0):
+            move[group[t]] = base[t] - cap
+    lowest = {}
+    for t, g in group.items():
+        lowest[g] = min(base[t], lowest.get(g, 4))
+    for g in move:
+        if move[g] >= lowest[g]:
+            move[g] = LAYERS
+    layers = {t: max(layer - move.get(group.get(t), 0), 0) for t, layer in base.items()}
+    lowered = set()
+    for t in layers:
+        if t in panels.sides and panels.sides[t] in layers:
+            layers[t] = min(layers[t], layers[panels.sides[t]])
+        if t in panels.sides and t in group and layers[t] < base[t]:
+            lowered.add(group[t])
+    # (a side face lowered, with its panel or alone: its triangles on one
+    # layer, the lowest any of them is on, or 0 if they were not on one)
+    lowest, before = {}, {}
+    for t, g in group.items():
+        if g in lowered:
+            lowest[g] = min(layers[t], lowest.get(g, 4))
+            before.setdefault(g, set()).add(base[t])
+    for t, g in group.items():
+        if g in lowered:
+            layers[t] = lowest[g] if len(before[g]) == 1 else 0
+    return layers
+
+
 def draw_nearer(surface_info, panels, triangles, can_be_nearer, nearer_material, occludes=None, two_sided=None):
     """the panel triangles given drawn nearer (in place): their material's
-    copy for their layer (nearer_layers, capped by hidden_caps when
-    occludes is given; batches of their own). Returns ({layer: triangle
-    count}, the triangles capped, those of them no longer nearer)"""
+    copy for their layer (nearer_layers; an assembly with a triangle that
+    hidden_caps caps, when occludes is given, moved down as one:
+    same_layers; batches of their own). Returns ({layer: triangle count},
+    the triangles moved down, those of them no longer nearer)"""
     chosen = [t for t in triangles if can_be_nearer(t.material) and
               (t not in panels.sides or can_be_nearer(panels.sides[t].material))]
-    layers = nearer_layers(panels, chosen)
-    caps = {}
+    # (as drawn: at most LAYERS, so that two drawn on one layer move as one)
+    base = {t: min(layer, LAYERS) for t, layer in nearer_layers(panels, chosen).items()}
+    layers = base
     if occludes is not None:
-        # (a cap lowers the panels under it too, which may let others
-        # beside them in reach again: worked out until it holds)
-        for _ in range(8):
+        group = assemblies(panels, base)
+        caps = {}
+        # (an assembly moved down may let others beside it in reach again:
+        # worked out until it holds; each round moves one further down)
+        while True:
             more = hidden_caps(panels, layers, occludes, two_sided or (lambda material: False))
-            more = {t: c for t, c in more.items() if c < caps.get(t, 4)}
+            more = {t: c for t, c in more.items() if t in group and c < layers.get(t, 0)}
             if not more:
                 break
-            caps.update(more)
-            layers = nearer_layers(panels, chosen, caps)
+            for t, c in more.items():
+                caps[t] = min(c, caps.get(t, 4))
+            layers = same_layers(panels, base, group, caps)
     counts = {}
-    capped = [t for t in chosen if t in layers and caps.get(t, 4) < 4]
+    capped = [t for t in chosen if layers.get(t, 0) < base.get(t, 0)]
     for t, layer in layers.items():
         if layer < 1:
             continue
