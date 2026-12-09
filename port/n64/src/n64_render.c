@@ -290,6 +290,10 @@ static struct
 	material a nearer copy is drawn with (its own: -1), and the copies
 	drawn with a material as a list (first, next); NULL without any */
 	struct level_nearer *nearer;
+	/* and its batches drawn nearer, for the marks on them
+	(n64_render_level_nearer_steps) */
+	uint16_t *nearer_batches;
+	int nearer_batch_count;
 	/* each material's render mode and texture, recorded once without fog
 	and once with (set_material) */
 	rspq_block_t **material_blocks[2];
@@ -3791,6 +3795,9 @@ void n64_render_unload_level(void)
 		free(level.material_starts);
 		free(level.nearer);
 		level.nearer = NULL;
+		free(level.nearer_batches);
+		level.nearer_batches = NULL;
+		level.nearer_batch_count = 0;
 		free(level.groups);
 		free(level.group_batches);
 		free(level.cluster_first_group);
@@ -5285,9 +5292,34 @@ static void link_nearer_materials(void)
 	int count = level.header->material_count, any = 0;
 
 	level.nearer = NULL;
+	level.nearer_batches = NULL;
+	level.nearer_batch_count = 0;
 	for (int m = 0; m < count; m++)
 		any |= level.materials[m].flags & MATERIAL_NEARER_LAYERS;
-	if (!any || !(level.nearer = malloc(count * sizeof(struct level_nearer))))
+	if (!any)
+		return;
+	/* the batches drawn nearer, for the marks (n64_render_level_nearer_steps):
+	every batch while there is no list, which also stands if the memory for
+	one or the other table is short (the panels are drawn nearer anyway) */
+	level.nearer_batch_count = level.header->batch_count;
+	for (int pass = 0; pass < 2; pass++)
+	{
+		int n = 0;
+
+		for (int b = 0; b < level.header->batch_count; b++)
+		{
+			if (!(level.materials[level.batches[b].material].flags & MATERIAL_NEARER_LAYERS))
+				continue;
+			if (pass)
+				level.nearer_batches[n] = (uint16_t)b;
+			n++;
+		}
+		if (!pass && !(level.nearer_batches = malloc(n ? n * sizeof(uint16_t) : 1)))
+			break;
+		if (pass)
+			level.nearer_batch_count = n;
+	}
+	if (!(level.nearer = malloc(count * sizeof(struct level_nearer))))
 		return;
 	for (int m = 0; m < count; m++)
 		level.nearer[m].base = level.nearer[m].first = level.nearer[m].next = -1;
@@ -5310,6 +5342,39 @@ static void link_nearer_materials(void)
 			}
 		}
 	}
+}
+
+/* A mark (bullet holes, blood, scorch marks, paint: n64_paint.c) lies on
+the collision surface it hit and is pulled a few depth steps toward the
+eye; a panel drawn two steps a layer nearer covers a mark on it. Most
+panels are their collision surface too (to the 1/64 grid), so the mark is
+pulled further by the steps of the highest layer whose batches' boxes its
+own box meets. A mark on a wall a panel stands clearly in front of (one
+drawn but not collided with, as Boarding Action's) mostly meets none: it
+stays behind the panel, as in Halo; where it meets one it shows through
+the panel's edge, as before the panels moved. Its box in world units; 0
+in a level without nearer panels */
+int n64_render_level_nearer_steps(const float minimum[3], const float maximum[3])
+{
+	int layers = 0;
+
+	for (int i = 0; i < level.nearer_batch_count; i++)
+	{
+		const struct level_batch *batch = &level.batches[level.nearer_batches ? level.nearer_batches[i] : i];
+		int layer = NEARER_LAYER(level.materials[batch->material].flags), k;
+
+		if (layer <= layers)
+			continue;
+		/* (the boxes are in N64 units, whole ones, floor and ceiling of
+		the vertices': a unit of slack) */
+		for (k = 0; k < 3; k++)
+			if (minimum[k] * WORLD_SCALE > batch->maximum[k] + 1.f ||
+				maximum[k] * WORLD_SCALE < batch->minimum[k] - 1.f)
+				break;
+		if (k == 3)
+			layers = layer;
+	}
+	return NEARER_STEPS * layers;
 }
 
 /* whether material m has batches in view (draw_level's material_starts) */

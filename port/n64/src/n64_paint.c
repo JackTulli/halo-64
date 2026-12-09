@@ -25,6 +25,9 @@ typedef char decal_mark_native_offset_check[offsetof(struct paint_mark, native_s
 typedef char decal_mark_life_offset_check[offsetof(struct paint_mark, lifetime) == 248 ? 1 : -1];
 typedef char decal_mark_rgba_offset_check[offsetof(struct paint_mark, rgba) == 256 ? 1 : -1];
 static int next_mark;
+/* each mark's further pull, in depth steps: the nearer panel it lies on or
+meets is drawn that much nearer (n64_render_level_nearer_steps) */
+static unsigned char mark_nearer_steps[PAINT_MARKS];
 static unsigned char masks[3 * PAINT_CELL * PAINT_CELL / 2] __attribute__((aligned(16)));
 static int masks_loaded;
 static int paint_no_depth = -1;
@@ -43,6 +46,21 @@ at the mark's distance. (Drawn before the objects: n64_render.c, so the
 objects in front of a mark still cover it) */
 #define PAINT_PULL_MINIMUM 0.012f
 #define PAINT_PULL_STEPS 3.f
+
+static unsigned char nearer_steps(const struct n64_paint_vertex *v, int count)
+{
+	float minimum[3], maximum[3];
+
+	for (int k = 0; k < 3; k++)
+		minimum[k] = maximum[k] = v[0].position[k];
+	for (int i = 1; i < count; i++)
+		for (int k = 0; k < 3; k++)
+		{
+			minimum[k] = n64_min_f(minimum[k], v[i].position[k]);
+			maximum[k] = n64_max_f(maximum[k], v[i].position[k]);
+		}
+	return (unsigned char)n64_render_level_nearer_steps(minimum, maximum);
+}
 
 void n64_paint_set_decals(int on)
 {
@@ -120,6 +138,7 @@ void n64_paint_submit(const struct n64_paint_vertex *v, int count, int pattern)
 	mark->age = 0.f;
 	mark->lifetime = PAINT_LIFE;
 	mark->fade = 5.f;
+	mark_nearer_steps[next_mark] = nearer_steps(v, count);
 	next_mark = (next_mark + 1) % PAINT_MARKS;
 }
 
@@ -208,6 +227,7 @@ void n64_decal_submit(const struct n64_paint_vertex *v, int count, const char *n
 	mark->lifetime = isfinite(lifetime) && lifetime > 0.f ? n64_min_f(lifetime, PAINT_LIFE) : PAINT_LIFE;
 	mark->fade = isfinite(fade) && fade > 0.f ? n64_min_f(fade, mark->lifetime) : n64_min_f(5.f, mark->lifetime);
 	memcpy(mark->rgba, color, 4);
+	mark_nearer_steps[next_mark] = nearer_steps(v, count);
 	next_mark = (next_mark + 1) % PAINT_MARKS;
 }
 
@@ -281,7 +301,7 @@ void n64_paint_draw(const struct n64_particle_view *view)
 	float m22 = (view->z_far + view->z_near) / (view->z_near - view->z_far);
 	float m32 = -2.f * view->z_far * view->z_near / (view->z_far - view->z_near);
 	/* (the depth buffer's step at distance d is about d^2 times this) */
-	float pull_rate = PAINT_PULL_STEPS / (n64_max_f(view->z_near, 0.001f) * 32768.f);
+	float step_rate = 1.f / (n64_max_f(view->z_near, 0.001f) * 32768.f);
 	/* (the combiner and the texture in force, set again only when a mark
 	wants others: each combiner set waited for the RDP's pipeline and worked
 	the render mode out again, each upload loaded TMEM again -- consecutive
@@ -304,7 +324,9 @@ void n64_paint_draw(const struct n64_particle_view *view)
 	rdpq_mode_end();
 	for (int i = 0; i < PAINT_MARKS; i++)
 	{
-		const struct paint_mark *mark = &marks[(next_mark + i) % PAINT_MARKS];
+		int index = (next_mark + i) % PAINT_MARKS;
+		const struct paint_mark *mark = &marks[index];
+		float pull_rate = (PAINT_PULL_STEPS + mark_nearer_steps[index]) * step_rate;
 		float camera[N64_PAINT_VERTICES][5], clipped[PAINT_CLIP_VERTICES][5];
 		float projected[PAINT_CLIP_VERTICES][6];
 		float alpha = mark->fade > 0.f && mark->age > mark->lifetime - mark->fade ? (mark->lifetime - mark->age) / mark->fade : 1.f;

@@ -304,6 +304,10 @@ void n64_decal_submit(const struct n64_paint_vertex *vertices, int count, const 
 void n64_paint_update(float dt);
 struct n64_particle_view;
 void n64_paint_draw(const struct n64_particle_view *view);
+/* the depth steps a mark whose box (world units) meets the level's nearer
+panels needs past its own pull: they are drawn that much nearer; 0 in a
+level without them (n64_render.c) */
+int n64_render_level_nearer_steps(const float minimum[3], const float maximum[3]);
 /* SCREEN CHEAT's shadows on a view, after the decals (its module's, while
 it is loaded; else NULL: port/n64/game/n64_screen_cheat_stub.c) */
 extern void (*n64_screen_cheat_shadows)(const struct n64_particle_view *view);
