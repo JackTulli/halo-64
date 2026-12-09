@@ -934,19 +934,29 @@ Halo draws Boarding Action's and Derelict's sky model about the eye: a dome
 of stars, the planet Threshold, the moon Basis and a galaxy band. Here: the
 dome as one repeating star tile, a screen-space rectangle per view (copy
 mode: four pixels a clock, as the frame's clear), slid by the view's yaw and
-pitch; the other parts with their own geometry and small cut-out textures,
-projected with the camera's rotation alone (no depth test or write), in front
-of the stars, before the level. The stars write every pixel of the view, so
+pitch; the other parts with their own geometry and small textures, projected
+with the camera's rotation alone (no depth test or write), in front of the
+stars, before the level: Threshold and Basis cut out, the galaxy (which Halo
+adds to what is behind it) blended over the stars by its texels' intensity,
+its colour on a ramp between two colours by the same intensity. The stars write every pixel of the view, so
 the frame's colour clear is left out where they cover every view
 (n64_render_set_view_bounds). Memory: the file, its sprites and recorded
 blocks, only on a map that has one, taken once the map's display is settled
 (the high and ultra detail buffers are made at the first frame) and only
 with room to spare. */
 
+/* a feature's flags (levels/<map>.sky): cut out (alpha compare), or the
+galaxy's soft blend: an intensity texture, I, as the blend's alpha, the
+colour (ENV - PRIM) x I + PRIM: out = colour x I + behind x (1 - I) */
+#define SPACE_CUT_OUT 1
+#define SPACE_GLOW 2
+
 struct space_feature
 {
 	sprite_t *sprite;
 	int vertex_count, triangle_count, flags, width, height;
+	/* (SPACE_GLOW) the colour at intensity 0 (PRIM) and 1 (ENV) */
+	color_t low, high;
 	const float *vertices; /* x y z s t */
 	const uint8_t *triangles;
 	float center[3], cosine;
@@ -974,8 +984,8 @@ static struct
 	an earlier frame's while this one is built) */
 	T3DMat4FP *matrices;
 	/* recorded once: the stars' mode and texture (copy mode), the
-	features' mode */
-	rspq_block_t *stars_block, *features_mode;
+	features' modes (cut out; the galaxy's blend) */
+	rspq_block_t *stars_block, *features_mode, *glow_mode;
 	/* the map whose sky is still to be loaded (space_sky_load_pending) */
 	char pending[32];
 } space;
@@ -998,6 +1008,8 @@ static void space_sky_unload(void)
 		rspq_block_free(space.stars_block);
 	if (space.features_mode)
 		rspq_block_free(space.features_mode);
+	if (space.glow_mode)
+		rspq_block_free(space.glow_mode);
 	if (space.stars)
 		sprite_free(space.stars);
 	if (space.matrices)
@@ -1054,7 +1066,7 @@ static void space_sky_load(const char *map_name)
 		struct space_feature *f = &space.features[i];
 		float sum[3] = {0, 0, 0}, length;
 
-		if (p + 60 > end)
+		if (p + 68 > end)
 		{
 			space.count = i;
 			break;
@@ -1066,7 +1078,9 @@ static void space_sky_load(const char *map_name)
 		f->flags = (p[52] << 8) | p[53];
 		f->width = (p[54] << 8) | p[55];
 		f->height = (p[56] << 8) | p[57];
-		p += 60;
+		f->low = RGBA32(p[61], p[62], p[63], 0xFF);
+		f->high = RGBA32(p[65], p[66], p[67], 0xFF);
+		p += 68;
 		f->vertices = (const float *)p;
 		p += f->vertex_count * 20;
 		f->triangles = p;
@@ -1131,6 +1145,15 @@ static void space_sky_load(const char *map_name)
 	rdpq_mode_filter(FILTER_BILINEAR);
 	t3d_state_set_drawflags(T3D_FLAG_TEXTURED);
 	space.features_mode = rspq_block_end();
+	rspq_block_begin();
+	rdpq_set_mode_standard();
+	rdpq_mode_combiner(RDPQ_COMBINER1((ENV, PRIM, TEX0, PRIM), (0, 0, 0, TEX0)));
+	rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
+	rdpq_mode_persp(true);
+	rdpq_mode_filter(FILTER_BILINEAR);
+	t3d_state_set_drawflags(T3D_FLAG_TEXTURED);
+	space.glow_mode = rspq_block_end();
 	for (int i = 0; i < space.count && space.features; i++)
 	{
 		struct space_feature *f = &space.features[i];
@@ -1138,6 +1161,13 @@ static void space_sky_load(const char *map_name)
 		if (!f->sprite || !f->pairs)
 			continue;
 		rspq_block_begin();
+		if (f->flags & SPACE_GLOW)
+		{
+			/* (PRIM: the models that use it set it again; ENV: the
+			level's white after the sky) */
+			rdpq_set_prim_color(f->low);
+			rdpq_set_env_color(f->high);
+		}
 		rdpq_sprite_upload(TILE0, f->sprite, NULL);
 		t3d_vert_load(f->pairs, 0, f->vertex_count);
 		for (int t = 0; t < f->triangle_count; t++)
@@ -1215,9 +1245,9 @@ static void draw_space_sky(const struct n64_view *view)
 		float scale = SPACE_RADIUS * WORLD_SCALE / SPACE_FIXED;
 		float scales[3] = {scale, scale, scale}, turn[3] = {0.f, 0.f, 0.f};
 		float at[3] = {renderer.eye[0] * WORLD_SCALE, renderer.eye[1] * WORLD_SCALE, renderer.eye[2] * WORLD_SCALE};
-		int begun = 0;
+		int begun = 0, glow = -1;
 
-		for (int i = 0; i < space.count && space.matrices && space.features_mode; i++)
+		for (int i = 0; i < space.count && space.matrices && space.features_mode && space.glow_mode; i++)
 		{
 			struct space_feature *f = &space.features[i];
 			float c = f->center[0] * renderer.forward[0] + f->center[1] * renderer.forward[1] +
@@ -1233,9 +1263,15 @@ static void draw_space_sky(const struct n64_view *view)
 				/* about the eye: its position, the camera's turn (tiny3d's
 				camera matrix, under it on the stack) */
 				t3d_mat4fp_from_srt_euler(matrix, scales, turn, at);
-				rspq_block_run(space.features_mode);
+				glow = (f->flags & SPACE_GLOW) != 0;
+				rspq_block_run(glow ? space.glow_mode : space.features_mode);
 				t3d_matrix_push(matrix);
 				begun = 1;
+			}
+			else if (glow != ((f->flags & SPACE_GLOW) != 0))
+			{
+				glow = !glow;
+				rspq_block_run(glow ? space.glow_mode : space.features_mode);
 			}
 			rspq_block_run(f->block);
 		}

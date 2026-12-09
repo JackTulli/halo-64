@@ -9,9 +9,18 @@ the planet Threshold, the moon Basis and a galaxy band. The N64 draws:
   down to 64 texels, each texel the brightest it covers (the stars stay single
   bright texels), times the star mask's mean, on a backdrop colour (black, or
   the nebula's mean on Derelict). The renderer slides it with the view;
-- the other parts with their own geometry and small cut-out CI4 textures:
-  Threshold in 2 x 2 cells of 64x64 (a texel of margin all round), Basis
-  32x32, the galaxy 128x32 (its dark texels cut out: the stars show there).
+- Threshold and Basis with their own geometry and small cut-out CI4
+  textures: Threshold in 2 x 2 cells of 64x64 (a texel of margin all round),
+  Basis 32x32;
+- the galaxy band, which Halo adds to what is behind it, with its own
+  geometry and a soft I4 128x64 texture: each texel its brightest channel.
+  The renderer blends it over the stars with that intensity as the alpha,
+  its colour on a ramp between two colours fit to the map (dim texels
+  teal, the bright core pale yellow): out = colour x I + behind x (1 - I).
+  Where the galaxy is faint this is Halo's sum; where it is bright the sum
+  would pass white (the RDP's additive blend wraps there). Its quads are
+  cut to the rows that hold a texel above zero (the RDP steps every pixel
+  of a triangle, the empty ones too).
 
 A sky is a space sky when its model has a part with the shader "space" whose
 maps include "stars"; on other maps nothing is written (and an earlier
@@ -21,9 +30,11 @@ Edition's, not the campaign's).
 levels/<map>.sky (big-endian): 'H64K', u16 version 1, u16 feature count, u32
 backdrop colour (0x00RRGGBB), u16 tile size, u16 0, char star sprite[48]; per
 feature: char sprite[48], u16 vertex count, u16 triangle count, u16 flags (1
-cut out), u16 texture width, u16 texture height, u16 0; vertices (float x, y,
-z: the model's position / SKY_UNIT; float s, t in texels); triangles (u8 x 3,
-padded to 4 bytes a feature). The sprites: sky/<map>-<part>.sprite."""
+cut out, 2 the galaxy's soft blend), u16 texture width, u16 texture height,
+u16 0, u32 ramp colours at intensity 0 and 1 (0x00RRGGBB; 0 when cut out);
+vertices (float x, y, z: the model's position / SKY_UNIT; float s, t in
+texels); triangles (u8 x 3, padded to 4 bytes a feature). The sprites:
+sky/<map>-<part>.sprite."""
 
 import math
 import shutil
@@ -44,8 +55,12 @@ TILE = 64
 # texture with a texel of margin all round (no seams with the filtering)
 CELL = 62
 CELLS = 2
-GALAXY = (128, 32)
+GALAXY = (128, 64)
 BASIS = 32
+# how far past a texel the bilinear filter reaches (texels)
+GROW = 1.5
+CUT_OUT, GLOW = 1, 2
+
 
 
 def f32(x):
@@ -106,12 +121,15 @@ class SpaceSky:
         return self.dependency(sky.address + self.offsets("Sky")["model"])
 
     def sprite(self, img, part, fmt, cut):
-        """a CI4 sprite of img (RGBA): cut out (entry 15 transparent:
-        level.py cutout_palette) or 16 colours (median cut)"""
+        """a sprite of img: CI4 of RGBA, cut out (entry 15 transparent:
+        level.py cutout_palette) or 16 colours (median cut); I4 of a grey
+        image (its values multiples of 17: the N64's I4 levels)"""
         name = f"{self.name}-{part}"
         work = Path(tempfile.mkdtemp(prefix="n64sky-"))
         png = work / f"{name}.png"
-        if cut:
+        if fmt == "I4":
+            img.save(png)
+        elif cut:
             paletted, transparency = cutout_palette(img)
             paletted.save(png, transparency=transparency)
         else:
@@ -209,7 +227,82 @@ class SpaceSky:
                 corners = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
                 vertices = [at(u, v) + (u * CELL * CELLS - i * CELL + 1, v * CELL * CELLS - j * CELL + 1)
                             for u, v in corners]
-                features.append((name, vertices, [(0, 1, 2), (0, 2, 3)], 1, 64, 64))
+                features.append((name, vertices, [(0, 1, 2), (0, 2, 3)], CUT_OUT, 64, 64, 0, 0))
+
+    def galaxy(self, img, positions, uvs, triangles):
+        """the galaxy band (see the module's text): its feature"""
+        w, h = GALAXY
+        rgb = list(img.convert("RGB").resize(GALAXY, Image.LANCZOS).getdata())
+        levels = [int(max(p) / 17.0 + 0.5) for p in rgb]
+        grey = Image.new("L", GALAXY)
+        grey.putdata([v * 17 for v in levels])
+        name = self.sprite(grey, "galaxy", "I4", False)
+        # the ramp: each channel out = I x (low + (high - low) x I), least
+        # squares over the texels above zero (I the texel's level / 15)
+        ramp = []
+        for k in range(3):
+            s2 = s3 = s4 = sy1 = sy2 = 0.0
+            for p, v in zip(rgb, levels):
+                if v:
+                    i, y = v / 15.0, p[k] / 255.0
+                    s2, s3, s4, sy1, sy2 = s2 + i * i, s3 + i ** 3, s4 + i ** 4, sy1 + i * y, sy2 + i * i * y
+            det = s2 * s4 - s3 * s3
+            a = (sy1 * s4 - sy2 * s3) / det if det else 0.0
+            b = (s2 * sy2 - s3 * sy1) / det if det else 0.0
+            ramp.append((min(1.0, max(0.0, a)), min(1.0, max(0.0, a + b))))
+        low, high = ((int(ramp[0][j] * 255 + 0.5) << 16) | (int(ramp[1][j] * 255 + 0.5) << 8) |
+                     int(ramp[2][j] * 255 + 0.5) for j in (0, 1))
+        # the band is a strip of quads between columns of constant s, two
+        # vertices each (top and bottom, every column's at the same two t),
+        # each quad two triangles split along a diagonal. Each column's two
+        # vertices move along their edge to the rows that the texels above
+        # zero of the quads beside it use, grown by the filter's reach: the
+        # cut never passes such a texel, and neighbouring quads keep the same
+        # points on the edge they share (no T-junction, so no crack between
+        # them). A quad with no texel above zero is left out. (Any other
+        # mesh is kept whole.)
+        corners = [positions[i] + (uvs[i][0] * w, uvs[i][1] * h) for i in range(len(positions))]
+        columns = sorted({round(c[3], 3) for c in corners})
+        members = [sorted((i for i, c in enumerate(corners) if round(c[3], 3) == s), key=lambda i: corners[i][4])
+                   for s in columns]
+        column = {i: k for k, m in enumerate(members) for i in m}
+
+        def strip():
+            if any(len(m) != 2 for m in members) or len(triangles) != 2 * (len(members) - 1):
+                return False
+            top, bottom = corners[members[0][0]][4], corners[members[0][1]][4]
+            if top >= bottom or any(corners[a][4] != top or corners[b][4] != bottom for a, b in members):
+                return False
+            for k in range(len(members) - 1):
+                quad = [t for t in triangles if min(column[i] for i in t) == k]
+                if len(quad) != 2 or any(max(column[i] for i in t) != k + 1 for t in quad):
+                    return False
+                (a0, b0), (a1, b1) = members[k], members[k + 1]
+                if set(quad[0]) | set(quad[1]) != {a0, b0, a1, b1} or (set(quad[0]) & set(quad[1])) not in (
+                        {a0, b1}, {b0, a1}):
+                    return False
+            return True
+
+        if not strip():
+            return name, corners, triangles, GLOW, w, h, low, high
+        spans = []
+        for k in range(len(columns) - 1):
+            x0 = max(0, int(math.floor(columns[k] - GROW)))
+            x1 = min(w, int(math.ceil(columns[k + 1] + GROW)))
+            rows = [y for y in range(h) if any(levels[y * w + x] for x in range(x0, x1))]
+            spans.append((rows[0] - GROW, rows[-1] + 1 + GROW) if rows else None)
+        vertices = list(corners)
+        for k, (top, bottom) in enumerate(members):
+            near = [spans[q] for q in (k - 1, k) if 0 <= q < len(spans) and spans[q]]
+            if not near:
+                continue
+            a, b = corners[top], corners[bottom]
+            for i, t in ((top, min(b[4], max(a[4], min(n[0] for n in near)))),
+                         (bottom, min(b[4], max(a[4], max(n[1] for n in near))))):
+                f = (t - a[4]) / (b[4] - a[4])
+                vertices[i] = tuple(a[j] + (b[j] - a[j]) * f for j in range(5))
+        kept = [t for t in triangles if spans[min(column[i] for i in t)]]
+        return name, vertices, kept, GLOW, w, h, low, high
 
     def write(self):
         """levels/<map>.sky and its sprites, or nothing (and an earlier
@@ -262,25 +355,19 @@ class SpaceSky:
             if part == "threshold":
                 self.threshold(img, positions, uvs, triangles, features)
                 continue
-            if part == "basis":
-                img = self.premultiplied(img).resize((BASIS, BASIS), Image.LANCZOS)
-                name = self.sprite(img, "basis", "CI4", True)
-                w, h = BASIS, BASIS
-            else:
-                # added to black: dark texels cut out (the stars behind
-                # show), the rest drawn as it is
-                img = img.resize(GALAXY, Image.LANCZOS).convert("RGB")
-                alpha = img.convert("L").point(lambda v: 255 if v >= 10 else 0)
-                img = Image.merge("RGBA", (*img.split(), alpha))
-                name = self.sprite(img, "galaxy", "CI4", True)
-                w, h = GALAXY
-            vertices = [positions[i] + (uvs[i][0] * w, uvs[i][1] * h) for i in range(len(positions))]
-            features.append((name, vertices, triangles, 1, w, h))
+            if part == "galaxy":
+                features.append(self.galaxy(img, positions, uvs, triangles))
+                continue
+            img = self.premultiplied(img).resize((BASIS, BASIS), Image.LANCZOS)
+            name = self.sprite(img, "basis", "CI4", True)
+            vertices = [positions[i] + (uvs[i][0] * BASIS, uvs[i][1] * BASIS) for i in range(len(positions))]
+            features.append((name, vertices, triangles, CUT_OUT, BASIS, BASIS, 0, 0))
         out = bytearray(b"H64K" + struct.pack(">HHI", 1, len(features),
                                               (backdrop[0] << 16) | (backdrop[1] << 8) | backdrop[2]))
         out += struct.pack(">HH", TILE, 0) + star_sprite.encode().ljust(48, b"\0")
-        for name, vertices, triangles, flags, w, h in features:
-            out += name.encode().ljust(48, b"\0") + struct.pack(">HHHHHH", len(vertices), len(triangles), flags, w, h, 0)
+        for name, vertices, triangles, flags, w, h, low, high in features:
+            out += name.encode().ljust(48, b"\0") + struct.pack(">HHHHHHII", len(vertices), len(triangles), flags, w,
+                                                                 h, 0, low, high)
             for v in vertices:
                 out += struct.pack(">5f", *v)
             packed = b"".join(struct.pack(">BBB", *t) for t in triangles)
