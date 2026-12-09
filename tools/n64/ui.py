@@ -29,7 +29,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 from . import toolpaths
 from .bitmaps import bitmap_images, decode
 from .level import MKSPRITE, MATERIAL_TWO_SIDED
-from .models import ModelConverter, strip_triangles, transform_point
+from .models import MODEL_SCALE, ModelConverter, strip_triangles, transform_point
 from .repack import Repacker
 from .tagdefs import TagDefinitions
 from .xboxmap import XboxMap
@@ -73,6 +73,28 @@ RING_HULL = "\\halo outer ring"
 HULL_SIZE = 64
 HULL_DETAIL_SIZE = 32
 HULL_DETAIL_FACTOR = 0.5
+# The ring's vertices near the title camera are grouped by place, each group
+# drawn under a node of its own whose origin is its group's centre
+# (UIModels.ring_grouped): a grid of cubes RING_GROUP model units (2 world
+# units) a side about the ring's centre. The ring is ~19 world units in
+# radius, so every vertex lay ~19,600 of its model units from its one
+# origin, and the RSP's 16.16 rounding of the ring's matrix times the
+# camera's moved each vertex by up to that many times its step, frame to
+# frame as the camera turned: close to the eye the corners of the ring's
+# large triangles stepped back and forth, and the texture inside them
+# crawled with them (port/n64/src/n64_menu.c). Within its cube a vertex
+# lies at most ~1,450 units from its origin. Only the vertices within
+# RING_GROUP_REACH world units of the camera points' bounding sphere are
+# grouped; the rest stay on the ring's own node (origin at its centre), at
+# least that far from the eye, where the rounding is already under the
+# RSP's own quarter-pixel step (each segment under a node of its own costs
+# the RSP a matrix: all of the ring in groups, 501 segments instead of 46,
+# took ~5.7 ms more a frame in the emulator). The groups (at most
+# RING_GROUPS_MAXIMUM, n64_menu.c's) and their origins follow the camera
+# points in ui/scene.bin (export_ring_groups)
+RING_GROUP = 2048
+RING_GROUP_REACH = 8.0
+RING_GROUPS_MAXIMUM = 64
 # the title's logo: HALO with a 64 under it (logo_64), in Will Turnbow's
 # fan-made Halo font (dafont.com "Halo", free: ~/n64/fonts/Halo.ttf; without
 # it the logo is Halo's own alone)
@@ -256,7 +278,9 @@ def export_scene(xmap, defs, out):
     """ui/scene.bin: 'H64S', the sky's and the ring's model tag indices
     (u16 each), the ring's node matrix (scale, forward, left, up, position:
     Halo's real_matrix4x3), the camera points' count, then each one's
-    name[32], position, forward, up and vertical field of view"""
+    name[32], position, forward, up and vertical field of view (the ring's
+    groups follow, export_ring_groups). Returns the camera points' count,
+    the ring's node matrix and the camera points' positions"""
     scenario = xmap.scenario
     f = {fl.name: o for o, fl in defs.fields("Scenario")}
     a = scenario.address
@@ -272,6 +296,7 @@ def export_scene(xmap, defs, out):
     cc, cp = struct.unpack("<iI", xmap.read(a + f["cutscene camera points"], 8))
     cf = {fl.name: o for o, fl in defs.fields("ScenarioCutsceneCameraPoint")}
     csize = defs.size("ScenarioCutsceneCameraPoint")
+    positions = []
     sky = [t.index for t in xmap.tags if t.group_name == "mode" and t.name == SKY]
     ring_model = [t.index for t in xmap.tags if t.group_name == "mode" and t.name == RING]
     out_data = b"H64S" + struct.pack(">HH", sky[0] if sky else 0xFFFF, ring_model[0] if ring_model else 0xFFFF)
@@ -284,9 +309,21 @@ def export_scene(xmap, defs, out):
         fov = struct.unpack_from("<f", raw, cf["field of view"])[0]
         forward, left, up = rotation(yaw, pitch, roll)
         out_data += name + b"\0" * (32 - len(name)) + struct.pack(">10f", *position, *forward, *up, fov)
+        positions.append(position)
     out.mkdir(parents=True, exist_ok=True)
     (out / "scene.bin").write_bytes(out_data)
-    return cc
+    return cc, ring, positions
+
+
+def export_ring_groups(models, path):
+    """after ui/scene.bin's camera points: the ring's groups by place
+    (UIModels.ring_grouped), their count (u32), then each one's origin (3
+    floats: the ring's node space, world units), in the order of their
+    nodes"""
+    with open(path, "ab") as f:
+        f.write(struct.pack(">I", len(models.ring_groups)))
+        for cube in sorted(models.ring_groups, key=models.ring_groups.get):
+            f.write(struct.pack(">3f", *(k * RING_GROUP / MODEL_SCALE for k in cube)))
 
 
 def chicago_maps(xmap, defs, shader_tag):
@@ -359,6 +396,10 @@ def space_backdrop(xmap, defs, shader_tag, size=SKY_ATLAS, stars=SKY_STARS):
 class UIModels(ModelConverter):
     """the menu's scene: the sky, baked small, and the ring"""
 
+    # (title_region: none, no group but the ring's own node)
+    camera_region = None
+    ring_place = (1.0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+
     def shader_texture(self, shader_datum):
         # the sky's star field is its backdrop: drawn whole, not cut out, in
         # windows of a bigger image (texture_windows)
@@ -400,6 +441,46 @@ class UIModels(ModelConverter):
                 vertices[i] = (v[0], v[1], v[2], tuple(min(1.0, c * v[3]) for c in tint), v[4])
             return None
         return super().texture_windows(bitmap, vertices, triangles)
+
+    def build_batches(self, vertices, triangles, texture, flags, st_of, batches, vertex_data, index_data):
+        if self.current_tag == self.ring_tag:
+            vertices = self.ring_grouped(vertices, triangles)
+        return super().build_batches(vertices, triangles, texture, flags, st_of, batches, vertex_data, index_data)
+
+    def title_region(self, ring, eyes):
+        """the ring's node matrix (scale, forward, left, up, position) and
+        the title camera's points: the region whose ring vertices are
+        grouped (ring_grouped), the points' bounding sphere RING_GROUP_REACH
+        wider"""
+        self.ring_place = ring
+        if eyes:
+            centre = [sum(p[k] for p in eyes) / len(eyes) for k in range(3)]
+            self.camera_region = (centre, max(math.dist(p, centre) for p in eyes) + RING_GROUP_REACH)
+
+    def ring_grouped(self, vertices, triangles):
+        """the vertices with those of the triangles each on its group's
+        node, at its place (in model units, as pack_pair rounds it) from
+        its group's origin: near the title camera (title_region) the centre
+        of its cube (RING_GROUP), else the ring's centre (node 0, the cube
+        there). One place, one group, so a vertex that several batches
+        share is the same numbers in each and their edges meet as before"""
+        out = list(vertices)
+        ring = self.ring_place
+        for i in {i for tri in triangles for i in tri}:
+            v = vertices[i]
+            if v[0]:
+                raise ValueError(f"{RING}: a vertex on node {v[0]} (the ring's groups take one node)")
+            place = [max(-32768, min(32767, int(round(c * MODEL_SCALE)))) for c in v[1]]
+            world = [ring[10 + k] + ring[0] * sum(place[j] / MODEL_SCALE * ring[1 + 3 * j + k] for j in range(3))
+                     for k in range(3)]
+            near = self.camera_region and math.dist(world, self.camera_region[0]) < self.camera_region[1]
+            cube = tuple((c + RING_GROUP // 2) // RING_GROUP for c in place) if near else (0, 0, 0)
+            node = self.ring_groups.setdefault(cube, len(self.ring_groups))
+            if node >= RING_GROUPS_MAXIMUM:
+                raise ValueError(f"{RING}: more than {RING_GROUPS_MAXIMUM} groups")
+            out[i] = (node, tuple((c - k * RING_GROUP) / MODEL_SCALE for c, k in zip(place, cube))) + tuple(v[2:])
+        self.node_counts[self.ring_tag] = len(self.ring_groups)
+        return out
 
     def convert_part(self, part_address, nodes_inverse, u_scale, v_scale, *rest, **options):
         # (the ring's shadow is read in the same space as the part)
@@ -635,7 +716,12 @@ class UIModels(ModelConverter):
         self.first_person = set()
         self.hands = set()
         self.units = set()
+        self.ring_tag = None
+        # (node 0: the ring's centre)
+        self.ring_groups = {(0, 0, 0): 0}
         for tag in self.map.tags:
+            if tag.group_name == "mode" and tag.name == RING:
+                self.ring_tag = tag.index
             if tag.group_name == "mode" and tag.name in (SKY, RING):
                 found.append(tag)
                 self.budgets[tag.index] = 100000 if tag.name == SKY else RING_BUDGET
@@ -661,8 +747,9 @@ def main():
     if args.emblem:
         export_emblem(args.emblem, args.filesystem / "ui")
         pictures.append(EMBLEM_PICTURE)
-    cameras = export_scene(xmap, defs, args.filesystem / "ui")
+    cameras, ring, eyes = export_scene(xmap, defs, args.filesystem / "ui")
     models = UIModels(xmap, Repacker(xmap, None).defs, "ui", args.filesystem)
+    models.title_region(ring, eyes)
     sky = [t for t in xmap.tags if t.group_name == "mode" and t.name == SKY]
     if sky:
         # the sky's vertices at SKY_RADIUS, its batches drawn first and
@@ -671,6 +758,7 @@ def main():
         models.extra_flags = {sky[0].index: MATERIAL_SKY | MATERIAL_TWO_SIDED}
         models.no_far = {t.index for t in xmap.tags if t.group_name == "mode"}
     stats = models.write(args.filesystem / "levels" / "ui.mdl")
+    export_ring_groups(models, args.filesystem / "ui" / "scene.bin")
     from .level import write_list
     write_list(args.filesystem / "tex" / "ui.list", sorted(models.textures.used_textures))
     print(f"ui: {len(fonts)} fonts, {len(pictures)} pictures, {cameras} camera points, models {stats}")

@@ -412,6 +412,10 @@ int n64_render_speed_known(void);
 void n64_render_set_players(int count);
 int n64_render_load_level(const char *map_name, int low);
 void n64_render_frame_begin(void);
+/* before n64_render_view: the next view's w normalisation from this depth
+range (world units, near + far) instead of its planes' (the title's scene,
+n64_menu.c) */
+void n64_render_next_view_w_range(float range);
 void n64_render_view(const struct n64_view *view);
 /* after n64_render_view: objects in that view */
 /* returns whether it is in the view (not culled) */

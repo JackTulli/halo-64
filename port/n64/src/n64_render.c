@@ -5626,11 +5626,30 @@ static void fit_projection(T3DViewport *viewport, const struct n64_view *view)
 	t3d_viewport_set_w_normalize(viewport, view->z_near * WORLD_SCALE * scale, view->z_far * WORLD_SCALE * scale);
 }
 
+/* tiny3d multiplies each vertex's clip w by 2 / (near + far) and keeps 16
+fraction bits (t3d_viewport_set_w_normalize); its screen and depth scales
+take the same factor, so the screen place (x / w) and the depth (z / w)
+are the same. With the title's planes (0.02 and 200 world units, times its
+scene's scale) a corner a few tenths of a unit from the eye had a few
+hundred steps of w, and its place on the screen was as coarse. A view
+whose scene spans far less than its planes asks for a smaller range here:
+the same projection, only the RSP's rounding changes, the near w finer
+and the far 1 / w coarser. 0: the planes' */
+static float next_view_w_range;
+
+void n64_render_next_view_w_range(float range)
+{
+	next_view_w_range = range > 0.f ? range * WORLD_SCALE : 0.f;
+}
+
 void n64_render_view(const struct n64_view *view)
 {
 	T3DViewport *viewport;
 	T3DVec3 eye, target, up;
 	uint8_t white[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+	float w_range = next_view_w_range;
+
+	next_view_w_range = 0.f;
 
 	/* (the audio fed between views: a 4-player frame is long) */
 	n64_sound_poll();
@@ -5660,6 +5679,8 @@ void n64_render_view(const struct n64_view *view)
 	lies wholly past the fog's end is left out instead, beyond_fog) */
 	t3d_viewport_set_perspective(viewport, view->vertical_field_of_view, renderer.aspect,
 		view->z_near * WORLD_SCALE, view->z_far * WORLD_SCALE);
+	if (w_range > 0.f)
+		t3d_viewport_set_w_normalize(viewport, 0.f, w_range);
 	renderer.fov = view->vertical_field_of_view;
 	renderer.z_near = view->z_near;
 	renderer.z_far = view->z_far;

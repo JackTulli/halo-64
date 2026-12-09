@@ -234,6 +234,10 @@ struct shown_picture
 	int place_size;
 };
 
+/* the most groups the ring's scene file may give (tools/n64/ui.py's
+RING_GROUPS_MAXIMUM) */
+#define RING_GROUPS_MAXIMUM 64
+
 static struct
 {
 	int loaded;
@@ -298,6 +302,11 @@ static struct
 	/* the scene */
 	int sky_model, ring_model;
 	float ring[13];
+	/* the ring's groups by place (tools/n64/ui.py, RING_GROUP): each its
+	node, at its origin in the ring's node space (world units); none from
+	a scene file without them */
+	int ring_groups;
+	float ring_origins[RING_GROUPS_MAXIMUM][3];
 	/* the ui scenario's camera points: position, forward, up, horizontal
 	field of view */
 	char point_names[16][32];
@@ -394,9 +403,10 @@ static void load_scene(void)
 {
 	FILE *file = fopen("rom:/ui/scene.bin", "rb");
 	uint8_t header[8];
-	uint32_t count;
+	uint32_t count = 0, groups = 0;
 
 	menu.sky_model = menu.ring_model = -1;
+	menu.ring_groups = 0;
 	if (!file)
 		return;
 	if (fread(header, 1, 8, file) == 8 && !memcmp(header, "H64S", 4))
@@ -415,6 +425,10 @@ static void load_scene(void)
 			menu.point_names[menu.point_count][31] = 0;
 			menu.point_count++;
 		}
+		/* the ring's groups, after every camera point (72 bytes each) */
+		if (fseek(file, 8 + 13 * 4 + 4 + (long)count * 72, SEEK_SET) == 0 && fread(&groups, 4, 1, file) == 1 &&
+			groups <= RING_GROUPS_MAXIMUM && fread(menu.ring_origins, 12, groups, file) == groups)
+			menu.ring_groups = (int)groups;
 	}
 	fclose(file);
 }
@@ -634,6 +648,17 @@ from the eye) well inside the RSP's +-32,768 after the projection
 (42 x 64 x 4 x 1.91 = 20,500) and inside the far plane; a power of two
 scales a float exactly */
 #define SCENE_SCALE 4.f
+/* The scene's w normalisation (n64_render_next_view_w_range) is taken from
+a depth range of SCENE_W_RANGE world units (near + far), not from its
+planes' 200: the ring's large triangles near the eye have their corners
+off the screen a few tenths of a unit away, where w had a few hundred
+steps. Measured in the emulator with the ring's groups (tools/n64/ui.py,
+RING_GROUP), those corners (0.3-0.6 units from the eye) moved back and
+forth by 0.59 pixels rms a step with the planes' range, 0.21 at 42 units
+(the ring's far side), 0.15 at 10 and 0.14 at 3.4; the vertices past 3
+units by 0.16 pixels at 10 and 42, 0.17 at 3.4 (its far 1 / w coarser, up
+to 0.40). Ten keeps both at the RSP's own quarter-pixel step */
+#define SCENE_W_RANGE 10.f
 
 static void draw_scene(void)
 {
@@ -660,6 +685,7 @@ static void draw_scene(void)
 	view.y1 = (short)n64_render_screen_height();
 	view.local_player_index = 0;
 	view.visible_clusters = NULL;
+	n64_render_next_view_w_range(SCENE_W_RANGE * SCENE_SCALE);
 	n64_render_view(&view);
 	if (menu.sky_model >= 0)
 	{
@@ -679,15 +705,25 @@ static void draw_scene(void)
 	{
 		static const unsigned char permutations[16];
 		/* (its place from the eye, scaled with the scene; the centre for
-		the culling from the eye, unscaled: the view's frustum is) */
-		float placed[13];
+		the culling from the eye, unscaled: the view's frustum is). Each
+		group's node is the ring's moved to the group's origin, its place
+		from the eye taken whole: near the eye it is a small number, its
+		16.16 as fine as the ring's own close by */
+		int nodes = menu.ring_groups ? menu.ring_groups : 1;
+		float placed[nodes][13];
 
-		memcpy(placed, menu.ring, sizeof(placed));
-		placed[0] *= SCENE_SCALE;
-		for (int k = 0; k < 3; k++)
-			placed[10 + k] = (menu.ring[10 + k] - camera.position[k]) * SCENE_SCALE;
+		for (int n = 0; n < nodes; n++)
+		{
+			const float *o = menu.ring_groups ? menu.ring_origins[n] : NULL;
+
+			memcpy(placed[n], menu.ring, sizeof(placed[n]));
+			placed[n][0] *= SCENE_SCALE;
+			for (int k = 0; k < 3; k++)
+				placed[n][10 + k] = (menu.ring[10 + k] - camera.position[k] + (o ? menu.ring[0] *
+					(o[0] * menu.ring[1 + k] + o[1] * menu.ring[4 + k] + o[2] * menu.ring[7 + k]) : 0.f)) * SCENE_SCALE;
+		}
 		struct n64_object ring = {
-			.model_tag_index = (short)menu.ring_model, .node_count = 1, .node_matrices = placed,
+			.model_tag_index = (short)menu.ring_model, .node_count = (short)nodes, .node_matrices = placed[0],
 			.region_permutations = permutations, .region_count = 0,
 			.center = {menu.ring[10] - camera.position[0], menu.ring[11] - camera.position[1],
 				menu.ring[12] - camera.position[2]},
