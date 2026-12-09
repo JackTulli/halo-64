@@ -3251,6 +3251,28 @@ static PAUSE_CODE float hud_button(float x, int top, int h, float across, const 
 	return w;
 }
 
+PAUSE_CODE float n64_hud_button(float x, int y, int top, int bottom, const char *label, float alpha, int draw)
+{
+	unsigned long argb = label[0] == 'A' ? PAUSE_BUTTON_A : label[0] == 'B' ? PAUSE_BUTTON_B : PAUSE_BUTTON_START;
+	unsigned long a = (unsigned long)(255.f * MAX(0.f, MIN(alpha, 1.f))) << 24;
+	float squeeze = n64_render_hud_squeeze(), wide = n64_render_screen_width() * 0.75f / n64_render_screen_height();
+	int cap, margin, across;
+
+	if (!hud_font)
+		return 0.f;
+	cap = n64_font_cap_height(hud_font);
+	margin = MAX(0, MIN(2, MIN(y - cap - top, bottom - y)));
+	/* (each end's radius across, rounded once to whole pixels, round on the
+	screen) */
+	across = (int)((cap + 2 * margin) * 0.5f * wide * squeeze + 0.5f);
+	if (!draw)
+		return (label[1] ? n64_text_width(hud_font, label) * squeeze : 0.f) + 2 * across;
+	hud.mode = _mode_none;
+	hud.tmem_pixels = NULL;
+	return hud_button(x, y - cap - margin, cap + 2 * margin, across, label, squeeze, (argb & 0xFFFFFFu) | a,
+		0xFFFFFFu | a);
+}
+
 /* the D-pad in a line of text (pause_line): a byte 0x10 to 0x1F, its low
 bits the arms that the line names (PAUSE_D_*), white; none: the D-pad as a
 whole. As on the N64 controller: a dark grey cross, its arms about a third

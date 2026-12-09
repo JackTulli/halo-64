@@ -596,6 +596,40 @@ static void table_fill(
 	n64_hud_fill(x0, (float)y0, x1, (float)y1, table_fade(color, alpha));
 }
 
+/* PRESS A with the A button as the pause menu draws it (n64_hud_button),
+in the row from y, x its left (or with right, its right); its width (with
+draw 0, only that). Without the HUD font, the text alone */
+static real table_prompt(
+	const struct n64_table_layout *l,
+	real alpha,
+	real x,
+	int y,
+	int right,
+	int draw)
+{
+	int ascent, descent, top, baseline;
+	real word = table_width(l, "PRESS "), button;
+
+	/* (the text's baseline in its row, as table_layout places it) */
+	n64_hud_text_metrics(&ascent, &descent, &top);
+	baseline = y + (l->pitch - (top + descent) + 1) / 2 + top;
+	button = n64_hud_button(0.f, baseline, y, y + l->pitch, "A", alpha, 0);
+	if (button <= 0.f)
+	{
+		if (draw)
+			table_text(l, alpha, x, y, right, TABLE_TEXT, "PRESS A", 0.f);
+		return table_width(l, "PRESS A");
+	}
+	if (right)
+		x -= word + button;
+	if (draw)
+	{
+		table_text(l, alpha, x, y, 0, TABLE_TEXT, "PRESS", 0.f);
+		n64_hud_button(x + word, baseline, y, y + l->pitch, "A", alpha, 1);
+	}
+	return word + button;
+}
+
 /* the columns' widths (the widest text of each); the table's width */
 static real table_measure(
 	const struct n64_table *t,
@@ -656,7 +690,7 @@ static real table_content(
 		content = MAX(content, table_width(l, title));
 	if (l->team_line)
 		content = MAX(content, table_width(l, t->team_name[0]) + table_width(l, t->team_score[0]) +
-			table_width(l, t->team_name[1]) + table_width(l, t->team_score[1]) + table_width(l, "PRESS A") +
+			table_width(l, t->team_name[1]) + table_width(l, t->team_score[1]) + table_prompt(l, 0.f, 0.f, 0, 0, 0) +
 			l->gap * 2.f + 2.f * MAX(l->gap * 0.5f, space));
 	return content;
 }
@@ -861,7 +895,7 @@ void n64_hud_score_table(
 			x += table_width(l, t->team_score[k]) + l->gap;
 		}
 		if (prompt_alpha > 0.f)
-			table_text(l, prompt_alpha, l->x1 - l->pad, y, 1, TABLE_TEXT, "PRESS A", 0.f);
+			table_prompt(l, prompt_alpha, l->x1 - l->pad, y, 1, 1);
 		y += l->pitch;
 	}
 	if (l->headings)
@@ -921,11 +955,12 @@ void n64_hud_score_table(
 	{
 		/* (on a panel of its own: readable over a bright sky; its room is kept
 		while it is hidden, so the table does not move) */
-		real width = table_width(l, "PRESS A");
+		real width;
 
 		y = l->y0 + l->height + l->padv;
+		width = table_prompt(l, prompt_alpha, 0.f, y, 0, 0);
 		table_fill(prompt_alpha, cx - width * 0.5f - l->pad, y - 1, cx + width * 0.5f + l->pad, y + l->pitch, TABLE_PANEL);
-		table_text(l, prompt_alpha, cx - width * 0.5f, y, 0, TABLE_TEXT, "PRESS A", 0.f);
+		table_prompt(l, prompt_alpha, cx - width * 0.5f, y, 0, 1);
 	}
 }
 
