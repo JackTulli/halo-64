@@ -4,11 +4,14 @@ Boarding Action's and Derelict's sky is a model about the eye: a dome of
 stars (a stars map times a star mask, on Derelict also a faint nebula added),
 the planet Threshold, the moon Basis and a galaxy band. The N64 draws:
 
-- the dome as one repeating 64x64 CI4 star tile: one repeat of the stars map
-  (it repeats 16 x 10 times over the dome, about 18 degrees each way) taken
-  down to 64 texels, each texel the brightest it covers (the stars stay single
+- the dome as one repeating star tile: one repeat of the stars map (it
+  repeats 16 x 10 times over the dome, about 18 degrees each way) taken down
+  to 64x64 texels, each texel the brightest it covers (the stars stay single
   bright texels), times the star mask's mean, on a backdrop colour (black, or
-  the nebula's mean on Derelict). The renderer slides it with the view;
+  the nebula's mean on Derelict). Its four bands of 16 rows are laid side by
+  side: a 256x16 CI4 texture. The renderer slides it with the view and gives
+  each band of 16 rows on the sky its own horizontal offset: no grid of
+  repeats shows;
 - Threshold and Basis each as an opaque disc and a soft rim on the plane
   of their quad in the model. The disc is a polygon with a CI8 texture of
   the bitmap's colours (Threshold 124x124, Basis 32x32; one 256-colour
@@ -36,7 +39,8 @@ build's files are removed). Only the original game's maps (not Custom
 Edition's, not the campaign's).
 
 levels/<map>.sky (big-endian): 'H64K', u16 version 2, u16 feature count, u32
-backdrop colour (0x00RRGGBB), u16 tile size, u16 0, char star sprite[48]; per
+backdrop colour (0x00RRGGBB), u16 tile width, u16 tile height (the star
+sprite's, 256 x 16), char star sprite[48]; per
 feature: char sprite[48], u16 vertex count, u16 triangle count, u16 flags (2
 the galaxy's soft blend, 4 a planet), u16 texture width, u16 texture height,
 u16 0, u32 ramp colours at intensity 0 and 1 (0x00RRGGBB; 0 for a planet).
@@ -68,6 +72,8 @@ from .models import strip_triangles
 
 SKY_UNIT = 20000.0
 TILE = 64
+# the star tile's bands of rows, laid side by side
+BAND = 16
 GALAXY = (128, 64)
 # a planet: its texture's size (texels) and its outline's corners
 PLANETS = {"threshold": (124, 48), "basis": (32, 24)}
@@ -182,8 +188,9 @@ class SpaceSky:
         return shader, positions, uvs, triangles
 
     def star_tile(self, maps, backdrop):
-        """the dome's star field as one TILE x TILE tile (see the module's
-        text); the count of stars above 24 for the log"""
+        """the dome's star field as one TILE x TILE tile, its bands of BAND
+        rows side by side (see the module's text); the count of stars above
+        24 for the log"""
         stars = next(t for t in maps if t.name.endswith("\\stars"))
         mask = next((t for t in maps if t.name.endswith("star mask")), None)
         img = self.bitmap(stars).convert("L")
@@ -204,7 +211,10 @@ class SpaceSky:
                 a = f32(brightest * dim)
                 count += a > 24
                 pixels[x, y] = tuple(int(min(255.0, f32(c + a))) for c in backdrop)
-        return out.convert("RGBA"), count
+        bands = Image.new("RGB", (TILE * TILE // BAND, BAND))
+        for j in range(TILE // BAND):
+            bands.paste(out.crop((0, j * BAND, TILE, (j + 1) * BAND)), (j * TILE, 0))
+        return bands.convert("RGBA"), count
 
     @staticmethod
     def plane(positions, uvs, triangles):
@@ -550,7 +560,7 @@ class SpaceSky:
             features.append(self.planet(part, img, positions, uvs, triangles))
         out = bytearray(b"H64K" + struct.pack(">HHI", 2, len(features),
                                               (backdrop[0] << 16) | (backdrop[1] << 8) | backdrop[2]))
-        out += struct.pack(">HH", TILE, 0) + star_sprite.encode().ljust(48, b"\0")
+        out += struct.pack(">HH", TILE * TILE // BAND, BAND) + star_sprite.encode().ljust(48, b"\0")
         for name, vertex_count, triangle_count, flags, w, h, low, high, body in features:
             out += name.encode().ljust(48, b"\0") + struct.pack(">HHHHHHII", vertex_count, triangle_count, flags, w,
                                                                  h, 0, low, high) + body

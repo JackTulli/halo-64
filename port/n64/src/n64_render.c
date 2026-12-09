@@ -932,10 +932,11 @@ static void clear_view_color(const struct n64_view *view)
 
 Halo draws Boarding Action's and Derelict's sky model about the eye: a dome
 of stars, the planet Threshold, the moon Basis and a galaxy band. Here: the
-dome as one repeating star tile, a screen-space rectangle per view (copy
-mode: four pixels a clock, as the frame's clear), slid by the view's yaw and
-pitch; the other parts with their own geometry and small textures, projected
-with the camera's rotation alone (no depth test or write), in front of the
+dome as one repeating star tile (its bands of rows side by side), screen-
+space rectangles across each view (copy mode: four pixels a clock, as the
+frame's clear), slid by the view's yaw and pitch; the other parts with
+their own geometry and small textures, projected with the camera's
+rotation alone (no depth test or write), in front of the
 stars, before the level: the galaxy (which Halo adds to what is behind it)
 blended over the stars by its texels' intensity, its colour on a ramp
 between two colours by the same intensity; Threshold and Basis each an
@@ -1415,14 +1416,47 @@ static void draw_space_sky(const struct n64_view *view)
 		float yaw = atan2f(renderer.forward[1], renderer.forward[0]);
 		float sine = renderer.forward[2] > 1.f ? 1.f : renderer.forward[2] < -1.f ? -1.f : renderer.forward[2];
 		float pitch = asinf(sine);
-		float s = fmodf(-yaw * fh, 64.f), t = fmodf(-pitch * fv, 64.f);
+		/* (the tile is the stars' bands of rows side by side: each band of
+		rows on the sky, one rectangle across the view, starts at its own
+		place in the tile, from a fixed hash of the band's number, so no
+		grid of repeats shows; the RDP still writes each line once) */
+		/* (the tile's sides are powers of two, as its repeating upload
+		needs: masks, not divisions, in the loop) */
+		/* (column c of the view takes the tile's place -yaw x fh + c: the
+		sky's turn there is yaw - c / fh. A full turn is 2 pi fh pixels,
+		not a whole number of tiles, so where atan2f's yaw jumps by a full
+		turn, at 180 degrees, the field would jump. Instead the columns
+		whose turn is past -180 degrees use texture coordinates shifted by
+		one full turn: the field slides on without a jump, and only along
+		that one line on the sky do the stars meet unmatched, which a
+		random field hides) */
+		int width_mask = space.stars->width - 1, band = space.stars->height;
+		int s = (int)floorf(-yaw * fh), row = (int)floorf(-pitch * fv);
+		int s_past = (int)floorf(-yaw * fh - 6.2831853f * fh);
+		float past = (yaw + 3.14159265f) * fh;
+		int cut = past < (float)width ? (int)floorf(past) + 1 : width;
+		int at = row & (band - 1), number = (row - at) / band;
 
-		if (s < 0.f)
-			s += 64.f;
-		if (t < 0.f)
-			t += 64.f;
+		if (cut < 0)
+			cut = 0;
 		rspq_block_run(space.stars_block);
-		rdpq_texture_rectangle(TILE0, x0, y0, x1, y1, (int)s, (int)t);
+		for (int y = y0; y < y1; number++)
+		{
+			int next = y + band - at < y1 ? y + band - at : y1;
+			uint32_t mix = (uint32_t)number * 0x9E3779B1u;
+			int offset;
+
+			mix ^= mix >> 15;
+			mix *= 0x2C1B3C6Du;
+			mix ^= mix >> 12;
+			offset = (int)(mix & (uint32_t)width_mask);
+			if (cut > 0)
+				rdpq_texture_rectangle(TILE0, x0, y, x0 + cut, next, (s + offset) & width_mask, at);
+			if (cut < width)
+				rdpq_texture_rectangle(TILE0, x0 + cut, y, x1, next, (s_past + cut + offset) & width_mask, at);
+			y = next;
+			at = 0;
+		}
 	}
 	if (space.count)
 	{
