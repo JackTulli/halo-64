@@ -241,8 +241,14 @@ static void n64_fog_for_new_map(
 		unsigned long g = (unsigned long)(PIN(color->green, 0.f, 1.f) * 255.f);
 		unsigned long b = (unsigned long)(PIN(color->blue, 0.f, 1.f) * 255.f);
 
-		/* (a sky without fog has a black colour: the default then) */
+		/* (a black one too: a sky whose fog is black or near black is
+		space -- Derelict's, with no fog at all, and Boarding Action's --
+		whose open sky and windows the default grey filled; the distance
+		fades to it too. Custom Edition keeps v0.8.0's rule: such a sky
+		the default grey, Rainbow Road black by name below) */
+#ifdef HALO_N64_CUSTOM_MAPS
 		if (r + g + b > 48)
+#endif
 			n64_fog.color = (r << 16) | (g << 8) | b;
 		if (sky->outdoor_fog.maximum_density >= 1.f && sky->outdoor_fog.opaque_distance > 1.f)
 			n64_fog.opaque_distance = sky->outdoor_fog.opaque_distance;
@@ -1127,12 +1133,27 @@ void render_frame(
 	render.time_delta_since_tick_sec = time_delta_since_tick_sec;
 	{
 		short views = 0;
+		short bounds[4][4];
 
 		for (window_index = 0; window_index < window_count; window_index++)
-			views += !windows[window_index].console_window;
+		{
+			rectangle2d const *r = &windows[window_index].render_camera.viewport_bounds;
+
+			if (windows[window_index].console_window)
+				continue;
+			if (views < 4)
+			{
+				bounds[views][0] = r->x0;
+				bounds[views][1] = r->y0;
+				bounds[views][2] = r->x1;
+				bounds[views][3] = r->y1;
+			}
+			views++;
+		}
 		n64_fog_for_views(views);
 		n64_hud_set_view_count(views);
 		n64_render_set_view_count(views);
+		n64_render_set_view_bounds(&bounds[0][0], views <= 4 ? views : 0);
 	}
 	render_frame_begin();
 	for (window_index = 0; window_index < window_count; window_index++)
