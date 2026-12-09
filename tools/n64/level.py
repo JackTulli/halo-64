@@ -2071,11 +2071,18 @@ class LevelBuilder:
             return not flags & (MATERIAL_TILED | MATERIAL_DETAIL | MATERIAL_OVERLAY | MATERIAL_NEARER_LAYERS |
                                 MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND | MATERIAL_GLOW) and \
                 material not in self.overlay_of and self.material_terrain[material] is None
-        counts = draw_nearer(surface_info, panels, list(panels.walls) + list(panels.sides), can_be_nearer,
-                             nearer_material)
+        def occludes(material):
+            # (what is drawn without depth -- blended -- hides nothing)
+            return not self.materials[material][1] & (MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND)
+
+        def two_sided(material):
+            return bool(self.materials[material][1] & MATERIAL_TWO_SIDED)
+        counts, capped, dropped = draw_nearer(surface_info, panels, list(panels.walls) + list(panels.sides),
+                                              can_be_nearer, nearer_material, occludes, two_sided)
         return {"panel triangles": len(panels.walls), "side triangles": len(panels.sides),
                 "nearer": sum(counts.values()),
-                "nearer layer 2+": sum(v for k, v in counts.items() if k > 1)}
+                "nearer layer 2+": sum(v for k, v in counts.items() if k > 1),
+                "capped": len(capped), "not nearer": len(dropped)}
 
     def chunk_batches(self, batches, limit=None):
         """a streamed level cluster's batches in chunks of near ones (each

@@ -46,6 +46,30 @@ PANEL_MIN_GAP = 1.0 / 512
 PARALLEL = 0.3
 # an overlap smaller than this (square units) is none
 AREA_EPSILON = 1e-6
+# A panel drawn nearer is drawn over whatever lies within those depth
+# steps in front of it, too, where it runs on behind another surface: Ice
+# Fields' corner panels pass 0.22 unit behind the wall beside each base's
+# doors, and from 6 to 30 units the wall lost the part in front of them (a
+# dark block in the lit doorway). A step is about d^2 / 2048 units d units
+# from the eye, so the reach grows with the distance, and the part drawn
+# over shrinks on the screen. A panel is drawn only as many layers nearer
+# as keeps every such part under HIDDEN_PIXELS wide (its narrowest width)
+# from any view up to SEEN_FROM units away (hidden_caps): a panel's edge
+# tucked under a floor or into a corner shows at most a line that thin
+SEEN_FROM = 40.0
+# the views' distances tried, and the pixels a unit is wide a unit away
+# (the middle of a 320-pixel view 70 degrees wide)
+SEEN_AT = (5.0, 7.5, 10.0, 13.0, 16.0, 20.0, 25.0, 32.0, 40.0)
+PIXELS_A_UNIT = 228.0
+HIDDEN_PIXELS = 3.0
+# depth steps a layer (n64_render.c NEARER_STEPS), and the most layers
+# (MATERIAL_NEARER_LAYERS' two bits: level.py fix_panels)
+NEARER_STEPS = 2
+LAYERS = 3
+# in front of a plane, behind it: by more than this (world units)
+CLEAR = 1.0 / 256
+# the view directions tried (hidden_caps): even over the sphere
+VIEWS = 96
 
 
 def _sub(a, b):
@@ -285,10 +309,24 @@ def _edge_along(u, t):
     return False
 
 
-def nearer_layers(panels, triangles):
+def nearer_layers(panels, triangles, caps=None):
     """each panel triangle drawn nearer: its layer, 1 + the layer of a
-    nearer panel it lies on (a mark on a panel on a wall: 2)"""
+    nearer panel it lies on (a mark on a panel on a wall: 2); none above
+    its cap (caps: triangle -> highest layer; 0: not nearer), and the
+    panels under a capped one lower still, so it stays in front of them"""
     chosen = set(triangles)
+    caps = dict(caps or ())
+    # (a panel's cap less one is the cap of the panels it lies on: else a
+    # panel drawn nearer than one capped on it covers it; 0 stays 0, the two
+    # then as before)
+    frontier = list(caps)
+    while frontier:
+        t = frontier.pop()
+        below = max(caps[t] - 1, 0)
+        for u, gap, area in panels.walls.get(t, ()):
+            if u in chosen and caps.get(u, 4) > below:
+                caps[u] = below
+                frontier.append(u)
     layers = {}
 
     def layer(t):
@@ -297,11 +335,11 @@ def nearer_layers(panels, triangles):
             # front of the other end the chain there)
             layers[t] = 0
             if t in panels.sides and panels.sides[t] in chosen:
-                # (a side face: its panel's)
-                layers[t] = layer(panels.sides[t])
+                # (a side face: its panel's, or its own cap)
+                layers[t] = min(layer(panels.sides[t]), caps.get(t, 4))
             else:
-                layers[t] = 1 + max((layer(u) for u, gap, area in panels.walls.get(t, ()) if u in chosen),
-                                    default=0)
+                layers[t] = min(1 + max((layer(u) for u, gap, area in panels.walls.get(t, ()) if u in chosen),
+                                        default=0), caps.get(t, 4))
         return layers[t]
     for t in triangles:
         layer(t)
@@ -309,19 +347,291 @@ def nearer_layers(panels, triangles):
     # chain above -- takes its panel's own: drawn with it, in its batches)
     for t in triangles:
         if t in panels.sides and panels.sides[t] in chosen:
-            layers[t] = layers[panels.sides[t]]
+            layers[t] = min(layers[panels.sides[t]], caps.get(t, 4))
     return layers
 
 
-def draw_nearer(surface_info, panels, triangles, can_be_nearer, nearer_material):
+def _clip_plane(poly, n, d, limit):
+    """the part of a convex polygon (3D) where n.p - d >= limit"""
+    if not poly:
+        return []
+    values = [_dot(n, p) - d - limit for p in poly]
+    if all(v >= 0 for v in values):
+        return list(poly)
+    out = []
+    for i, p in enumerate(poly):
+        q, a, b = poly[(i + 1) % len(poly)], values[i], values[(i + 1) % len(poly)]
+        if a >= 0:
+            out.append(p)
+        if (a > 0 and b < 0) or (a < 0 and b > 0):
+            out.append(_add(p, _scale(_sub(q, p), a / (a - b))))
+    return out if len(out) >= 3 else []
+
+
+def _width(poly):
+    """a convex polygon's narrowest width (3D, on its plane)"""
+    best = math.inf
+    for i in range(len(poly)):
+        a, e = poly[i], _sub(poly[(i + 1) % len(poly)], poly[i])
+        length = math.sqrt(_dot(e, e))
+        if length < 1e-9:
+            continue
+        best = min(best, max(math.sqrt(_dot(c, c)) / length for c in (_cross(e, _sub(p, a)) for p in poly)))
+    return best if best < math.inf else 0.0
+
+
+def _segment_distance(p0, p1, q0, q1):
+    """the distance between segments p0-p1 and q0-q1"""
+    d1, d2, r = _sub(p1, p0), _sub(q1, q0), _sub(p0, q0)
+    a, e, f = _dot(d1, d1), _dot(d2, d2), _dot(d2, r)
+    if a < 1e-12 and e < 1e-12:
+        return math.dist(p0, q0)
+    if a < 1e-12:
+        s, t = 0.0, min(1.0, max(0.0, f / e))
+    else:
+        c = _dot(d1, r)
+        if e < 1e-12:
+            s, t = min(1.0, max(0.0, -c / a)), 0.0
+        else:
+            b = _dot(d1, d2)
+            denominator = a * e - b * b
+            s = min(1.0, max(0.0, (b * f - c * e) / denominator)) if denominator > 1e-12 else 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                s, t = min(1.0, max(0.0, -c / a)), 0.0
+            elif t > 1.0:
+                s, t = min(1.0, max(0.0, (b - c) / a)), 1.0
+    return math.dist(_add(p0, _scale(d1, s)), _add(q0, _scale(d2, t)))
+
+
+def _inside(p, poly, n):
+    """whether p (on the convex polygon's plane, normal n) lies in it"""
+    sign = 0
+    for i in range(len(poly)):
+        side = _dot(n, _cross(_sub(poly[(i + 1) % len(poly)], poly[i]), _sub(p, poly[i])))
+        if abs(side) < 1e-12:
+            continue
+        if sign and (side > 0) != (sign > 0):
+            return False
+        sign = side
+    return True
+
+
+def _normal(poly):
+    n = (0.0, 0.0, 0.0)
+    for i in range(1, len(poly) - 1):
+        n = _add(n, _cross(_sub(poly[i], poly[0]), _sub(poly[i + 1], poly[0])))
+    length = math.sqrt(_dot(n, n))
+    return _scale(n, 1.0 / length) if length > 1e-12 else None
+
+
+def _distance(a, b):
+    """the distance between two convex polygons (3D)"""
+    best = math.inf
+    for x, y in ((a, b), (b, a)):
+        n = _normal(y)
+        for i in range(len(x)):
+            p, q = x[i], x[(i + 1) % len(x)]
+            for k in range(len(y)):
+                best = min(best, _segment_distance(p, q, y[k], y[(k + 1) % len(y)]))
+            if n is None:
+                continue
+            # (a vertex over the other's face; an edge through it)
+            h = _dot(n, _sub(p, y[0]))
+            if _inside(_sub(p, _scale(n, h)), y, n):
+                best = min(best, abs(h))
+            g = _dot(n, _sub(q, y[0]))
+            if (h > 0) != (g > 0) and abs(h - g) > 1e-12:
+                c = _add(p, _scale(_sub(q, p), h / (h - g)))
+                if _inside(c, y, n):
+                    return 0.0
+    return best
+
+
+def _views():
+    out = []
+    for i in range(VIEWS):
+        z = 1.0 - (2.0 * i + 1.0) / VIEWS
+        r = math.sqrt(max(0.0, 1.0 - z * z))
+        a = i * math.pi * (3.0 - math.sqrt(5.0))
+        out.append((r * math.cos(a), r * math.sin(a), z))
+    return out
+
+
+_VIEW_DIRECTIONS = _views()
+
+
+def _convex_clip(poly, clip):
+    """a 2D convex polygon's part inside another (counter-clockwise)"""
+    for i in range(len(clip)):
+        poly = _clip(poly, clip[i], clip[(i + 1) % len(clip)])
+        if len(poly) < 3:
+            return []
+    return poly
+
+
+def _width2(poly):
+    """a 2D convex polygon's narrowest width"""
+    best = math.inf
+    for i in range(len(poly)):
+        a, b = poly[i], poly[(i + 1) % len(poly)]
+        length = math.hypot(b[0] - a[0], b[1] - a[1])
+        if length < 1e-9:
+            continue
+        best = min(best, max(abs(_side(a, b, q)) / length for q in poly))
+    return best if best < math.inf else 0.0
+
+
+def _hidden_pixels(p, hidden, front, n, d, steps):
+    """the widest (narrowest width, pixels) part of a surface (front: its
+    part in front of panel p's plane; n, d: its plane) that panel p's part
+    behind it (hidden) is drawn over, the panel steps depth steps nearer:
+    from the view directions that see both faces, at SEEN_AT's distances.
+    Seen along v, a point of the surface is covered where the panel lies
+    behind it within the steps' reach, d^2 / 2048 units a step"""
+    best = 0.0
+    for v in _VIEW_DIRECTIONS:
+        pv, sv = _dot(p.n, v), _dot(n, v)
+        if pv > -0.15 or sv > -0.15:
+            continue
+        helper = (1.0, 0.0, 0.0) if abs(v[0]) < 0.9 else (0.0, 1.0, 0.0)
+        e1 = _cross(helper, v)
+        e1 = _scale(e1, 1.0 / math.sqrt(_dot(e1, e1)))
+        e2 = _cross(v, e1)
+
+        def flat(poly):
+            out = [(_dot(q, e1), _dot(q, e2)) for q in poly]
+            return out if _area(out) > 0 else out[::-1]
+        region = _convex_clip(flat(hidden), flat(front))
+        if not region:
+            continue
+        # (the gap along v from the surface to the panel at a point x of the
+        # view's plane: t_panel(x) - t_surface(x), each t = (d - n.x) / n.v)
+        g0 = p.d / pv - d / sv
+        g1 = _dot(n, e1) / sv - _dot(p.n, e1) / pv
+        g2 = _dot(n, e2) / sv - _dot(p.n, e2) / pv
+        for distance in SEEN_AT:
+            reach = steps * distance * distance / 2048.0
+            # (the part where gap <= reach: g1 x + g2 y <= reach - g0)
+            inside = _clip_line(region, g1, g2, reach - g0)
+            if inside:
+                best = max(best, PIXELS_A_UNIT * _width2(inside) / distance)
+    return best
+
+
+def _clip_line(poly, a, b, c):
+    """the part of a 2D convex polygon where a x + b y <= c"""
+    values = [c - a * q[0] - b * q[1] for q in poly]
+    if all(v >= 0 for v in values):
+        return list(poly)
+    out = []
+    for i, q in enumerate(poly):
+        r, x, y = poly[(i + 1) % len(poly)], values[i], values[(i + 1) % len(poly)]
+        if x >= 0:
+            out.append(q)
+        if (x > 0 and y < 0) or (x < 0 and y > 0):
+            t = x / (x - y)
+            out.append((q[0] + (r[0] - q[0]) * t, q[1] + (r[1] - q[1]) * t))
+    return out if len(out) >= 3 else []
+
+
+def hidden_caps(panels, layers, occludes, two_sided):
+    """the panel triangles that must be drawn fewer layers nearer: a
+    surface in front of a part of the panel it hides, within the steps
+    the panel is drawn nearer by, from SEEN_FROM units away -> {triangle:
+    highest layer}. occludes(material): the material hides what is behind
+    it (opaque or cut out); two_sided(material): both its faces drawn"""
+    step = SEEN_FROM * SEEN_FROM / 2048.0
+    cell = 2.0
+    grid = {}
+    for t in panels.triangles:
+        if not occludes(t.material):
+            continue
+        for x in range(int(math.floor(t.lo[0] / cell)), int(math.floor(t.hi[0] / cell)) + 1):
+            for y in range(int(math.floor(t.lo[1] / cell)), int(math.floor(t.hi[1] / cell)) + 1):
+                for z in range(int(math.floor(t.lo[2] / cell)), int(math.floor(t.hi[2] / cell)) + 1):
+                    grid.setdefault((x, y, z), []).append(t)
+    caps = {}
+    for p, layer in layers.items():
+        layer = min(layer, LAYERS)
+        if layer < 1:
+            continue
+        # (a side face is capped alone; neither it nor its panel covers
+        # the panel's walls)
+        root = panels.sides[p] if p in panels.sides and panels.sides[p] in layers else p
+        own = {id(w) for w, gap, area in panels.walls.get(root, ())}
+        poly = [v[0] for v in p.v]
+        seen = set()
+        r = NEARER_STEPS * layer * step
+        lo, hi = _sub(p.lo, (r, r, r)), _add(p.hi, (r, r, r))
+        for x in range(int(math.floor(lo[0] / cell)), int(math.floor(hi[0] / cell)) + 1):
+            for y in range(int(math.floor(lo[1] / cell)), int(math.floor(hi[1] / cell)) + 1):
+                for z in range(int(math.floor(lo[2] / cell)), int(math.floor(hi[2] / cell)) + 1):
+                    for s in grid.get((x, y, z), ()):
+                        if id(s) in seen:
+                            continue
+                        seen.add(id(s))
+                        under = min(layers.get(s, 0), LAYERS)
+                        if s is p or s is root or id(s) in own or under >= caps.get(p, layer) or \
+                                any(s.lo[i] > hi[i] or s.hi[i] < lo[i] for i in range(3)):
+                            continue
+                        # (its part in front of the panel's plane; the
+                        # panel's part behind its plane, which it hides from
+                        # an eye in front of both)
+                        front = _clip_plane([v[0] for v in s.v], p.n, p.d, CLEAR)
+                        if not front:
+                            continue
+                        for sign in ((1.0, -1.0) if two_sided(s.material) else (1.0,)):
+                            n, d = _scale(s.n, sign), s.d * sign
+                            hidden = _clip_plane(poly, _scale(n, -1.0), -d, CLEAR)
+                            allowed = caps.get(p, layer) - under
+                            while hidden and allowed > 0:
+                                # (first the bounds: the two parts within the
+                                # reach from SEEN_FROM, their gap; a part no
+                                # wider than the narrower, seen no nearer
+                                # than where the reach first spans the gap)
+                                steps = NEARER_STEPS * allowed
+                                r = steps * step
+                                near = _clip_plane(hidden, n, d, -r)
+                                ahead = _clip_plane(front, _scale(p.n, -1.0), -p.d, -r)
+                                if not near or not ahead:
+                                    break
+                                gap = _distance(near, ahead)
+                                first = max(SEEN_AT[0], math.sqrt(gap * 2048.0 / steps))
+                                if gap > r or PIXELS_A_UNIT * min(_width(near), _width(ahead)) / first < HIDDEN_PIXELS or \
+                                        _hidden_pixels(p, hidden, front, n, d, steps) < HIDDEN_PIXELS:
+                                    break
+                                allowed -= 1
+                            if under + allowed < caps.get(p, layer):
+                                caps[p] = under + allowed
+    return caps
+
+
+def draw_nearer(surface_info, panels, triangles, can_be_nearer, nearer_material, occludes=None, two_sided=None):
     """the panel triangles given drawn nearer (in place): their material's
-    copy for their layer (nearer_layers; batches of their own). Returns
-    {layer: triangle count}"""
+    copy for their layer (nearer_layers, capped by hidden_caps when
+    occludes is given; batches of their own). Returns ({layer: triangle
+    count}, the triangles capped, those of them no longer nearer)"""
     chosen = [t for t in triangles if can_be_nearer(t.material) and
               (t not in panels.sides or can_be_nearer(panels.sides[t].material))]
+    layers = nearer_layers(panels, chosen)
+    caps = {}
+    if occludes is not None:
+        # (a cap lowers the panels under it too, which may let others
+        # beside them in reach again: worked out until it holds)
+        for _ in range(8):
+            more = hidden_caps(panels, layers, occludes, two_sided or (lambda material: False))
+            more = {t: c for t, c in more.items() if c < caps.get(t, 4)}
+            if not more:
+                break
+            caps.update(more)
+            layers = nearer_layers(panels, chosen, caps)
     counts = {}
-    for t, layer in nearer_layers(panels, chosen).items():
+    capped = [t for t in chosen if t in layers and caps.get(t, 4) < 4]
+    for t, layer in layers.items():
+        if layer < 1:
+            continue
         info = surface_info[t.s][t.k]
         surface_info[t.s][t.k] = (nearer_material(t.material, layer),) + info[1:]
         counts[layer] = counts.get(layer, 0) + 1
-    return counts
+    return counts, capped, [t for t in chosen if layers.get(t, 0) < 1]
