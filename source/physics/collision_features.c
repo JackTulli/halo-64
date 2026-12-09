@@ -21,6 +21,13 @@ COLLISION_FEATURES.C
 
 /* ---------- globals */
 
+#ifdef HALO_N64
+/* (on the N64: one feature list for collision_fix_pill and the limp body's
+relaxation, collision_features.h) */
+struct collision_feature_list collision_shared_features;
+boolean collision_shared_features_busy = FALSE;
+#endif
+
 /* ---------- public code */
 
 void collision_features_new(

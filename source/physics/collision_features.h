@@ -116,6 +116,16 @@ typedef char collision_feature_list_cylinders_offset_assert[
 typedef char collision_feature_list_prisms_offset_assert[
 	offsetof(struct collision_feature_list, prisms) == 0x4408 ? 1 : -1];
 
+#ifdef HALO_N64
+/* (on the N64: a feature list is 43 KB. One serves both collision_fix_pill
+(collisions.c), which had its list on the stack, and the limp body's
+relaxation (biped_limp_noodle.c), which had a list of its own: each fills
+and reads it within one call, and neither runs inside the other. Busy while
+one of them uses it; collision_fix_pill takes a list of its own when it is) */
+extern struct collision_feature_list collision_shared_features;
+extern boolean collision_shared_features_busy;
+#endif
+
 /* ---------- prototypes/COLLISION_FEATURES.C */
 
 void collision_features_new(

@@ -935,14 +935,17 @@ boolean collision_get_features_in_sphere(
 		features->count[_collision_feature_prism] != 0;
 }
 
-boolean collision_fix_pill(
+/* (collision_fix_pill's work, with the feature list it fills and reads
+given: collision_fix_pill) */
+static boolean collision_fix_pill_with(
 	unsigned long flags,
 	real_point3d const *old_position,
 	real distance,
 	real height,
 	real width,
 	long ignore_object_index,
-	real_point3d *new_position)
+	real_point3d *new_position,
+	struct collision_feature_list *features)
 {
 	/* Name, type and function scope: PC demo and HCEX PDBs.
 	 * January confirms the 204-byte array and this function as its sole user.
@@ -969,7 +972,6 @@ boolean collision_fix_pill(
 		{ { -0.57735026f, 0.57735026f, 0.57735026f } },
 	};
 	boolean result = FALSE;
-	struct collision_feature_list features;
 	struct collision_plane first_collision;
 
 	match_assert(
@@ -994,10 +996,10 @@ boolean collision_fix_pill(
 			height,
 			width,
 			ignore_object_index,
-			&features);
+			features);
 	}
 
-	if (!collision_features_test_point(&features, old_position, &first_collision) &&
+	if (!collision_features_test_point(features, old_position, &first_collision) &&
 		!collision_test_point(flags, old_position, ignore_object_index))
 	{
 		*new_position = *old_position;
@@ -1022,7 +1024,7 @@ boolean collision_fix_pill(
 			candidate.y = offset->j * distance + old_position->y;
 			candidate.z = offset->k * distance + old_position->z;
 
-			if (!collision_features_test_point(&features, &candidate, &collision) &&
+			if (!collision_features_test_point(features, &candidate, &collision) &&
 				!collision_test_point(flags, &candidate, ignore_object_index))
 			{
 				real_vector3d ground_vector;
@@ -1031,7 +1033,7 @@ boolean collision_fix_pill(
 				ground_vector.j = global_down3d->j * distance;
 				ground_vector.k = global_down3d->k * distance;
 				if (collision_features_test_vector(
-						&features,
+						features,
 						&candidate,
 						&ground_vector,
 						&collision) &&
@@ -1064,7 +1066,7 @@ boolean collision_fix_pill(
 			ground_vector.j = old_position->y - fallback.y;
 			ground_vector.k = old_position->z - fallback.z;
 			collision_features_test_vector(
-				&features,
+				features,
 				&fallback,
 				&ground_vector,
 				&collision);
@@ -1086,6 +1088,59 @@ boolean collision_fix_pill(
 	--global_current_collision_user_depth;
 
 	return result;
+}
+
+/* The feature list is 43 KB (256 spheres, cylinders and prisms). On the
+stack it made collision_fix_pill's frame the deepest of the game's: a unit
+leaving a seat (biped_fix_position) runs it under the vehicle's physics
+(physics_compute_unit_collisions, 52 KB of its own), which set how big the
+stack must be. On the N64 it uses the list it shares with the limp body's
+relaxation (collision_features.c), which does not run inside it, nor it
+inside that: the same tests on the same features, so the same results. A
+call that finds the shared list in use -- none does in the game -- takes a
+list on its own stack, as before. */
+#ifdef HALO_N64
+__attribute__((noinline, cold))
+#endif
+static boolean collision_fix_pill_own_list(
+	unsigned long flags,
+	real_point3d const *old_position,
+	real distance,
+	real height,
+	real width,
+	long ignore_object_index,
+	real_point3d *new_position)
+{
+	struct collision_feature_list features;
+
+	return collision_fix_pill_with(flags, old_position, distance, height, width, ignore_object_index, new_position,
+		&features);
+}
+
+boolean collision_fix_pill(
+	unsigned long flags,
+	real_point3d const *old_position,
+	real distance,
+	real height,
+	real width,
+	long ignore_object_index,
+	real_point3d *new_position)
+{
+#ifdef HALO_N64
+	boolean result;
+
+	if (collision_shared_features_busy)
+		return collision_fix_pill_own_list(flags, old_position, distance, height, width, ignore_object_index,
+			new_position);
+	collision_shared_features_busy = TRUE;
+	result = collision_fix_pill_with(flags, old_position, distance, height, width, ignore_object_index,
+		new_position, &collision_shared_features);
+	collision_shared_features_busy = FALSE;
+	return result;
+#else
+	return collision_fix_pill_own_list(flags, old_position, distance, height, width, ignore_object_index,
+		new_position);
+#endif
 }
 
 boolean collision_test_pill_new(
