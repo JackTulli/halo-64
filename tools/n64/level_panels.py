@@ -54,8 +54,9 @@ AREA_EPSILON = 1e-6
 # from the eye, so the reach grows with the distance, and the part drawn
 # over shrinks on the screen. A panel is drawn only as many layers nearer
 # as keeps every such part under HIDDEN_PIXELS wide (its narrowest width)
-# from any view up to SEEN_FROM units away (hidden_caps): a panel's edge
-# tucked under a floor or into a corner shows at most a line that thin
+# from any view up to SEEN_FROM units away that a player can have in a
+# game (hidden_caps; level_eyes.py): a panel's edge tucked under a floor
+# or into a corner shows at most a line that thin
 SEEN_FROM = 40.0
 # the views' distances tried, and the pixels a unit is wide a unit away
 # (the middle of a 320-pixel view 70 degrees wide)
@@ -525,13 +526,15 @@ def _width2(poly):
     return best if best < math.inf else 0.0
 
 
-def _hidden_pixels(p, hidden, front, n, d, steps):
+def _hidden_pixels(p, hidden, front, n, d, steps, possible=None):
     """the widest (narrowest width, pixels) part of a surface (front: its
     part in front of panel p's plane; n, d: its plane) that panel p's part
     behind it (hidden) is drawn over, the panel steps depth steps nearer:
-    from the view directions that see both faces, at SEEN_AT's distances.
-    Seen along v, a point of the surface is covered where the panel lies
-    behind it within the steps' reach, d^2 / 2048 units a step"""
+    from the view directions that see both faces, at SEEN_AT's distances,
+    and only from where a view can be in a game (possible(eyes): the
+    part's eyes, a polygon; None: from anywhere). Seen along v,
+    a point of the surface is covered where the panel lies behind it
+    within the steps' reach, d^2 / 2048 units a step"""
     best = 0.0
     for v in _VIEW_DIRECTIONS:
         pv, sv = _dot(p.n, v), _dot(n, v)
@@ -557,8 +560,21 @@ def _hidden_pixels(p, hidden, front, n, d, steps):
             reach = steps * distance * distance / 2048.0
             # (the part where gap <= reach: g1 x + g2 y <= reach - g0)
             inside = _clip_line(region, g1, g2, reach - g0)
-            if inside:
-                best = max(best, PIXELS_A_UNIT * _width2(inside) / distance)
+            if not inside:
+                continue
+            pixels = PIXELS_A_UNIT * _width2(inside) / distance
+            if pixels <= best:
+                continue
+            if possible is not None and pixels >= HIDDEN_PIXELS:
+                # (the eyes: the part's points on the panel's plane,
+                # distance units back along v -- a polygon)
+                eyes = []
+                for x, y in inside:
+                    q = _add(_scale(e1, x), _scale(e2, y))
+                    eyes.append(_add(q, _scale(v, (p.d - _dot(p.n, q)) / pv - distance)))
+                if not possible(eyes):
+                    continue
+            best = pixels
     return best
 
 
@@ -578,12 +594,14 @@ def _clip_line(poly, a, b, c):
     return out if len(out) >= 3 else []
 
 
-def hidden_caps(panels, layers, occludes, two_sided):
+def hidden_caps(panels, layers, occludes, two_sided, possible=None):
     """the panel triangles that must be drawn fewer layers nearer: a
     surface in front of a part of the panel it hides, within the steps
     the panel is drawn nearer by, from SEEN_FROM units away -> {triangle:
     highest layer}. occludes(material): the material hides what is behind
-    it (opaque or cut out); two_sided(material): both its faces drawn"""
+    it (opaque or cut out); two_sided(material): both its faces drawn;
+    possible(eyes): a view can be from one of a polygon of eyes in a game
+    (None: anywhere)"""
     step = SEEN_FROM * SEEN_FROM / 2048.0
     cell = 2.0
     grid = {}
@@ -642,7 +660,7 @@ def hidden_caps(panels, layers, occludes, two_sided):
                                 gap = _distance(near, ahead)
                                 first = max(SEEN_AT[0], math.sqrt(gap * 2048.0 / steps))
                                 if gap > r or PIXELS_A_UNIT * min(_width(near), _width(ahead)) / first < HIDDEN_PIXELS or \
-                                        _hidden_pixels(p, hidden, front, n, d, steps) < HIDDEN_PIXELS:
+                                        _hidden_pixels(p, hidden, front, n, d, steps, possible) < HIDDEN_PIXELS:
                                     break
                                 allowed -= 1
                             if under + allowed < caps.get(p, layer):
@@ -689,12 +707,15 @@ def same_layers(panels, base, group, caps):
     return layers
 
 
-def draw_nearer(surface_info, panels, triangles, can_be_nearer, nearer_material, occludes=None, two_sided=None):
+def draw_nearer(surface_info, panels, triangles, can_be_nearer, nearer_material, occludes=None, two_sided=None,
+                possible=None):
     """the panel triangles given drawn nearer (in place): their material's
     copy for their layer (nearer_layers; an assembly with a triangle that
     hidden_caps caps, when occludes is given, moved down as one:
-    same_layers; batches of their own). Returns ({layer: triangle count},
-    the triangles moved down, those of them no longer nearer)"""
+    same_layers; batches of their own). possible(eyes): a view can be
+    from one of them in a game (hidden_caps; None: from anywhere). Returns ({layer:
+    triangle count}, the triangles moved down, those of them no longer
+    nearer)"""
     chosen = [t for t in triangles if can_be_nearer(t.material) and
               (t not in panels.sides or can_be_nearer(panels.sides[t].material))]
     # (as drawn: at most LAYERS, so that two drawn on one layer move as one)
@@ -706,7 +727,7 @@ def draw_nearer(surface_info, panels, triangles, can_be_nearer, nearer_material,
         # (an assembly moved down may let others beside it in reach again:
         # worked out until it holds; each round moves one further down)
         while True:
-            more = hidden_caps(panels, layers, occludes, two_sided or (lambda material: False))
+            more = hidden_caps(panels, layers, occludes, two_sided or (lambda material: False), possible)
             more = {t: c for t, c in more.items() if t in group and c < layers.get(t, 0)}
             if not more:
                 break

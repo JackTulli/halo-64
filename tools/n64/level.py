@@ -2041,9 +2041,10 @@ class LevelBuilder:
         material = triangles[0][0]
         return [(material,) + tuple(vertices[i][3] for i in face) for face in kept]
 
-    def fix_panels(self, surface_info):
+    def fix_panels(self, surface_info, bsp_tag):
         """the level's panels and their side faces (level_panels.py) in batches of their own,
         drawn nearer; returns counts"""
+        from .level_eyes import PossibleEyes
         from .level_panels import CUSTOM_EDITION_PANELS, MATERIAL_NEARER, MATERIAL_NEARER_LAYERS, Panels, draw_nearer
         # (not a streamed campaign level: its triangles are simplified after
         # this, decimate_triangles; not a Custom Edition map's unless
@@ -2077,12 +2078,14 @@ class LevelBuilder:
 
         def two_sided(material):
             return bool(self.materials[material][1] & MATERIAL_TWO_SIDED)
+        # (checked only from where a view can be in a game: level_eyes.py)
+        possible = PossibleEyes(self.map, self.defs, bsp_tag)
         counts, capped, dropped = draw_nearer(surface_info, panels, list(panels.walls) + list(panels.sides),
-                                              can_be_nearer, nearer_material, occludes, two_sided)
+                                              can_be_nearer, nearer_material, occludes, two_sided, possible)
         return {"panel triangles": len(panels.walls), "side triangles": len(panels.sides),
                 "nearer": sum(counts.values()),
                 "nearer layer 2+": sum(v for k, v in counts.items() if k > 1),
-                "capped": len(capped), "not nearer": len(dropped)}
+                "capped": len(capped), "not nearer": len(dropped), "eyes": possible.stats}
 
     def chunk_batches(self, batches, limit=None):
         """a streamed level cluster's batches in chunks of near ones (each
@@ -2116,7 +2119,7 @@ class LevelBuilder:
         clusters, surface_info = self.build(bsp_tag)
         self.fit_detail_scales(surface_info)
         # the panels, drawn nearer (level_panels.py)
-        self.panel_stats = self.fix_panels(surface_info)
+        self.panel_stats = self.fix_panels(surface_info, bsp_tag)
         streamed = getattr(self, "streamed", False)
         # natural terrain's tiles: every terrain triangle, for the light
         # under each tile texel (the batches' own and their neighbours')
