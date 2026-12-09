@@ -20,6 +20,8 @@ The output file (big-endian):
     owners[]       u16 BSP cluster indices, padded to 4 bytes
     batches[]      material, vertex count, triangle count, vertex pair offset, index offset,
                    bounds min[3], max[3] (s16, N64 units)
+    slides[]       the sliding textures (MATERIAL_SLIDE; the header's slide count): texture,
+                   rates s and t (1/32 texel a second), pad
     vertices       tiny3d T3DVertPacked, two vertices per 32 bytes
     indices        each batch's triangles as tiny3d strips (strip_chunks), in chunks
                    of an 8-byte head (u16 index count, u16 another chunk follows)
@@ -114,6 +116,45 @@ MATERIAL_TILED = 4096
 # about 0.70 -- Halo's sheet over its middle, from the shader's data -- in
 # place of WATER_ALPHA
 MATERIAL_FALLS = 8192
+# a texture the renderer slides each frame, at its rate in the file's slide
+# table (Halo's map animation "slide": a teleporter's field, the shields'
+# noise, the falls' streaks; slide_rates)
+MATERIAL_SLIDE = 16384
+# a shield's energy (a model batch: is_energy_shield): drawn more opaque than
+# the other glows (the renderer's SHIELD_ALPHA)
+MATERIAL_SHIELD = 32768
+# Halo's map animation function "slide": the map's offset moves a whole
+# repeat (its animation scale) in its period
+ANIMATION_SLIDE = 6
+# a slide table's rates: 1/32 texel a second
+SLIDE_RATE_UNITS = 32
+# the energy fields and shields drawn as their noise in one colour, sliding
+# (energy_texture): the teleporters' green (the original game's shader's
+# emitted light; the PC version's chicago shader emits none, its green is in
+# its mask map), the Covenant shield stands' blue-white (the stand's picture
+# in Halo; the original shader's colour runs from cyan to white with the
+# stand's damage), the Jackals' shields' cyan (the original shader's colour,
+# undamaged: the Minor Jackals', the only ones a30 places)
+TELEPORTER_GREEN = (0.0627, 0.8196, 0.0196)
+ENERGY_COLOURS = {
+    "generator shield": (0.85, 0.92, 1.0),
+    "jackal shield": (0.5, 1.0, 1.0),
+}
+# a shield's energy texture's opacity: its noise stretched over this range
+# (Halo's light glow over the noise, which from 0.2 read as smoky grey over
+# dark walls)
+SHIELD_ALPHA_FLOOR = 0.4
+# a teleporter's field (energy_texture): Halo adds it to the frame, which the
+# RDP's blender cannot do without wrapping where it passes 255. Blended
+# instead, its noise over 0 to 1 as the opacity (drawn at full PRIM / ENV
+# alpha: ENERGY_ALPHA in the renderer) and its colour from the field's toward
+# white by this much times the noise: where the noise is faint the field adds
+# nothing and is clear; where it is strong it is a bright glow, nearly opaque.
+# Over a dark wall it comes close to Halo's add; it cannot overflow
+FIELD_PALE = 0.35
+# the falls' streaks (falls_texture): I8, their mean this bright (the colour
+# map's mean is about half: the falls would darken by as much)
+FALLS_STREAK_MEAN = 0.85
 # the water's colour: its perpendicular and parallel tints' mean (by their
 # brightness), dimmed about as far as its reflection map darkens it
 WATER_SHADE = 0.7
@@ -599,6 +640,45 @@ def is_light_volume(shader_name):
     return any(k in name for k in ("volumelight", "conelight", "light cone", "lightcone", "light volume"))
 
 
+def map_slide(xmap, defs, tag, index):
+    """a transparent generic or chicago shader's map (by index): ((u, v)
+    repeats a second its offset slides, (u, v) scale), or None if it has no
+    such map or neither axis slides"""
+    names = {"sotr": ("ShaderTransparentGeneric", "ShaderTransparentGenericMap"),
+             "schi": ("ShaderTransparentChicago", "ShaderTransparentChicagoMap")}.get(tag.group_name)
+    if names is None:
+        return None
+    f = {fd.name: o for o, fd in defs.fields(names[0])}
+    mf = {fd.name: o for o, fd in defs.fields(names[1])}
+    count, pointer = struct.unpack("<iI", xmap.read(tag.address + f["maps"], 8))
+    if not 0 <= index < count:
+        return None
+    base = pointer + index * defs.size(names[1])
+    rates = []
+    for axis in "uv":
+        function = struct.unpack("<H", xmap.read(base + mf[f"{axis} animation function"], 2))[0]
+        period = struct.unpack("<f", xmap.read(base + mf[f"{axis} animation period"], 4))[0]
+        scale = struct.unpack("<f", xmap.read(base + mf[f"{axis} animation scale"], 4))[0]
+        rates.append(scale / period if function == ANIMATION_SLIDE and abs(period) > 0.01 else 0.0)
+    if not any(rates):
+        return None
+    scales = struct.unpack("<2f", xmap.read(base + mf["map u scale"], 8))
+    return tuple(rates), tuple(c or 1.0 for c in scales)
+
+
+def is_energy_shield(shader_name):
+    """a Covenant shield stand's or a Jackal's shield by its shader's name
+    (ENERGY_COLOURS)"""
+    return shader_name.lower().rsplit("\\", 1)[-1] in ENERGY_COLOURS
+
+
+def is_teleporter_field(shader_name):
+    """a teleporter's energy field by its shader's name
+    (scenery\\teleporter_shield\\shaders\\teleporter_shield: the teleporters'
+    models', and level faces' -- Blood Gulch's and Damnation's entrances)"""
+    return shader_name.lower().rsplit("\\", 1)[-1] == "teleporter_shield"
+
+
 class LevelBuilder:
     def __init__(self, xmap, defs, map_name, out_dir, split_depth=None):
         self.map = xmap
@@ -650,8 +730,11 @@ class LevelBuilder:
         self.shader_span = {}
         # materials left out (dropped_shader)
         self.dropped = set()
-        # water materials: their colour (MATERIAL_WATER)
+        # water materials: their colour (MATERIAL_WATER); a teleporter's
+        # field's (MATERIAL_BLEND, field_colour)
         self.water_colour = {}
+        # texture -> its slide's rates (MATERIAL_SLIDE, slide_rates)
+        self.slides = {}
         # natural materials' detail drawn over them: material -> overlay
         self.overlay_detail = False
         self.overlay_of = {}
@@ -1039,6 +1122,23 @@ class LevelBuilder:
                 # transparent shaders: their first map, blended
                 flags |= MATERIAL_TRANSPARENT
                 if self.dropped_shader(tag):
+                    field = self.field_colour(tag)
+                    if field is not None:
+                        # (a teleporter's field: its noise, sliding,
+                        # translucent, as the teleporters' models draw
+                        # theirs; its colour on the vertices, the noise an
+                        # IA16 texture's alpha, white: half the RGBA32's
+                        # memory, the same picture -- the combiner's colour
+                        # is texel x vertex either way)
+                        colour, two_sided = field
+                        texture = self.energy_texture(tag, colour, white=True)
+                        index = self.add_material(texture, flags | MATERIAL_BLEND |
+                                                  (MATERIAL_SLIDE if texture in self.slides else 0) |
+                                                  (MATERIAL_UNTEXTURED if texture < 0 else 0) |
+                                                  (MATERIAL_TWO_SIDED if two_sided else 0))
+                        self.water_colour[index] = colour
+                        self.material_by_shader[shader_datum] = index
+                        return index
                     index = self.add_material(-1, flags | MATERIAL_UNTEXTURED)
                     self.dropped.add(index)
                     self.material_by_shader[shader_datum] = index
@@ -1047,11 +1147,18 @@ class LevelBuilder:
                         word in tag.name.split("\\")[-1].lower() for word in WATER_NAMES):
                     flags = MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_UNTEXTURED
                     colour = self.campaign_water(tag, self.chicago_water_tint(tag))
+                    texture, scale = -1, (1.0, 1.0)
                     if not self.campaign_blue and self.chicago_first_is_mask(tag):
-                        # (falls: MATERIAL_FALLS, FALLS_COLOURS)
+                        # (falls: MATERIAL_FALLS, FALLS_COLOURS; their
+                        # streaks, falls_texture)
                         flags |= MATERIAL_FALLS
                         colour = FALLS_COLOURS.get(tag.name.split("\\")[-1].lower(), colour)
-                    index = self.add_material(-1, flags)
+                        texture, streak_scale = self.falls_texture(tag)
+                        if texture >= 0:
+                            flags &= ~MATERIAL_UNTEXTURED
+                            flags |= MATERIAL_SLIDE if texture in self.slides else 0
+                            scale = streak_scale
+                    index = self.add_material(texture, flags, uv_scale=scale)
                     self.water_colour[index] = colour
                     self.material_by_shader[shader_datum] = index
                     return index
@@ -1174,6 +1281,148 @@ class LevelBuilder:
             blend = struct.unpack("<H", self.map.read(tag.address + 44, 2))[0]
             return blend != 0
         return group != "swat"
+
+    def field_colour(self, tag):
+        """a teleporter's field in the level (is_teleporter_field: Blood
+        Gulch's, Damnation's, and the PC maps' entrances; Halo adds it, so
+        dropped_shader drops it) as the teleporters' models draw theirs
+        (models.py, energy_texture): its colour (energy_colour), drawn
+        translucent (MATERIAL_BLEND: the texture's alpha at the renderer's
+        ENERGY_ALPHA). (colour,
+        two sided), or None: not a field, or a Custom Edition map's"""
+        if self.custom or tag.group_name not in ("sotr", "schi") or not is_teleporter_field(tag.name):
+            return None
+        return self.energy_colour(tag), self.two_sided(tag)
+
+    def energy_colour(self, tag):
+        """a teleporter's field's colour (the colour its shader emits; the PC
+        maps' chicago shader emits none: TELEPORTER_GREEN) or a shield's
+        (ENERGY_COLOURS)"""
+        name = tag.name.lower().rsplit("\\", 1)[-1]
+        if name in ENERGY_COLOURS:
+            return ENERGY_COLOURS[name]
+        emitted = struct.unpack("<3f", self.map.read(tag.address + self.fields("Shader")["color of emitted light"], 12))
+        if max(emitted) - min(emitted) <= 0.2:
+            return TELEPORTER_GREEN
+        return tuple(max(0.0, min(1.0, c)) for c in emitted)
+
+    def two_sided(self, tag):
+        """a transparent generic or chicago shader's "two sided" flag"""
+        struct_name, field = {"sotr": ("ShaderTransparentGeneric", "shader transparent generic flags"),
+                              "schi": ("ShaderTransparentChicago", "shader transparent chicago flags")}[tag.group_name]
+        return bool(self.map.read(tag.address + self.fields(struct_name)[field], 1)[0] & 4)
+
+    def energy_texture(self, tag, colour, white=False):
+        """a teleporter's field or a shield (models.py, field_colour) as its
+        first map's noise (the map's alpha where it varies, else its
+        brightness), stretched over 0 to 1, sliding: RGBA32 32x32. A shield:
+        its colour everywhere, the noise over SHIELD_ALPHA_FLOOR to 1 in the
+        alpha (drawn at the renderer's SHIELD_ALPHA). A field: the noise in
+        the alpha, the colour from the field's toward white by FIELD_PALE x
+        the noise (drawn at full alpha, ENERGY_ALPHA). Halo adds both to the
+        frame; the N64 blends them. Its slide is the map's (slide_rates).
+        White (the level's fields, their colour on their vertices): IA16,
+        the alpha the same, the intensity FIELD_PALE x the noise (the
+        renderer's combiner takes the colour from the vertices' toward ENV,
+        white, by it). The texture, or -1"""
+        key = ("energy", tag.index, colour, white)
+        if key in self.texture_by_bitmap:
+            return self.texture_by_bitmap[key]
+        found = []
+
+        def on_dependency(t, address, f, path, group, datum):
+            if group == 0x6269746D and datum != 0xFFFFFFFF and not found:  # 'bitm'
+                found.append(datum)
+
+        from .walk import Walker
+        Walker(self.map, self.defs).walk(tag, on_dependency=on_dependency)
+        bitmap = self.map.tag(found[0]) if found else None
+        images = bitmap_images(self.map, bitmap, self.defs) if bitmap is not None else []
+        try:
+            img = decode(self.map, images[0], 32).convert("RGBA") if images else None
+        except ValueError:
+            img = None
+        index = -1
+        if img is not None:
+            img = img.resize((32, 32), Image.LANCZOS)
+            alpha = img.getchannel("A")
+            low, high = alpha.getextrema()
+            noise = list((alpha if high - low > 32 else img.convert("L")).getdata())
+            ordered = sorted(noise)
+            lo, hi = ordered[len(ordered) // 50], ordered[-1 - len(ordered) // 50]
+            span = max(1, hi - lo)
+            out = Image.new("RGBA", (32, 32))
+            noise = [max(0.0, min(1.0, (n - lo) / span)) for n in noise]
+            base = [max(0.0, min(1.0, c)) for c in colour]
+            if is_energy_shield(tag.name):
+                rgb = tuple(int(round(c * 255)) for c in base)
+                out.putdata([rgb + (int(round(255 * (SHIELD_ALPHA_FLOOR + (1.0 - SHIELD_ALPHA_FLOOR) * v))),)
+                             for v in noise])
+            elif white:
+                out.putdata([(int(round(255 * FIELD_PALE * v)),) * 3 + (int(round(255 * v)),) for v in noise])
+            else:
+                pale = [c + (1.0 - c) * FIELD_PALE for c in base]
+                out.putdata([tuple(int(round(255 * (c + (q - c) * v))) for c, q in zip(base, pale)) +
+                             (int(round(255 * v)),) for v in noise])
+            brightness, self.texture_brightness = self.texture_brightness, 1.0
+            try:
+                index = self.write_texture(out, tag.name, fmt="IA16" if white else "RGBA32")
+            finally:
+                self.texture_brightness = brightness
+            self.slide_rates(index, map_slide(self.map, self.defs, tag, 0), scaled=False)
+        self.texture_by_bitmap[key] = index
+        return index
+
+    def slide_rates(self, texture, slide, scaled=True):
+        """a texture's slide (MATERIAL_SLIDE): map_slide's rates as the
+        tile's origin moves, in SLIDE_RATE_UNITS a second -- against Halo's
+        offset, a whole texture a repeat; with the map's scale not in the
+        texture coordinates (scaled False: the models'), divided by it, so
+        that the texture moves over the surface as fast as Halo's"""
+        if texture < 0 or slide is None:
+            return
+        (u, v), (su, sv) = slide
+        size = (self.textures[texture].width, self.textures[texture].height)
+        if not scaled:
+            u, v = u / su, v / sv
+        self.slides[texture] = tuple(max(-32767, min(32767, int(round(-rate * side * SLIDE_RATE_UNITS))))
+                                     for rate, side in zip((u, v), size))
+
+    def falls_texture(self, tag):
+        """the falls' streaks (MATERIAL_FALLS): the chicago shader's first
+        map after its mask that slides (else the first after it), as I8
+        32x64, its brightness the texel's (FALLS_STREAK_MEAN on average:
+        it multiplies the falls' colour and opacity), sliding as that map
+        does. (texture, (u, v) scale) or (-1, None)"""
+        f = self.fields("ShaderTransparentChicago")
+        mf = self.fields("ShaderTransparentChicagoMap")
+        size = self.defs.size("ShaderTransparentChicagoMap")
+        count, pointer = struct.unpack("<iI", self.map.read(tag.address + f["maps"], 8))
+        chosen = next((i for i in range(1, max(count, 0)) if map_slide(self.map, self.defs, tag, i)), 1)
+        if chosen >= count:
+            return -1, None
+        datum = struct.unpack("<I", self.map.read(pointer + chosen * size + mf["map"] + 12, 4))[0]
+        bitmap = self.map.tag(datum) if datum != 0xFFFFFFFF else None
+        images = bitmap_images(self.map, bitmap, self.defs) if bitmap is not None else []
+        try:
+            img = decode(self.map, images[0], 128).convert("L") if images else None
+        except ValueError:
+            img = None
+        if img is None:
+            return -1, None
+        img = img.resize((32, 64), Image.LANCZOS)
+        values = list(img.getdata())
+        mean = sum(values) / len(values) or 1.0
+        img.putdata([min(255, int(round(v * 255 * FALLS_STREAK_MEAN / mean))) for v in values])
+        brightness, self.texture_brightness = self.texture_brightness, 1.0
+        try:
+            index = self.write_texture(img.convert("RGBA"), bitmap.name, fmt="I8")
+        finally:
+            self.texture_brightness = brightness
+        slide = map_slide(self.map, self.defs, tag, chosen)
+        scale = struct.unpack("<2f", self.map.read(pointer + chosen * size + mf["map u scale"], 8))
+        self.slide_rates(index, slide)
+        return index, tuple(c or 1.0 for c in scale)
 
     def campaign_water(self, tag, colour):
         """a water colour as the level has it: a grey one blue in a
@@ -1817,6 +2066,14 @@ class LevelBuilder:
                 su, sv = su / 2, sv / 2
             if (su, sv) != scale and side > DETAIL_SIZE:
                 print(f"{self.map_name}: {self.textures[texture].name}: detail scale halved to fit (its {side} texels)")
+            if (su, sv) != scale and texture in self.slides:
+                # (a sliding texture -- the falls' streaks, slide_rates --
+                # spread wider: its slide slowed as much, to move over the
+                # surface as fast as before)
+                self.slides[texture] = tuple(int(round(rate * new / old))
+                                             for rate, new, old in zip(self.slides[texture], (su, sv), scale))
+                print(f"{self.map_name}: {self.textures[texture].name}: a sliding texture's scale halved to fit: "
+                      f"{scale} -> {(su, sv)}, its slide {self.slides[texture]}")
             self.material_uv_scale[material] = (su, sv)
 
     def split_by_lightmap(self, triangle, depth=0):
@@ -2220,6 +2477,10 @@ class LevelBuilder:
         clusters_offset = offset; offset += clusters_size
         owners_offset = offset; offset += owners_size
         batches_offset = offset; offset += batches_size
+        # (the textures' slides, MATERIAL_SLIDE: after the batches, a record
+        # each -- texture, rates (u, v) -- if any)
+        slides = sorted(self.slides.items())
+        offset += len(slides) * 8
         cluster_data_offset = 0
         if streamed:
             cluster_data_offset = offset
@@ -2229,11 +2490,11 @@ class LevelBuilder:
         indices_offset = offset; offset += len(index_data)
 
         out = bytearray()
-        out += b"H64L" + struct.pack(">I f HHHH II II II II IHxx", 5 if streamed else VERSION, 1.0 / POSITION_SCALE,
+        out += b"H64L" + struct.pack(">I f HHHH II II II II IHH", 5 if streamed else VERSION, 1.0 / POSITION_SCALE,
                                      len(self.textures), len(self.materials), len(out_clusters), len(batch_records),
                                      textures_offset, materials_offset, clusters_offset, batches_offset,
                                      vertices_offset, len(vertex_data), indices_offset, len(index_data),
-                                     owners_offset, len(out_owners))
+                                     owners_offset, len(out_owners), len(slides))
         out += struct.pack(">I", cluster_data_offset)
         out += b"\0" * (header_size - len(out))
         for t in self.textures:
@@ -2247,6 +2508,8 @@ class LevelBuilder:
         out += b"\0" * (batches_offset - len(out))
         for material, nv, nt, pair_offset, index_offset, lo, hi in batch_records:
             out += struct.pack(">HBBII3h3h", material, nv, nt, pair_offset, index_offset, *lo, *hi)
+        for texture, (u, v) in slides:
+            out += struct.pack(">hhhxx", texture, u, v)
         if streamed:
             out += struct.pack(">I", len(chunk_records))
             for record in cluster_chunks:
