@@ -1029,6 +1029,16 @@ void hud_render_nav_points(
 						&position,
 						&radius);
 				}
+#ifdef HALO_N64
+				{
+					/* (an object in a vehicle drawn moved between its physics
+					steps -- a flag a rider carries: its marker moved with it,
+					port/n64/game/n64_vehicle_smooth.c) */
+					extern void n64_vehicle_smooth_point(long object_index, float *point);
+
+					n64_vehicle_smooth_point(nav_point->reference_index, &position.x);
+				}
+#endif
 				break;
 
 			case _hud_nav_point_type_game_engine_flag:
