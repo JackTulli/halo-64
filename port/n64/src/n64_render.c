@@ -139,10 +139,11 @@ enum
 	/* Halo's water: untextured, one flat colour on its vertices, blended at
 	WATER_ALPHA (tools/n64/level.py) */
 	MATERIAL_WATER = 1024,
-	/* a model glow of one emitted colour (a teleporter's energy), drawn
-	translucent at GLOW_ALPHA (tools/n64/models.py glow_texture); in the
-	level, a teleporter's field: drawn as water is, at GLOW_ALPHA, its
-	texture's colour (tools/n64/level.py field_colour) */
+	/* a model glow of one emitted colour, drawn translucent at GLOW_ALPHA
+	(tools/n64/models.py glow_texture; a teleporter's field at ENERGY_ALPHA);
+	in the level, a teleporter's field: drawn as water is, at ENERGY_ALPHA,
+	its vertices' colour toward white by its texture (tools/n64/level.py
+	field_colour) */
 	MATERIAL_BLEND = 2048,
 	/* natural terrain whose colour map is in tiles, a batch's own with the
 	light baked in (tools/n64/terrain_tiles.py): drawn tile x (0.5 +
@@ -179,6 +180,11 @@ shader's data); at WATER_ALPHA they were a thin veil */
 /* a shield's (MATERIAL_SHIELD): Halo adds its light, brightest where its
 noise is; blended, at GLOW_ALPHA it read as smoke over dark walls */
 #define SHIELD_ALPHA 160
+/* a teleporter's field's (a sliding MATERIAL_BLEND that is not a shield): its
+texture's alpha is the noise over 0 to 1, its colour paler where the noise is
+strong (tools/n64/level.py FIELD_PALE): Halo adds it, which the blender cannot
+without wrapping past 255 */
+#define ENERGY_ALPHA 255
 
 /* ---------- the level file */
 
@@ -4744,7 +4750,11 @@ static void record_material(int index)
 		/* water, a teleporter's field: the vertices' colour at a constant
 		opacity (the shade's alpha is the fog); textured, both by the
 		texel's (the falls' streaks, the field's noise in its colour) */
-		if (textured)
+		/* (a field's: its vertices' colour toward ENV, white, by the texel's
+		intensity -- paler where its noise is strong -- at the texel's alpha) */
+		if (textured && (material->flags & MATERIAL_BLEND))
+			rdpq_mode_combiner(RDPQ_COMBINER1((ENV, SHADE, TEX0, SHADE), (TEX0, 0, ENV, 0)));
+		else if (textured)
 			rdpq_mode_combiner(RDPQ_COMBINER1((TEX0, 0, SHADE, 0), (TEX0, 0, ENV, 0)));
 		else
 			rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, SHADE), (0, 0, 0, ENV)));
@@ -4816,7 +4826,7 @@ static void record_material(int index)
 	rdpq_mode_end();
 	if (material->flags & (MATERIAL_WATER | MATERIAL_BLEND))
 		rdpq_set_env_color(RGBA32(255, 255, 255, material->flags & MATERIAL_FALLS ? FALLS_ALPHA :
-			material->flags & MATERIAL_BLEND ? GLOW_ALPHA : WATER_ALPHA));
+			material->flags & MATERIAL_BLEND ? (textured ? ENERGY_ALPHA : GLOW_ALPHA) : WATER_ALPHA));
 	else if (textured && (material->flags & MATERIAL_DETAIL))
 		rdpq_set_env_color(RGBA32(128, 128, 128, 255));
 	else if (textured && (material->flags & MATERIAL_DOUBLE))
@@ -5852,8 +5862,10 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	}
 	else if (mode % MODEL_MODES_WITH_DEPTH == MODEL_MODE_BLEND)
 	{
-		/* (a shield's energy more opaque than the other glows) */
-		int alpha = batch->flags & MATERIAL_SHIELD ? SHIELD_ALPHA : GLOW_ALPHA;
+		/* (a shield's energy more opaque than the other glows; a teleporter's
+		field at full alpha: its texture holds its opacity) */
+		int alpha = batch->flags & MATERIAL_SHIELD ? SHIELD_ALPHA :
+			batch->flags & MATERIAL_SLIDE ? ENERGY_ALPHA : GLOW_ALPHA;
 
 		if (alpha != current_glow_alpha)
 		{

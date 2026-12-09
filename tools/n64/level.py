@@ -140,12 +140,18 @@ ENERGY_COLOURS = {
     "generator shield": (0.85, 0.92, 1.0),
     "jackal shield": (0.5, 1.0, 1.0),
 }
-# an energy texture's opacity: its noise stretched over this range (Halo
-# adds the noise to the frame; blended, its faint texels still show a little).
-# The shields' from higher: Halo's light glow over the noise, which at the
-# teleporters' range read as smoky grey over dark walls
-ENERGY_ALPHA_FLOOR = 0.2
+# a shield's energy texture's opacity: its noise stretched over this range
+# (Halo's light glow over the noise, which from 0.2 read as smoky grey over
+# dark walls)
 SHIELD_ALPHA_FLOOR = 0.4
+# a teleporter's field (energy_texture): Halo adds it to the frame, which the
+# RDP's blender cannot do without wrapping where it passes 255. Blended
+# instead, its noise over 0 to 1 as the opacity (drawn at full PRIM / ENV
+# alpha: ENERGY_ALPHA in the renderer) and its colour from the field's toward
+# white by this much times the noise: where the noise is faint the field adds
+# nothing and is clear; where it is strong it is a bright glow, nearly opaque.
+# Over a dark wall it comes close to Halo's add; it cannot overflow
+FIELD_PALE = 0.35
 # the falls' streaks (falls_texture): I8, their mean this bright (the colour
 # map's mean is about half: the falls would darken by as much)
 FALLS_STREAK_MEAN = 0.85
@@ -1281,7 +1287,8 @@ class LevelBuilder:
         Gulch's, Damnation's, and the PC maps' entrances; Halo adds it, so
         dropped_shader drops it) as the teleporters' models draw theirs
         (models.py, energy_texture): its colour (energy_colour), drawn
-        translucent at the renderer's GLOW_ALPHA (MATERIAL_BLEND). (colour,
+        translucent (MATERIAL_BLEND: the texture's alpha at the renderer's
+        ENERGY_ALPHA). (colour,
         two sided), or None: not a field, or a Custom Edition map's"""
         if self.custom or tag.group_name not in ("sotr", "schi") or not is_teleporter_field(tag.name):
             return None
@@ -1307,14 +1314,17 @@ class LevelBuilder:
 
     def energy_texture(self, tag, colour, white=False):
         """a teleporter's field or a shield (models.py, field_colour) as its
-        first map's noise in one colour, sliding: RGBA32 32x32, the colour
-        everywhere, the noise in the alpha (the map's alpha where it varies,
-        else its brightness) stretched over ENERGY_ALPHA_FLOOR (a shield's
-        SHIELD_ALPHA_FLOOR) to 1 -- Halo
-        adds the noise to the frame, the N64 blends it (the renderer's
-        GLOW_ALPHA), clear where the noise is faint. Its slide is the map's
-        (slide_rates). White (the level's fields, their colour on their
-        vertices): IA16, white, the same alpha. The texture, or -1"""
+        first map's noise (the map's alpha where it varies, else its
+        brightness), stretched over 0 to 1, sliding: RGBA32 32x32. A shield:
+        its colour everywhere, the noise over SHIELD_ALPHA_FLOOR to 1 in the
+        alpha (drawn at the renderer's SHIELD_ALPHA). A field: the noise in
+        the alpha, the colour from the field's toward white by FIELD_PALE x
+        the noise (drawn at full alpha, ENERGY_ALPHA). Halo adds both to the
+        frame; the N64 blends them. Its slide is the map's (slide_rates).
+        White (the level's fields, their colour on their vertices): IA16,
+        the alpha the same, the intensity FIELD_PALE x the noise (the
+        renderer's combiner takes the colour from the vertices' toward ENV,
+        white, by it). The texture, or -1"""
         key = ("energy", tag.index, colour, white)
         if key in self.texture_by_bitmap:
             return self.texture_by_bitmap[key]
@@ -1342,10 +1352,18 @@ class LevelBuilder:
             lo, hi = ordered[len(ordered) // 50], ordered[-1 - len(ordered) // 50]
             span = max(1, hi - lo)
             out = Image.new("RGBA", (32, 32))
-            rgb = (255, 255, 255) if white else tuple(int(round(max(0.0, min(1.0, c)) * 255)) for c in colour)
-            floor = SHIELD_ALPHA_FLOOR if is_energy_shield(tag.name) else ENERGY_ALPHA_FLOOR
-            out.putdata([rgb + (int(round(255 * (floor + (1.0 - floor) * max(0.0, min(1.0, (n - lo) / span))))),)
-                         for n in noise])
+            noise = [max(0.0, min(1.0, (n - lo) / span)) for n in noise]
+            base = [max(0.0, min(1.0, c)) for c in colour]
+            if is_energy_shield(tag.name):
+                rgb = tuple(int(round(c * 255)) for c in base)
+                out.putdata([rgb + (int(round(255 * (SHIELD_ALPHA_FLOOR + (1.0 - SHIELD_ALPHA_FLOOR) * v))),)
+                             for v in noise])
+            elif white:
+                out.putdata([(int(round(255 * FIELD_PALE * v)),) * 3 + (int(round(255 * v)),) for v in noise])
+            else:
+                pale = [c + (1.0 - c) * FIELD_PALE for c in base]
+                out.putdata([tuple(int(round(255 * (c + (q - c) * v))) for c, q in zip(base, pale)) +
+                             (int(round(255 * v)),) for v in noise])
             brightness, self.texture_brightness = self.texture_brightness, 1.0
             try:
                 index = self.write_texture(out, tag.name, fmt="IA16" if white else "RGBA32")
