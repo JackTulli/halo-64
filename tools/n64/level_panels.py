@@ -26,6 +26,10 @@ import math
 # MATERIAL_GLOW (level.py), which no level material has
 MATERIAL_NEARER = 16
 MATERIAL_NEARER_LAYERS = 0x30
+# the Custom Edition cartridge's maps get their panels too (LevelBuilder.custom;
+# 13 of the 19 pack maps would change). Off: they convert byte for byte as
+# before, and only the Multiplayer and PC Expansion levels change
+CUSTOM_EDITION_PANELS = False
 
 # a panel's gap to the surface behind it (world units): at most PANEL_GAP
 # at any vertex -- Halo's are 1/64 to 1/16 (and ~0.09 on Boarding Action's

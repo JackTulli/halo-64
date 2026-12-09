@@ -2044,10 +2044,11 @@ class LevelBuilder:
     def fix_panels(self, surface_info):
         """the level's panels and their side faces (level_panels.py) in batches of their own,
         drawn nearer; returns counts"""
-        from .level_panels import MATERIAL_NEARER, MATERIAL_NEARER_LAYERS, Panels, draw_nearer
+        from .level_panels import CUSTOM_EDITION_PANELS, MATERIAL_NEARER, MATERIAL_NEARER_LAYERS, Panels, draw_nearer
         # (not a streamed campaign level: its triangles are simplified after
-        # this, decimate_triangles)
-        if getattr(self, "streamed", False):
+        # this, decimate_triangles; not a Custom Edition map's unless
+        # CUSTOM_EDITION_PANELS)
+        if getattr(self, "streamed", False) or (self.custom and not CUSTOM_EDITION_PANELS):
             return {}
         panels = Panels(surface_info)
         if not panels.walls:
