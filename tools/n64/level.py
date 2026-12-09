@@ -2041,6 +2041,41 @@ class LevelBuilder:
         material = triangles[0][0]
         return [(material,) + tuple(vertices[i][3] for i in face) for face in kept]
 
+    def fix_panels(self, surface_info):
+        """the level's panels and their side faces (level_panels.py) in batches of their own,
+        drawn nearer; returns counts"""
+        from .level_panels import MATERIAL_NEARER, MATERIAL_NEARER_LAYERS, Panels, draw_nearer
+        # (not a streamed campaign level: its triangles are simplified after
+        # this, decimate_triangles)
+        if getattr(self, "streamed", False):
+            return {}
+        panels = Panels(surface_info)
+        if not panels.walls:
+            return {}
+        copies = {}
+
+        def nearer_material(material, layer):
+            layer = min(layer, 3)
+            if (material, layer) not in copies:
+                texture, flags = self.materials[material]
+                copies[(material, layer)] = self.add_material(
+                    texture, flags | layer * MATERIAL_NEARER, self.material_shade[material],
+                    self.material_terrain[material], self.material_uv_scale[material], self.material_tint[material])
+            return copies[(material, layer)]
+
+        def can_be_nearer(material):
+            # (opaque or cut out: what is blended -- water, glass, light --
+            # is left as it is: nearer, it would cover what it meets)
+            flags = self.materials[material][1]
+            return not flags & (MATERIAL_TILED | MATERIAL_DETAIL | MATERIAL_OVERLAY | MATERIAL_NEARER_LAYERS |
+                                MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND | MATERIAL_GLOW) and \
+                material not in self.overlay_of and self.material_terrain[material] is None
+        counts = draw_nearer(surface_info, panels, list(panels.walls) + list(panels.sides), can_be_nearer,
+                             nearer_material)
+        return {"panel triangles": len(panels.walls), "side triangles": len(panels.sides),
+                "nearer": sum(counts.values()),
+                "nearer layer 2+": sum(v for k, v in counts.items() if k > 1)}
+
     def chunk_batches(self, batches, limit=None):
         """a streamed level cluster's batches in chunks of near ones (each
         read when it comes into view): halved across their longest extent
@@ -2072,6 +2107,8 @@ class LevelBuilder:
     def write(self, path, bsp_tag):
         clusters, surface_info = self.build(bsp_tag)
         self.fit_detail_scales(surface_info)
+        # the panels, drawn nearer (level_panels.py)
+        self.panel_stats = self.fix_panels(surface_info)
         streamed = getattr(self, "streamed", False)
         # natural terrain's tiles: every terrain triangle, for the light
         # under each tile texel (the batches' own and their neighbours')

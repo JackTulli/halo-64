@@ -151,6 +151,18 @@ enum
 	MATERIAL_FALLS = 8192,
 };
 
+/* a panel that lies just in front of a wall (tools/n64/level_panels.py):
+drawn NEARER_LAYER(flags) layers nearer, a copy of its material with
+MATERIAL_NEARER times that added (draw_level). Its two bits are those of
+MATERIAL_CHANGE_COLOR and MATERIAL_GLOW, model flags no level material has */
+#define MATERIAL_NEARER 16
+#define MATERIAL_NEARER_LAYERS 0x30
+#define NEARER_LAYER(flags) (((flags) & MATERIAL_NEARER_LAYERS) >> 4)
+/* a nearer layer (MATERIAL_NEARER) in tiny3d's depth steps: the panels sit
+1/64 to 1/16 unit out, a fifth of a step 18 units away; each vertex's
+depth is rounded to a whole step, so one step was not always enough */
+#define NEARER_STEPS 2
+
 /* the water's opacity (MATERIAL_WATER) */
 #define WATER_ALPHA 128
 /* the falls' (MATERIAL_FALLS): about 0.70, Halo's sheet over its middle (the
@@ -274,6 +286,10 @@ static struct
 	/* a view's batches in view, then in material order (draw_level) */
 	uint16_t *visible, *sorted;
 	uint16_t *material_starts;
+	/* a level with nearer panels (MATERIAL_NEARER): by material, the
+	material a nearer copy is drawn with (its own: -1), and the copies
+	drawn with a material as a list (first, next); NULL without any */
+	struct level_nearer *nearer;
 	/* each material's render mode and texture, recorded once without fog
 	and once with (set_material) */
 	rspq_block_t **material_blocks[2];
@@ -309,6 +325,13 @@ static struct
 	int16_t *slot_chunk;
 	int16_t *chunk_slot;
 } level;
+
+struct level_nearer
+{
+	int16_t base, first, next;
+};
+
+static void link_nearer_materials(void);
 
 struct level_group
 {
@@ -3766,6 +3789,8 @@ void n64_render_unload_level(void)
 		free(level.visible);
 		free(level.sorted);
 		free(level.material_starts);
+		free(level.nearer);
+		level.nearer = NULL;
 		free(level.groups);
 		free(level.group_batches);
 		free(level.cluster_first_group);
@@ -4230,6 +4255,7 @@ int n64_render_load_level(const char *map_name, int low)
 	level.material_starts = malloc((level.header->material_count + 1) * sizeof(uint16_t));
 	if (!level.visible || !level.sorted || !level.material_starts)
 		n64_fatal("no memory for native level draw tables");
+	link_nearer_materials();
 	/* (a streamed level is culled by its chunks instead) */
 	if (!level.stream)
 		build_level_groups();
@@ -5250,6 +5276,75 @@ static __attribute__((noinline)) int batch_in_frustum(const T3DFrustum *frustum,
 	return 1;
 }
 
+/* A nearer panel's material (MATERIAL_NEARER) is drawn right after the
+material it copies -- the same texture and mode, so no change of material
+between them, only of tiny3d's depth offset -- and alone (set_material)
+when it copies none. Only a level that has such materials gets the table */
+static void link_nearer_materials(void)
+{
+	int count = level.header->material_count, any = 0;
+
+	level.nearer = NULL;
+	for (int m = 0; m < count; m++)
+		any |= level.materials[m].flags & MATERIAL_NEARER_LAYERS;
+	if (!any || !(level.nearer = malloc(count * sizeof(struct level_nearer))))
+		return;
+	for (int m = 0; m < count; m++)
+		level.nearer[m].base = level.nearer[m].first = level.nearer[m].next = -1;
+	for (int m = count - 1; m >= 0; m--)
+	{
+		struct level_material *copy = &level.materials[m];
+
+		if (!(copy->flags & MATERIAL_NEARER_LAYERS))
+			continue;
+		for (int b = 0; b < count; b++)
+		{
+			if (!(level.materials[b].flags & MATERIAL_NEARER_LAYERS) &&
+				level.materials[b].texture == copy->texture &&
+				level.materials[b].flags == (copy->flags & ~MATERIAL_NEARER_LAYERS))
+			{
+				level.nearer[m].base = (int16_t)b;
+				level.nearer[m].next = level.nearer[b].first;
+				level.nearer[b].first = (int16_t)m;
+				break;
+			}
+		}
+	}
+}
+
+/* whether material m has batches in view (draw_level's material_starts) */
+static int material_in_view(int m)
+{
+	return (m ? level.material_starts[m - 1] : 0) != level.material_starts[m];
+}
+
+/* material m's batches in view (draw_level's order), with tiny3d's depth
+offset for its layer if it is a nearer copy */
+static void draw_material_batches(int m, int tiled)
+{
+	int first = m ? level.material_starts[m - 1] : 0;
+	int layers = NEARER_LAYER(level.materials[m].flags);
+
+	if (!material_in_view(m))
+		return;
+	if (layers)
+		t3d_state_set_depth_offset((int16_t)(-NEARER_STEPS * layers));
+	for (int i = first; i < level.material_starts[m]; i++)
+	{
+		int b = level.sorted[i];
+
+		if (tiled)
+			bind_tile(b);
+		/* (measuring, "debug_level_parts=2": the materials alone) */
+		if (debug_level_parts != 2)
+			draw_batch(b);
+		renderer.triangles += level.batches[b].triangle_count;
+		renderer.batches++;
+	}
+	if (layers)
+		t3d_state_set_depth_offset(0);
+}
+
 static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 {
 	int visible_count = 0;
@@ -5421,11 +5516,17 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	{
 		for (int m = 0; m < material_count; m++)
 		{
-			int first = m ? level.material_starts[m - 1] : 0;
 			int flags = level.materials[m].flags;
 			int material_pass = flags & MATERIAL_TRANSPARENT ? 2 : flags & MATERIAL_OVERLAY ? 1 : 0;
+			int any = material_in_view(m);
 
-			if (first == level.material_starts[m] || material_pass != pass)
+			/* (a nearer copy is drawn with the material it copies; that
+			material is set when either has batches in view) */
+			if (material_pass != pass || (level.nearer && level.nearer[m].base >= 0))
+				continue;
+			for (int c = level.nearer ? level.nearer[m].first : -1; c >= 0 && !any; c = level.nearer[c].next)
+				any = material_in_view(c);
+			if (!any)
 				continue;
 			if (pass == 1 && (debug_untextured || level.materials[m].texture < 0 ||
 				!level.sprites[level.materials[m].texture] || n64_debug_flag("debug_no_overlay") ||
@@ -5433,18 +5534,9 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				continue;
 			set_material(m);
 			tiled = material_tiled(&level.materials[m]);
-			for (int i = first; i < level.material_starts[m]; i++)
-			{
-				int b = level.sorted[i];
-
-				if (tiled)
-					bind_tile(b);
-				/* (measuring, "debug_level_parts=2": the materials alone) */
-				if (debug_level_parts != 2)
-					draw_batch(b);
-				renderer.triangles += level.batches[b].triangle_count;
-				renderer.batches++;
-			}
+			draw_material_batches(m, tiled);
+			for (int c = level.nearer ? level.nearer[m].first : -1; c >= 0; c = level.nearer[c].next)
+				draw_material_batches(c, tiled);
 		}
 	}
 }
