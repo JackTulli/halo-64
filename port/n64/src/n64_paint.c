@@ -49,17 +49,26 @@ objects in front of a mark still cover it) */
 
 static unsigned char nearer_steps(const struct n64_paint_vertex *v, int count)
 {
-	float minimum[3], maximum[3];
+	/* (its centre, and its plane's normal by Newell's sums: the vertices lie
+	on the surface it hit, in order round it) */
+	float centre[3] = { 0.f, 0.f, 0.f }, normal[3] = { 0.f, 0.f, 0.f }, length;
 
-	for (int k = 0; k < 3; k++)
-		minimum[k] = maximum[k] = v[0].position[k];
-	for (int i = 1; i < count; i++)
+	for (int i = 0; i < count; i++)
+	{
+		const float *a = v[i].position, *b = v[(i + 1) % count].position;
+
 		for (int k = 0; k < 3; k++)
-		{
-			minimum[k] = n64_min_f(minimum[k], v[i].position[k]);
-			maximum[k] = n64_max_f(maximum[k], v[i].position[k]);
-		}
-	return (unsigned char)n64_render_level_nearer_steps(minimum, maximum);
+			centre[k] += a[k] / count;
+		normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
+		normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
+		normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
+	}
+	length = sqrtf(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+	if (count < 3 || !(length > 1e-6f))
+		return 0;
+	for (int k = 0; k < 3; k++)
+		normal[k] /= length;
+	return (unsigned char)n64_render_level_nearer_steps(centre, normal);
 }
 
 void n64_paint_set_decals(int on)

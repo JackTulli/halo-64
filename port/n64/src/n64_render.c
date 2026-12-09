@@ -275,6 +275,9 @@ static struct
 	cache (GEOMETRY_PLACE) and its region's emptying count when it was read
 	from the cartridge, or NONE */
 	uint32_t geometry_rom;
+	/* the level file in ROM, for a mark's look at a streamed level's panels
+	(mark_on_batch); 0 if not found */
+	uint32_t rom;
 	uint8_t *geometry_cache;
 	uint32_t *geometry_offsets, *index_sizes;
 	uint32_t geometry_used[GEOMETRY_REGIONS], geometry_emptied[GEOMETRY_REGIONS];
@@ -4262,6 +4265,8 @@ int n64_render_load_level(const char *map_name, int low)
 	level.material_starts = malloc((level.header->material_count + 1) * sizeof(uint16_t));
 	if (!level.visible || !level.sorted || !level.material_starts)
 		n64_fatal("no memory for native level draw tables");
+	/* (the level file in ROM: a mark's look at its panels, mark_on_batch) */
+	level.rom = dfs_rom_addr(path + 5);
 	link_nearer_materials();
 	/* (a streamed level is culled by its chunks instead) */
 	if (!level.stream)
@@ -5344,23 +5349,178 @@ static void link_nearer_materials(void)
 	}
 }
 
+/* a mark lies on a panel's triangle when the triangle's vertices are on
+the mark's plane to this (N64 units): a panel that is its collision surface
+too is so to the 1/64 grid's rounding, half a unit; a wall behind a panel
+is a unit or more away */
+#define MARK_PLANE 0.75f
+
+/* a strip index in memory (t3d_indexbuffer_convert's: the vertex's place in
+the RSP's buffer, flags in the top two bits) as the vertex's number: its
+place less the first's, over one vertex's room (both from converting 0, 1),
+the division done as a multiplication by 65536 / room, rounded up (exact
+for the 255 vertices a batch can have: the error stays under a unit) */
+static int index_base, index_step, index_inverse;
+
+static int vertex_number(uint16_t converted)
+{
+	if (!index_step)
+	{
+		int16_t probe[3] = { 0, 1, 2 };
+
+		t3d_indexbuffer_convert(probe, 3);
+		index_base = probe[0] & 0x3FFF;
+		index_step = (probe[1] & 0x3FFF) - index_base;
+		if (index_step <= 0)
+			index_step = -1;
+		else
+			index_inverse = (65536 + index_step - 1) / index_step;
+	}
+	int place = (converted & 0x3FFF) - index_base;
+
+	return index_step > 0 && place >= 0 ? (int)(((unsigned long)place * (unsigned long)index_inverse) >> 16) : -1;
+}
+
+/* whether a mark (its centre in N64 units, its plane's unit normal) lies
+on one of level batch b's triangles: the three vertices on its plane
+(MARK_PLANE), the centre inside the triangle (to a unit). A level in
+memory is read where it is (its strips as tiny3d's: vertex_number); a
+streamed one's batch is read from the level file in ROM (as written) into
+a buffer freed after */
+static int mark_on_batch(int b, const float centre[3], const float normal[3])
+{
+	const struct level_batch *batch = &level.batches[b];
+	unsigned long next = b + 1 < level.header->batch_count ? level.batches[b + 1].index_offset : level.header->indices_size;
+	unsigned long vertex_bytes = ((batch->vertex_count + 1) / 2) * sizeof(T3DVertPacked);
+	unsigned long index_bytes = next - batch->index_offset;
+	const T3DVertPacked *pairs;
+	const uint8_t *chunk, *end;
+	uint8_t *data = NULL;
+	int on = 0, resident = !level.geometry_cache && !level.stream;
+
+	if (next <= batch->index_offset || next > level.header->indices_size)
+		return 0;
+	if (resident)
+	{
+		pairs = level.vertices + batch->vertex_pair_offset;
+		chunk = level.indices + batch->index_offset;
+	}
+	else
+	{
+		unsigned long bytes = (vertex_bytes + index_bytes + 15) & ~15UL;
+
+		if (!level.rom || !(data = memalign(16, bytes)))
+			return 0;
+		data_cache_hit_writeback_invalidate(data, bytes);
+		dma_read(data, level.rom + level.header->vertices_offset + batch->vertex_pair_offset * sizeof(T3DVertPacked), vertex_bytes);
+		dma_read(data + vertex_bytes, level.rom + level.header->indices_offset + batch->index_offset, index_bytes);
+		pairs = (const T3DVertPacked *)data;
+		chunk = data + vertex_bytes;
+	}
+	end = chunk + index_bytes;
+	/* (first the vertices on the mark's plane: a batch with fewer than
+	three there has no triangle on it -- most batches a mark meets) */
+	unsigned char flat[256];
+	int count_flat = 0;
+
+	for (int v = 0; v < batch->vertex_count; v++)
+	{
+		const int16_t *q = v & 1 ? pairs[v >> 1].posB : pairs[v >> 1].posA;
+		float height = (q[0] - centre[0]) * normal[0] + (q[1] - centre[1]) * normal[1] + (q[2] - centre[2]) * normal[2];
+
+		flat[v] = fabsf(height) <= MARK_PLANE;
+		count_flat += flat[v];
+	}
+	if (count_flat < 3)
+		chunk = end;
+	while (!on && chunk + 8 <= end)
+	{
+		uint16_t count = ((const uint16_t *)chunk)[0], more = ((const uint16_t *)chunk)[1];
+		const uint16_t *strip = (const uint16_t *)(chunk + 8);
+		int run = 0, corner[3] = { 0, 0, 0 };
+
+		if (chunk + 8 + count * 2UL > end)
+			break;
+		/* (a strip: each index after the first two makes a triangle with the
+		two before, every other one turned; the top bit starts a new strip) */
+		for (int i = 0; i < count && !on; i++)
+		{
+			int index = resident ? vertex_number(strip[i]) : strip[i] & 0x7FFF;
+
+			if (strip[i] & 0x8000)
+				run = 0;
+			if (index < 0 || index >= batch->vertex_count)
+				break;
+			corner[0] = corner[1];
+			corner[1] = corner[2];
+			corner[2] = index;
+			if (++run < 3)
+				continue;
+			const int16_t *p[3];
+			float edge[3][3];
+			int k, odd = (run - 3) & 1;
+
+			if (!flat[corner[0]] || !flat[corner[1]] || !flat[corner[2]])
+				continue;
+			for (k = 0; k < 3; k++)
+			{
+				int v = corner[k == 0 ? odd : k == 1 ? !odd : 2];
+
+				p[k] = v & 1 ? pairs[v >> 1].posB : pairs[v >> 1].posA;
+			}
+			/* (the centre on the inner side of each edge: the edges' cross
+			products with the centre along the normal, the triangle's own
+			sign -- a mark's vertices follow its surface's edges, whichever
+			way they run) */
+			for (k = 0; k < 3; k++)
+				for (int j = 0; j < 3; j++)
+					edge[k][j] = (float)(p[(k + 1) % 3][j] - p[k][j]);
+			float facing = (edge[0][1] * edge[1][2] - edge[0][2] * edge[1][1]) * normal[0] +
+				(edge[0][2] * edge[1][0] - edge[0][0] * edge[1][2]) * normal[1] +
+				(edge[0][0] * edge[1][1] - edge[0][1] * edge[1][0]) * normal[2];
+			if (facing == 0.f)
+				continue;
+			for (k = 0; k < 3; k++)
+			{
+				float to[3] = { centre[0] - p[k][0], centre[1] - p[k][1], centre[2] - p[k][2] };
+				float side = (edge[k][1] * to[2] - edge[k][2] * to[1]) * normal[0] +
+					(edge[k][2] * to[0] - edge[k][0] * to[2]) * normal[1] +
+					(edge[k][0] * to[1] - edge[k][1] * to[0]) * normal[2];
+				float length = sqrtf(edge[k][0] * edge[k][0] + edge[k][1] * edge[k][1] + edge[k][2] * edge[k][2]);
+
+				if ((facing > 0.f ? side : -side) < -length)
+					break;
+			}
+			on = k == 3;
+		}
+		if (!more)
+			break;
+		chunk += 8 + ((count * 2 + 7) & ~7);
+	}
+	free(data);
+	return on;
+}
+
 /* A mark (bullet holes, blood, scorch marks, paint: n64_paint.c) lies on
 the collision surface it hit and is pulled a few depth steps toward the
 eye; a panel drawn two steps a layer nearer covers a mark on it. Most
-panels are their collision surface too (to the 1/64 grid), so the mark is
-pulled further by the steps of the highest layer whose batches' boxes its
-own box meets. A mark on a wall a panel stands clearly in front of (one
-drawn but not collided with, as Boarding Action's) mostly meets none: it
-stays behind the panel, as in Halo; where it meets one it shows through
-the panel's edge, as before the panels moved. Its box in world units; 0
-in a level without nearer panels */
-int n64_render_level_nearer_steps(const float minimum[3], const float maximum[3])
+panels are their collision surface too (to the 1/64 grid), so a mark that
+lies on one (mark_on_batch: on a triangle of a nearer batch whose box holds
+its centre) is pulled further by the steps of its layer. A mark beside a
+panel, or on a wall a panel stands clearly in front of (one drawn but not
+collided with, as Boarding Action's), lies on none: it is pulled as before
+and stays behind the panel, as in Halo. Its centre in world units, its
+plane's unit normal; 0 in a level without nearer panels. Once a mark: it
+reads the triangles of the nearer batches whose boxes hold it */
+int n64_render_level_nearer_steps(const float centre[3], const float normal[3])
 {
+	float at[3] = { centre[0] * WORLD_SCALE, centre[1] * WORLD_SCALE, centre[2] * WORLD_SCALE };
 	int layers = 0;
 
 	for (int i = 0; i < level.nearer_batch_count; i++)
 	{
-		const struct level_batch *batch = &level.batches[level.nearer_batches ? level.nearer_batches[i] : i];
+		int b = level.nearer_batches ? level.nearer_batches[i] : i;
+		const struct level_batch *batch = &level.batches[b];
 		int layer = NEARER_LAYER(level.materials[batch->material].flags), k;
 
 		if (layer <= layers)
@@ -5368,10 +5528,9 @@ int n64_render_level_nearer_steps(const float minimum[3], const float maximum[3]
 		/* (the boxes are in N64 units, whole ones, floor and ceiling of
 		the vertices': a unit of slack) */
 		for (k = 0; k < 3; k++)
-			if (minimum[k] * WORLD_SCALE > batch->maximum[k] + 1.f ||
-				maximum[k] * WORLD_SCALE < batch->minimum[k] - 1.f)
+			if (at[k] > batch->maximum[k] + 1.f || at[k] < batch->minimum[k] - 1.f)
 				break;
-		if (k == 3)
+		if (k == 3 && mark_on_batch(b, at, normal))
 			layers = layer;
 	}
 	return NEARER_STEPS * layers;
