@@ -36,6 +36,9 @@ The output file (big-endian):
     geometries[]  first batch, batch count
     batches[]     texture, flags, segment count, triangle count, first segment, index offset
     segments[]    node, cache slot, vertex count, vertex pair offset
+    slides[]      after the segments: the sliding textures (MATERIAL_SLIDE; the
+                  header's slide count): texture, rates s and t (1/32 texel a
+                  second), pad
     model data    per model, a file of its own: its vertices (T3DVertPacked,
                   positions in node space * MODEL_SCALE), then its indices
                   (three u8 per triangle: cache slots); a batch's segments and
@@ -55,8 +58,10 @@ from .level import is_light_volume
 from .stages import evaluate as evaluate_stages
 from .decimate import decimate
 from .level import (LevelBuilder, MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_CHANGE_COLOR, MATERIAL_GLOW,
-                    MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS, Texture,
-                    fit_shade, pack_normal, unpack_normal, texture_choices)
+                    MATERIAL_SHIELD, MATERIAL_SLIDE, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS,
+                    Texture, fit_shade, is_energy_shield, is_teleporter_cone, is_teleporter_field, pack_normal,
+                    unpack_normal,
+                    texture_choices)
 
 MODEL_SCALE = 1024.0
 MAXIMUM_CACHE = 70
@@ -64,8 +69,9 @@ MAXIMUM_CACHE = 70
 # 0: s10.5 holds +-1024), where a part's span more (build_batches)
 MODEL_UV_EXTENT = 1792.0
 # (the converter's own flag, not written: a part of an alpha-blended decal
-# shader, left out of the far version)
-DECAL = 0x8000
+# shader, left out of the far version; above the file's 16 bits of flags,
+# where MATERIAL_SHIELD is the top one)
+DECAL = 0x10000
 VERSION = 4
 LOD_PREFERENCE = ("low", "super low", "medium", "high", "super high")
 OBJECT_GROUPS = ("bipd", "vehi", "weap", "eqip", "garb", "proj", "scen", "mach", "ctrl", "lifi", "plac", "ssce")
@@ -367,9 +373,33 @@ class ModelConverter:
         self.budgets.update(self.budget_overrides)
         return found
 
-    def shader_texture(self, shader_datum):
+    def shader_v_floor(self, geometries, count, shader_index, v_scale):
+        """the whole repeats under the lowest texture v (the model's base map
+        v scale applied) of a model's parts drawn with one of its shaders (by
+        index), 0 if none (cone_texture: the cone's v runs from 1 to 2)"""
+        gf, pf = self.f("ModelGeometry"), self.f("ModelGeometryPart")
+        gsize, psize = self.defs.size("ModelGeometry"), self.defs.size("ModelGeometryPart")
+        lowest = None
+        for g in range(max(count, 0)):
+            pc, pp = self.block(geometries + g * gsize + gf["parts"])
+            for p in range(max(pc, 0)):
+                raw = self.map.read(pp + p * psize, psize)
+                if struct.unpack_from("<h", raw, pf["shader index"])[0] != shader_index:
+                    continue
+                vertex_count = struct.unpack_from("<I", raw, pf["vertex count"])[0]
+                vertex_entry = struct.unpack_from("<I", raw, pf["vertex offset"])[0]
+                if not vertex_count or not vertex_entry:
+                    continue
+                vertex_pointer = struct.unpack("<I", self.map.read(vertex_entry + 4, 4))[0]
+                data = self.map.read(vertex_pointer, vertex_count * 32)
+                low = min(struct.unpack_from("<h", data, v * 32 + 26)[0] for v in range(vertex_count)) / 32767.0 * v_scale
+                lowest = low if lowest is None else min(lowest, low)
+        return math.floor(lowest + 1e-3) if lowest is not None else 0
+
+    def shader_texture(self, shader_datum, v_floor=lambda: 0):
         """(texture, material flags, base map's bitmap or None) of a model's shader (tools/n64/level.py's
-        MATERIAL_* bits): two-sided shaders are drawn without culling"""
+        MATERIAL_* bits): two-sided shaders are drawn without culling. (v_floor: shader_v_floor of the parts
+        drawn with it, asked for by a receiver's cone)"""
         tag = self.map.tag(shader_datum)
         if tag is None:
             return -1, 0, None
@@ -480,6 +510,25 @@ class ModelConverter:
             texture = self.stages_texture(tag)
             if texture >= 0:
                 return texture, flags | MATERIAL_BLEND, None
+        # a teleporter's field, a Covenant shield stand's or a Jackal's
+        # shield: its noise in its colour, sliding, translucent (Halo adds
+        # them to the frame: noise maps sliding over a mask) -- level.py
+        # energy_texture
+        if not self.custom and tag.group_name in ("sotr", "schi") and \
+                (is_teleporter_field(tag.name) or is_energy_shield(tag.name)):
+            texture = self.textures.energy_texture(tag, self.textures.energy_colour(tag))
+            if texture >= 0:
+                return texture, flags | MATERIAL_BLEND | (MATERIAL_SLIDE if texture in self.textures.slides else 0) | \
+                    (MATERIAL_SHIELD if is_energy_shield(tag.name) else 0), None
+        # a teleporter receiver's cone of light (Halo adds two sliding dust
+        # maps times a green gradient: a faint haze over the pad, brightest
+        # near its foot): level.py cone_texture, sliding, translucent. It was a
+        # solid green block (the original game's shader: one emitted colour)
+        # or an opaque grey speckle (the PC version's: none)
+        if not self.custom and tag.group_name == "schi" and is_teleporter_cone(tag.name):
+            texture = self.textures.cone_texture(tag, v_floor())
+            if texture >= 0:
+                return texture, flags | MATERIAL_BLEND | (MATERIAL_SLIDE if texture in self.textures.slides else 0), None
         texture = self.glow_texture(tag)
         # a glow of one emitted colour (a teleporter's energy) is drawn
         # translucent: solid, Sidewinder's teleporters were opaque green slabs
@@ -1193,11 +1242,11 @@ class ModelConverter:
                 trans = struct.unpack_from("<3f", raw, nf["translation"])
                 nodes_inverse.append(matrix4x3((scale,) + rot + trans))
             sc, sp = self.block(a + mf["shaders"])
+            gc, gp = self.block(a + mf["geometries"])
             shaders = []
             for i in range(sc):
                 datum = struct.unpack("<I", self.map.read(sp + i * 32 + 12, 4))[0]
-                shaders.append(self.shader_texture(datum))
-            gc, gp = self.block(a + mf["geometries"])
+                shaders.append(self.shader_texture(datum, lambda i=i: self.shader_v_floor(gp, gc, i, v_scale)))
             geometry_map = {}
             # this model's geometries by their converted contents (geometry)
             geometry_by_contents = {}
@@ -1310,8 +1359,11 @@ class ModelConverter:
             batch_records.append((texture, flags, len(segs), tri_count, len(segments), index_offset))
             segments.extend(segs)
 
+        # (the textures' slides, MATERIAL_SLIDE: a record each -- texture,
+        # rates (u, v) -- after the segments, if any)
+        slides = sorted(self.textures.slides.items())
         sizes = [len(textures) * 28, len(model_records) * 40, len(region_records) * 4, len(permutation_records) * 2,
-                 len(geometry_records) * 4, len(batch_records) * 12, len(segments) * 8]
+                 len(geometry_records) * 4, len(batch_records) * 12, len(segments) * 8 + len(slides) * 8]
         offset = 64
         offsets = []
         for size in sizes:
@@ -1330,8 +1382,9 @@ class ModelConverter:
         write_list(mdl_dir / f"{self.textures.map_name}.list", sorted(set(data_names)))
 
         out = bytearray()
-        out += b"H64O" + struct.pack(">I HHHHHHH xx", VERSION, len(textures), len(model_records), len(region_records),
-                                     len(permutation_records), len(geometry_records), len(batch_records), len(segments))
+        out += b"H64O" + struct.pack(">I HHHHHHH H", VERSION, len(textures), len(model_records), len(region_records),
+                                     len(permutation_records), len(geometry_records), len(batch_records), len(segments),
+                                     len(slides))
         out += struct.pack(">7I II", *offsets, tables_size, 0)
         out += b"\0" * (64 - len(out))
 
@@ -1362,6 +1415,8 @@ class ModelConverter:
         pad_to(offsets[6])
         for node, slot, count, pair_offset in segments:
             out += struct.pack(">BBBxI", node, slot, count, pair_offset)
+        for texture, (u, v) in slides:
+            out += struct.pack(">hhhxx", texture, u, v)
         pad_to(tables_size)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_bytes(out)
