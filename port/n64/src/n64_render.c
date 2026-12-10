@@ -2451,10 +2451,21 @@ enum { MODEL_MODE_TEXTURED, MODEL_MODE_GLOW, MODEL_MODE_UNTEXTURED, MODEL_MODE_C
 	MODEL_MODES_WITH_DEPTH,
 	/* the same, for skies: no depth */
 	NUMBER_OF_MODEL_MODES = MODEL_MODES_WITH_DEPTH * 2 };
-/* Keep every existing mode/key unchanged. Cloaked units need only three
-extra modes with and without fog; skies never inherit unit camouflage. */
+/* a translucent glow whose texture is an intensity (I4 or I8: the powerups'
+energy, tools/n64/models.py tinted_glow_texture): the texel its strength, the
+vertices its colour, paler where it is strong; without and with fog, after
+the modes above in the draws' order. Recorded only when a model with such a
+batch is loaded, dropped with the map's models (record_tinted_glow_modes) */
+enum { MODEL_TINTED_GLOW = 2 * NUMBER_OF_MODEL_MODES, MODEL_TINTED_GLOW_FOG };
+/* a tinted glow's colour at its texel's full strength: its vertices' plus
+this (MODEL_TINTED_GLOW), the powerups' veins pale -- the overshield's red
+toward salmon, the active camouflage's blue toward a pale cyan, as Halo's
+added light runs past white in its brightest channel */
+#define TINTED_GLOW_LIFT RGBA32(110, 90, 70, 255)
+/* The tinted glows' modes come before the cloaked units'. Cloaked units need
+only three extra modes with and without fog; skies never inherit unit camouflage. */
 enum { MODEL_CLOAK_TEXTURED, MODEL_CLOAK_GLOW, MODEL_CLOAK_UNTEXTURED,
-	MODEL_CLOAK_KINDS, MODEL_CLOAK_FIRST = 2 * NUMBER_OF_MODEL_MODES,
+	MODEL_CLOAK_KINDS, MODEL_CLOAK_FIRST = MODEL_TINTED_GLOW_FOG + 1,
 	/* the shield's flare, last in the order (n64_render_set_shield_flare):
 	over a drawn body as a decal (the same vertices, the same depth); over a
 	camouflaged body, which writes no depth, or on the shell, a plain depth
@@ -2467,12 +2478,21 @@ enum { MODEL_CLOAK_TEXTURED, MODEL_CLOAK_GLOW, MODEL_CLOAK_UNTEXTURED,
 static rspq_block_t *model_modes[MODEL_MODE_COUNT];
 typedef char verify_model_mode_sort_bits[MODEL_MODE_COUNT <= 32 ? 1 : -1];
 static void flare_veins_update(void);
+static void free_tinted_glow_modes(void);
 /* (SCREEN CHEAT: the object drawn is its flare alone,
 n64_render_object_flare_only; the flat flare's mode, recorded at the start
 with the others, drawn only in a Screen Cheat game, n64_screen_cheat_stub.c,
 set before the level's load) */
 static int flare_only;
 extern unsigned char n64_screen_cheat;
+
+/* a batch drawn as a tinted glow: translucent (MATERIAL_BLEND), not a sky's,
+its texture an intensity */
+static int tinted_glow(sprite_t *sprite, int flags)
+{
+	return sprite && (flags & MATERIAL_BLEND) && !(flags & MATERIAL_SKY) &&
+		(sprite_get_format(sprite) == FMT_I4 || sprite_get_format(sprite) == FMT_I8);
+}
 
 static int model_mode(sprite_t *sprite, int flags, unsigned char opacity)
 {
@@ -2484,6 +2504,8 @@ static int model_mode(sprite_t *sprite, int flags, unsigned char opacity)
 		return MODEL_CLOAK_FIRST + (renderer.fog ? MODEL_CLOAK_KINDS : 0) +
 			(!sprite ? MODEL_CLOAK_UNTEXTURED : flags & (MATERIAL_GLOW | MATERIAL_BLEND) ?
 			MODEL_CLOAK_GLOW : MODEL_CLOAK_TEXTURED);
+	if (tinted_glow(sprite, flags))
+		return renderer.fog ? MODEL_TINTED_GLOW_FOG : MODEL_TINTED_GLOW;
 	if (flags & MATERIAL_SKY)
 		mode += MODEL_MODES_WITH_DEPTH;
 	return renderer.fog ? mode + NUMBER_OF_MODEL_MODES : mode;
@@ -2501,7 +2523,8 @@ static void record_model_modes(int again)
 {
 	for (int mode = 0; mode < MODEL_MODE_COUNT; mode++)
 	{
-		if (model_modes[mode] && !again)
+		/* (the tinted glows' apart: record_tinted_glow_modes) */
+		if ((model_modes[mode] && !again) || mode == MODEL_TINTED_GLOW || mode == MODEL_TINTED_GLOW_FOG)
 			continue;
 		if (mode == MODEL_FLARE_FLAT)
 		{
@@ -2593,6 +2616,35 @@ static void record_model_modes(int again)
 		rdpq_mode_end();
 		if (!cloak && kind == MODEL_MODE_BLEND)
 			rdpq_set_prim_color(RGBA32(255, 255, 255, GLOW_ALPHA));
+		model_modes[mode] = rspq_block_end();
+	}
+}
+
+/* the tinted glows' modes (MODEL_TINTED_GLOW), when a model with such a batch
+is loaded (load_model): the vertices' colour (the light's hue) lifted by ENV,
+TINTED_GLOW_LIFT, as much as the texel is strong (Halo's added light, paler in
+the energy's veins), at the texel's strength; blended toward it, as the other
+glows (the blender wraps on an add), tested against the depth but not
+written. Not antialiased: their blocks need no room for that setting. Freed
+with the map's models (load_models), so a map that draws no such batch keeps
+their room */
+static void record_tinted_glow_modes(void)
+{
+	for (int mode = MODEL_TINTED_GLOW; mode <= MODEL_TINTED_GLOW_FOG; mode++)
+	{
+		if (model_modes[mode])
+			continue;
+		rspq_block_begin();
+		rdpq_mode_begin();
+		rdpq_set_mode_standard();
+		rdpq_mode_zbuf(debug_fog_test != 4, false);
+		rdpq_mode_persp(true);
+		rdpq_mode_fog(mode == MODEL_TINTED_GLOW_FOG ? RDPQ_FOG_STANDARD : 0);
+		rdpq_mode_filter(FILTER_BILINEAR);
+		rdpq_mode_combiner(RDPQ_COMBINER1((TEX0, 0, ENV, SHADE), (0, 0, 0, TEX0)));
+		rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+		rdpq_mode_end();
+		rdpq_set_env_color(TINTED_GLOW_LIFT);
 		model_modes[mode] = rspq_block_end();
 	}
 }
@@ -3528,6 +3580,8 @@ static int load_model(int index, int tier, int gun_first)
 		if (!(run & RUN_HEAD))
 			continue;
 		record_model_modes(0);
+		if (!debug_untextured && tinted_glow(sprite, batch->flags))
+			record_tinted_glow_modes();
 		loaded->setups[b] = record_setup(debug_untextured ? NULL : sprite, batch->flags);
 		rspq_block_begin();
 		/* Each segment's vertices are loaded under its node's matrix times
@@ -3649,6 +3703,7 @@ static void load_models(const char *map_name)
 		for (int i = 0; models.loaded && i < models.header->model_count; i++)
 			drop_model(i);
 		rspq_wait();
+		free_tinted_glow_modes();
 		free(models.sprites);
 		free(models.texture_users);
 		free(models.texture_size);
@@ -5707,6 +5762,18 @@ player's colour on a MATERIAL_CHANGE_COLOR texture (color 0xRRGGBB; white
 leaves it as it is) */
 static int current_model_mode = -1;
 static int current_model_opacity = -1;
+
+/* (with the map's models, load_models: the RSP done with them) */
+static void free_tinted_glow_modes(void)
+{
+	for (int mode = MODEL_TINTED_GLOW; mode <= MODEL_TINTED_GLOW_FOG; mode++)
+	{
+		if (model_modes[mode])
+			rspq_block_free(model_modes[mode]);
+		model_modes[mode] = NULL;
+	}
+	current_model_mode = -1;
+}
 
 static void use_setup(struct loaded_model *loaded, int b, struct model_batch *batch, unsigned long color)
 {
