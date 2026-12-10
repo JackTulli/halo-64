@@ -23,6 +23,7 @@ one of its lines down, squeeze the anamorphic picture's (3/4) or 1.
 
 #include <libdragon.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "n64.h"
@@ -48,10 +49,100 @@ for size) */
 alpha; n64_icon_round's own colours have theirs) */
 static unsigned long fade = 255;
 
-/* the colour the rows after it are filled with, faded */
+/* the buttons' drawing recorded while the cache is on (n64_icon_cache, the
+menu's CONTROLS and CONTROL STYLE pages, which draw the same buttons every
+frame): each button's commands (its colours, rectangles and letter, from
+its left and top) recorded the first time it is drawn at a size and fade,
+and replayed after, without working its rows out again. Off (in a game),
+nothing is recorded and the cache takes no memory */
+struct icon_op
+{
+	unsigned char kind; /* 0 colour, 1 rectangle, 2 letter */
+	unsigned long argb;
+	float x0, x1, scale;
+	int y0, y1;
+	const char *text;
+	const struct n64_font *font;
+};
+struct icon_entry
+{
+	const struct n64_font *font;
+	int code, h, first, count;
+	float px, squeeze, w;
+	unsigned long fade;
+};
+#define ICON_OPS 1024
+#define ICON_ENTRIES 64
+static struct icon_op *icon_ops;
+static struct icon_entry *icon_entries;
+static int icon_op_count, icon_entry_count, recording;
+static float rec_x;
+static int rec_top;
+
+ICONS_CODE void n64_icon_cache(int on)
+{
+	free(icon_ops);
+	free(icon_entries);
+	icon_ops = NULL;
+	icon_entries = NULL;
+	icon_op_count = icon_entry_count = 0;
+	if (on)
+	{
+		icon_ops = malloc(ICON_OPS * sizeof(*icon_ops));
+		icon_entries = malloc(ICON_ENTRIES * sizeof(*icon_entries));
+		if (!icon_ops || !icon_entries)
+			n64_icon_cache(0);
+	}
+}
+
+/* a command recorded (while a button is recorded); a button with more than
+the room left is not kept (recording 2) */
+static ICONS_CODE void record(int kind, unsigned long argb, float x0, int y0, float x1, int y1, const char *text,
+	const struct n64_font *font, float scale)
+{
+	struct icon_op *op;
+
+	if (!recording)
+		return;
+	if (icon_op_count >= ICON_OPS)
+	{
+		recording = 2;
+		return;
+	}
+	op = &icon_ops[icon_op_count++];
+	op->kind = kind;
+	op->argb = argb;
+	op->x0 = x0 - rec_x;
+	op->x1 = x1 - rec_x;
+	op->y0 = y0 - rec_top;
+	op->y1 = y1 - rec_top;
+	op->text = text;
+	op->font = font;
+	op->scale = scale;
+}
+
+/* a button's letter, recorded too */
+static ICONS_CODE void draw_letter(const struct n64_font *font, float x, int y, unsigned long argb, const char *text, float scale)
+{
+	record(2, argb, x, y, x, y, text, font, scale);
+	n64_text_draw_scaled(font, x, y, argb, text, scale);
+}
+
+static void ink_raw(unsigned long argb);
+
+/* the colour the rows after it are filled with, faded (and recorded) */
 static ICONS_CODE void ink(unsigned long argb)
 {
 	unsigned long a = (argb >> 24) * fade / 255;
+
+	record(0, (argb & 0xFFFFFFu) | a << 24, 0.f, 0, 0.f, 0, NULL, NULL, 0.f);
+	ink_raw((argb & 0xFFFFFFu) | a << 24);
+}
+
+/* a colour, as it is (faded already) */
+static ICONS_CODE void ink_raw(unsigned long argb)
+{
+	unsigned long a = argb >> 24;
 
 	rdpq_sync_pipe();
 	rdpq_set_mode_standard();
@@ -63,7 +154,10 @@ static ICONS_CODE void ink(unsigned long argb)
 static ICONS_CODE void fill(float x0, int y0, float x1, int y1)
 {
 	if (x1 > x0 && y1 > y0)
+	{
+		record(1, 0, x0, y0, x1, y1, NULL, NULL, 0.f);
 		rdpq_fill_rectangle(x0, y0, x1, y1);
+	}
 }
 
 /* a round spot of radius r lines about middle, cy (cy a line's top edge or
@@ -91,7 +185,7 @@ ICONS_CODE float n64_icon_round(const struct n64_font *font, float x, int top, i
 	ink(argb);
 	spot(x + across, top + r, r, across, r, w - 2.f * across);
 	if (label)
-		n64_text_draw_scaled(font, x + (w - text) * 0.5f, top + (h - cap) / 2 + cap, label_argb, label, scale);
+		draw_letter(font, x + (w - text) * 0.5f, top + (h - cap) / 2 + cap, label_argb, label, scale);
 	return w;
 }
 
@@ -196,6 +290,38 @@ ICONS_CODE float n64_icon_draw(const struct n64_font *font, int code, float x, i
 		w = 2 * (int)(0.65f * h * px + 0.5f) * squeeze;
 	if (!draw)
 		return w;
+	if (icon_ops)
+	{
+		unsigned long f = (unsigned long)(255.f * MAX(0.f, MIN(alpha, 1.f)));
+
+		for (int i = 0; i < icon_entry_count; i++)
+		{
+			const struct icon_entry *e = &icon_entries[i];
+
+			if (e->font == font && e->code == code && e->h == h && e->px == px && e->squeeze == squeeze && e->fade == f)
+			{
+				for (int k = e->first; k < e->first + e->count; k++)
+				{
+					const struct icon_op *op = &icon_ops[k];
+
+					if (op->kind == 0)
+						ink_raw(op->argb);
+					else if (op->kind == 1)
+						rdpq_fill_rectangle(x + op->x0, top + op->y0, x + op->x1, top + op->y1);
+					else
+						n64_text_draw_scaled(op->font, x + op->x0, top + op->y0, op->argb, op->text, op->scale);
+				}
+				return e->w;
+			}
+		}
+		if (icon_entry_count < ICON_ENTRIES)
+		{
+			recording = 1;
+			rec_x = x;
+			rec_top = top;
+			icon_entries[icon_entry_count] = (struct icon_entry){font, code, h, icon_op_count, 0, px, squeeze, w, f};
+		}
+	}
 	middle = x + w * 0.5f;
 	fade = (unsigned long)(255.f * MAX(0.f, MIN(alpha, 1.f)));
 	white = (WHITE & 0xFFFFFFu) | fade << 24;
@@ -251,7 +377,7 @@ ICONS_CODE float n64_icon_draw(const struct n64_font *font, int code, float x, i
 		key(x, top, w, h, across, tl, tr, small, 0.f);
 		ink(DARK);
 		key(x + rim, top + 1, w - 2 * rim, h - 2, across, MAX(0.f, tl - 1), MAX(0.f, tr - 1), MAX(0.f, small - 1), 0.f);
-		n64_text_draw_scaled(font, x + (w - n64_text_width(font, letter) * squeeze) * 0.5f +
+		draw_letter(font, x + (w - n64_text_width(font, letter) * squeeze) * 0.5f +
 			(code == N64_ICON_L ? shift : -shift), top + (h - cap) / 2 + cap, white, letter, squeeze);
 	}
 	else if (several)
@@ -292,6 +418,14 @@ ICONS_CODE float n64_icon_draw(const struct n64_font *font, int code, float x, i
 				middle + (lit & N64_ICON_LEFT ? 0.4f : 0.5f) * s * across, (int)floorf(cy + s * 0.5f + 0.5f), lit);
 	}
 	fade = 255;
+	if (recording == 1)
+	{
+		icon_entries[icon_entry_count].count = icon_op_count - icon_entries[icon_entry_count].first;
+		icon_entry_count++;
+	}
+	else if (recording == 2)
+		icon_op_count = icon_entries[icon_entry_count].first;
+	recording = 0;
 	return w;
 }
 

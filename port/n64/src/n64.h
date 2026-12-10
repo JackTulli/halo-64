@@ -862,6 +862,10 @@ stick, C up and down (GOLDENEYE, GOLDEN STYLE), the C buttons (NORTH), a
 two-controller scheme's LEFT or RIGHT stick; "" for a GameCube
 controller's */
 const char *n64_look_input_text(int port);
+/* the buttons' drawing recorded and replayed while on (n64_icons.c): the
+menu's CONTROLS and CONTROL STYLE pages turn it on while they show; off, its
+memory given back */
+void n64_icon_cache(int on);
 
 /* ---------- the menu (n64_menu.c): split screen multiplayer's setup */
 
