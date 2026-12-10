@@ -177,14 +177,17 @@ const char *n64_menu_game_variant(int type) { return type >= 0 && type < GAME_TY
 int n64_menu_game_teams(int type) { return type >= 0 && type < GAME_TYPE_COUNT && game_types[type].teams; }
 
 /* the index-th player's colour, as before (its place's; the team's with
-teams), but in a local multiplayer game without teams the colour its
-controller's player chose (the pause menu's COLOR page) */
+teams; Firefight's red: it plays as one team, Halo's red one, n64_game.c),
+but in a local multiplayer game without teams the colour its controller's
+player chose (L and R on the setup page, the pause menu's COLOR page) */
 static int player_colour(const struct n64_menu_choice *c, int index)
 {
 	int chosen = n64_controls[c->ports[index] & 3].colour;
 
-	if (c->firefight || c->campaign)
+	if (c->campaign)
 		return player_colors[index & 3];
+	if (c->firefight)
+		return 2;
 	if (n64_menu_game_teams(c->game_type))
 		return c->teams[index] ? 3 : 2;
 	if (!N64_PLAYER_COLOURS || c->online || !chosen)
@@ -2134,9 +2137,40 @@ static void setup_roster_text(const struct n64_menu_choice *c, char *text, size_
 	else if (c->firefight)
 		snprintf(text, size, "%d PLAYER%s / CO-OP", c->player_count, c->player_count == 1 ? "" : "S");
 	else
-		snprintf(text, size, "%d PLAYER%s + %d BOT%s%s", c->player_count,
-			c->player_count == 1 ? "" : "S", c->bots, c->bots == 1 ? "" : "S",
-			setup_burning(c) ? " - YOUR CONSOLE WILL BURN" : setup_experimental(c) ? " (EXPERIMENTAL)" : "");
+		snprintf(text, size, "%d PLAYER%s + %d BOT%s", c->player_count,
+			c->player_count == 1 ? "" : "S", c->bots, c->bots == 1 ? "" : "S");
+}
+
+/* the setup's and TEAM SETUP's page: the title, and on the right the
+roster, the bots' warning after it in orange (on every row, beside its
+cause) */
+static __attribute__((cold, noinline)) void setup_page(const struct n64_menu_choice *c, const char *title)
+{
+	const char *badge = setup_burning(c) ? " - YOUR CONSOLE WILL BURN" : setup_experimental(c) ? " (EXPERIMENTAL)" : "";
+	char roster[48];
+
+	setup_roster_text(c, roster, sizeof(roster));
+	page(title, NULL);
+	text_right(menu.small, SAFE_RIGHT - 8 - n64_text_width(menu.small, badge), 60, TEXT_COLOR, roster);
+	text_right(menu.small, SAFE_RIGHT - 8, 60, TEXT_WARNING, badge);
+}
+
+/* a player on the menu: their name in capitals, or PLAYER and their
+controller port's number */
+static __attribute__((cold, noinline)) const char *player_title(int port, char *text, int size)
+{
+	int i = 0, name_index = N64_PLAYER_NAMES ? n64_controls[port & 3].name : 0;
+	const char *name = name_index ? n64_player_name(name_index - 1) : NULL;
+
+	if (!name)
+		snprintf(text, size, "PLAYER %d", (port & 3) + 1);
+	else
+	{
+		for (; name[i] && i < size - 1; i++)
+			text[i] = name[i] >= 'a' && name[i] <= 'z' ? name[i] - 32 : name[i];
+		text[i] = 0;
+	}
+	return text;
 }
 
 /* the joined players' second controllers (two-controller schemes,
@@ -2227,6 +2261,7 @@ static void draw_player_cards(const struct n64_menu_choice *c, int teams, int ch
 	{
 		int x = SAFE_LEFT + p * 146, y = 338, w = 138, h = 92, center = x + w / 2;
 		int slot = -1, owner = -1;
+		unsigned long rgb;
 		for (int i = 0; i < c->player_count; i++)
 			if (c->ports[i] == p) slot = i;
 		for (int i = 0; i < 4; i++)
@@ -2236,8 +2271,7 @@ static void draw_player_cards(const struct n64_menu_choice *c, int teams, int ch
 		if (slot < 0 && owner >= 0)
 		{
 			/* (a two-controller player's other hand) */
-			snprintf(value, sizeof(value), "PLAYER %d", owner + 1);
-			text_centered(menu.large, center, y + 30, TEXT_COLOR, value);
+			text_centered_fit(menu.large, center, y + 30, TEXT_COLOR, player_title(owner, value, sizeof(value)), w - 12);
 			text_centered(menu.small, center, y + 56, TEXT_BRIGHT, "2ND CONTROLLER");
 			text_centered(menu.small, center, y + 76, TEXT_DIM, p > owner ? "RIGHT HAND" : "LEFT HAND");
 			continue;
@@ -2256,13 +2290,24 @@ static void draw_player_cards(const struct n64_menu_choice *c, int teams, int ch
 				text_centered(menu.small, center, y + 52, TEXT_DIM, "NO CONTROLLER");
 			continue;
 		}
-		snprintf(value, sizeof(value), "PLAYER %d", p + 1);
-		text_centered(menu.large, center, y + 26, TEXT_BRIGHT, value);
-		/* (the setup's shade: the team's colour, else card_colour's) */
-		panel(x + 12, y + 36, x + w - 12, y + 62, 0xFF000000 | (teams ? team_rgb[c->teams[slot]] :
-			card_colour(c, slot)));
+		/* (the player's name: C-left and C-right) */
+		text_centered_fit(menu.large, center, y + 26, TEXT_BRIGHT, player_title(p, value, sizeof(value)), w - 12);
+		/* (the setup's shade: the team's colour, else card_colour's; on it
+		the team, or without teams the colour's name in dark letters on a
+		light colour, between the L and R buttons that step it) */
+		rgb = teams ? team_rgb[c->teams[slot]] : card_colour(c, slot);
+		panel(x + 12, y + 36, x + w - 12, y + 62, 0xFF000000 | rgb);
 		if (teams)
 			text_centered(menu.small, center, y + 55, TEXT_BRIGHT, c->teams[slot] ? "BLUE TEAM" : "RED TEAM");
+		else if (N64_PLAYER_COLOURS && !DIFFICULTY_GAME(c))
+		{
+			int light = 299 * (rgb >> 16) + 587 * ((rgb >> 8) & 0xFF) + 114 * (rgb & 0xFF) > 150000;
+
+			line_fit(menu.small, x + 15, y + 55, 0, 0, N64_TEXT_L, w, ROW_BUTTON(menu.small));
+			line_fit(menu.small, x + w - 15, y + 55, 1, 0, N64_TEXT_R, w, ROW_BUTTON(menu.small));
+			text_centered_fit(menu.small, center, y + 55, light ? 0xFF101820u : TEXT_BRIGHT,
+				n64_colour_names[player_colour(c, slot)], w - 66);
+		}
 		/* (two controllers: the other one's port, or that it is missing) */
 		if (N64_SCHEME_IS_DUAL(n64_controls_scheme(p)) && !choosing_team)
 		{
@@ -2272,17 +2317,22 @@ static void draw_player_cards(const struct n64_menu_choice *c, int teams, int ch
 				partner[p] >= 0 ? value : "NO 2ND CONTROLLER", w - 12);
 		}
 		else
-			line_fit(menu.small, center, y + 82, 2, TEXT_DIM, choosing_team ? N64_TEXT_DPAD_LEFT_RIGHT " TEAM" : teams ?
-				N64_TEXT_R " TEAM" : c->player_count > 1 ? N64_TEXT_B " LEAVE" : N64_TEXT_B " BACK", w - 12,
-				ROW_BUTTON(menu.small));
+			/* (the player's own buttons: with names, C-left / C-right for
+			the name; then in a team game R, which moves the player to the
+			other team (Z for TEAM SETUP is on the foot line), else B as it
+			acts) */
+			line_fit(menu.small, center, y + 82, 2, TEXT_DIM, choosing_team ? N64_TEXT_DPAD_LEFT_RIGHT " TEAM" :
+				N64_PLAYER_NAMES ? teams ? N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_R " TEAM" : c->player_count > 1 ?
+				N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_B " LEAVE" : N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_B " BACK" :
+				teams ? N64_TEXT_R " TEAM" : c->player_count > 1 ? N64_TEXT_B " LEAVE" : N64_TEXT_B " BACK",
+				w - 8, ROW_BUTTON(menu.small));
 	}
 }
 
 static void draw_teams(const struct n64_menu_choice *c)
 {
 	char text[64];
-	setup_roster_text(c, text, sizeof(text));
-	page("TEAM SETUP", text);
+	setup_page(c, "TEAM SETUP");
 	for (int team = 0; team < 2; team++)
 	{
 		int x0 = SAFE_LEFT + team * 296, x1 = x0 + 280, center = (x0 + x1) / 2;
@@ -2301,15 +2351,14 @@ static void draw_teams(const struct n64_menu_choice *c)
 		snprintf(text, sizeof(text), "%d PLAYER%s + %d BOT%s", human_count,
 			human_count == 1 ? "" : "S", bot_count, bot_count == 1 ? "" : "S");
 		text_centered(menu.small, center, 135, TEXT_COLOR, text);
-		/* Humans keep their physical-port labels. Bots use the same stable
-		name/profile plan and team allocator as the match's native roster. */
+		/* Humans by their names (or physical-port labels), in port order.
+		Bots use the same stable name/profile plan and team allocator as the
+		match's native roster. */
 		for (int p = 0; p < 4; p++)
 			for (int i = 0; i < c->player_count; i++)
 				if (c->ports[i] == p && c->teams[i] == team)
-				{
-					snprintf(text, sizeof(text), "PLAYER %d", p + 1);
-					text_centered(menu.small, center, 164 + row++ * spacing, TEXT_BRIGHT, text);
-				}
+					text_centered(menu.small, center, 164 + row++ * spacing, TEXT_BRIGHT,
+						player_title(p, text, sizeof(text)));
 		for (int b = 0; b < c->bots; b++)
 			if (n64_bot_lobby_team(b, c->teams, c->player_count) == team)
 			{
@@ -2320,28 +2369,27 @@ static void draw_teams(const struct n64_menu_choice *c)
 			text_centered(menu.small, center, 189, TEXT_DIM, "NO PLAYERS");
 	}
 	draw_player_cards(c, 1, 1);
-	hints(setup_burning(c) ? "YOUR CONSOLE WILL BURN   LEFT  RED   RIGHT  BLUE   START  PLAY" :
-		setup_experimental(c) ? "EXPERIMENTAL   LEFT  RED   RIGHT  BLUE   A/B  BACK   START  PLAY" :
-		"LEFT  RED     RIGHT  BLUE     A/B  BACK     START  PLAY");
+	/* (the bots' warning on the roster line above) */
+	hints("LEFT  RED     RIGHT  BLUE     A/B  BACK     START  PLAY");
 }
 
 /* the setup page's foot line, as the chosen row: A only where a joined
 player's A acts on it (SKILL, SELECT for CONTENT OPTIONS, PLAY for START
 GAME; a free controller's card says PRESS A TO JOIN where it can join),
 and B as it acts, as on the player's card: a player's B takes them out,
-the last one back to the title. (Beside the warning that the bots are too
-many there is no room for B and Z) */
+the last one back to the title; in a team game Z for TEAM SETUP. (A
+player's name, colour and team buttons are on their card; the bots' warning
+is on the roster line) */
 static __attribute__((cold, noinline)) void setup_hints(const struct n64_menu_choice *c, int row, int teams)
 {
-	int joined = c->player_count > 0, bots = !DIFFICULTY_GAME(c) && row == ROW_BOTS, burning = setup_burning(c);
+	int joined = c->player_count > 0, bots = !DIFFICULTY_GAME(c) && row == ROW_BOTS;
 	char foot[112];
 
-	snprintf(foot, sizeof(foot), "%s   %s   %s   %s   %s",
-		burning ? "YOUR CONSOLE WILL BURN" : setup_experimental(c) ? "EXPERIMENTAL" : "",
+	snprintf(foot, sizeof(foot), "%s   %s   %s   %s",
 		bots ? joined ? "LEFT/RIGHT  BOTS   A  SKILL" : "LEFT/RIGHT  BOTS" :
 			joined && !DIFFICULTY_GAME(c) && row == ROW_OPTIONS ? "A  SELECT" : "",
-		bots || burning ? "" : c->player_count > 1 ? "B  LEAVE" : "B  BACK",
-		bots || burning || !teams ? "" : "Z  TEAMS",
+		bots ? "" : c->player_count > 1 ? "B  LEAVE" : "B  BACK",
+		bots || !teams ? "" : "Z  TEAMS",
 		joined && row == ROW_START ? "A/START  PLAY" : "START  PLAY");
 	hints(foot);
 }
@@ -2349,13 +2397,12 @@ static __attribute__((cold, noinline)) void setup_hints(const struct n64_menu_ch
 static void draw_setup(const struct n64_menu_choice *c, int row, int score_index)
 {
 	static const char *labels[ROW_COUNT] = {"GAME TYPE", "MAP", "SCORE TO WIN", "BOTS        A  SKILL", "CONTENT OPTIONS", "START GAME"};
-	char value[48], roster[48];
+	char value[48];
 	/* (Firefight: the difficulty in the game type's row, no score; the
 	players one team) */
 	int teams = !DIFFICULTY_GAME(c) && n64_menu_game_teams(c->game_type);
 
-	setup_roster_text(c, roster, sizeof(roster));
-	page(c->campaign ? "CAMPAIGN" : c->firefight ? "FIREFIGHT" : "MULTIPLAYER", roster);
+	setup_page(c, c->campaign ? "CAMPAIGN" : c->firefight ? "FIREFIGHT" : "MULTIPLAYER");
 	/* the rows on the left: what it is above, its value below */
 	for (int r = 0; r < ROW_COUNT; r++)
 	{
@@ -2378,9 +2425,7 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 			continue;
 		}
 		menu_text(menu.small, x0 + 14, y + 13, selected ? TEXT_COLOR : TEXT_DIM,
-			DIFFICULTY_GAME(c) && r == ROW_GAME_TYPE ? "DIFFICULTY" :
-			r == ROW_BOTS && setup_burning(c) ? "BOTS - YOUR CONSOLE WILL BURN" :
-			r == ROW_BOTS && setup_experimental(c) ? "BOTS (EXPERIMENTAL)" : labels[r]);
+			DIFFICULTY_GAME(c) && r == ROW_GAME_TYPE ? "DIFFICULTY" : labels[r]);
 		if (r == ROW_GAME_TYPE && DIFFICULTY_GAME(c))
 			snprintf(value, sizeof(value), "%s", difficulties[c->difficulty & 3]);
 		else if (r == ROW_GAME_TYPE)
