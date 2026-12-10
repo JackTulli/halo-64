@@ -2452,8 +2452,9 @@ enum { MODEL_MODE_TEXTURED, MODEL_MODE_GLOW, MODEL_MODE_UNTEXTURED, MODEL_MODE_C
 	/* the same, for skies: no depth */
 	NUMBER_OF_MODEL_MODES = MODEL_MODES_WITH_DEPTH * 2 };
 /* a translucent glow whose texture is an intensity (I4 or I8: the powerups'
-energy, tools/n64/models.py tinted_glow_texture): the texel its strength, the
-vertices its colour, paler where it is strong; without and with fog, after
+energy and glass, tools/n64/models.py tinted_glow_texture,
+tinted_glass_texture): the texel its strength, the vertices its colour, paler
+where it is strong; without and with fog, after
 the modes above in the draws' order. Recorded only when a model with such a
 batch is loaded, dropped with the map's models (record_tinted_glow_modes) */
 enum { MODEL_TINTED_GLOW = 2 * NUMBER_OF_MODEL_MODES, MODEL_TINTED_GLOW_FOG };

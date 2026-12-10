@@ -142,6 +142,17 @@ POWERUP_GLOW_SIZE = 64
 # (texels whose light is under this share of white lie outside the energy's
 # shape, the holes in its sphere: transparent)
 POWERUP_GLOW_EDGE = 0.03
+# the powerups' glass (tinted_glass_texture): a film at POWERUP_GLASS_ALPHA,
+# its vertices' colour the background tint times POWERUP_GLASS_SHADE; the
+# tinted glow's mode adds the texel times its lift (n64_render.c
+# TINTED_GLOW_LIFT: 0.24 x (110, 90, 70), about +26, +21, +17 of 255), so the
+# film is about (152, 155, 208) of 255; one-sided -- the pyramid
+# and the cube are closed and convex, so their front panes alone cover the
+# whole shape once (two-sided, each pixel was drawn twice for the same flat
+# film); Halo multiplies what is behind by the tint and adds faint
+# reflections, which the blender cannot: a faint grey-blue film
+POWERUP_GLASS_SHADE = 0.75
+POWERUP_GLASS_ALPHA = 0.24
 
 
 # the active camouflage's and the overshield's energy shaders, by name (Bungie's
@@ -150,6 +161,8 @@ POWERUP_GLOW_EDGE = 0.03
 # full spectrum vision)
 POWERUP_ENERGY_SHADERS = frozenset(("powerups\\over shield\\shaders\\over shield",
                                     "powerups\\active camoflage\\shaders\\active camoflage"))
+# their models (tinted_glass_texture: their glass alone)
+POWERUP_MODELS = frozenset(("powerups\\over shield\\over shield", "powerups\\active camoflage\\active camoflage"))
 
 
 def is_powerup_energy(shader_name):
@@ -279,6 +292,9 @@ class ModelConverter:
         # intensity textures of translucent glows, their vertices' colour
         # unlit (tinted_glow_texture: MATERIAL_BLEND)
         self.tinted_glows = set()
+        # (the model being written, its tag's name in lower case: the
+        # powerups' glass is drawn on the two pickups' models alone)
+        self.current_model = ""
         # by model tag index: a factor for its vertices' positions, flags
         # for its batches, no far version (tools/n64/ui.py's sky)
         self.position_scales = {}
@@ -489,11 +505,19 @@ class ModelConverter:
             texture = self.glass_tint_texture(tag)
             if texture >= 0:
                 return texture, flags | MATERIAL_BLEND, None
-        # the powerups' glass panels, near clear in Halo (a faint blue tint,
-        # faint reflections), left out: cut-outs of their grey reflection
-        # cube, they were grey patches over the energy inside
+        # the powerups' glass (the active camouflage's pyramid, the
+        # overshield's cube, which their clamps hold): near clear in Halo, a
+        # faint blue tint and faint reflections -- a faint film of its tint
+        # (its first map, a grey reflection cube, was a grey patch over the
+        # energy inside; left out, the clamps floated)
         if tag.group_name == "sgla" and tag.name.lower().endswith("\\powerup glass"):
-            return None, 0, None
+            # (on the two pickups' models alone: a Custom Edition map's other
+            # powerups -- double speed, full spectrum vision -- and the item
+            # collection's model share this shader and keep it left out)
+            texture = self.tinted_glass_texture(tag) if self.current_model in POWERUP_MODELS else -1
+            if texture < 0:
+                return None, 0, None
+            return texture, (flags | MATERIAL_BLEND) & ~MATERIAL_TWO_SIDED, None
         # the active camouflage's and the overshield's energy (the
         # camouflage's blue, the overshield's red: grey noise maps coloured by
         # the shader's stages, added to the frame in Halo; the PC version's, a
@@ -758,6 +782,27 @@ class ModelConverter:
         dust = maps[0][1]
         lift = 1.0 + 2.0 * sum(sum(ch.getdata()) for ch in dust.split()) / (3 * dust.width * dust.height * 255.0)
         return colour.resize((size, size), Image.BILINEAR).point(lambda v: min(255, int(v * lift)))
+
+    def tinted_glass_texture(self, shader_tag):
+        """a powerup's glass as a tinted glow (tinted_glow_texture's drawing):
+        an intensity texture (I8) of POWERUP_GLASS_ALPHA, its vertices' colour
+        the glass's background tint times POWERUP_GLASS_SHADE (the mode adds
+        TINTED_GLOW_LIFT times the texel: the film about (152, 155, 208) of
+        255), or -1 if it has no tint"""
+        key = ("tinted glass", shader_tag.index)
+        if key in self.masked:
+            return self.masked[key]
+        index = -1
+        fields = self.f("ShaderTransparentGlass")
+        tint = struct.unpack("<3f", self.map.read(shader_tag.address + fields["background tint color"], 12)) \
+            if "background tint color" in fields else (0.0, 0.0, 0.0)
+        if max(tint) > 0.05:
+            index = self.textures.write_texture(Image.new("L", (4, 4), round(POWERUP_GLASS_ALPHA * 255)),
+                                                shader_tag.name, fmt="I8")
+            self.texture_colour[index] = tuple(max(0.0, min(1.0, c)) * POWERUP_GLASS_SHADE for c in tint)
+            self.tinted_glows.add(index)
+        self.masked[key] = index
+        return index
 
     def glass_tint_texture(self, shader_tag):
         """a glass shader's tint seen face on (its perpendicular tint, else
@@ -1281,6 +1326,7 @@ class ModelConverter:
             first_batch = len(batches)
             self.current_scale = self.position_scales.get(tag.index, 1.0)
             self.current_flags = self.extra_flags.get(tag.index, 0)
+            self.current_model = tag.name.lower()
             a = tag.address
             u_scale, v_scale = struct.unpack("<2f", self.map.read(a + mf["base map u scale"], 8))
             u_scale = u_scale or 1.0
