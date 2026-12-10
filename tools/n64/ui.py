@@ -28,8 +28,8 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from . import toolpaths
 from .bitmaps import bitmap_images, decode
-from .level import MKSPRITE, MATERIAL_TWO_SIDED
-from .models import ModelConverter, strip_triangles, transform_point
+from .level import MKSPRITE, MATERIAL_GLOW, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED
+from .models import MODEL_SCALE, ModelConverter, strip_triangles, transform_point
 from .repack import Repacker
 from .tagdefs import TagDefinitions
 from .xboxmap import XboxMap
@@ -42,10 +42,51 @@ RING = "scenery\\halo\\halo"
 SKY_RADIUS = 30.0
 # a model batch drawn first, without depth (models.py, n64_render.c)
 MATERIAL_SKY = 64
-# the sky's backdrop baked at this many texels a side (in 64-texel windows,
-# models.py's atlas_windows), and about how many stars it keeps
-SKY_ATLAS = 256
-SKY_STARS = 1800
+# the sky's nebula (the space shader's map that the stars are added to;
+# Halo draws the shader unlit): its brightness an I8 texture SKY_SIZE a side
+# (each texel the brightest of its colour's channels, stretched to the full
+# range), its colour on the vertices (the map blurred by SKY_HUE_BLUR of its
+# texels, over that brightest channel, times the stretch undone: the RDP's
+# texture x shade gives the map's colour back), no light. (It was baked with
+# the stars into one CI4 64x64 under the models' light: 16 colours for the
+# whole sphere drew flat blotches with hard edges, at half brightness away
+# from the light, and the stars, far finer than its texels, came out as
+# grey speckle.)
+SKY_SIZE = 64
+SKY_HUE_BLUR = 6
+# the sky's stars: Halo's star layer (the space shader's star mask times its
+# star map, tiled 16 x 10 times round the sphere) as points on the N64
+# (n64_title_stars.c, a module): the TITLE_STARS brightest over the whole
+# sphere, about 300 a screen. A star's brightness is the light of its texels
+# (the star map's 3x3 about its peak, times the mask) times
+# STAR_TEXEL_SHARE: a texel covers about 0.52 of a screen pixel (the title
+# shows that map at ~1.9 texels a pixel: 1.24 across, 1.56 down), and the
+# star's light is split over the two bright rows of its point. In
+# ui/stars.bin: STAR_LEVELS brightnesses, the stars by cell of a cube about
+# the eye (STAR_GRID cells a face side), then by brightness, each star two
+# bytes: its place in its cell (256 steps a side)
+TITLE_STARS = 3600
+STAR_TEXEL_SHARE = 0.26
+STAR_LEVELS = 8
+STAR_GRID = 8  # (even: the N64 tests blocks of 2x2 cells first)
+# the sky's galaxy band. Halo adds it to what is behind it (its shader,
+# sky_x10's galaxy, the maps' own: framebuffer blend "add", one 1024x256
+# map); as a glow it was a cut-out, a 32x8 texture drawn opaque where its
+# alpha passed half: a hard-edged pale blotch. Here an I4 texture,
+# GALAXY_SIZE, each texel the brightest channel of the map at that size;
+# the renderer blends it over the sky with that intensity, I, as the alpha
+# (n64_render.c, the sky's glow mode): out = colour x I + behind x (1 - I),
+# its colour on a ramp from the vertices' colour, where the band is dim, to
+# white, by the same intensity. The vertices' colour is fit to the map by
+# least squares with the ramp's bright end white (the mode takes the dim
+# end from the vertices' colour; a model batch has no second colour for the
+# bright end; the maps' galaxy has a pale yellow end: polish space sky,
+# sky.py). Its quads cut to the rows that hold a texel above zero
+# (the RDP steps every pixel of a triangle, the empty ones too), grown by
+# the bilinear filter's reach, GALAXY_GROW texels
+GALAXY = "\\galaxy"
+GALAXY_SIZE = (128, 64)
+GALAXY_GROW = 1.5
 # the sky's planets, Threshold and Basis: left out (as cut-outs of their
 # transparent shaders they looked crude)
 SKY_LEFT_OUT = ("\\threshold", "\\basis")
@@ -73,6 +114,51 @@ RING_HULL = "\\halo outer ring"
 HULL_SIZE = 64
 HULL_DETAIL_SIZE = 32
 HULL_DETAIL_FACTOR = 0.5
+# The ring's vertices near the title camera are grouped by place, each group
+# drawn under a node of its own whose origin is its group's centre
+# (UIModels.ring_grouped): a grid of cubes RING_GROUP model units (2 world
+# units) a side about the ring's centre. The ring is ~19 world units in
+# radius, so every vertex lay ~19,600 of its model units from its one
+# origin, and the RSP's 16.16 rounding of the ring's matrix times the
+# camera's moved each vertex by up to that many times its step, frame to
+# frame as the camera turned: close to the eye the corners of the ring's
+# large triangles stepped back and forth, and the texture inside them
+# crawled with them (port/n64/src/n64_menu.c). Within its cube a vertex
+# lies at most ~1,450 units from its origin. Only the vertices within
+# RING_GROUP_REACH world units of the camera points' bounding sphere are
+# grouped; the rest stay on the ring's own node (origin at its centre), at
+# least that far from the eye, where the rounding is already under the
+# RSP's own quarter-pixel step (each segment under a node of its own costs
+# the RSP a matrix: all of the ring in groups, 501 segments instead of 46,
+# took ~5.7 ms more a frame in the emulator). The groups (at most
+# RING_GROUPS_MAXIMUM, n64_menu.c's) and their origins follow the camera
+# points in ui/scene.bin (export_ring_groups)
+RING_GROUP = 2048
+RING_GROUP_REACH = 8.0
+RING_GROUPS_MAXIMUM = 64
+# The ring's triangles near the title camera's path, split before they are
+# grouped (UIModels.ring_split). The camera passes 0.5-0.9 world units over
+# the ring's outer surface, and one of its triangles there (edges of about
+# 1 unit) had a corner beside the eye, past tiny3d's guard band: the RSP
+# clipped it, and what it drew was a polygon up to the guard band's whole
+# width (2,560 pixels), of which the top of the screen, behind the logo,
+# showed. Its texture sat 0.05-0.1 texels off its place, a different
+# amount each frame; that surface is magnified 12-23 pixels a texel there,
+# so it moved by 1-2 pixels from frame to frame, the rest of the ring 0.1-
+# 0.3 (measured in the emulator (ares); the error grows with the clipped
+# polygon's size, so the inference is the precision of the RSP's triangle
+# set-up for very large triangles). Split, the pieces that show are small,
+# and while the camera is within the reach (title time 0-35 s) those
+# still clipped cover under 0.5 % of the screen. Each level splits the
+# triangles within its reach of the path (world units) at their shared
+# edges' middles (ring_split); a wider reach costs more triangles for no
+# less movement, a narrower one leaves more (0.9 and 0.65: 246 more, of
+# 2,880)
+RING_SPLIT = (0.9, 0.65)
+# the scenario's camera points in the order the title's camera visits them,
+# round and round (port/n64/src/n64_menu.c camera_path)
+RING_CAMERA_PATH = ("uicam", "point_2", "point_3", "point_4", "point_5", "point_6", "point_7", "point_8", "point_9",
+                    "point_10", "point_11")
 # the title's logo: HALO with a 64 under it (logo_64), in Will Turnbow's
 # fan-made Halo font (dafont.com "Halo", free: ~/n64/fonts/Halo.ttf; without
 # it the logo is Halo's own alone)
@@ -256,7 +342,9 @@ def export_scene(xmap, defs, out):
     """ui/scene.bin: 'H64S', the sky's and the ring's model tag indices
     (u16 each), the ring's node matrix (scale, forward, left, up, position:
     Halo's real_matrix4x3), the camera points' count, then each one's
-    name[32], position, forward, up and vertical field of view"""
+    name[32], position, forward, up and vertical field of view (the ring's
+    groups follow, export_ring_groups). Returns the camera points' count,
+    the ring's node matrix and the camera points (name, position)"""
     scenario = xmap.scenario
     f = {fl.name: o for o, fl in defs.fields("Scenario")}
     a = scenario.address
@@ -272,6 +360,7 @@ def export_scene(xmap, defs, out):
     cc, cp = struct.unpack("<iI", xmap.read(a + f["cutscene camera points"], 8))
     cf = {fl.name: o for o, fl in defs.fields("ScenarioCutsceneCameraPoint")}
     csize = defs.size("ScenarioCutsceneCameraPoint")
+    points = []
     sky = [t.index for t in xmap.tags if t.group_name == "mode" and t.name == SKY]
     ring_model = [t.index for t in xmap.tags if t.group_name == "mode" and t.name == RING]
     out_data = b"H64S" + struct.pack(">HH", sky[0] if sky else 0xFFFF, ring_model[0] if ring_model else 0xFFFF)
@@ -284,9 +373,67 @@ def export_scene(xmap, defs, out):
         fov = struct.unpack_from("<f", raw, cf["field of view"])[0]
         forward, left, up = rotation(yaw, pitch, roll)
         out_data += name + b"\0" * (32 - len(name)) + struct.pack(">10f", *position, *forward, *up, fov)
+        points.append((name.decode("latin-1"), position))
     out.mkdir(parents=True, exist_ok=True)
     (out / "scene.bin").write_bytes(out_data)
-    return cc
+    return cc, ring, points
+
+
+def point_segment_distance(p, a, b):
+    """the least distance from point p to segment ab (a point if a = b)"""
+    ab = [b[k] - a[k] for k in range(3)]
+    length = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]
+    t = max(0.0, min(1.0, sum((p[k] - a[k]) * ab[k] for k in range(3)) / length)) if length else 0.0
+    return math.dist(p, [a[k] + t * ab[k] for k in range(3)])
+
+
+def point_triangle_distance(p, a, b, c):
+    """the least distance from point p to triangle abc (Ericson, Real-Time
+    Collision Detection, 5.1.5); a triangle without area (corners at one
+    place or in a line), the least distance to its edges"""
+    sub = lambda x, y: [x[k] - y[k] for k in range(3)]
+    dot = lambda x, y: x[0] * y[0] + x[1] * y[1] + x[2] * y[2]
+    ab, ac, ap = sub(b, a), sub(c, a), sub(p, a)
+    normal = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]]
+    if dot(normal, normal) <= 1e-12 * dot(ab, ab) * dot(ac, ac):
+        return min(point_segment_distance(p, a, b), point_segment_distance(p, b, c), point_segment_distance(p, c, a))
+    d1, d2 = dot(ab, ap), dot(ac, ap)
+    if d1 <= 0 and d2 <= 0:
+        return math.dist(p, a)
+    bp = sub(p, b)
+    d3, d4 = dot(ab, bp), dot(ac, bp)
+    if d3 >= 0 and d4 <= d3:
+        return math.dist(p, b)
+    vc = d1 * d4 - d3 * d2
+    if vc <= 0 and d1 >= 0 and d3 <= 0:
+        v = d1 / (d1 - d3)
+        return math.dist(p, [a[k] + v * ab[k] for k in range(3)])
+    cp = sub(p, c)
+    d5, d6 = dot(ab, cp), dot(ac, cp)
+    if d6 >= 0 and d5 <= d6:
+        return math.dist(p, c)
+    vb = d5 * d2 - d1 * d6
+    if vb <= 0 and d2 >= 0 and d6 <= 0:
+        w = d2 / (d2 - d6)
+        return math.dist(p, [a[k] + w * ac[k] for k in range(3)])
+    va = d3 * d6 - d5 * d4
+    if va <= 0 and (d4 - d3) >= 0 and (d5 - d6) >= 0:
+        w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+        return math.dist(p, [b[k] + w * (c[k] - b[k]) for k in range(3)])
+    denom = 1 / (va + vb + vc)
+    v, w = vb * denom, vc * denom
+    return math.dist(p, [a[k] + ab[k] * v + ac[k] * w for k in range(3)])
+
+
+def export_ring_groups(models, path):
+    """after ui/scene.bin's camera points: the ring's groups by place
+    (UIModels.ring_grouped), their count (u32), then each one's origin (3
+    floats: the ring's node space, world units), in the order of their
+    nodes"""
+    with open(path, "ab") as f:
+        f.write(struct.pack(">I", len(models.ring_groups)))
+        for cube in sorted(models.ring_groups, key=models.ring_groups.get):
+            f.write(struct.pack(">3f", *(k * RING_GROUP / MODEL_SCALE for k in cube)))
 
 
 def chicago_maps(xmap, defs, shader_tag):
@@ -306,67 +453,204 @@ def chicago_maps(xmap, defs, shader_tag):
     return maps
 
 
-def tiled(xmap, defs, tag, u_scale, v_scale, size, pool=False):
-    """a map tiled u_scale by v_scale times over size x size texels: averaged,
-    or with pool the brightest of the texels each one covers"""
-    img = decode(xmap, bitmap_images(xmap, tag, defs)[0], 4096).convert("RGB")
-    tiles_u, tiles_v = max(1, round(u_scale)), max(1, round(v_scale))
-    sheet = Image.new("RGB", (img.width * tiles_u, img.height * tiles_v))
-    for y in range(tiles_v):
-        for x in range(tiles_u):
-            sheet.paste(img, (x * img.width, y * img.height))
-    if not pool:
-        return sheet.resize((size, size), Image.BICUBIC)
-    step_x, step_y = sheet.width / size, sheet.height / size
-    result = Image.new("RGB", (size, size))
-    for dy in range(max(1, int(step_y))):
-        for dx in range(max(1, int(step_x))):
-            sample = sheet.transform((size, size), Image.AFFINE, (step_x, 0, dx, 0, step_y, dy), Image.NEAREST)
-            result = ImageChops.lighter(result, sample)
-    return result
-
-
-def space_backdrop(xmap, defs, shader_tag, size=SKY_ATLAS, stars=SKY_STARS):
+def space_nebula(xmap, defs, shader_tag):
     """the menu sky's space shader (a chicago shader: star mask times stars,
-    plus space, added to a black framebuffer) baked into one image. The
-    stars are tiled far finer than any N64 texture shows: the brightest in
-    each place are kept, spaced out, about as many as the screen shows"""
+    plus space, added to a black framebuffer): its last map, the nebula the
+    others are added to, as RGB"""
+    tag = chicago_maps(xmap, defs, shader_tag)[-1][0]
+    return decode(xmap, bitmap_images(xmap, tag, defs)[0], 4096).convert("RGB")
+
+
+def bilinear_wrapped(image, uv):
+    """an RGB image's colour at a texture coordinate (1 = the whole image),
+    filtered, repeating"""
+    w, h = image.size
+    x, y = uv[0] * w - 0.5, uv[1] * h - 0.5
+    x0, y0 = math.floor(x), math.floor(y)
+    fx, fy = x - x0, y - y0
+    texel = lambda i, j: image.getpixel(((x0 + i) % w, (y0 + j) % h))
+    return tuple((texel(0, 0)[k] * (1 - fx) + texel(1, 0)[k] * fx) * (1 - fy) +
+                 (texel(0, 1)[k] * (1 - fx) + texel(1, 1)[k] * fx) * fy for k in range(3))
+
+
+def star_field(xmap, defs, shader_tag, count=TITLE_STARS):
+    """the menu sky's space shader's stars (its first map, the star mask,
+    times its second, the star map, each tiled by its scale): the count
+    brightest, (u, v, brightness 0-255+) in the shader's texture
+    coordinates (1 = the nebula map once)"""
     maps = chicago_maps(xmap, defs, shader_tag)
-    # (the Xbox's order: current map, then the next by the colour function)
-    layers = [tiled(xmap, defs, tag, u, v, size, pool=(max(u, v) * 64 > size)) for tag, _, u, v in maps]
-    result = layers[0]
-    for (tag, function, u, v), layer in zip(maps, layers[1:]):
-        if function == 2:  # multiply
-            result = ImageChops.multiply(result, layer)
-        elif function == 4:  # add
-            result = ImageChops.add(result, layer)
-        else:
-            result = layer
-    # the stars alone (what the backdrop adds to the darkest map), thinned
-    # to the local maxima above the level that keeps about 'stars' of them
-    base = min(layers, key=lambda layer: sum(layer.convert("L").getextrema()))
-    glow = ImageChops.subtract(result, base).convert("L")
-    peaks = glow.filter(ImageFilter.MaxFilter(5))
-    values = list(glow.getdata())
-    is_peak = [g == p and g > 0 for g, p in zip(values, peaks.getdata())]
-    ranked = sorted((g for g, peak in zip(values, is_peak) if peak), reverse=True)
-    level = ranked[min(len(ranked) - 1, stars)] if ranked else 255
-    kept = Image.new("L", glow.size)
-    kept.putdata([g if peak and g > level else 0 for g, peak in zip(values, is_peak)])
-    return ImageChops.add(base, Image.merge("RGB", (kept, kept, kept)))
+    (mask_tag, _, mask_u, mask_v), (stars_tag, _, stars_u, stars_v) = maps[0], maps[1]
+    mask = decode(xmap, bitmap_images(xmap, mask_tag, defs)[0], 4096).convert("RGB")
+    field = decode(xmap, bitmap_images(xmap, stars_tag, defs)[0], 4096).convert("L")
+    w, h = field.size
+    texel = field.load()
+    peaks = []
+    for y in range(h):
+        for x in range(w):
+            v = texel[x, y]
+            if not v:
+                continue
+            # (a peak: above its neighbours before it, not below those after)
+            around = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy]
+            if all(texel[(x + dx) % w, (y + dy) % h] < v if (dy, dx) < (0, 0) else
+                   texel[(x + dx) % w, (y + dy) % h] <= v for dx, dy in around):
+                light = sum(texel[(x + dx) % w, (y + dy) % h] for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+                peaks.append(((x + 0.5) / w, (y + 0.5) / h, light))
+    stars = []
+    for i in range(max(1, round(stars_u))):
+        for j in range(max(1, round(stars_v))):
+            for x, y, light in peaks:
+                u, v = (x + i) / stars_u, (y + j) / stars_v
+                share = bilinear_wrapped(mask, (u * mask_u, v * mask_v))[0] / 255.0
+                stars.append((u, v, STAR_TEXEL_SHARE * light * share))
+    stars.sort(key=lambda star: -star[2])
+    return stars[:count]
+
+
+def export_stars(models, path):
+    """ui/stars.bin (n64_render.c, the title's stars): 'H64T', the star
+    count (u16), STAR_LEVELS, STAR_GRID, each level's brightness (u8), each
+    cell's count of each level (u8, cells x levels), then each star's place
+    in its cell (two u8), by cell, then by level. A star's direction from
+    the eye is where its texture coordinate lies on the sky's triangles
+    (UIModels.sky_faces). Returns the count written"""
+    stars, faces = getattr(models, "stars", None), getattr(models, "sky_faces", [])
+    if not stars or not faces:
+        return 0
+    # (the triangles by texture-space cell: a 64 x 64 grid over their span)
+    us = [uv[0] for face in faces for _, uv in face]
+    vs = [uv[1] for face in faces for _, uv in face]
+    u0, v0, du, dv = min(us), min(vs), (max(us) - min(us)) / 64 or 1.0, (max(vs) - min(vs)) / 64 or 1.0
+    grid = {}
+    for n, face in enumerate(faces):
+        fu = [uv[0] for _, uv in face]
+        fv = [uv[1] for _, uv in face]
+        for gx in range(int((min(fu) - u0) / du), int((max(fu) - u0) / du) + 1):
+            for gy in range(int((min(fv) - v0) / dv), int((max(fv) - v0) / dv) + 1):
+                grid.setdefault((gx, gy), []).append(n)
+
+    def direction(u, v):
+        for shift_u in (0, -1, 1):
+            for shift_v in (0, -1, 1):
+                su, sv = u + shift_u, v + shift_v
+                for n in grid.get((int((su - u0) // du), int((sv - v0) // dv)), ()):
+                    (pa, a), (pb, b), (pc, c) = faces[n]
+                    det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+                    if abs(det) < 1e-12:
+                        continue
+                    wb = ((su - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (sv - a[1])) / det
+                    wc = ((b[0] - a[0]) * (sv - a[1]) - (su - a[0]) * (b[1] - a[1])) / det
+                    if wb >= 0 and wc >= 0 and wb + wc <= 1:
+                        return tuple(pa[k] + wb * (pb[k] - pa[k]) + wc * (pc[k] - pa[k]) for k in range(3))
+        return None
+
+    low = stars[-1][2]
+    top = 255.0
+    levels = [min(255, int(round(low * (top / low) ** (k / (STAR_LEVELS - 1))))) for k in range(STAR_LEVELS)]
+    cells = 6 * STAR_GRID * STAR_GRID
+    placed = []
+    for u, v, light in stars:
+        d = direction(u, v)
+        if d is None:
+            continue
+        axis = max(range(3), key=lambda k: abs(d[k]))
+        if abs(d[axis]) < 1e-9:
+            continue
+        sign = 1 if d[axis] > 0 else 0
+        s1 = (d[(axis + 1) % 3] / abs(d[axis]) + 1) * 0.5 * STAR_GRID
+        s2 = (d[(axis + 2) % 3] / abs(d[axis]) + 1) * 0.5 * STAR_GRID
+        i, j = min(STAR_GRID - 1, int(s1)), min(STAR_GRID - 1, int(s2))
+        a, b = min(255, int((s1 - i) * 256)), min(255, int((s2 - j) * 256))
+        level = min(range(STAR_LEVELS), key=lambda k: abs(math.log(max(light, 1.0) / levels[k])))
+        cell = ((axis * 2 + (1 - sign)) * STAR_GRID + j) * STAR_GRID + i
+        placed.append((cell, level, a, b))
+    placed.sort()
+    counts = [0] * (STAR_LEVELS * cells)
+    for cell, level, _, _ in placed:
+        counts[cell * STAR_LEVELS + level] += 1
+    if max(counts) > 255:
+        raise ValueError("stars.bin: over 255 stars of one level in a cell")
+    data = b"H64T" + struct.pack(">HBB", len(placed), STAR_LEVELS, STAR_GRID) + bytes(levels) + bytes(counts)
+    data += b"".join(bytes((a, b)) for _, _, a, b in placed)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return len(placed)
+
+
+def galaxy_strip(vertices, triangles, levels):
+    """the galaxy band's triangles (GALAXY) cut to the rows of its texture
+    that hold a texel above zero: the band is a strip of quads between
+    columns of constant u, two vertices each (top and bottom, every column's
+    at the same two v), each quad two triangles split along a diagonal. Each
+    column's two vertices move along their edge (vertices changed in place)
+    to the rows that the texels above zero of the quads beside it use, grown
+    by GALAXY_GROW: the cut never passes such a texel, and neighbouring quads
+    keep the same points on the edge they share (no T-junction, so no crack
+    between them). A quad with no texel above zero is left out. Any other
+    mesh is kept whole. (The maps' galaxy is cut so: polish space sky,
+    sky.py.) Returns the triangles kept"""
+    w, h = GALAXY_SIZE
+    used = sorted({i for tri in triangles for i in tri})
+    if not used:
+        return triangles
+    # (the texture repeats: the coordinates from their lowest whole ones)
+    su = math.floor(min(vertices[i][2][0] for i in used))
+    sv = math.floor(min(vertices[i][2][1] for i in used))
+    texel = {i: ((vertices[i][2][0] - su) * w, (vertices[i][2][1] - sv) * h) for i in used}
+    columns = sorted({round(texel[i][0], 3) for i in used})
+    members = [sorted((i for i in used if round(texel[i][0], 3) == s), key=lambda i: texel[i][1]) for s in columns]
+    column = {i: k for k, m in enumerate(members) for i in m}
+    if any(len(m) != 2 for m in members) or len(triangles) != 2 * (len(members) - 1):
+        return triangles
+    top, bottom = texel[members[0][0]][1], texel[members[0][1]][1]
+    if top >= bottom or any(texel[a][1] != top or texel[b][1] != bottom for a, b in members):
+        return triangles
+    for k in range(len(members) - 1):
+        quad = [t for t in triangles if min(column[i] for i in t) == k]
+        if len(quad) != 2 or any(max(column[i] for i in t) != k + 1 for t in quad):
+            return triangles
+        (a0, b0), (a1, b1) = members[k], members[k + 1]
+        if set(quad[0]) | set(quad[1]) != {a0, b0, a1, b1} or (set(quad[0]) & set(quad[1])) not in (
+                {a0, b1}, {b0, a1}):
+            return triangles
+    if columns[-1] > w or bottom > h:
+        return triangles
+    spans = []
+    for k in range(len(columns) - 1):
+        x0 = max(0, int(math.floor(columns[k] - GALAXY_GROW)))
+        x1 = min(w, int(math.ceil(columns[k + 1] + GALAXY_GROW)))
+        rows = [y for y in range(h) if any(levels[y * w + x] for x in range(x0, x1))]
+        spans.append((rows[0] - GALAXY_GROW, rows[-1] + 1 + GALAXY_GROW) if rows else None)
+    moved = {}
+    for k, (a, b) in enumerate(members):
+        near = [spans[q] for q in (k - 1, k) if 0 <= q < len(spans) and spans[q]]
+        if not near:
+            continue
+        ta, tb = texel[a][1], texel[b][1]
+        for i, t in ((a, min(tb, max(ta, min(n[0] for n in near)))), (b, min(tb, max(ta, max(n[1] for n in near))))):
+            f = (t - ta) / (tb - ta)
+            va, vb, v = vertices[a], vertices[b], vertices[i]
+            moved[i] = (v[0], tuple(p + (q - p) * f for p, q in zip(va[1], vb[1])),
+                        tuple(p + (q - p) * f for p, q in zip(va[2], vb[2])), v[3], v[4])
+    for i, v in moved.items():
+        vertices[i] = v
+    return [t for t in triangles if spans[min(column[i] for i in t)]]
 
 
 class UIModels(ModelConverter):
     """the menu's scene: the sky, baked small, and the ring"""
 
+    # (title_region: none, no group but the ring's own node and no split)
+    camera_region = None
+    camera_path = ()
+    ring_place = (1.0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+
     def shader_texture(self, shader_datum):
-        # the sky's star field is its backdrop: drawn whole, not cut out, in
-        # windows of a bigger image (texture_windows)
         tag = self.map.tag(shader_datum)
         if tag is not None and tag.name.endswith("\\space"):
-            image = space_backdrop(self.map, self.defs, tag)
-            whole = self.textures.write_texture(image, tag.name)
-            return whole, 0, ("backdrop", image, whole, tag.name)
+            return self.nebula_texture(tag)
+        if tag is not None and tag.name.endswith(GALAXY):
+            return self.galaxy_texture(tag)
         if tag is not None and tag.name.endswith(SKY_LEFT_OUT + (RING_SHADOW,)):
             return None, 0, None
         if tag is not None and tag.name.endswith(RING_HULL):
@@ -379,9 +663,29 @@ class UIModels(ModelConverter):
         return super().shader_texture(shader_datum)
 
     def texture_windows(self, bitmap, vertices, triangles):
-        if bitmap is not None and bitmap[0] == "backdrop":
-            _, image, whole, name = bitmap
-            return self.atlas_windows(image, None, whole, name, vertices, triangles)
+        if bitmap is not None and bitmap[0] == "nebula":
+            # (SKY_SIZE) each vertex the nebula's colour where it lies, over
+            # its brightest channel, times the texture's stretch undone; no
+            # light; the texture whole (it covers the sphere once)
+            _, hue, top = bitmap
+            # (the stars' directions: where their texture coordinates lie on
+            # these triangles, export_stars; before the colours replace the
+            # light, the places and coordinates as converted)
+            self.sky_faces = getattr(self, "sky_faces", []) + [
+                tuple((vertices[i][1], vertices[i][2]) for i in tri) for tri in triangles]
+            for i in {i for tri in triangles for i in tri}:
+                v = vertices[i]
+                colour = bilinear_wrapped(hue, v[2])
+                brightest = max(colour)
+                colour = tuple(c / brightest for c in colour) if brightest >= 1.0 else (1.0, 1.0, 1.0)
+                vertices[i] = (v[0], v[1], v[2], tuple(c * top / 255.0 for c in colour), v[4])
+            return None
+        if bitmap is not None and bitmap[0] == "galaxy":
+            _, texture, levels, low = bitmap
+            for i in {i for tri in triangles for i in tri}:
+                v = vertices[i]
+                vertices[i] = (v[0], v[1], v[2], low, v[4])
+            return [(texture, None, galaxy_strip(vertices, triangles, levels))]
         if bitmap is not None and bitmap[0] == "ring":
             _, image, whole, name = bitmap
             groups = self.ring_cells(image, name, vertices, triangles)
@@ -401,10 +705,218 @@ class UIModels(ModelConverter):
             return None
         return super().texture_windows(bitmap, vertices, triangles)
 
+    def build_batches(self, vertices, triangles, texture, flags, st_of, batches, vertex_data, index_data):
+        if self.current_tag == self.ring_tag:
+            vertices, triangles = self.ring_split(vertices, triangles)
+            vertices = self.ring_grouped(vertices, triangles)
+        return super().build_batches(vertices, triangles, texture, flags, st_of, batches, vertex_data, index_data)
+
+    def title_region(self, ring, points):
+        """the ring's node matrix (scale, forward, left, up, position) and
+        the title camera's points (name, position): the region whose ring
+        vertices are grouped (ring_grouped), the points' bounding sphere
+        RING_GROUP_REACH wider, and the camera's path (ring_split), the
+        points of RING_CAMERA_PATH joined in its order"""
+        self.ring_place = ring
+        eyes = [p for _, p in points]
+        if eyes:
+            centre = [sum(p[k] for p in eyes) / len(eyes) for k in range(3)]
+            self.camera_region = (centre, max(math.dist(p, centre) for p in eyes) + RING_GROUP_REACH)
+        named = dict(points)
+        self.camera_path = [tuple(named[n]) for n in RING_CAMERA_PATH if n in named]
+
+    def path_distance(self, a, b, c):
+        """the least distance from triangle abc (world places) to the
+        camera's path, round from its last point to its first, sampled
+        every 0.05 world units (the camera stays within ~0.2 units of these
+        lines)"""
+        best = math.inf
+        path = self.camera_path
+        for k in range(len(path)):
+            p, q = path[k], path[(k + 1) % len(path)]
+            n = max(1, int(math.dist(p, q) / 0.05))
+            for j in range(n + 1):
+                x = [p[m] + (q[m] - p[m]) * j / n for m in range(3)]
+                best = min(best, point_triangle_distance(x, a, b, c))
+        return best
+
+    def ring_split(self, vertices, triangles):
+        """the ring's triangles near the camera's path split (RING_SPLIT),
+        a level at a time: a triangle within the level's reach at its
+        shared edges' middles (in four when all three are shared); a
+        neighbour at the edges it shares with them, in two or three pieces
+        (a neighbour with two of its edges split and the third shared is
+        split in four too), so that no edge has a corner of one triangle in
+        its middle and the pieces meet without a gap. An edge that no other
+        triangle of this texture group (one part's triangles of one
+        texture, which build_batches takes together) shares is never split:
+        it may border another texture group's triangle. A middle takes the
+        mean of its edge's corners' places, texture coordinates and
+        colours; corners at one place with other texture coordinates (a
+        seam) each get their own middle, at the same place"""
+        if not self.camera_path:
+            return vertices, triangles
+        vertices = list(vertices)
+        ring = self.ring_place
+        place = lambda i: tuple(round(c, 4) for c in vertices[i][1])
+        edge = lambda t, e: frozenset((place(t[e]), place(t[(e + 1) % 3])))
+        triangles = [tuple(t) for t in triangles]
+        for reach in RING_SPLIT:
+            world = {i: [ring[10 + k] + ring[0] * sum(vertices[i][1][j] * ring[1 + 3 * j + k] for j in range(3))
+                         for k in range(3)] for t in triangles for i in t}
+            box = [(min(p[k] for p in self.camera_path) - reach, max(p[k] for p in self.camera_path) + reach)
+                   for k in range(3)]
+            near = set()
+            for n, t in enumerate(triangles):
+                a, b, c = (world[i] for i in t)
+                if any(min(a[k], b[k], c[k]) > box[k][1] or max(a[k], b[k], c[k]) < box[k][0] for k in range(3)):
+                    continue
+                if self.path_distance(a, b, c) < reach:
+                    near.add(n)
+            if not near:
+                continue
+            sharing = {}
+            for n, t in enumerate(triangles):
+                for e in range(3):
+                    sharing.setdefault(edge(t, e), []).append(n)
+            split, fours = set(), set(near)
+            while True:
+                for n in fours:
+                    split.update(k for k in (edge(triangles[n], e) for e in range(3)) if len(sharing[k]) > 1)
+                grown = set()
+                for n, t in enumerate(triangles):
+                    ks = [edge(t, e) for e in range(3)]
+                    if n not in fours and sum(k in split for k in ks) >= 2 and \
+                            all(k in split or len(sharing[k]) > 1 for k in ks):
+                        grown.add(n)
+                if not grown:
+                    break
+                fours |= grown
+            middles = {}
+
+            def middle(i, j):
+                if (i, j) not in middles:
+                    va, vb = vertices[i], vertices[j]
+                    mean = lambda x, y: tuple((p + q) * 0.5 for p, q in zip(x, y))
+                    normal = mean(va[4], vb[4])
+                    length = math.sqrt(sum(c * c for c in normal)) or 1.0
+                    shade = mean(va[3], vb[3]) if isinstance(va[3], tuple) else (va[3] + vb[3]) * 0.5
+                    vertices.append((va[0], mean(va[1], vb[1]), mean(va[2], vb[2]), shade,
+                                     tuple(c / length for c in normal)))
+                    middles[(i, j)] = middles[(j, i)] = len(vertices) - 1
+                return middles[(i, j)]
+
+            out = []
+            for t in triangles:
+                cut = [edge(t, e) in split for e in range(3)]
+                a, b, c = t
+                if not any(cut):
+                    out.append(t)
+                elif all(cut):
+                    ab, bc, ca = middle(a, b), middle(b, c), middle(c, a)
+                    out += [(a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)]
+                else:
+                    # (turned so that the split edge is (a, b), or the two are
+                    # (a, b) and (b, c); the corners' order kept)
+                    while not cut[0] or (sum(cut) == 2 and not cut[1]):
+                        a, b, c = b, c, a
+                        cut = cut[1:] + cut[:1]
+                    if sum(cut) == 1:
+                        ab = middle(a, b)
+                        out += [(a, ab, c), (ab, b, c)]
+                    else:
+                        ab, bc = middle(a, b), middle(b, c)
+                        out += [(ab, b, bc), (a, ab, c), (ab, bc, c)]
+            triangles = out
+        return vertices, triangles
+
+    def ring_grouped(self, vertices, triangles):
+        """the vertices with those of the triangles each on its group's
+        node, at its place (in model units, as pack_pair rounds it) from
+        its group's origin: near the title camera (title_region) the centre
+        of its cube (RING_GROUP), else the ring's centre (node 0, the cube
+        there). One place, one group, so a vertex that several batches
+        share is the same numbers in each and their edges meet as before"""
+        out = list(vertices)
+        ring = self.ring_place
+        for i in {i for tri in triangles for i in tri}:
+            v = vertices[i]
+            if v[0]:
+                raise ValueError(f"{RING}: a vertex on node {v[0]} (the ring's groups take one node)")
+            place = [max(-32768, min(32767, int(round(c * MODEL_SCALE)))) for c in v[1]]
+            world = [ring[10 + k] + ring[0] * sum(place[j] / MODEL_SCALE * ring[1 + 3 * j + k] for j in range(3))
+                     for k in range(3)]
+            near = self.camera_region and math.dist(world, self.camera_region[0]) < self.camera_region[1]
+            cube = tuple((c + RING_GROUP // 2) // RING_GROUP for c in place) if near else (0, 0, 0)
+            node = self.ring_groups.setdefault(cube, len(self.ring_groups))
+            if node >= RING_GROUPS_MAXIMUM:
+                raise ValueError(f"{RING}: more than {RING_GROUPS_MAXIMUM} groups")
+            out[i] = (node, tuple((c - k * RING_GROUP) / MODEL_SCALE for c, k in zip(place, cube))) + tuple(v[2:])
+        self.node_counts[self.ring_tag] = len(self.ring_groups)
+        return out
+
     def convert_part(self, part_address, nodes_inverse, u_scale, v_scale, *rest, **options):
         # (the ring's shadow is read in the same space as the part)
         self.part_space = (nodes_inverse, u_scale, v_scale)
         return super().convert_part(part_address, nodes_inverse, u_scale, v_scale, *rest, **options)
+
+    def nebula_texture(self, tag):
+        """the sky's nebula (SKY_SIZE): (texture, flags, ('nebula', the map
+        blurred for the vertices' colour, the texture's stretch))"""
+        image = space_nebula(self.map, self.defs, tag)
+        self.stars = star_field(self.map, self.defs, tag)
+        small = image.resize((SKY_SIZE, SKY_SIZE), Image.LANCZOS)
+        brightest = [max(p) for p in small.getdata()]
+        top = max(brightest) or 1
+        grey = Image.new("L", small.size)
+        grey.putdata([min(255, int(round(v * 255 / top))) for v in brightest])
+        work = self.textures.out_dir / "tex" / f".{self.textures.map_name}"
+        work.mkdir(parents=True, exist_ok=True)
+        index = len(self.textures.textures)
+        png = work / f"{self.textures.texture_prefix}nebula{index:02d}.png"
+        grey.save(png)
+        name = self.textures.make_sprite(png, "I8")
+        from .level import Texture
+        mean = image.resize((1, 1), Image.BOX).getpixel((0, 0))
+        self.textures.textures.append(Texture(name, SKY_SIZE, SKY_SIZE, tuple(c / 255.0 for c in mean)))
+        return index, 0, ("nebula", image.filter(ImageFilter.GaussianBlur(SKY_HUE_BLUR)), top)
+
+    def galaxy_texture(self, tag):
+        """the sky's galaxy band (GALAXY): (texture, flags, ('galaxy',
+        texture, its texels' levels 0-15 by row, the ramp's dim colour))"""
+        w, h = GALAXY_SIZE
+        maps = chicago_maps(self.map, self.defs, tag)
+        base = maps[0][0] if maps else None
+        images = bitmap_images(self.map, base, self.defs) if base is not None else []
+        if not images:
+            return super().shader_texture(tag.datum)
+        image = decode(self.map, images[0], 4096).convert("RGB")
+        rgb = list(image.resize(GALAXY_SIZE, Image.LANCZOS).getdata())
+        levels = [int(max(p) / 17.0 + 0.5) for p in rgb]
+        grey = Image.new("L", GALAXY_SIZE)
+        grey.putdata([v * 17 for v in levels])
+        work = self.textures.out_dir / "tex" / f".{self.textures.map_name}"
+        work.mkdir(parents=True, exist_ok=True)
+        index = len(self.textures.textures)
+        png = work / f"{self.textures.texture_prefix}galaxy{index:02d}.png"
+        grey.save(png)
+        name = self.textures.make_sprite(png, "I4")
+        from .level import Texture
+        mean = image.resize((1, 1), Image.BOX).getpixel((0, 0))
+        self.textures.textures.append(Texture(name, w, h, tuple(c / 255.0 for c in mean)))
+        # each channel out = I x (low + (1 - low) x I): least squares for
+        # low over the texels above zero (I the texel's level / 15)
+        low = []
+        for k in range(3):
+            num = den = 0.0
+            for p, v in zip(rgb, levels):
+                if v:
+                    i = v / 15.0
+                    x = i * (1.0 - i)
+                    num += x * (p[k] / 255.0 - i * i)
+                    den += x * x
+            low.append(min(1.0, max(0.0, num / den)) if den else 0.0)
+        return index, MATERIAL_TRANSPARENT | MATERIAL_GLOW, ("galaxy", index, levels, tuple(low))
 
     def hull_texture(self, tag):
         """the ring's outer surface (RING_HULL): (texture, flags, ('hull',
@@ -635,11 +1147,16 @@ class UIModels(ModelConverter):
         self.first_person = set()
         self.hands = set()
         self.units = set()
+        self.ring_tag = None
+        # (node 0: the ring's centre)
+        self.ring_groups = {(0, 0, 0): 0}
         for tag in self.map.tags:
+            if tag.group_name == "mode" and tag.name == RING:
+                self.ring_tag = tag.index
             if tag.group_name == "mode" and tag.name in (SKY, RING):
                 found.append(tag)
                 self.budgets[tag.index] = 100000 if tag.name == SKY else RING_BUDGET
-                # (for texture_windows: the backdrop's windows, the ring's
+                # (for texture_windows: the nebula's colours, the ring's
                 # cells)
                 self.first_person.add(tag.index)
         # the sky first: drawn first (n64_menu.c)
@@ -661,8 +1178,9 @@ def main():
     if args.emblem:
         export_emblem(args.emblem, args.filesystem / "ui")
         pictures.append(EMBLEM_PICTURE)
-    cameras = export_scene(xmap, defs, args.filesystem / "ui")
+    cameras, ring, points = export_scene(xmap, defs, args.filesystem / "ui")
     models = UIModels(xmap, Repacker(xmap, None).defs, "ui", args.filesystem)
+    models.title_region(ring, points)
     sky = [t for t in xmap.tags if t.group_name == "mode" and t.name == SKY]
     if sky:
         # the sky's vertices at SKY_RADIUS, its batches drawn first and
@@ -671,6 +1189,8 @@ def main():
         models.extra_flags = {sky[0].index: MATERIAL_SKY | MATERIAL_TWO_SIDED}
         models.no_far = {t.index for t in xmap.tags if t.group_name == "mode"}
     stats = models.write(args.filesystem / "levels" / "ui.mdl")
+    export_ring_groups(models, args.filesystem / "ui" / "scene.bin")
+    export_stars(models, args.filesystem / "ui" / "stars.bin")
     from .level import write_list
     write_list(args.filesystem / "tex" / "ui.list", sorted(models.textures.used_textures))
     print(f"ui: {len(fonts)} fonts, {len(pictures)} pictures, {cameras} camera points, models {stats}")

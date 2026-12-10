@@ -412,6 +412,10 @@ int n64_render_speed_known(void);
 void n64_render_set_players(int count);
 int n64_render_load_level(const char *map_name, int low);
 void n64_render_frame_begin(void);
+/* before n64_render_view: the next view's w normalisation from this depth
+range (world units, near + far) instead of its planes' (the title's scene,
+n64_menu.c) */
+void n64_render_next_view_w_range(float range);
 void n64_render_view(const struct n64_view *view);
 /* after n64_render_view: objects in that view */
 /* returns whether it is in the view (not culled) */
@@ -426,6 +430,20 @@ int n64_render_object_remapped(const struct n64_object *object, const short *nod
 /* the menu: a scene's models without a level (levels/<name>.mdl; NULL:
 none), the colour a frame is cleared to (0xRRGGBB) */
 void n64_render_load_scene(const char *name);
+/* the title's stars: a module, rom:/titlestars.dso (n64_title_stars.c),
+its one export the entries below; loaded by the menu with the title's scene
+and given back with it (n64_menu.c). The stars' file (ui/stars.bin) loaded
+(returns the count, 0 without them), freed; drawn after the sky's batches
+are queued and before the ring's (the queued sky is drawn first; returns
+the stars drawn) */
+#define N64_TITLE_STARS_MODULE "rom:/titlestars.dso"
+#define N64_TITLE_STARS_ENTRIES "n64_title_stars_entries"
+struct n64_title_stars_entries
+{
+	int (*load)(const char *path);
+	void (*free)(void);
+	int (*draw)(void);
+};
 void n64_render_unload_level(void);
 void n64_render_set_clear_color(unsigned long rgb);
 /* how far the views see (world units): fog from start, the colour (0xRRGGBB)
