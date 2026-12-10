@@ -988,6 +988,10 @@ const char *n64_player_name(int index);
 /* whether a player of the game being set up or played holds the index-th
 name: then no bot takes it (n64_game.c) */
 int n64_game_name_held(int index);
+/* the name the index-th player on the controllers chose, in the list's
+case; NULL: none (PLAYER and the port's number), an online game, a
+campaign (n64_game.c) */
+const char *n64_game_player_name(long index);
 
 /* ---------- the HUD (n64_hud.c): drawn by the game's own HUD code
 (port/n64/game/n64_hud_game.c passes its quads, text and blips on).
