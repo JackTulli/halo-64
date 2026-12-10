@@ -6712,6 +6712,15 @@ real_rgb_color *game_engine_player_get_change_color(
 			color_index = debug_player_color;
 
 		result = player_profile_get_rgb_color(color_index);
+#ifdef HALO_N64
+		/* (players on the controllers who share a colour told apart by its
+		shade: port/n64/game/n64_game.c) */
+		{
+			extern void n64_game_player_shade(long player_index, real_rgb_color *color);
+
+			n64_game_player_shade(player_index, &result);
+		}
+#endif
 	}
 
 	*change_color = result;

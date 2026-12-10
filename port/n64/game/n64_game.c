@@ -80,6 +80,8 @@ void main_set_difficulty(short difficulty);
 
 /* what the menu chose (or the test game) */
 static struct n64_menu_choice n64_choice = { .bot_skill = 1, .enhanced_fx = N64_IMPACT_FX_ENHANCED };
+/* (the players' shades: n64_game_player_shade) */
+static int n64_game_colour_earlier(struct player_datum const *player);
 /* a Pro variant: everyone starts with a pistol and an assault rifle */
 static int n64_pro_weapons;
 
@@ -464,9 +466,12 @@ static int n64_score_rows(
 		row.kills = player->statistics.kills[0];
 		row.deaths = player->statistics.deaths;
 		row.team = teams ? (signed char)(player->team_index & 1) : -1;
-		/* (the Spartan's colour without teams) */
+		/* (the Spartan's colour without teams, and its shade) */
 		if (N64_PLAYER_COLOURS && !teams)
+		{
 			row.colour = (unsigned char)(PIN(player->network_player_data.primary_color_index, 0, N64_COLOURS - 1) + 1);
+			row.shade = (unsigned char)n64_game_colour_earlier(player);
+		}
 		score = game_engine->get_player_score ?
 			game_engine->get_player_score(player_index, _get_score_individual) : row.kills;
 		for (at = count; at > 0 && n64_score_ahead(&row, score, &rows[at - 1], scores[at - 1], first_team); at--)
@@ -617,12 +622,14 @@ offers them: another player's too), at once: the player's own, which its
 next unit takes (game_engine_player_get_change_color), its unit's now
 (base_change_colors[0]: the colour its model and first-person arms are
 drawn in), the game's start's, and the port's saved choice
-(n64_controls_save) */
+(n64_controls_save). The other players' units too: their shades
+(n64_game_player_shade) follow who shares a colour */
 static void n64_pause_colour_step(int index, int port, int step)
 {
 	struct player_datum *player = n64_pause_local_player(index);
+	struct data_iterator iterator;
 	struct unit_datum *unit;
-	int colour, k;
+	int colour;
 
 	if (!player) return;
 	colour = (PIN(player->network_player_data.primary_color_index, 0, N64_COLOURS - 1) + step + N64_COLOURS) %
@@ -630,12 +637,14 @@ static void n64_pause_colour_step(int index, int port, int step)
 	player->network_player_data.primary_color_index = (short)colour;
 	n64_choice.colors[index] = colour;
 	n64_controls[port].colour = (unsigned char)(colour + 1);
-	unit = player->unit_index != NONE ? unit_try_and_get(player->unit_index) : NULL;
-	/* (as player_profile_get_rgb_color makes it) */
-	if (unit)
-		for (k = 0; k < 3; k++)
-			unit->object.base_change_colors[0].n[k] = ((n64_profile_color_table[colour] >> (16 - 8 * k)) & 0xFF) /
-				255.f;
+	data_iterator_new(&iterator, player_data);
+	while ((player = data_iterator_next(&iterator)) != NULL)
+	{
+		unit = player->local_player_index >= 0 && player->local_player_index < 4 && player->unit_index != NONE ?
+			unit_try_and_get(player->unit_index) : NULL;
+		if (unit)
+			game_engine_player_get_change_color(&unit->object.base_change_colors[0], iterator.datum_index);
+	}
 }
 
 static void n64_pause_controls_input(int port, unsigned short pressed)
@@ -1052,6 +1061,47 @@ __attribute__((cold)) int n64_game_name_held(
 		if (n64_controls[n64_choice.ports[i] & 3].name == index + 1)
 			return 1;
 	return 0;
+}
+
+/* how many players on the controllers before this one (in the menu's
+order) have its colour, in a game without teams: the shade it is told apart
+by (n64_colour_shade). 0 for a bot, and in a team game, Firefight, a
+campaign or an online game, where colours are the team's or not the N64's */
+static __attribute__((cold)) int n64_game_colour_earlier(
+	struct player_datum const *player)
+{
+	struct data_iterator iterator;
+	struct player_datum const *other;
+	int earlier = 0;
+
+	if (!N64_PLAYER_COLOURS || n64_choice.firefight || n64_choice.campaign || n64_choice.online ||
+		(game_engine && game_engine_has_teams()) || player->local_player_index < 0 || player->local_player_index >= 4)
+		return 0;
+	data_iterator_new(&iterator, player_data);
+	while ((other = data_iterator_next(&iterator)) != NULL)
+		earlier += other->local_player_index >= 0 && other->local_player_index < player->local_player_index &&
+			other->network_player_data.primary_color_index == player->network_player_data.primary_color_index;
+	return earlier;
+}
+
+/* game_engine.c's game_engine_player_get_change_color, without teams: the
+colour of a player's Spartan (its model and first-person arms) in its shade */
+__attribute__((cold)) void n64_game_player_shade(
+	long player_index,
+	real_rgb_color *color)
+{
+	int earlier = n64_game_colour_earlier(player_get(player_index));
+	unsigned long rgb;
+
+	if (!N64_PLAYER_COLOURS || !earlier)
+		return;
+	rgb = (unsigned long)(PIN(color->red, 0.f, 1.f) * 255.f + 0.5f) << 16 |
+		(unsigned long)(PIN(color->green, 0.f, 1.f) * 255.f + 0.5f) << 8 |
+		(unsigned long)(PIN(color->blue, 0.f, 1.f) * 255.f + 0.5f);
+	rgb = n64_colour_shade(rgb, earlier);
+	color->red = ((rgb >> 16) & 0xFF) / 255.f;
+	color->green = ((rgb >> 8) & 0xFF) / 255.f;
+	color->blue = (rgb & 0xFF) / 255.f;
 }
 
 /* ---------- memory map */
@@ -2056,6 +2106,47 @@ char const n64_colour_names[N64_COLOURS][7] =
 	"WHITE", "BLACK", "RED", "BLUE", "GRAY", "YELLOW", "GREEN", "PINK", "PURPLE", "CYAN", "COBALT", "ORANGE",
 	"TEAL", "SAGE", "BROWN", "TAN", "MAROON", "SALMON",
 };
+
+/* (n64.h) a chromatic colour's hue turned with its brightest and darkest
+parts kept (so its lightness and saturation, as hue is turned in HLS), in
+whole numbers: the hue in 256ths of 60 degrees (20 degrees: 85). A grey --
+under a fifth of full saturation, or nearly white or black -- lightness
+steps of 20, 35 and 50 percent: darker from white, lighter from black,
+lighter, darker, lighter again from a middle grey */
+__attribute__((cold)) unsigned long n64_colour_shade(
+	unsigned long rgb,
+	int k)
+{
+	static short const turns[4] = {0, 85, -85, 171};
+	static unsigned char const steps[4] = {0, 51, 89, 128};
+	int c[3] = {(int)((rgb >> 16) & 0xFF), (int)((rgb >> 8) & 0xFF), (int)(rgb & 0xFF)};
+	int high = MAX(c[0], MAX(c[1], c[2])), low = MIN(c[0], MIN(c[1], c[2])), sum = high + low, d = high - low, h, i;
+
+	k = PIN(k, 0, 3);
+	if (!k)
+		return rgb;
+	if (sum < 41 || sum > 469 || 5 * d < 255 - abs(sum - 255))
+	{
+		int step = sum > 433 ? -steps[k] : sum < 77 ? steps[k] : k == 2 ? -steps[1] : k == 3 ? steps[2] : steps[1];
+
+		for (i = 0; i < 3; i++)
+			c[i] = PIN(c[i] + step, 0, 255);
+	}
+	else
+	{
+		h = high == c[0] ? (c[1] - c[2]) * 256 / d : high == c[1] ? 512 + (c[2] - c[0]) * 256 / d :
+			1024 + (c[0] - c[1]) * 256 / d;
+		h = (h + turns[k] + 1536) % 1536;
+		/* (HSV's rebuild: each channel from the hue's distance to its own) */
+		for (i = 0; i < 3; i++)
+		{
+			int n = ((5 - 2 * i) * 256 + h) % 1536;
+
+			c[i] = high - (d * PIN(MIN(n, 1024 - n), 0, 256) + 128) / 256;
+		}
+	}
+	return (unsigned long)c[0] << 16 | (unsigned long)c[1] << 8 | (unsigned long)c[2];
+}
 #endif
 
 #ifdef HALO_N64_PC_EXPANSION

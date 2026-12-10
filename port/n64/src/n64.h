@@ -992,6 +992,12 @@ int n64_game_name_held(int index);
 case; NULL: none (PLAYER and the port's number), an online game, a
 campaign (n64_game.c) */
 const char *n64_game_player_name(long index);
+/* a colour, 0xRRGGBB, as the k-th player after the first who share it in
+a game without teams has it (k 0: as it is): its hue turned +20, -20, +40
+degrees; white, black and gray, whose hue cannot move, a step lighter or
+darker (n64_game.c). The players' Spartans (n64_game_player_shade), their
+setup cards and the pause scoreboard's swatches */
+unsigned long n64_colour_shade(unsigned long rgb, int k);
 
 /* ---------- the HUD (n64_hud.c): drawn by the game's own HUD code
 (port/n64/game/n64_hud_game.c passes its quads, text and blips on).
@@ -1286,8 +1292,9 @@ struct n64_score_row
 	short kills, deaths;
 	signed char team; /* 0 red, 1 blue; -1 without teams */
 	unsigned char human;
-	/* without teams, the Spartan's colour: Halo's colour + 1 (0 none) */
-	unsigned char colour;
+	/* without teams, the Spartan's colour: Halo's colour + 1 (0 none), and
+	its shade (n64_colour_shade's k) */
+	unsigned char colour, shade;
 };
 
 #define N64_SCORE_ROWS 16
