@@ -3055,16 +3055,10 @@ static __attribute__((hot)) void pause_fill(float x0, float y0, float x1, float 
 	rdpq_fill_rectangle(x0, y0, x1, y1);
 }
 
-/* a box, x0 to x1 in units, y0 to y1 in lines (pause_rect: in the
-display's lines) */
+/* a box, x0 to x1 in units, y0 to y1 in lines */
 static void pause_box(float x0, int y0, float x1, int y1, unsigned long argb)
 {
 	pause_fill(pause_x(x0), y0 * pause_sy, pause_x(x1), y1 * pause_sy, argb);
-}
-
-static void pause_rect(float x0, int y0, float x1, int y1, unsigned long argb)
-{
-	pause_fill(pause_x(x0), y0, pause_x(x1), y1, argb);
 }
 
 /* a frame's four sides (not overlapping: they are blended), each a line
@@ -3222,38 +3216,15 @@ static PAUSE_CODE void pause_begin(void)
 	pause_fill(0, 0, width, height, PAUSE_BACKDROP);
 }
 
-/* a controller's button with its name on it, in the screen's pixels: a
-letter (A, B) on a round button, a word (START) between round ends; h lines
-high from top, its left at x, each end a half circle across pixels wide
-(each row a whole number of pixels either side of it, so that the button is
-symmetric); its name in label's colour, scale times the font's width (the
-anamorphic squeeze included), centred on it. Its width. The N64's colours:
-START red, A blue, B green */
+/* the prompts' buttons (n64_icons.c n64_icon_round: A a blue round
+button, B a green one, START a red one with round ends, its name on it in
+white): PAUSE_START_HEIGHT lines high */
 #define PAUSE_START_HEIGHT(cap) ((cap) + 4)
-#define PAUSE_BUTTON_START 0xFFD03838u
-#define PAUSE_BUTTON_A 0xFF3C6CE0u
-#define PAUSE_BUTTON_B 0xFF30A048u
-
-static PAUSE_CODE float hud_button(float x, int top, int h, float across, const char *label, float scale, unsigned long argb,
-	unsigned long label_argb)
-{
-	int cap = n64_font_cap_height(hud_font), j;
-	float r = h * 0.5f, text = n64_text_width(hud_font, label) * scale, w = (label[1] ? text : 0.f) + 2.f * across;
-
-	for (j = 0; j < h; j++)
-	{
-		float dy = j + 0.5f - r;
-		int half = (int)(sqrtf(r * r - dy * dy) * across / r + 0.5f);
-
-		pause_fill(x + across - half, top + j, x + w - across + half, top + j + 1, argb);
-	}
-	n64_text_draw_scaled(hud_font, x + (w - text) * 0.5f, top + (h - cap) / 2 + cap, label_argb, label, scale);
-	return w;
-}
 
 PAUSE_CODE float n64_hud_button(float x, int y, int top, int bottom, const char *label, float alpha, int draw)
 {
-	unsigned long argb = label[0] == 'A' ? PAUSE_BUTTON_A : label[0] == 'B' ? PAUSE_BUTTON_B : PAUSE_BUTTON_START;
+	unsigned long argb = label[0] == 'A' ? N64_ICON_A_COLOR : label[0] == 'B' ? N64_ICON_B_COLOR :
+		N64_ICON_START_COLOR;
 	unsigned long a = (unsigned long)(255.f * MAX(0.f, MIN(alpha, 1.f))) << 24;
 	float squeeze = n64_render_hud_squeeze(), wide = n64_render_screen_width() * 0.75f / n64_render_screen_height();
 	int cap, margin, across;
@@ -3269,67 +3240,33 @@ PAUSE_CODE float n64_hud_button(float x, int y, int top, int bottom, const char 
 		return (label[1] ? n64_text_width(hud_font, label) * squeeze : 0.f) + 2 * across;
 	hud.mode = _mode_none;
 	hud.tmem_pixels = NULL;
-	return hud_button(x, y - cap - margin, cap + 2 * margin, across, label, squeeze, (argb & 0xFFFFFFu) | a,
+	return n64_icon_round(hud_font, x, y - cap - margin, cap + 2 * margin, across, label, squeeze, (argb & 0xFFFFFFu) | a,
 		0xFFFFFFu | a);
 }
 
-/* the D-pad in a line of text (pause_line): a byte 0x10 to 0x1F, its low
-bits the arms that the line names (PAUSE_D_*), white; none: the D-pad as a
-whole. As on the N64 controller: a dark grey cross, its arms about a third
-of its width, in the light grey of the controller's body (a rim, so that it
-shows on the panel and over the game); g of the display's lines high and as
-wide on the screen, from x (in units), its top at top (a display line) */
-#define PAUSE_D_UP 1
-#define PAUSE_D_DOWN 2
-#define PAUSE_D_LEFT 4
-#define PAUSE_D_RIGHT 8
-#define PAUSE_DPAD "\x10"
-#define PAUSE_DPAD_UP_DOWN "\x13"
-#define PAUSE_DPAD_LEFT_RIGHT "\x1C"
-#define PAUSE_IS_BUTTON(c) (((unsigned char)(c) & 0xF0) == 0x10)
-#define PAUSE_DPAD_RIM 0xFFA0A0A0u
-#define PAUSE_DPAD_CROSS 0xFF505050u
-
-static PAUSE_CODE void pause_dpad(float x, int top, int g, int arms)
-{
-	/* (the arms t lines thick, t and g even: the cross symmetric; the rim
-	a display line's width on the screen, in whole pixels) */
-	int t = (g * 2 / 5 + 1) & ~1, a = top + g / 2 - t / 2, b = a + t;
-	float w = (float)g / pause_sy, c = x + w * 0.5f, half = (float)t / pause_sy * 0.5f, x1 = x + w;
-	float rim = pause_px(MAX(1, (int)(pause_sx / pause_sy + 0.5f)));
-
-	pause_rect(c - half, top, c + half, top + g, PAUSE_DPAD_RIM);
-	pause_rect(x, a, x1, b, PAUSE_DPAD_RIM);
-	pause_rect(c - half + rim, a + 1, c + half - rim, b - 1, PAUSE_DPAD_CROSS);
-	pause_rect(c - half + rim, top + 1, c + half - rim, a + 1, arms & PAUSE_D_UP ? PAUSE_BRIGHT : PAUSE_DPAD_CROSS);
-	pause_rect(c - half + rim, b - 1, c + half - rim, top + g - 1, arms & PAUSE_D_DOWN ? PAUSE_BRIGHT : PAUSE_DPAD_CROSS);
-	pause_rect(x + rim, a + 1, c - half + rim, b - 1, arms & PAUSE_D_LEFT ? PAUSE_BRIGHT : PAUSE_DPAD_CROSS);
-	pause_rect(c + half - rim, a + 1, x1 - rim, b - 1, arms & PAUSE_D_RIGHT ? PAUSE_BRIGHT : PAUSE_DPAD_CROSS);
-}
-
-/* a line of text with the controller's buttons in it (PAUSE_DPAD...): its
-text scale times the font's width, its buttons g of the display's lines
-high (centred on the capitals) and square on the screen. Its width in units
-(with standard, as the 320x240 display shows it); with draw, drawn from x,
-its baseline at y */
+/* a line of text with the controller's buttons in it (N64_ICON_*,
+n64_icons.c): its text scale times the font's width, its buttons g of the
+display's lines high (centred on the capitals) and square on the screen.
+Its width in units (with standard, as the 320x240 display shows it); with
+draw, drawn from x, its baseline at y */
 static PAUSE_CODE float pause_line(float x, int y, unsigned long color, const char *text, float scale, int g, int draw,
 	int standard)
 {
 	char part[48];
-	float from = x, button = (float)g / (standard ? 1 : pause_sy);
+	/* (the display's pixels across for a line, the squeeze; a unit's pixels
+	across) */
+	float from = x, px = standard ? 1.f : pause_sx / pause_sy, squeeze = standard ? 1.f : pause_squeeze;
+	float unit = standard ? 1.f : pause_sx * pause_squeeze;
 	int top = pause_base(y) - (n64_font_cap_height(hud_font) + g) / 2, n;
 
 	while (*text)
 	{
-		if (PAUSE_IS_BUTTON(*text))
+		if (N64_IS_ICON(*text))
 		{
-			if (draw)
-				pause_dpad(x, top, g, *text & 15);
-			x += button;
-			text++;
+			x += n64_icon_draw(hud_font, (unsigned char)*text++, pause_x(x), top, g, px, squeeze, 1.f, draw) / unit;
 			continue;
 		}
-		for (n = 0; text[n] && !PAUSE_IS_BUTTON(text[n]) && n < (int)sizeof(part) - 1; n++)
+		for (n = 0; text[n] && !N64_IS_ICON(text[n]) && n < (int)sizeof(part) - 1; n++)
 			part[n] = text[n];
 		part[n] = 0;
 		text += n;
@@ -3356,34 +3293,6 @@ static PAUSE_CODE void pause_line_fit(float x, int y, int align, unsigned long c
 	pause_line(x, y, color, text, scale, g, 1, 0);
 }
 
-/* text naming the D-pad (the scheme D-PAD MOVE, Golden Style's D-LEFT) with
-the button in place of each name, into out */
-static PAUSE_CODE const char *pause_buttons(const char *text, char *out, int size)
-{
-	static const char *const names[] = {"D-PAD", "D-UP", "D-DOWN", "D-LEFT", "D-RIGHT"};
-	static const char codes[] = {0x10, 0x10 | PAUSE_D_UP, 0x10 | PAUSE_D_DOWN, 0x10 | PAUSE_D_LEFT, 0x10 | PAUSE_D_RIGHT};
-	int n = 0, i, k;
-
-	while (*text && n < size - 1)
-	{
-		for (k = 0; text[k] && text[k] != ' '; k++)
-			;
-		for (i = 0; i < (int)sizeof(codes); i++)
-			if ((int)strlen(names[i]) == k && !strncmp(text, names[i], k))
-				break;
-		if (i < (int)sizeof(codes))
-			out[n++] = codes[i];
-		else
-			for (i = 0; i < k && n < size - 1; i++)
-				out[n++] = text[i];
-		text += k;
-		if (*text && n < size - 1)
-			out[n++] = *text++;
-	}
-	out[n] = 0;
-	return out;
-}
-
 /* the prompts under a screen: each a button and what it does (START TO
 RESUME: the Start button, then TO RESUME), on a tab centred on x, its top at
 ty, opaque over what is under it, no wider than room (the text narrower
@@ -3399,10 +3308,10 @@ struct pause_prompt
 #define PAUSE_TAB_HEIGHT(cap) (PAUSE_START_HEIGHT(cap) + 7)
 
 /* (the pages': A CYCLE or A NEXT, B BACK, START TO RESUME) */
-static const struct pause_prompt pause_cycle[3] = {{"A", " CYCLE", PAUSE_BUTTON_A}, {"B", " BACK", PAUSE_BUTTON_B},
-	{"START", " TO RESUME", PAUSE_BUTTON_START}};
-static const struct pause_prompt pause_next[3] = {{"A", " NEXT", PAUSE_BUTTON_A}, {"B", " BACK", PAUSE_BUTTON_B},
-	{"START", " TO RESUME", PAUSE_BUTTON_START}};
+static const struct pause_prompt pause_cycle[3] = {{"A", " CYCLE", N64_ICON_A_COLOR}, {"B", " BACK", N64_ICON_B_COLOR},
+	{"START", " TO RESUME", N64_ICON_START_COLOR}};
+static const struct pause_prompt pause_next[3] = {{"A", " NEXT", N64_ICON_A_COLOR}, {"B", " BACK", N64_ICON_B_COLOR},
+	{"START", " TO RESUME", N64_ICON_START_COLOR}};
 
 /* a button's end's radius across in the display's pixels (rounded once to
 whole pixels), for a button h of its lines high: round on the screen */
@@ -3438,7 +3347,7 @@ static PAUSE_CODE void pause_prompts(const struct pause_prompt *prompts, int cou
 	x -= w * 0.5f;
 	for (i = 0; i < count; i++)
 	{
-		float bw = hud_button(pause_x(x), top, h, across * pause_squeeze, prompts[i].button, pause_squeeze * scale,
+		float bw = n64_icon_round(hud_font, pause_x(x), top, h, across * pause_squeeze, prompts[i].button, pause_squeeze * scale,
 			prompts[i].argb, PAUSE_BRIGHT) / (pause_sx * pause_squeeze);
 
 		n64_text_draw_scaled(hud_font, pause_x(x + bw), y, PAUSE_DIM, prompts[i].does, pause_squeeze * scale);
@@ -3448,8 +3357,8 @@ static PAUSE_CODE void pause_prompts(const struct pause_prompt *prompts, int cou
 
 /* the help lines over the pages' prompts: each pad changes its own panel
 with its D-pad (or its stick) */
-#define PAUSE_HELP_CONTROLS PAUSE_DPAD_UP_DOWN " ROW  " PAUSE_DPAD_LEFT_RIGHT " CHANGE"
-#define PAUSE_HELP_COLOR PAUSE_DPAD_LEFT_RIGHT " COLOR"
+#define PAUSE_HELP_CONTROLS N64_TEXT_DPAD_UP_DOWN " ROW  " N64_TEXT_DPAD_LEFT_RIGHT " CHANGE"
+#define PAUSE_HELP_COLOR N64_TEXT_DPAD_LEFT_RIGHT " COLOR"
 
 /* the padding between a box's frame and its text, down and as much across
 (units and lines are square on the screen): where the room allows, a
@@ -3760,7 +3669,7 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 	/* START TO RESUME on its tab: centred, its text on the frame line's
 	middle, opaque over the line */
 	{
-		static const struct pause_prompt resume = {"START", " TO RESUME", PAUSE_BUTTON_START};
+		static const struct pause_prompt resume = {"START", " TO RESUME", N64_ICON_START_COLOR};
 
 		pause_prompts(&resume, 1, pause_middle, y + box_height + pad + 2, x1 - x0);
 	}
@@ -3888,6 +3797,8 @@ static PAUSE_CODE void pause_page(const int *ports, int count, const int *select
 			clear of it, the band a unit) */
 			float right = x1 - across + 2;
 			const char *value = text, *name = pause_row_names[r];
+			/* (a look speed that does nothing in this scheme: dim) */
+			int unused = 0;
 			if (shown < CONTROL_COUNT)
 				right = MIN(right, PAUSE_BAR_LEFT(x1) - pause_px(pause_unit_px));
 			if (selected) pause_box(x0 + across - 2, y - 1, right, y + pitch - 1, PAUSE_CHOSEN);
@@ -3895,37 +3806,47 @@ static PAUSE_CODE void pause_page(const int *ports, int count, const int *select
 			{
 			case CONTROL_SCHEME: value = n64_scheme_name(scheme); break;
 			case CONTROL_CROUCH: value = controls->toggle_crouch ? "TOGGLE" : "HOLD"; break;
-			case CONTROL_LOOK: value = controls->inverted ? "INVERTED" : "NORMAL"; break;
+			/* (LOOK: the input that looks in the scheme, then NORMAL or
+			INVERTED) */
+			case CONTROL_LOOK:
+				value = n64_look_input_text(port);
+				snprintf(text, sizeof(text), "%s%s%s", value, *value ? " " : "", controls->inverted ? "INVERTED" : "NORMAL");
+				value = text;
+				break;
 			case CONTROL_FIRE: value = n64_fire_button_name(port); break;
 			case CONTROL_STICK_SPEED:
 				/* (a GameCube controller: the C-stick's) */
 				if (scheme == N64_SCHEME_GAMECUBE)
 					name = "C-STICK";
-				snprintf(text, sizeof(text), "%d", 5 + controls->stick_speed);
+				if (!n64_look_speed_acts(port, 0))
+					value = "-", unused = 1;
+				else
+					snprintf(text, sizeof(text), "%d", 5 + controls->stick_speed);
 				break;
 			case CONTROL_C_SPEED:
 				/* (two controllers: the C buttons do not look; the row
 				chooses the second controller. A GameCube controller has no
 				C buttons) */
-				if (scheme == N64_SCHEME_GAMECUBE)
-					value = "-";
-				else if (N64_SCHEME_IS_DUAL(scheme))
+				if (N64_SCHEME_IS_DUAL(scheme))
 				{
 					name = "2ND PAD";
 					n64_input_partner_text(port, n64_input_partners[port], text, sizeof(text));
 				}
+				else if (!n64_look_speed_acts(port, 1))
+					value = "-", unused = 1;
 				else
 					snprintf(text, sizeof(text), "%d", 5 + controls->c_speed);
 				break;
 			default: value = controls->no_rumble ? "OFF" : "ON"; break;
 			}
-			/* (the name at most half the panel's inside; the value, its D-pad
-			drawn, up to 8 units from the name) */
+			/* (the name at most half the panel's inside; the value, the
+			buttons it names drawn (a GameCube controller's named), up to 8
+			units from the name) */
 			pause_text_fit(x0 + across, y + cap, PAUSE_LEFT, selected ? PAUSE_BRIGHT : PAUSE_TEXT, name,
 				(x1 - x0 - 2 * across - 4) / 2);
-			pause_line_fit(right - 2, y + cap, PAUSE_RIGHT, selected ? PAUSE_BRIGHT : PAUSE_TEXT,
-				pause_buttons(value, line, sizeof(line)), right - 2 - x0 - across - 8 -
-				MIN(pause_tw(name, 0), (x1 - x0 - 2 * across - 4) / 2), g);
+			pause_line_fit(right - 2, y + cap, PAUSE_RIGHT, unused ? PAUSE_DIM : selected ? PAUSE_BRIGHT : PAUSE_TEXT,
+				scheme == N64_SCHEME_GAMECUBE ? value : n64_icon_names(value, line, sizeof(line)),
+				right - 2 - x0 - across - 8 - MIN(pause_tw(name, 0), (x1 - x0 - 2 * across - 4) / 2), g);
 		}
 	}
 	pause_line_fit(pause_middle, help, PAUSE_CENTRE, PAUSE_TEXT, colours ? PAUSE_HELP_COLOR : PAUSE_HELP_CONTROLS,

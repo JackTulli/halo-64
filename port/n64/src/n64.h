@@ -1059,11 +1059,11 @@ int n64_hud_text_height(void);
 int n64_hud_text_metrics(int *ascent, int *descent, int *top);
 float n64_hud_text_squeezed(int x, int y, unsigned long color, const char *text, float scale);
 /* the controller's button named label (A, B or START) as the pause screens
-draw it (n64_hud.c hud_button: A a blue round button, B a green one, START
-a red one with round ends, its name on it in white), in the screen's pixels
-from x, around the capitals of HUD text whose baseline is at y, up to 2
-lines over and under them but inside the lines top to bottom; alpha (0 to
-1) fades it. Its width on the screen; with draw 0, only that (0 without the
+draw it (n64_icons.c n64_icon_round: A a blue round button, B a green
+one, START a red one with round ends, its name on it in white), in the
+screen's pixels from x, around the capitals of HUD text whose baseline is at
+y, up to 2 lines over and under them but inside the lines top to bottom;
+alpha (0 to 1) fades it. Its width on the screen; with draw 0, only that (0 without the
 HUD font: no button) */
 float n64_hud_button(float x, int y, int top, int bottom, const char *label, float alpha, int draw);
 void n64_hud_fill(float x0, float y0, float x1, float y1, unsigned long argb);
