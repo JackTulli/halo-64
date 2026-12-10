@@ -133,6 +133,14 @@ POWERUP_ENERGY_GAIN = 2.25
 POWERUP_ENERGY_FLOOR = 20
 
 
+# the active camouflage's and the overshield's energy shaders, by name (Bungie's
+# tags swap the names: the camouflage's model is "over shield", its energy blue)
+# -- not the other powerups' that a Custom Edition map may add (double speed,
+# full spectrum vision)
+POWERUP_ENERGY_SHADERS = frozenset(("powerups\\over shield\\shaders\\over shield",
+                                    "powerups\\active camoflage\\shaders\\active camoflage"))
+
+
 def is_powerup_energy(shader_name):
     """the overshield's and active camouflage's energy shaders
     (powerups\\over shield\\shaders\\over shield, powerups\\active
@@ -480,6 +488,14 @@ class ModelConverter:
             texture = self.stages_texture(tag)
             if texture >= 0:
                 return texture, flags | MATERIAL_BLEND, None
+        # (the PC version's energy, a chicago shader: its colour is in its own
+        # map, the powerup's bitmap; its first map, a grey dust that slides
+        # over it, was drawn alone -- both pickups a grey sphere on the PC
+        # maps)
+        if tag.group_name == "schi" and tag.name.lower() in POWERUP_ENERGY_SHADERS:
+            texture = self.chicago_energy_texture(tag)
+            if texture >= 0:
+                return texture, flags | MATERIAL_BLEND, None
         texture = self.glow_texture(tag)
         # a glow of one emitted colour (a teleporter's energy) is drawn
         # translucent: solid, Sidewinder's teleporters were opaque green slabs
@@ -645,19 +661,64 @@ class ModelConverter:
         key = ("stages", shader_tag.index)
         if key in self.masked:
             return self.masked[key]
-        index = -1
         img = evaluate_stages(self.map, self.defs, shader_tag, 32)
-        if img is not None:
-            rgb = img.convert("RGB").point(lambda v: min(255, int(v * POWERUP_ENERGY_GAIN)))
-            seen = [px for px in rgb.getdata() if max(px) >= POWERUP_ENERGY_FLOOR]
-            if seen:
-                # (the transparent texels take the mean colour: filtered, they
-                # would otherwise darken the edges)
-                mean = tuple(sum(px[k] for px in seen) // len(seen) for k in range(3))
-                out = Image.new("RGBA", rgb.size)
-                out.putdata([px + (255,) if max(px) >= POWERUP_ENERGY_FLOOR else mean + (0,)
-                             for px in rgb.getdata()])
-                index = self.textures.write_texture(out, shader_tag.name, fmt="RGBA16")
+        index = self.energy_glow_texture(img, shader_tag.name) if img is not None else -1
+        self.masked[key] = index
+        return index
+
+    def energy_glow_texture(self, img, name):
+        """a powerup energy's colour (an image) as stages_texture's
+        translucent glow (RGBA16), or -1 if it adds next to nothing"""
+        rgb = img.convert("RGB").point(lambda v: min(255, int(v * POWERUP_ENERGY_GAIN)))
+        seen = [px for px in rgb.getdata() if max(px) >= POWERUP_ENERGY_FLOOR]
+        if not seen:
+            return -1
+        # (the transparent texels take the mean colour: filtered, they
+        # would otherwise darken the edges)
+        mean = tuple(sum(px[k] for px in seen) // len(seen) for k in range(3))
+        out = Image.new("RGBA", rgb.size)
+        out.putdata([px + (255,) if max(px) >= POWERUP_ENERGY_FLOOR else mean + (0,)
+                     for px in rgb.getdata()])
+        return self.textures.write_texture(out, name, fmt="RGBA16")
+
+    def chicago_energy_image(self, shader_tag, size):
+        """a PC powerup energy shader's (shader_transparent_chicago) colour
+        at size x size, or None: Halo's map chain adds (dust 0 + dust 1) x
+        colour + colour, its two dust maps sliding -- here the colour map
+        (the first whose bitmap is the powerup's own, under powerups\\) times
+        the dust's mean lift (1 + twice the first map's mean)"""
+        f = self.f("ShaderTransparentChicago")
+        mf = self.f("ShaderTransparentChicagoMap")
+        map_size = self.defs.size("ShaderTransparentChicagoMap")
+        count, pointer = struct.unpack("<iI", self.map.read(shader_tag.address + f["maps"], 8))
+
+        def image(i):
+            datum = struct.unpack("<I", self.map.read(pointer + i * map_size + mf["map"] + 12, 4))[0]
+            bitmap = self.map.tag(datum) if datum != 0xFFFFFFFF else None
+            images = bitmap_images(self.map, bitmap, self.defs) if bitmap is not None else []
+            try:
+                img = decode(self.map, images[0], size).convert("RGB") if images else None
+            except ValueError:
+                img = None
+            return bitmap, img
+
+        maps = [image(i) for i in range(min(max(count, 0), 4))]
+        colour = next((img for bitmap, img in maps if img is not None and bitmap.name.lower().startswith("powerups\\")),
+                      None)
+        if colour is None or maps[0][1] is None or maps[0][1] is colour:
+            return None
+        dust = maps[0][1]
+        lift = 1.0 + 2.0 * sum(sum(ch.getdata()) for ch in dust.split()) / (3 * dust.width * dust.height * 255.0)
+        return colour.resize((size, size), Image.BILINEAR).point(lambda v: min(255, int(v * lift)))
+
+    def chicago_energy_texture(self, shader_tag):
+        """a PC powerup energy shader's colour (chicago_energy_image) as
+        stages_texture's translucent glow, or -1"""
+        key = ("chicago energy", shader_tag.index)
+        if key in self.masked:
+            return self.masked[key]
+        img = self.chicago_energy_image(shader_tag, 32)
+        index = self.energy_glow_texture(img, shader_tag.name) if img is not None else -1
         self.masked[key] = index
         return index
 
