@@ -54,6 +54,21 @@ MATERIAL_SKY = 64
 # grey speckle.)
 SKY_SIZE = 64
 SKY_HUE_BLUR = 6
+# the sky's stars: Halo's star layer (the space shader's star mask times its
+# star map, tiled 16 x 10 times round the sphere) as points on the N64
+# (n64_title_stars.c, a module): the TITLE_STARS brightest over the whole
+# sphere, about 300 a screen. A star's brightness is the light of its texels
+# (the star map's 3x3 about its peak, times the mask) times
+# STAR_TEXEL_SHARE: a texel covers about 0.52 of a screen pixel (the title
+# shows that map at ~1.9 texels a pixel: 1.24 across, 1.56 down), and the
+# star's light is split over the two bright rows of its point. In
+# ui/stars.bin: STAR_LEVELS brightnesses, the stars by cell of a cube about
+# the eye (STAR_GRID cells a face side), then by brightness, each star two
+# bytes: its place in its cell (256 steps a side)
+TITLE_STARS = 3600
+STAR_TEXEL_SHARE = 0.26
+STAR_LEVELS = 8
+STAR_GRID = 8  # (even: the N64 tests blocks of 2x2 cells first)
 # the sky's planets, Threshold and Basis: left out (as cut-outs of their
 # transparent shaders they looked crude)
 SKY_LEFT_OUT = ("\\threshold", "\\basis")
@@ -440,6 +455,110 @@ def bilinear_wrapped(image, uv):
                  (texel(0, 1)[k] * (1 - fx) + texel(1, 1)[k] * fx) * fy for k in range(3))
 
 
+def star_field(xmap, defs, shader_tag, count=TITLE_STARS):
+    """the menu sky's space shader's stars (its first map, the star mask,
+    times its second, the star map, each tiled by its scale): the count
+    brightest, (u, v, brightness 0-255+) in the shader's texture
+    coordinates (1 = the nebula map once)"""
+    maps = chicago_maps(xmap, defs, shader_tag)
+    (mask_tag, _, mask_u, mask_v), (stars_tag, _, stars_u, stars_v) = maps[0], maps[1]
+    mask = decode(xmap, bitmap_images(xmap, mask_tag, defs)[0], 4096).convert("RGB")
+    field = decode(xmap, bitmap_images(xmap, stars_tag, defs)[0], 4096).convert("L")
+    w, h = field.size
+    texel = field.load()
+    peaks = []
+    for y in range(h):
+        for x in range(w):
+            v = texel[x, y]
+            if not v:
+                continue
+            # (a peak: above its neighbours before it, not below those after)
+            around = [(dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy]
+            if all(texel[(x + dx) % w, (y + dy) % h] < v if (dy, dx) < (0, 0) else
+                   texel[(x + dx) % w, (y + dy) % h] <= v for dx, dy in around):
+                light = sum(texel[(x + dx) % w, (y + dy) % h] for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+                peaks.append(((x + 0.5) / w, (y + 0.5) / h, light))
+    stars = []
+    for i in range(max(1, round(stars_u))):
+        for j in range(max(1, round(stars_v))):
+            for x, y, light in peaks:
+                u, v = (x + i) / stars_u, (y + j) / stars_v
+                share = bilinear_wrapped(mask, (u * mask_u, v * mask_v))[0] / 255.0
+                stars.append((u, v, STAR_TEXEL_SHARE * light * share))
+    stars.sort(key=lambda star: -star[2])
+    return stars[:count]
+
+
+def export_stars(models, path):
+    """ui/stars.bin (n64_render.c, the title's stars): 'H64T', the star
+    count (u16), STAR_LEVELS, STAR_GRID, each level's brightness (u8), each
+    cell's count of each level (u8, cells x levels), then each star's place
+    in its cell (two u8), by cell, then by level. A star's direction from
+    the eye is where its texture coordinate lies on the sky's triangles
+    (UIModels.sky_faces). Returns the count written"""
+    stars, faces = getattr(models, "stars", None), getattr(models, "sky_faces", [])
+    if not stars or not faces:
+        return 0
+    # (the triangles by texture-space cell: a 64 x 64 grid over their span)
+    us = [uv[0] for face in faces for _, uv in face]
+    vs = [uv[1] for face in faces for _, uv in face]
+    u0, v0, du, dv = min(us), min(vs), (max(us) - min(us)) / 64 or 1.0, (max(vs) - min(vs)) / 64 or 1.0
+    grid = {}
+    for n, face in enumerate(faces):
+        fu = [uv[0] for _, uv in face]
+        fv = [uv[1] for _, uv in face]
+        for gx in range(int((min(fu) - u0) / du), int((max(fu) - u0) / du) + 1):
+            for gy in range(int((min(fv) - v0) / dv), int((max(fv) - v0) / dv) + 1):
+                grid.setdefault((gx, gy), []).append(n)
+
+    def direction(u, v):
+        for shift_u in (0, -1, 1):
+            for shift_v in (0, -1, 1):
+                su, sv = u + shift_u, v + shift_v
+                for n in grid.get((int((su - u0) // du), int((sv - v0) // dv)), ()):
+                    (pa, a), (pb, b), (pc, c) = faces[n]
+                    det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+                    if abs(det) < 1e-12:
+                        continue
+                    wb = ((su - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (sv - a[1])) / det
+                    wc = ((b[0] - a[0]) * (sv - a[1]) - (su - a[0]) * (b[1] - a[1])) / det
+                    if wb >= 0 and wc >= 0 and wb + wc <= 1:
+                        return tuple(pa[k] + wb * (pb[k] - pa[k]) + wc * (pc[k] - pa[k]) for k in range(3))
+        return None
+
+    low = stars[-1][2]
+    top = 255.0
+    levels = [min(255, int(round(low * (top / low) ** (k / (STAR_LEVELS - 1))))) for k in range(STAR_LEVELS)]
+    cells = 6 * STAR_GRID * STAR_GRID
+    placed = []
+    for u, v, light in stars:
+        d = direction(u, v)
+        if d is None:
+            continue
+        axis = max(range(3), key=lambda k: abs(d[k]))
+        if abs(d[axis]) < 1e-9:
+            continue
+        sign = 1 if d[axis] > 0 else 0
+        s1 = (d[(axis + 1) % 3] / abs(d[axis]) + 1) * 0.5 * STAR_GRID
+        s2 = (d[(axis + 2) % 3] / abs(d[axis]) + 1) * 0.5 * STAR_GRID
+        i, j = min(STAR_GRID - 1, int(s1)), min(STAR_GRID - 1, int(s2))
+        a, b = min(255, int((s1 - i) * 256)), min(255, int((s2 - j) * 256))
+        level = min(range(STAR_LEVELS), key=lambda k: abs(math.log(max(light, 1.0) / levels[k])))
+        cell = ((axis * 2 + (1 - sign)) * STAR_GRID + j) * STAR_GRID + i
+        placed.append((cell, level, a, b))
+    placed.sort()
+    counts = [0] * (STAR_LEVELS * cells)
+    for cell, level, _, _ in placed:
+        counts[cell * STAR_LEVELS + level] += 1
+    if max(counts) > 255:
+        raise ValueError("stars.bin: over 255 stars of one level in a cell")
+    data = b"H64T" + struct.pack(">HBB", len(placed), STAR_LEVELS, STAR_GRID) + bytes(levels) + bytes(counts)
+    data += b"".join(bytes((a, b)) for _, _, a, b in placed)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return len(placed)
+
+
 class UIModels(ModelConverter):
     """the menu's scene: the sky, baked small, and the ring"""
 
@@ -469,6 +588,11 @@ class UIModels(ModelConverter):
             # its brightest channel, times the texture's stretch undone; no
             # light; the texture whole (it covers the sphere once)
             _, hue, top = bitmap
+            # (the stars' directions: where their texture coordinates lie on
+            # these triangles, export_stars; before the colours replace the
+            # light, the places and coordinates as converted)
+            self.sky_faces = getattr(self, "sky_faces", []) + [
+                tuple((vertices[i][1], vertices[i][2]) for i in tri) for tri in triangles]
             for i in {i for tri in triangles for i in tri}:
                 v = vertices[i]
                 colour = bilinear_wrapped(hue, v[2])
@@ -654,6 +778,7 @@ class UIModels(ModelConverter):
         """the sky's nebula (SKY_SIZE): (texture, flags, ('nebula', the map
         blurred for the vertices' colour, the texture's stretch))"""
         image = space_nebula(self.map, self.defs, tag)
+        self.stars = star_field(self.map, self.defs, tag)
         small = image.resize((SKY_SIZE, SKY_SIZE), Image.LANCZOS)
         brightest = [max(p) for p in small.getdata()]
         top = max(brightest) or 1
@@ -942,6 +1067,7 @@ def main():
         models.no_far = {t.index for t in xmap.tags if t.group_name == "mode"}
     stats = models.write(args.filesystem / "levels" / "ui.mdl")
     export_ring_groups(models, args.filesystem / "ui" / "scene.bin")
+    export_stars(models, args.filesystem / "ui" / "stars.bin")
     from .level import write_list
     write_list(args.filesystem / "tex" / "ui.list", sorted(models.textures.used_textures))
     print(f"ui: {len(fonts)} fonts, {len(pictures)} pictures, {cameras} camera points, models {stats}")

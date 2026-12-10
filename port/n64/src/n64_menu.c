@@ -433,6 +433,33 @@ static void load_scene(void)
 	fclose(file);
 }
 
+/* the title's stars: their module (n64_title_stars.c), loaded with the
+title's scene and given back with it, before a map loads: a game keeps none
+of their code; without its file, the stars' file or the room for them, no
+stars */
+static void *stars_module;
+static const struct n64_title_stars_entries *stars;
+
+static void stars_free(void)
+{
+	if (stars)
+		stars->free();
+	n64_module_free(stars_module);
+	stars_module = NULL;
+	stars = NULL;
+}
+
+static void stars_load(void)
+{
+	void *address = NULL;
+
+	stars_free();
+	stars_module = n64_module_load_spare(N64_TITLE_STARS_MODULE, N64_TITLE_STARS_ENTRIES, 0, &address);
+	stars = stars_module ? address : NULL;
+	if (stars && !stars->load("rom:/ui/stars.bin"))
+		stars_free();
+}
+
 static void menu_load(void)
 {
 	if (!menu.loaded)
@@ -442,6 +469,7 @@ static void menu_load(void)
 		menu.small = n64_font_load("small");
 		menu.logo = n64_menu_sprite_load("rom:/ui/logo.sprite");
 		load_scene();
+		stars_load();
 		menu.loaded = 1;
 	}
 	/* the title music (going on where it was if the menu is back) */
@@ -466,6 +494,7 @@ static void menu_unload(void)
 	picture_free(&menu.map_picture);
 	picture_free(&menu.type_picture);
 	menu.loaded = 0;
+	stars_free();
 	n64_render_load_scene(NULL);
 	n64_menu_memory_end();
 }
@@ -700,6 +729,9 @@ static void draw_scene(void)
 		};
 
 		n64_render_object(&sky);
+		/* Halo's stars over it, before the ring (their module) */
+		if (stars)
+			stars->draw();
 	}
 	if (menu.ring_model >= 0)
 	{
