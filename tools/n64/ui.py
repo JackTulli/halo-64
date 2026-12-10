@@ -28,7 +28,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from . import toolpaths
 from .bitmaps import bitmap_images, decode
-from .level import MKSPRITE, MATERIAL_TWO_SIDED
+from .level import MKSPRITE, MATERIAL_GLOW, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED
 from .models import MODEL_SCALE, ModelConverter, strip_triangles, transform_point
 from .repack import Repacker
 from .tagdefs import TagDefinitions
@@ -69,6 +69,24 @@ TITLE_STARS = 3600
 STAR_TEXEL_SHARE = 0.26
 STAR_LEVELS = 8
 STAR_GRID = 8  # (even: the N64 tests blocks of 2x2 cells first)
+# the sky's galaxy band. Halo adds it to what is behind it (its shader,
+# sky_x10's galaxy, the maps' own: framebuffer blend "add", one 1024x256
+# map); as a glow it was a cut-out, a 32x8 texture drawn opaque where its
+# alpha passed half: a hard-edged pale blotch. Here an I4 texture,
+# GALAXY_SIZE, each texel the brightest channel of the map at that size;
+# the renderer blends it over the sky with that intensity, I, as the alpha
+# (n64_render.c, the sky's glow mode): out = colour x I + behind x (1 - I),
+# its colour on a ramp from the vertices' colour, where the band is dim, to
+# white, by the same intensity. The vertices' colour is fit to the map by
+# least squares with the ramp's bright end white (the mode takes the dim
+# end from the vertices' colour; a model batch has no second colour for the
+# bright end; the maps' galaxy has a pale yellow end: polish space sky,
+# sky.py). Its quads cut to the rows that hold a texel above zero
+# (the RDP steps every pixel of a triangle, the empty ones too), grown by
+# the bilinear filter's reach, GALAXY_GROW texels
+GALAXY = "\\galaxy"
+GALAXY_SIZE = (128, 64)
+GALAXY_GROW = 1.5
 # the sky's planets, Threshold and Basis: left out (as cut-outs of their
 # transparent shaders they looked crude)
 SKY_LEFT_OUT = ("\\threshold", "\\basis")
@@ -559,6 +577,66 @@ def export_stars(models, path):
     return len(placed)
 
 
+def galaxy_strip(vertices, triangles, levels):
+    """the galaxy band's triangles (GALAXY) cut to the rows of its texture
+    that hold a texel above zero: the band is a strip of quads between
+    columns of constant u, two vertices each (top and bottom, every column's
+    at the same two v), each quad two triangles split along a diagonal. Each
+    column's two vertices move along their edge (vertices changed in place)
+    to the rows that the texels above zero of the quads beside it use, grown
+    by GALAXY_GROW: the cut never passes such a texel, and neighbouring quads
+    keep the same points on the edge they share (no T-junction, so no crack
+    between them). A quad with no texel above zero is left out. Any other
+    mesh is kept whole. (The maps' galaxy is cut so: polish space sky,
+    sky.py.) Returns the triangles kept"""
+    w, h = GALAXY_SIZE
+    used = sorted({i for tri in triangles for i in tri})
+    if not used:
+        return triangles
+    # (the texture repeats: the coordinates from their lowest whole ones)
+    su = math.floor(min(vertices[i][2][0] for i in used))
+    sv = math.floor(min(vertices[i][2][1] for i in used))
+    texel = {i: ((vertices[i][2][0] - su) * w, (vertices[i][2][1] - sv) * h) for i in used}
+    columns = sorted({round(texel[i][0], 3) for i in used})
+    members = [sorted((i for i in used if round(texel[i][0], 3) == s), key=lambda i: texel[i][1]) for s in columns]
+    column = {i: k for k, m in enumerate(members) for i in m}
+    if any(len(m) != 2 for m in members) or len(triangles) != 2 * (len(members) - 1):
+        return triangles
+    top, bottom = texel[members[0][0]][1], texel[members[0][1]][1]
+    if top >= bottom or any(texel[a][1] != top or texel[b][1] != bottom for a, b in members):
+        return triangles
+    for k in range(len(members) - 1):
+        quad = [t for t in triangles if min(column[i] for i in t) == k]
+        if len(quad) != 2 or any(max(column[i] for i in t) != k + 1 for t in quad):
+            return triangles
+        (a0, b0), (a1, b1) = members[k], members[k + 1]
+        if set(quad[0]) | set(quad[1]) != {a0, b0, a1, b1} or (set(quad[0]) & set(quad[1])) not in (
+                {a0, b1}, {b0, a1}):
+            return triangles
+    if columns[-1] > w or bottom > h:
+        return triangles
+    spans = []
+    for k in range(len(columns) - 1):
+        x0 = max(0, int(math.floor(columns[k] - GALAXY_GROW)))
+        x1 = min(w, int(math.ceil(columns[k + 1] + GALAXY_GROW)))
+        rows = [y for y in range(h) if any(levels[y * w + x] for x in range(x0, x1))]
+        spans.append((rows[0] - GALAXY_GROW, rows[-1] + 1 + GALAXY_GROW) if rows else None)
+    moved = {}
+    for k, (a, b) in enumerate(members):
+        near = [spans[q] for q in (k - 1, k) if 0 <= q < len(spans) and spans[q]]
+        if not near:
+            continue
+        ta, tb = texel[a][1], texel[b][1]
+        for i, t in ((a, min(tb, max(ta, min(n[0] for n in near)))), (b, min(tb, max(ta, max(n[1] for n in near))))):
+            f = (t - ta) / (tb - ta)
+            va, vb, v = vertices[a], vertices[b], vertices[i]
+            moved[i] = (v[0], tuple(p + (q - p) * f for p, q in zip(va[1], vb[1])),
+                        tuple(p + (q - p) * f for p, q in zip(va[2], vb[2])), v[3], v[4])
+    for i, v in moved.items():
+        vertices[i] = v
+    return [t for t in triangles if spans[min(column[i] for i in t)]]
+
+
 class UIModels(ModelConverter):
     """the menu's scene: the sky, baked small, and the ring"""
 
@@ -571,6 +649,8 @@ class UIModels(ModelConverter):
         tag = self.map.tag(shader_datum)
         if tag is not None and tag.name.endswith("\\space"):
             return self.nebula_texture(tag)
+        if tag is not None and tag.name.endswith(GALAXY):
+            return self.galaxy_texture(tag)
         if tag is not None and tag.name.endswith(SKY_LEFT_OUT + (RING_SHADOW,)):
             return None, 0, None
         if tag is not None and tag.name.endswith(RING_HULL):
@@ -600,6 +680,12 @@ class UIModels(ModelConverter):
                 colour = tuple(c / brightest for c in colour) if brightest >= 1.0 else (1.0, 1.0, 1.0)
                 vertices[i] = (v[0], v[1], v[2], tuple(c * top / 255.0 for c in colour), v[4])
             return None
+        if bitmap is not None and bitmap[0] == "galaxy":
+            _, texture, levels, low = bitmap
+            for i in {i for tri in triangles for i in tri}:
+                v = vertices[i]
+                vertices[i] = (v[0], v[1], v[2], low, v[4])
+            return [(texture, None, galaxy_strip(vertices, triangles, levels))]
         if bitmap is not None and bitmap[0] == "ring":
             _, image, whole, name = bitmap
             groups = self.ring_cells(image, name, vertices, triangles)
@@ -794,6 +880,43 @@ class UIModels(ModelConverter):
         mean = image.resize((1, 1), Image.BOX).getpixel((0, 0))
         self.textures.textures.append(Texture(name, SKY_SIZE, SKY_SIZE, tuple(c / 255.0 for c in mean)))
         return index, 0, ("nebula", image.filter(ImageFilter.GaussianBlur(SKY_HUE_BLUR)), top)
+
+    def galaxy_texture(self, tag):
+        """the sky's galaxy band (GALAXY): (texture, flags, ('galaxy',
+        texture, its texels' levels 0-15 by row, the ramp's dim colour))"""
+        w, h = GALAXY_SIZE
+        maps = chicago_maps(self.map, self.defs, tag)
+        base = maps[0][0] if maps else None
+        images = bitmap_images(self.map, base, self.defs) if base is not None else []
+        if not images:
+            return super().shader_texture(tag.datum)
+        image = decode(self.map, images[0], 4096).convert("RGB")
+        rgb = list(image.resize(GALAXY_SIZE, Image.LANCZOS).getdata())
+        levels = [int(max(p) / 17.0 + 0.5) for p in rgb]
+        grey = Image.new("L", GALAXY_SIZE)
+        grey.putdata([v * 17 for v in levels])
+        work = self.textures.out_dir / "tex" / f".{self.textures.map_name}"
+        work.mkdir(parents=True, exist_ok=True)
+        index = len(self.textures.textures)
+        png = work / f"{self.textures.texture_prefix}galaxy{index:02d}.png"
+        grey.save(png)
+        name = self.textures.make_sprite(png, "I4")
+        from .level import Texture
+        mean = image.resize((1, 1), Image.BOX).getpixel((0, 0))
+        self.textures.textures.append(Texture(name, w, h, tuple(c / 255.0 for c in mean)))
+        # each channel out = I x (low + (1 - low) x I): least squares for
+        # low over the texels above zero (I the texel's level / 15)
+        low = []
+        for k in range(3):
+            num = den = 0.0
+            for p, v in zip(rgb, levels):
+                if v:
+                    i = v / 15.0
+                    x = i * (1.0 - i)
+                    num += x * (p[k] / 255.0 - i * i)
+                    den += x * x
+            low.append(min(1.0, max(0.0, num / den)) if den else 0.0)
+        return index, MATERIAL_TRANSPARENT | MATERIAL_GLOW, ("galaxy", index, levels, tuple(low))
 
     def hull_texture(self, tag):
         """the ring's outer surface (RING_HULL): (texture, flags, ('hull',
