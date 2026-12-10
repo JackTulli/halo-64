@@ -1391,6 +1391,79 @@ void n64_render_finish_map_image(void)
 	display_mode = DISPLAY_GAME;
 }
 
+/* The menu's frames at a steady pace. A frame was shown as soon as the RDP
+finished it; where the menu's frames take a little more than two fields at
+times, they were shown for two fields, then for three or four, and the
+title's panning scene moved unevenly: the camera's place is taken at each
+frame's start, so a frame shown a field pair late stood off its place by a
+field pair's motion. Now each menu frame is shown menu_pace.period fields
+after the frame before it, not sooner: by the RDP's end (rdpq_detach_cb) or
+by the field's interrupt, whichever comes later. The period is two fields;
+four after a frame that was shown for three or four (the frames do not fit
+two fields), back to two after MENU_PACE_GOOD frames in a row whose work
+(the frame's start to the RDP's end) fitted in two fields with more than 5 ms
+to spare. With two
+buffers the next frame's display_get waits for this one to be shown anyway,
+so a held frame costs no drawing time */
+#define MENU_PACE_GOOD 90
+static struct
+{
+	/* (fields counted by the VI handler; the field from which the held
+	frame may be shown; the frame the RDP has finished, held) */
+	volatile unsigned long fields, show_at, work_us;
+	surface_t *volatile held;
+	unsigned long start_field, fit_us;
+	unsigned long long start_ticks;
+	int period, good, installed;
+} menu_pace;
+
+static void menu_pace_field(void *unused)
+{
+	(void)unused;
+	menu_pace.fields++;
+	if (menu_pace.held && (long)(menu_pace.fields - menu_pace.show_at) >= 0)
+	{
+		surface_t *surface = menu_pace.held;
+
+		menu_pace.held = NULL;
+		display_show(surface);
+	}
+}
+
+static void menu_pace_rdp_done(void *surface)
+{
+	menu_pace.work_us = (unsigned long)TICKS_TO_US(get_ticks() - menu_pace.start_ticks);
+	if ((long)(menu_pace.fields - menu_pace.show_at) >= 0)
+		display_show(surface);
+	else
+		menu_pace.held = surface;
+}
+
+/* (at a menu frame's start: the period, from how long the frame before was
+shown) */
+static void menu_pace_begin(void)
+{
+	unsigned long field = menu_pace.fields, shown = field - menu_pace.start_field;
+
+	/* (a frame shown for more than four fields is a stall -- the menu's
+	first frame, a model read -- not a pace that four fields would keep) */
+	if (!menu_pace.period)
+		menu_pace.period = 2;
+	else if (menu_pace.period == 2 && shown > 2 && shown <= 4)
+	{
+		menu_pace.period = 4;
+		menu_pace.good = 0;
+	}
+	else if (menu_pace.period == 4)
+	{
+		menu_pace.good = menu_pace.work_us < menu_pace.fit_us ? menu_pace.good + 1 : 0;
+		if (menu_pace.good >= MENU_PACE_GOOD)
+			menu_pace.period = 2;
+	}
+	menu_pace.start_field = field;
+	menu_pace.start_ticks = get_ticks();
+}
+
 void n64_render_set_menu_display(int on)
 {
 	heap_stats_t heap;
@@ -1401,6 +1474,15 @@ void n64_render_set_menu_display(int on)
 	/* the RSP and the RDP done with the buffers, the deferred calls made
 	(the last frame given to the display) */
 	rspq_wait();
+	if (menu_pace.installed)
+	{
+		/* (the menu's last frame, if the pace holds it, shown by the VI
+		handler within its period, before the display closes) */
+		while (menu_pace.held)
+			;
+		vi_uninstall_vblank_handler(menu_pace_field, NULL);
+		menu_pace.installed = 0;
+	}
 	/* (frees the buffers and the z-buffer; black until the next frame) */
 	game_display_close();
 	if (menu_zbuf.buffer)
@@ -1434,6 +1516,14 @@ void n64_render_set_menu_display(int on)
 			n64_display_lend(home, home_size);
 			home_in_use = 1;
 		}
+		/* (the pace's field counter, in a vblank slot before the display's
+		own, installed next: it runs first at each field, so a frame it
+		shows is taken by the display at that field) */
+		menu_pace.period = 0;
+		menu_pace.held = NULL;
+		menu_pace.fit_us = (get_tv_type() == TV_PAL ? 2 * 20000 : 2 * 16683) - 5000;
+		vi_install_vblank_handler(menu_pace_field, NULL);
+		menu_pace.installed = 1;
 		display_init((resolution_t){.width = 640, .height = 480, .interlaced = INTERLACE_FULL}, DEPTH_16_BPP, 2,
 			GAMMA_NONE, display_filters());
 		if (home_in_use)
@@ -4417,6 +4507,8 @@ void n64_render_frame_begin(void)
 	}
 	else
 		renderer.surface = display_get();
+	if (display_mode == DISPLAY_MENU)
+		menu_pace_begin();
 	render_wait_us = TICKS_TO_US(TICKS_READ() - before_display);
 	render_start_ticks = TICKS_READ();
 	frame_zbuf = menu_zbuf.buffer ? &menu_zbuf :
@@ -5534,11 +5626,30 @@ static void fit_projection(T3DViewport *viewport, const struct n64_view *view)
 	t3d_viewport_set_w_normalize(viewport, view->z_near * WORLD_SCALE * scale, view->z_far * WORLD_SCALE * scale);
 }
 
+/* tiny3d multiplies each vertex's clip w by 2 / (near + far) and keeps 16
+fraction bits (t3d_viewport_set_w_normalize); its screen and depth scales
+take the same factor, so the screen place (x / w) and the depth (z / w)
+are the same. With the title's planes (0.02 and 200 world units, times its
+scene's scale) a corner a few tenths of a unit from the eye had a few
+hundred steps of w, and its place on the screen was as coarse. A view
+whose scene spans far less than its planes asks for a smaller range here:
+the same projection, only the RSP's rounding changes, the near w finer
+and the far 1 / w coarser. 0: the planes' */
+static float next_view_w_range;
+
+void n64_render_next_view_w_range(float range)
+{
+	next_view_w_range = range > 0.f ? range * WORLD_SCALE : 0.f;
+}
+
 void n64_render_view(const struct n64_view *view)
 {
 	T3DViewport *viewport;
 	T3DVec3 eye, target, up;
 	uint8_t white[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+	float w_range = next_view_w_range;
+
+	next_view_w_range = 0.f;
 
 	/* (the audio fed between views: a 4-player frame is long) */
 	n64_sound_poll();
@@ -5568,6 +5679,8 @@ void n64_render_view(const struct n64_view *view)
 	lies wholly past the fog's end is left out instead, beyond_fog) */
 	t3d_viewport_set_perspective(viewport, view->vertical_field_of_view, renderer.aspect,
 		view->z_near * WORLD_SCALE, view->z_far * WORLD_SCALE);
+	if (w_range > 0.f)
+		t3d_viewport_set_w_normalize(viewport, 0.f, w_range);
 	renderer.fov = view->vertical_field_of_view;
 	renderer.z_near = view->z_near;
 	renderer.z_far = view->z_far;
@@ -7372,6 +7485,12 @@ void n64_render_frame_end(void)
 	/* (the display shown: with the HUD at 640x240, not hud3d, attached) */
 	if (hud3d.buffer)
 		rdpq_detach_cb((void (*)(void *))display_show, hud_display);
+	else if (display_mode == DISPLAY_MENU)
+	{
+		/* (the menu's pace: shown at its period's field, menu_pace) */
+		menu_pace.show_at = menu_pace.start_field + menu_pace.period - 1;
+		rdpq_detach_cb(menu_pace_rdp_done, renderer.surface);
+	}
 	else
 		rdpq_detach_show();
 	n64_render_wait_sync_full();

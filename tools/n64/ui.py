@@ -29,7 +29,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 from . import toolpaths
 from .bitmaps import bitmap_images, decode
 from .level import MKSPRITE, MATERIAL_TWO_SIDED
-from .models import ModelConverter, strip_triangles, transform_point
+from .models import MODEL_SCALE, ModelConverter, strip_triangles, transform_point
 from .repack import Repacker
 from .tagdefs import TagDefinitions
 from .xboxmap import XboxMap
@@ -73,6 +73,51 @@ RING_HULL = "\\halo outer ring"
 HULL_SIZE = 64
 HULL_DETAIL_SIZE = 32
 HULL_DETAIL_FACTOR = 0.5
+# The ring's vertices near the title camera are grouped by place, each group
+# drawn under a node of its own whose origin is its group's centre
+# (UIModels.ring_grouped): a grid of cubes RING_GROUP model units (2 world
+# units) a side about the ring's centre. The ring is ~19 world units in
+# radius, so every vertex lay ~19,600 of its model units from its one
+# origin, and the RSP's 16.16 rounding of the ring's matrix times the
+# camera's moved each vertex by up to that many times its step, frame to
+# frame as the camera turned: close to the eye the corners of the ring's
+# large triangles stepped back and forth, and the texture inside them
+# crawled with them (port/n64/src/n64_menu.c). Within its cube a vertex
+# lies at most ~1,450 units from its origin. Only the vertices within
+# RING_GROUP_REACH world units of the camera points' bounding sphere are
+# grouped; the rest stay on the ring's own node (origin at its centre), at
+# least that far from the eye, where the rounding is already under the
+# RSP's own quarter-pixel step (each segment under a node of its own costs
+# the RSP a matrix: all of the ring in groups, 501 segments instead of 46,
+# took ~5.7 ms more a frame in the emulator). The groups (at most
+# RING_GROUPS_MAXIMUM, n64_menu.c's) and their origins follow the camera
+# points in ui/scene.bin (export_ring_groups)
+RING_GROUP = 2048
+RING_GROUP_REACH = 8.0
+RING_GROUPS_MAXIMUM = 64
+# The ring's triangles near the title camera's path, split before they are
+# grouped (UIModels.ring_split). The camera passes 0.5-0.9 world units over
+# the ring's outer surface, and one of its triangles there (edges of about
+# 1 unit) had a corner beside the eye, past tiny3d's guard band: the RSP
+# clipped it, and what it drew was a polygon up to the guard band's whole
+# width (2,560 pixels), of which the top of the screen, behind the logo,
+# showed. Its texture sat 0.05-0.1 texels off its place, a different
+# amount each frame; that surface is magnified 12-23 pixels a texel there,
+# so it moved by 1-2 pixels from frame to frame, the rest of the ring 0.1-
+# 0.3 (measured in the emulator (ares); the error grows with the clipped
+# polygon's size, so the inference is the precision of the RSP's triangle
+# set-up for very large triangles). Split, the pieces that show are small,
+# and while the camera is within the reach (title time 0-35 s) those
+# still clipped cover under 0.5 % of the screen. Each level splits the
+# triangles within its reach of the path (world units) at their shared
+# edges' middles (ring_split); a wider reach costs more triangles for no
+# less movement, a narrower one leaves more (0.9 and 0.65: 246 more, of
+# 2,880)
+RING_SPLIT = (0.9, 0.65)
+# the scenario's camera points in the order the title's camera visits them,
+# round and round (port/n64/src/n64_menu.c camera_path)
+RING_CAMERA_PATH = ("uicam", "point_2", "point_3", "point_4", "point_5", "point_6", "point_7", "point_8", "point_9",
+                    "point_10", "point_11")
 # the title's logo: HALO with a 64 under it (logo_64), in Will Turnbow's
 # fan-made Halo font (dafont.com "Halo", free: ~/n64/fonts/Halo.ttf; without
 # it the logo is Halo's own alone)
@@ -256,7 +301,9 @@ def export_scene(xmap, defs, out):
     """ui/scene.bin: 'H64S', the sky's and the ring's model tag indices
     (u16 each), the ring's node matrix (scale, forward, left, up, position:
     Halo's real_matrix4x3), the camera points' count, then each one's
-    name[32], position, forward, up and vertical field of view"""
+    name[32], position, forward, up and vertical field of view (the ring's
+    groups follow, export_ring_groups). Returns the camera points' count,
+    the ring's node matrix and the camera points (name, position)"""
     scenario = xmap.scenario
     f = {fl.name: o for o, fl in defs.fields("Scenario")}
     a = scenario.address
@@ -272,6 +319,7 @@ def export_scene(xmap, defs, out):
     cc, cp = struct.unpack("<iI", xmap.read(a + f["cutscene camera points"], 8))
     cf = {fl.name: o for o, fl in defs.fields("ScenarioCutsceneCameraPoint")}
     csize = defs.size("ScenarioCutsceneCameraPoint")
+    points = []
     sky = [t.index for t in xmap.tags if t.group_name == "mode" and t.name == SKY]
     ring_model = [t.index for t in xmap.tags if t.group_name == "mode" and t.name == RING]
     out_data = b"H64S" + struct.pack(">HH", sky[0] if sky else 0xFFFF, ring_model[0] if ring_model else 0xFFFF)
@@ -284,9 +332,67 @@ def export_scene(xmap, defs, out):
         fov = struct.unpack_from("<f", raw, cf["field of view"])[0]
         forward, left, up = rotation(yaw, pitch, roll)
         out_data += name + b"\0" * (32 - len(name)) + struct.pack(">10f", *position, *forward, *up, fov)
+        points.append((name.decode("latin-1"), position))
     out.mkdir(parents=True, exist_ok=True)
     (out / "scene.bin").write_bytes(out_data)
-    return cc
+    return cc, ring, points
+
+
+def point_segment_distance(p, a, b):
+    """the least distance from point p to segment ab (a point if a = b)"""
+    ab = [b[k] - a[k] for k in range(3)]
+    length = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]
+    t = max(0.0, min(1.0, sum((p[k] - a[k]) * ab[k] for k in range(3)) / length)) if length else 0.0
+    return math.dist(p, [a[k] + t * ab[k] for k in range(3)])
+
+
+def point_triangle_distance(p, a, b, c):
+    """the least distance from point p to triangle abc (Ericson, Real-Time
+    Collision Detection, 5.1.5); a triangle without area (corners at one
+    place or in a line), the least distance to its edges"""
+    sub = lambda x, y: [x[k] - y[k] for k in range(3)]
+    dot = lambda x, y: x[0] * y[0] + x[1] * y[1] + x[2] * y[2]
+    ab, ac, ap = sub(b, a), sub(c, a), sub(p, a)
+    normal = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]]
+    if dot(normal, normal) <= 1e-12 * dot(ab, ab) * dot(ac, ac):
+        return min(point_segment_distance(p, a, b), point_segment_distance(p, b, c), point_segment_distance(p, c, a))
+    d1, d2 = dot(ab, ap), dot(ac, ap)
+    if d1 <= 0 and d2 <= 0:
+        return math.dist(p, a)
+    bp = sub(p, b)
+    d3, d4 = dot(ab, bp), dot(ac, bp)
+    if d3 >= 0 and d4 <= d3:
+        return math.dist(p, b)
+    vc = d1 * d4 - d3 * d2
+    if vc <= 0 and d1 >= 0 and d3 <= 0:
+        v = d1 / (d1 - d3)
+        return math.dist(p, [a[k] + v * ab[k] for k in range(3)])
+    cp = sub(p, c)
+    d5, d6 = dot(ab, cp), dot(ac, cp)
+    if d6 >= 0 and d5 <= d6:
+        return math.dist(p, c)
+    vb = d5 * d2 - d1 * d6
+    if vb <= 0 and d2 >= 0 and d6 <= 0:
+        w = d2 / (d2 - d6)
+        return math.dist(p, [a[k] + w * ac[k] for k in range(3)])
+    va = d3 * d6 - d5 * d4
+    if va <= 0 and (d4 - d3) >= 0 and (d5 - d6) >= 0:
+        w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+        return math.dist(p, [b[k] + w * (c[k] - b[k]) for k in range(3)])
+    denom = 1 / (va + vb + vc)
+    v, w = vb * denom, vc * denom
+    return math.dist(p, [a[k] + ab[k] * v + ac[k] * w for k in range(3)])
+
+
+def export_ring_groups(models, path):
+    """after ui/scene.bin's camera points: the ring's groups by place
+    (UIModels.ring_grouped), their count (u32), then each one's origin (3
+    floats: the ring's node space, world units), in the order of their
+    nodes"""
+    with open(path, "ab") as f:
+        f.write(struct.pack(">I", len(models.ring_groups)))
+        for cube in sorted(models.ring_groups, key=models.ring_groups.get):
+            f.write(struct.pack(">3f", *(k * RING_GROUP / MODEL_SCALE for k in cube)))
 
 
 def chicago_maps(xmap, defs, shader_tag):
@@ -359,6 +465,11 @@ def space_backdrop(xmap, defs, shader_tag, size=SKY_ATLAS, stars=SKY_STARS):
 class UIModels(ModelConverter):
     """the menu's scene: the sky, baked small, and the ring"""
 
+    # (title_region: none, no group but the ring's own node and no split)
+    camera_region = None
+    camera_path = ()
+    ring_place = (1.0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+
     def shader_texture(self, shader_datum):
         # the sky's star field is its backdrop: drawn whole, not cut out, in
         # windows of a bigger image (texture_windows)
@@ -400,6 +511,156 @@ class UIModels(ModelConverter):
                 vertices[i] = (v[0], v[1], v[2], tuple(min(1.0, c * v[3]) for c in tint), v[4])
             return None
         return super().texture_windows(bitmap, vertices, triangles)
+
+    def build_batches(self, vertices, triangles, texture, flags, st_of, batches, vertex_data, index_data):
+        if self.current_tag == self.ring_tag:
+            vertices, triangles = self.ring_split(vertices, triangles)
+            vertices = self.ring_grouped(vertices, triangles)
+        return super().build_batches(vertices, triangles, texture, flags, st_of, batches, vertex_data, index_data)
+
+    def title_region(self, ring, points):
+        """the ring's node matrix (scale, forward, left, up, position) and
+        the title camera's points (name, position): the region whose ring
+        vertices are grouped (ring_grouped), the points' bounding sphere
+        RING_GROUP_REACH wider, and the camera's path (ring_split), the
+        points of RING_CAMERA_PATH joined in its order"""
+        self.ring_place = ring
+        eyes = [p for _, p in points]
+        if eyes:
+            centre = [sum(p[k] for p in eyes) / len(eyes) for k in range(3)]
+            self.camera_region = (centre, max(math.dist(p, centre) for p in eyes) + RING_GROUP_REACH)
+        named = dict(points)
+        self.camera_path = [tuple(named[n]) for n in RING_CAMERA_PATH if n in named]
+
+    def path_distance(self, a, b, c):
+        """the least distance from triangle abc (world places) to the
+        camera's path, round from its last point to its first, sampled
+        every 0.05 world units (the camera stays within ~0.2 units of these
+        lines)"""
+        best = math.inf
+        path = self.camera_path
+        for k in range(len(path)):
+            p, q = path[k], path[(k + 1) % len(path)]
+            n = max(1, int(math.dist(p, q) / 0.05))
+            for j in range(n + 1):
+                x = [p[m] + (q[m] - p[m]) * j / n for m in range(3)]
+                best = min(best, point_triangle_distance(x, a, b, c))
+        return best
+
+    def ring_split(self, vertices, triangles):
+        """the ring's triangles near the camera's path split (RING_SPLIT),
+        a level at a time: a triangle within the level's reach at its
+        shared edges' middles (in four when all three are shared); a
+        neighbour at the edges it shares with them, in two or three pieces
+        (a neighbour with two of its edges split and the third shared is
+        split in four too), so that no edge has a corner of one triangle in
+        its middle and the pieces meet without a gap. An edge that no other
+        triangle of this texture group (one part's triangles of one
+        texture, which build_batches takes together) shares is never split:
+        it may border another texture group's triangle. A middle takes the
+        mean of its edge's corners' places, texture coordinates and
+        colours; corners at one place with other texture coordinates (a
+        seam) each get their own middle, at the same place"""
+        if not self.camera_path:
+            return vertices, triangles
+        vertices = list(vertices)
+        ring = self.ring_place
+        place = lambda i: tuple(round(c, 4) for c in vertices[i][1])
+        edge = lambda t, e: frozenset((place(t[e]), place(t[(e + 1) % 3])))
+        triangles = [tuple(t) for t in triangles]
+        for reach in RING_SPLIT:
+            world = {i: [ring[10 + k] + ring[0] * sum(vertices[i][1][j] * ring[1 + 3 * j + k] for j in range(3))
+                         for k in range(3)] for t in triangles for i in t}
+            box = [(min(p[k] for p in self.camera_path) - reach, max(p[k] for p in self.camera_path) + reach)
+                   for k in range(3)]
+            near = set()
+            for n, t in enumerate(triangles):
+                a, b, c = (world[i] for i in t)
+                if any(min(a[k], b[k], c[k]) > box[k][1] or max(a[k], b[k], c[k]) < box[k][0] for k in range(3)):
+                    continue
+                if self.path_distance(a, b, c) < reach:
+                    near.add(n)
+            if not near:
+                continue
+            sharing = {}
+            for n, t in enumerate(triangles):
+                for e in range(3):
+                    sharing.setdefault(edge(t, e), []).append(n)
+            split, fours = set(), set(near)
+            while True:
+                for n in fours:
+                    split.update(k for k in (edge(triangles[n], e) for e in range(3)) if len(sharing[k]) > 1)
+                grown = set()
+                for n, t in enumerate(triangles):
+                    ks = [edge(t, e) for e in range(3)]
+                    if n not in fours and sum(k in split for k in ks) >= 2 and \
+                            all(k in split or len(sharing[k]) > 1 for k in ks):
+                        grown.add(n)
+                if not grown:
+                    break
+                fours |= grown
+            middles = {}
+
+            def middle(i, j):
+                if (i, j) not in middles:
+                    va, vb = vertices[i], vertices[j]
+                    mean = lambda x, y: tuple((p + q) * 0.5 for p, q in zip(x, y))
+                    normal = mean(va[4], vb[4])
+                    length = math.sqrt(sum(c * c for c in normal)) or 1.0
+                    shade = mean(va[3], vb[3]) if isinstance(va[3], tuple) else (va[3] + vb[3]) * 0.5
+                    vertices.append((va[0], mean(va[1], vb[1]), mean(va[2], vb[2]), shade,
+                                     tuple(c / length for c in normal)))
+                    middles[(i, j)] = middles[(j, i)] = len(vertices) - 1
+                return middles[(i, j)]
+
+            out = []
+            for t in triangles:
+                cut = [edge(t, e) in split for e in range(3)]
+                a, b, c = t
+                if not any(cut):
+                    out.append(t)
+                elif all(cut):
+                    ab, bc, ca = middle(a, b), middle(b, c), middle(c, a)
+                    out += [(a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)]
+                else:
+                    # (turned so that the split edge is (a, b), or the two are
+                    # (a, b) and (b, c); the corners' order kept)
+                    while not cut[0] or (sum(cut) == 2 and not cut[1]):
+                        a, b, c = b, c, a
+                        cut = cut[1:] + cut[:1]
+                    if sum(cut) == 1:
+                        ab = middle(a, b)
+                        out += [(a, ab, c), (ab, b, c)]
+                    else:
+                        ab, bc = middle(a, b), middle(b, c)
+                        out += [(ab, b, bc), (a, ab, c), (ab, bc, c)]
+            triangles = out
+        return vertices, triangles
+
+    def ring_grouped(self, vertices, triangles):
+        """the vertices with those of the triangles each on its group's
+        node, at its place (in model units, as pack_pair rounds it) from
+        its group's origin: near the title camera (title_region) the centre
+        of its cube (RING_GROUP), else the ring's centre (node 0, the cube
+        there). One place, one group, so a vertex that several batches
+        share is the same numbers in each and their edges meet as before"""
+        out = list(vertices)
+        ring = self.ring_place
+        for i in {i for tri in triangles for i in tri}:
+            v = vertices[i]
+            if v[0]:
+                raise ValueError(f"{RING}: a vertex on node {v[0]} (the ring's groups take one node)")
+            place = [max(-32768, min(32767, int(round(c * MODEL_SCALE)))) for c in v[1]]
+            world = [ring[10 + k] + ring[0] * sum(place[j] / MODEL_SCALE * ring[1 + 3 * j + k] for j in range(3))
+                     for k in range(3)]
+            near = self.camera_region and math.dist(world, self.camera_region[0]) < self.camera_region[1]
+            cube = tuple((c + RING_GROUP // 2) // RING_GROUP for c in place) if near else (0, 0, 0)
+            node = self.ring_groups.setdefault(cube, len(self.ring_groups))
+            if node >= RING_GROUPS_MAXIMUM:
+                raise ValueError(f"{RING}: more than {RING_GROUPS_MAXIMUM} groups")
+            out[i] = (node, tuple((c - k * RING_GROUP) / MODEL_SCALE for c, k in zip(place, cube))) + tuple(v[2:])
+        self.node_counts[self.ring_tag] = len(self.ring_groups)
+        return out
 
     def convert_part(self, part_address, nodes_inverse, u_scale, v_scale, *rest, **options):
         # (the ring's shadow is read in the same space as the part)
@@ -635,7 +896,12 @@ class UIModels(ModelConverter):
         self.first_person = set()
         self.hands = set()
         self.units = set()
+        self.ring_tag = None
+        # (node 0: the ring's centre)
+        self.ring_groups = {(0, 0, 0): 0}
         for tag in self.map.tags:
+            if tag.group_name == "mode" and tag.name == RING:
+                self.ring_tag = tag.index
             if tag.group_name == "mode" and tag.name in (SKY, RING):
                 found.append(tag)
                 self.budgets[tag.index] = 100000 if tag.name == SKY else RING_BUDGET
@@ -661,8 +927,9 @@ def main():
     if args.emblem:
         export_emblem(args.emblem, args.filesystem / "ui")
         pictures.append(EMBLEM_PICTURE)
-    cameras = export_scene(xmap, defs, args.filesystem / "ui")
+    cameras, ring, points = export_scene(xmap, defs, args.filesystem / "ui")
     models = UIModels(xmap, Repacker(xmap, None).defs, "ui", args.filesystem)
+    models.title_region(ring, points)
     sky = [t for t in xmap.tags if t.group_name == "mode" and t.name == SKY]
     if sky:
         # the sky's vertices at SKY_RADIUS, its batches drawn first and
@@ -671,6 +938,7 @@ def main():
         models.extra_flags = {sky[0].index: MATERIAL_SKY | MATERIAL_TWO_SIDED}
         models.no_far = {t.index for t in xmap.tags if t.group_name == "mode"}
     stats = models.write(args.filesystem / "levels" / "ui.mdl")
+    export_ring_groups(models, args.filesystem / "ui" / "scene.bin")
     from .level import write_list
     write_list(args.filesystem / "tex" / "ui.list", sorted(models.textures.used_textures))
     print(f"ui: {len(fonts)} fonts, {len(pictures)} pictures, {cameras} camera points, models {stats}")

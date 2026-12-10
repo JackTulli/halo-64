@@ -262,6 +262,11 @@ class ModelConverter:
         self.position_scales = {}
         self.extra_flags = {}
         self.no_far = set()
+        # by model tag index: the nodes its record gives in place of its
+        # tag's (tools/n64/ui.py's ring: its groups by place); the model
+        # being converted
+        self.node_counts = {}
+        self.current_tag = None
         self.current_scale = 1.0
         self.current_flags = 0
         self.models = []
@@ -1178,6 +1183,7 @@ class ModelConverter:
             self.use_small_textures(tag.index in self.first_person)
             vertex_data, index_data = bytearray(), bytearray()
             first_batch = len(batches)
+            self.current_tag = tag.index
             self.current_scale = self.position_scales.get(tag.index, 1.0)
             self.current_flags = self.extra_flags.get(tag.index, 0)
             a = tag.address
@@ -1298,8 +1304,8 @@ class ModelConverter:
                     del batches[far_first:]
                     del vertex_data[marks[0]:]
                     del index_data[marks[1]:]
-            model_records.append((tag.index, nc, rc, first_region, first_batch, near_count,
-                                  far_first - first_batch, len(batches) - far_first))
+            model_records.append((tag.index, self.node_counts.get(tag.index, nc), rc, first_region, first_batch,
+                                  near_count, far_first - first_batch, len(batches) - far_first))
             model_data.append((vertex_data, index_data))
         self.use_small_textures(False)
 
