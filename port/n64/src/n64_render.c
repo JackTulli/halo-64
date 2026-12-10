@@ -151,6 +151,18 @@ enum
 	MATERIAL_FALLS = 8192,
 };
 
+/* a panel that lies just in front of a wall (tools/n64/level_panels.py):
+drawn NEARER_LAYER(flags) layers nearer, a copy of its material with
+MATERIAL_NEARER times that added (draw_level). Its two bits are those of
+MATERIAL_CHANGE_COLOR and MATERIAL_GLOW, model flags no level material has */
+#define MATERIAL_NEARER 16
+#define MATERIAL_NEARER_LAYERS 0x30
+#define NEARER_LAYER(flags) (((flags) & MATERIAL_NEARER_LAYERS) >> 4)
+/* a nearer layer (MATERIAL_NEARER) in tiny3d's depth steps: the panels sit
+1/64 to 1/16 unit out, a fifth of a step 18 units away; each vertex's
+depth is rounded to a whole step, so one step was not always enough */
+#define NEARER_STEPS 2
+
 /* the water's opacity (MATERIAL_WATER) */
 #define WATER_ALPHA 128
 /* the falls' (MATERIAL_FALLS): about 0.70, Halo's sheet over its middle (the
@@ -263,6 +275,9 @@ static struct
 	cache (GEOMETRY_PLACE) and its region's emptying count when it was read
 	from the cartridge, or NONE */
 	uint32_t geometry_rom;
+	/* the level file in ROM, for a mark's look at a streamed level's panels
+	(mark_on_batch); 0 if not found */
+	uint32_t rom;
 	uint8_t *geometry_cache;
 	uint32_t *geometry_offsets, *index_sizes;
 	uint32_t geometry_used[GEOMETRY_REGIONS], geometry_emptied[GEOMETRY_REGIONS];
@@ -274,6 +289,25 @@ static struct
 	/* a view's batches in view, then in material order (draw_level) */
 	uint16_t *visible, *sorted;
 	uint16_t *material_starts;
+	/* a level with nearer panels (MATERIAL_NEARER): by material, the
+	material a nearer copy is drawn with (its own: -1), and the copies
+	drawn with a material as a list (first, next); NULL without any */
+	struct level_nearer *nearer;
+	/* and its batches drawn nearer, for the marks and the objects near
+	them (nearer_layer_met): their boxes in runs of NEARER_RUN, first the
+	runs' boxes, then the batches'; NULL without any (or without the
+	memory: every batch is tested, nearer_batch_count is the level's) */
+	struct nearer_box *nearer_boxes;
+	int nearer_batch_count, nearer_run_count;
+	/* the objects' last look-ups (object_nearer_layer), and their count
+	less one; NULL without */
+	struct nearer_cached *nearer_cache;
+	unsigned long nearer_cache_mask;
+	/* the frame's attachment trees (n64_render_object_tree), with the
+	cache; NULL without. The frame whose tree pass ran last, and the last
+	frame a table was full in */
+	struct nearer_trees *nearer_trees;
+	unsigned long nearer_trees_frame, nearer_trees_full;
 	/* each material's render mode and texture, recorded once without fog
 	and once with (set_material) */
 	rspq_block_t **material_blocks[2];
@@ -309,6 +343,73 @@ static struct
 	int16_t *slot_chunk;
 	int16_t *chunk_slot;
 } level;
+
+struct level_nearer
+{
+	int16_t base, first, next;
+};
+
+/* a queued object draw's batch number (flush_draws), and above it the
+object's nearer layer (object_nearer_layer) */
+#define QUEUED_BATCH 0x3FFF
+#define QUEUED_LAYER_SHIFT 14
+
+/* a nearer batch's box in N64 units and its layer; a run's (NEARER_RUN
+batches in the level's order): the box around theirs, their highest layer */
+#define NEARER_RUN 8
+
+struct nearer_box
+{
+	int16_t minimum[3], maximum[3];
+	uint16_t layer;
+	/* the batch's number (a run's: unused), for the marks (mark_on_batch) */
+	uint16_t batch;
+};
+
+/* a look-up's sphere and the layer found (radius -1: none), at the
+object's index in the game's object table (its key's low bits: the
+objects of a view rarely share one): NEARER_CACHE of them in a level of
+NEARER_CACHE_RUNS runs or more (Boarding Action, Chiron TL-34, Ice
+Fields), NEARER_CACHE_SMALL in the others (a few panels, but a look-up's
+own work is most of its cost: Blood Gulch's 4 panel batches cost 0.3 ms
+a frame at 4 players in the emulator without it) */
+#define NEARER_CACHE 128
+#define NEARER_CACHE_SMALL 32
+#define NEARER_CACHE_RUNS 4
+
+struct nearer_cached
+{
+	float center[3], radius;
+	unsigned long layer;
+};
+
+/* a frame's attachment trees (n64_render_object_tree), kept only on a
+level with nearer panels: each tree's highest layer met (key: the tree's
+root), and each object of a tree (key: the object's, value: its tree), at
+the key's low bits and the next free entries, an entry of an earlier
+frame free. NEARER_TREES trees that meet a panel (a few players and
+vehicles) and NEARER_TREE_OBJECTS objects of trees (two a player, a
+vehicle and its riders); with more, the frame's objects keep their own
+layers. A bit for each tree object's key's low 8 bits spares most other
+objects the look-up in the views */
+#define NEARER_TREES 32
+#define NEARER_TREE_OBJECTS 64
+
+struct nearer_slot
+{
+	unsigned long key, frame, value;
+};
+
+struct nearer_trees
+{
+	struct nearer_slot trees[NEARER_TREES], objects[NEARER_TREE_OBJECTS];
+	uint32_t marked[8];
+};
+
+/* whether a key's low 8 bits are marked in this frame's tree objects */
+#define NEARER_MARKED(trees, key) (((trees)->marked[((key) >> 5) & 7] >> ((key) & 31)) & 1)
+
+static void link_nearer_materials(void);
 
 struct level_group
 {
@@ -3682,7 +3783,10 @@ static void load_models(const char *map_name)
 		!file_span(header.vertices_offset, header.permutations_offset, header.permutation_count, sizeof(int16_t)) ||
 		!file_span(header.vertices_offset, header.geometries_offset, header.geometry_count, sizeof(struct geometry_record)) ||
 		!file_span(header.vertices_offset, header.batches_offset, header.batch_count, sizeof(struct model_batch)) ||
-		!file_span(header.vertices_offset, header.segments_offset, header.segment_count, sizeof(struct model_segment)))
+		!file_span(header.vertices_offset, header.segments_offset, header.segment_count, sizeof(struct model_segment)) ||
+		/* (a queued draw numbers its batch in 14 bits: QUEUED_BATCH; the
+		biggest table has under a thousand) */
+		header.batch_count > QUEUED_BATCH + 1)
 	{
 		fclose(file);
 		debugf("n64: invalid/short model table %s\n", models.path);
@@ -3766,6 +3870,15 @@ void n64_render_unload_level(void)
 		free(level.visible);
 		free(level.sorted);
 		free(level.material_starts);
+		free(level.nearer);
+		level.nearer = NULL;
+		free(level.nearer_boxes);
+		level.nearer_boxes = NULL;
+		level.nearer_batch_count = level.nearer_run_count = 0;
+		free(level.nearer_cache);
+		level.nearer_cache = NULL;
+		free(level.nearer_trees);
+		level.nearer_trees = NULL;
 		free(level.groups);
 		free(level.group_batches);
 		free(level.cluster_first_group);
@@ -4230,6 +4343,9 @@ int n64_render_load_level(const char *map_name, int low)
 	level.material_starts = malloc((level.header->material_count + 1) * sizeof(uint16_t));
 	if (!level.visible || !level.sorted || !level.material_starts)
 		n64_fatal("no memory for native level draw tables");
+	/* (the level file in ROM: a mark's look at its panels, mark_on_batch) */
+	level.rom = dfs_rom_addr(path + 5);
+	link_nearer_materials();
 	/* (a streamed level is culled by its chunks instead) */
 	if (!level.stream)
 		build_level_groups();
@@ -5250,6 +5366,424 @@ static __attribute__((noinline)) int batch_in_frustum(const T3DFrustum *frustum,
 	return 1;
 }
 
+/* A nearer panel's material (MATERIAL_NEARER) is drawn right after the
+material it copies -- the same texture and mode, so no change of material
+between them, only of tiny3d's depth offset -- and alone (set_material)
+when it copies none. Only a level that has such materials gets the table */
+static void link_nearer_materials(void)
+{
+	int count = level.header->material_count, any = 0;
+
+	level.nearer = NULL;
+	level.nearer_boxes = NULL;
+	level.nearer_batch_count = level.nearer_run_count = 0;
+	level.nearer_cache = NULL;
+	level.nearer_trees = NULL;
+	for (int m = 0; m < count; m++)
+		any |= level.materials[m].flags & MATERIAL_NEARER_LAYERS;
+	if (!any)
+		return;
+	/* the batches drawn nearer, for the marks and the objects near them
+	(nearer_layer_met): their boxes and layers in runs, in the level's
+	order -- cluster by cluster, so a run's batches mostly lie near one
+	another (Boarding Action: 157 batches, 20 runs) -- each run's box
+	around theirs first: an object far from every panel costs a test a
+	run. Copied out of the level's batches: 16 bytes each, read without a
+	cache miss a batch. Without the memory every batch is tested (the
+	panels are drawn nearer anyway) */
+	int n = 0;
+
+	for (int b = 0; b < level.header->batch_count; b++)
+		n += NEARER_LAYER(level.materials[level.batches[b].material].flags) != 0;
+	level.nearer_batch_count = level.header->batch_count;
+	if (!n)
+		level.nearer_batch_count = 0;
+	else if ((level.nearer_boxes = malloc((n + (n + NEARER_RUN - 1) / NEARER_RUN) * sizeof(struct nearer_box))))
+	{
+		struct nearer_box *runs = level.nearer_boxes, *boxes;
+		int i = 0;
+
+		level.nearer_run_count = (n + NEARER_RUN - 1) / NEARER_RUN;
+		level.nearer_batch_count = n;
+		boxes = runs + level.nearer_run_count;
+		for (int r = 0; r < level.nearer_run_count; r++)
+		{
+			runs[r].layer = 0;
+			for (int k = 0; k < 3; k++)
+			{
+				runs[r].minimum[k] = INT16_MAX;
+				runs[r].maximum[k] = INT16_MIN;
+			}
+		}
+		for (int b = 0; b < level.header->batch_count; b++)
+		{
+			const struct level_batch *batch = &level.batches[b];
+			int layer = NEARER_LAYER(level.materials[batch->material].flags);
+			struct nearer_box *run = &runs[i / NEARER_RUN];
+
+			if (!layer)
+				continue;
+			boxes[i].layer = (uint16_t)layer;
+			boxes[i].batch = (uint16_t)b;
+			if (layer > run->layer)
+				run->layer = (uint16_t)layer;
+			for (int k = 0; k < 3; k++)
+			{
+				boxes[i].minimum[k] = batch->minimum[k];
+				boxes[i].maximum[k] = batch->maximum[k];
+				if (batch->minimum[k] < run->minimum[k])
+					run->minimum[k] = batch->minimum[k];
+				if (batch->maximum[k] > run->maximum[k])
+					run->maximum[k] = batch->maximum[k];
+			}
+			i++;
+		}
+		/* (an object standing still is not tested again: the same
+		sphere, the same boxes meet it) */
+		int cache = level.nearer_run_count >= NEARER_CACHE_RUNS ? NEARER_CACHE : NEARER_CACHE_SMALL;
+
+		if ((level.nearer_cache = calloc(cache, sizeof(struct nearer_cached))))
+		{
+			level.nearer_cache_mask = (unsigned long)cache - 1;
+			for (int c = 0; c < cache; c++)
+				level.nearer_cache[c].radius = -1.f;
+		}
+		/* (no key in an entry yet: 0 is none; no pass in this frame) */
+		level.nearer_trees = calloc(1, sizeof(struct nearer_trees));
+		level.nearer_trees_frame = level.nearer_trees_full = renderer.frame_index - 1;
+	}
+	if (!(level.nearer = malloc(count * sizeof(struct level_nearer))))
+		return;
+	for (int m = 0; m < count; m++)
+		level.nearer[m].base = level.nearer[m].first = level.nearer[m].next = -1;
+	for (int m = count - 1; m >= 0; m--)
+	{
+		struct level_material *copy = &level.materials[m];
+
+		if (!(copy->flags & MATERIAL_NEARER_LAYERS))
+			continue;
+		for (int b = 0; b < count; b++)
+		{
+			if (!(level.materials[b].flags & MATERIAL_NEARER_LAYERS) &&
+				level.materials[b].texture == copy->texture &&
+				level.materials[b].flags == (copy->flags & ~MATERIAL_NEARER_LAYERS))
+			{
+				level.nearer[m].base = (int16_t)b;
+				level.nearer[m].next = level.nearer[b].first;
+				level.nearer[b].first = (int16_t)m;
+				break;
+			}
+		}
+	}
+}
+
+/* a mark lies on a panel's triangle when the triangle's vertices are on
+the mark's plane to this (N64 units): a panel that is its collision surface
+too is so to the 1/64 grid's rounding, half a unit; a wall behind a panel
+is a unit or more away */
+#define MARK_PLANE 0.75f
+
+/* a strip index in memory (t3d_indexbuffer_convert's: the vertex's place in
+the RSP's buffer, flags in the top two bits) as the vertex's number: its
+place less the first's, over one vertex's room (both from converting 0, 1),
+the division done as a multiplication by 65536 / room, rounded up (exact
+for the 255 vertices a batch can have: the error stays under a unit) */
+static int index_base, index_step, index_inverse;
+
+static int vertex_number(uint16_t converted)
+{
+	if (!index_step)
+	{
+		int16_t probe[3] = { 0, 1, 2 };
+
+		t3d_indexbuffer_convert(probe, 3);
+		index_base = probe[0] & 0x3FFF;
+		index_step = (probe[1] & 0x3FFF) - index_base;
+		if (index_step <= 0)
+			index_step = -1;
+		else
+			index_inverse = (65536 + index_step - 1) / index_step;
+	}
+	int place = (converted & 0x3FFF) - index_base;
+
+	return index_step > 0 && place >= 0 ? (int)(((unsigned long)place * (unsigned long)index_inverse) >> 16) : -1;
+}
+
+/* whether a mark (its centre in N64 units, its plane's unit normal) lies
+on one of level batch b's triangles: the three vertices on its plane
+(MARK_PLANE), the centre inside the triangle (to a unit). A level in
+memory is read where it is (its strips as tiny3d's: vertex_number); a
+streamed one's batch is read from the level file in ROM (as written) into
+a buffer freed after */
+static int mark_on_batch(int b, const float centre[3], const float normal[3])
+{
+	const struct level_batch *batch = &level.batches[b];
+	unsigned long next = b + 1 < level.header->batch_count ? level.batches[b + 1].index_offset : level.header->indices_size;
+	unsigned long vertex_bytes = ((batch->vertex_count + 1) / 2) * sizeof(T3DVertPacked);
+	unsigned long index_bytes = next - batch->index_offset;
+	const T3DVertPacked *pairs;
+	const uint8_t *chunk, *end;
+	uint8_t *data = NULL;
+	int on = 0, resident = !level.geometry_cache && !level.stream;
+
+	if (next <= batch->index_offset || next > level.header->indices_size)
+		return 0;
+	if (resident)
+	{
+		pairs = level.vertices + batch->vertex_pair_offset;
+		chunk = level.indices + batch->index_offset;
+	}
+	else
+	{
+		unsigned long bytes = (vertex_bytes + index_bytes + 15) & ~15UL;
+
+		if (!level.rom || !(data = memalign(16, bytes)))
+			return 0;
+		data_cache_hit_writeback_invalidate(data, bytes);
+		dma_read(data, level.rom + level.header->vertices_offset + batch->vertex_pair_offset * sizeof(T3DVertPacked), vertex_bytes);
+		dma_read(data + vertex_bytes, level.rom + level.header->indices_offset + batch->index_offset, index_bytes);
+		pairs = (const T3DVertPacked *)data;
+		chunk = data + vertex_bytes;
+	}
+	end = chunk + index_bytes;
+	/* (first the vertices on the mark's plane: a batch with fewer than
+	three there has no triangle on it -- most batches a mark meets) */
+	unsigned char flat[256];
+	int count_flat = 0;
+
+	for (int v = 0; v < batch->vertex_count; v++)
+	{
+		const int16_t *q = v & 1 ? pairs[v >> 1].posB : pairs[v >> 1].posA;
+		float height = (q[0] - centre[0]) * normal[0] + (q[1] - centre[1]) * normal[1] + (q[2] - centre[2]) * normal[2];
+
+		flat[v] = fabsf(height) <= MARK_PLANE;
+		count_flat += flat[v];
+	}
+	if (count_flat < 3)
+		chunk = end;
+	while (!on && chunk + 8 <= end)
+	{
+		uint16_t count = ((const uint16_t *)chunk)[0], more = ((const uint16_t *)chunk)[1];
+		const uint16_t *strip = (const uint16_t *)(chunk + 8);
+		int run = 0, corner[3] = { 0, 0, 0 };
+
+		if (chunk + 8 + count * 2UL > end)
+			break;
+		/* (a strip: each index after the first two makes a triangle with the
+		two before, every other one turned; the top bit starts a new strip) */
+		for (int i = 0; i < count && !on; i++)
+		{
+			int index = resident ? vertex_number(strip[i]) : strip[i] & 0x7FFF;
+
+			if (strip[i] & 0x8000)
+				run = 0;
+			if (index < 0 || index >= batch->vertex_count)
+				break;
+			corner[0] = corner[1];
+			corner[1] = corner[2];
+			corner[2] = index;
+			if (++run < 3)
+				continue;
+			const int16_t *p[3];
+			float edge[3][3];
+			int k, odd = (run - 3) & 1;
+
+			if (!flat[corner[0]] || !flat[corner[1]] || !flat[corner[2]])
+				continue;
+			for (k = 0; k < 3; k++)
+			{
+				int v = corner[k == 0 ? odd : k == 1 ? !odd : 2];
+
+				p[k] = v & 1 ? pairs[v >> 1].posB : pairs[v >> 1].posA;
+			}
+			/* (the centre on the inner side of each edge: the edges' cross
+			products with the centre along the normal, the triangle's own
+			sign -- a mark's vertices follow its surface's edges, whichever
+			way they run) */
+			for (k = 0; k < 3; k++)
+				for (int j = 0; j < 3; j++)
+					edge[k][j] = (float)(p[(k + 1) % 3][j] - p[k][j]);
+			float facing = (edge[0][1] * edge[1][2] - edge[0][2] * edge[1][1]) * normal[0] +
+				(edge[0][2] * edge[1][0] - edge[0][0] * edge[1][2]) * normal[1] +
+				(edge[0][0] * edge[1][1] - edge[0][1] * edge[1][0]) * normal[2];
+			if (facing == 0.f)
+				continue;
+			for (k = 0; k < 3; k++)
+			{
+				float to[3] = { centre[0] - p[k][0], centre[1] - p[k][1], centre[2] - p[k][2] };
+				float side = (edge[k][1] * to[2] - edge[k][2] * to[1]) * normal[0] +
+					(edge[k][2] * to[0] - edge[k][0] * to[2]) * normal[1] +
+					(edge[k][0] * to[1] - edge[k][1] * to[0]) * normal[2];
+				float length = sqrtf(edge[k][0] * edge[k][0] + edge[k][1] * edge[k][1] + edge[k][2] * edge[k][2]);
+
+				if ((facing > 0.f ? side : -side) < -length)
+					break;
+			}
+			on = k == 3;
+		}
+		if (!more)
+			break;
+		chunk += 8 + ((count * 2 + 7) & ~7);
+	}
+	free(data);
+	return on;
+}
+
+/* whether a nearer box meets low..high (N64 units, whole, both ends in) */
+static inline int nearer_box_meets(const struct nearer_box *box, const int low[3], const int high[3])
+{
+	return low[0] <= box->maximum[0] && high[0] >= box->minimum[0] && low[1] <= box->maximum[1] &&
+		high[1] >= box->minimum[1] && low[2] <= box->maximum[2] && high[2] >= box->minimum[2];
+}
+
+/* the highest layer of the nearer batches whose boxes meet low..high (N64
+units, whole, both ends in): a run's box first, then its batches'; every
+batch of the level while the boxes are missing (short memory); 0 in a
+level without nearer panels */
+static int nearer_layer_met(const int low[3], const int high[3])
+{
+	int layers = 0;
+
+	if (!level.nearer_boxes)
+	{
+		for (int b = 0; b < level.nearer_batch_count; b++)
+		{
+			const struct level_batch *batch = &level.batches[b];
+			int layer = NEARER_LAYER(level.materials[batch->material].flags), k;
+
+			if (layer <= layers)
+				continue;
+			for (k = 0; k < 3; k++)
+				if (low[k] > batch->maximum[k] || high[k] < batch->minimum[k])
+					break;
+			if (k == 3)
+				layers = layer;
+		}
+		return layers;
+	}
+	const struct nearer_box *runs = level.nearer_boxes, *boxes = runs + level.nearer_run_count;
+
+	for (int r = 0; r < level.nearer_run_count; r++)
+	{
+		int end = (r + 1) * NEARER_RUN < level.nearer_batch_count ? (r + 1) * NEARER_RUN : level.nearer_batch_count;
+
+		if (runs[r].layer <= layers || !nearer_box_meets(&runs[r], low, high))
+			continue;
+		for (int i = r * NEARER_RUN; i < end; i++)
+			if (boxes[i].layer > layers && nearer_box_meets(&boxes[i], low, high))
+				layers = boxes[i].layer;
+	}
+	return layers;
+}
+
+/* x rounded down, up, to a whole number (floorf's and ceilf's result
+without their calls: a nearer look-up's box, a few times an object) */
+static inline int floor_whole(float x)
+{
+	int i = (int)x;
+
+	return (float)i > x ? i - 1 : i;
+}
+
+static inline int ceil_whole(float x)
+{
+	int i = (int)x;
+
+	return (float)i < x ? i + 1 : i;
+}
+
+/* A mark (bullet holes, blood, scorch marks, paint: n64_paint.c) lies on
+the collision surface it hit and is pulled a few depth steps toward the
+eye; a panel drawn two steps a layer nearer covers a mark on it. Most
+panels are their collision surface too (to the 1/64 grid), so a mark that
+lies on one (mark_on_batch: on a triangle of a nearer batch whose box holds
+its centre) is pulled further by the steps of its layer. A mark beside a
+panel, or on a wall a panel stands clearly in front of (one drawn but not
+collided with, as Boarding Action's), lies on none: it is pulled as before
+and stays behind the panel, as in Halo. Its centre in world units, its
+plane's unit normal; 0 in a level without nearer panels. Once a mark: it
+reads the triangles of the nearer batches whose boxes hold it */
+int n64_render_level_nearer_steps(const float centre[3], const float normal[3])
+{
+	float at[3] = { centre[0] * WORLD_SCALE, centre[1] * WORLD_SCALE, centre[2] * WORLD_SCALE };
+	int low[3], high[3], layers = 0;
+
+	if (!level.nearer_batch_count)
+		return 0;
+	/* (the boxes are in N64 units, whole ones, floor and ceiling of the
+	vertices': a unit of slack; the centre's ends rounded inward, then the
+	slack added, so a whole-unit test is the same as the exact one) */
+	for (int k = 0; k < 3; k++)
+	{
+		low[k] = ceil_whole(at[k]) - 1;
+		high[k] = floor_whole(at[k]) + 1;
+	}
+	if (!level.nearer_boxes)
+	{
+		for (int b = 0; b < level.nearer_batch_count; b++)
+		{
+			const struct level_batch *batch = &level.batches[b];
+			int layer = NEARER_LAYER(level.materials[batch->material].flags), k;
+
+			if (layer <= layers)
+				continue;
+			for (k = 0; k < 3; k++)
+				if (low[k] > batch->maximum[k] || high[k] < batch->minimum[k])
+					break;
+			if (k == 3 && mark_on_batch(b, at, normal))
+				layers = layer;
+		}
+		return NEARER_STEPS * layers;
+	}
+	const struct nearer_box *runs = level.nearer_boxes, *boxes = runs + level.nearer_run_count;
+
+	for (int r = 0; r < level.nearer_run_count; r++)
+	{
+		int end = (r + 1) * NEARER_RUN < level.nearer_batch_count ? (r + 1) * NEARER_RUN : level.nearer_batch_count;
+
+		if (runs[r].layer <= layers || !nearer_box_meets(&runs[r], low, high))
+			continue;
+		for (int i = r * NEARER_RUN; i < end; i++)
+			if (boxes[i].layer > layers && nearer_box_meets(&boxes[i], low, high) &&
+				mark_on_batch(boxes[i].batch, at, normal))
+				layers = boxes[i].layer;
+	}
+	return NEARER_STEPS * layers;
+}
+
+/* whether material m has batches in view (draw_level's material_starts) */
+static int material_in_view(int m)
+{
+	return (m ? level.material_starts[m - 1] : 0) != level.material_starts[m];
+}
+
+/* material m's batches in view (draw_level's order), with tiny3d's depth
+offset for its layer if it is a nearer copy */
+static void draw_material_batches(int m, int tiled)
+{
+	int first = m ? level.material_starts[m - 1] : 0;
+	int layers = NEARER_LAYER(level.materials[m].flags);
+
+	if (!material_in_view(m))
+		return;
+	if (layers)
+		t3d_state_set_depth_offset((int16_t)(-NEARER_STEPS * layers));
+	for (int i = first; i < level.material_starts[m]; i++)
+	{
+		int b = level.sorted[i];
+
+		if (tiled)
+			bind_tile(b);
+		/* (measuring, "debug_level_parts=2": the materials alone) */
+		if (debug_level_parts != 2)
+			draw_batch(b);
+		renderer.triangles += level.batches[b].triangle_count;
+		renderer.batches++;
+	}
+	if (layers)
+		t3d_state_set_depth_offset(0);
+}
+
 static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 {
 	int visible_count = 0;
@@ -5421,11 +5955,17 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	{
 		for (int m = 0; m < material_count; m++)
 		{
-			int first = m ? level.material_starts[m - 1] : 0;
 			int flags = level.materials[m].flags;
 			int material_pass = flags & MATERIAL_TRANSPARENT ? 2 : flags & MATERIAL_OVERLAY ? 1 : 0;
+			int any = material_in_view(m);
 
-			if (first == level.material_starts[m] || material_pass != pass)
+			/* (a nearer copy is drawn with the material it copies; that
+			material is set when either has batches in view) */
+			if (material_pass != pass || (level.nearer && level.nearer[m].base >= 0))
+				continue;
+			for (int c = level.nearer ? level.nearer[m].first : -1; c >= 0 && !any; c = level.nearer[c].next)
+				any = material_in_view(c);
+			if (!any)
 				continue;
 			if (pass == 1 && (debug_untextured || level.materials[m].texture < 0 ||
 				!level.sprites[level.materials[m].texture] || n64_debug_flag("debug_no_overlay") ||
@@ -5433,18 +5973,9 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				continue;
 			set_material(m);
 			tiled = material_tiled(&level.materials[m]);
-			for (int i = first; i < level.material_starts[m]; i++)
-			{
-				int b = level.sorted[i];
-
-				if (tiled)
-					bind_tile(b);
-				/* (measuring, "debug_level_parts=2": the materials alone) */
-				if (debug_level_parts != 2)
-					draw_batch(b);
-				renderer.triangles += level.batches[b].triangle_count;
-				renderer.batches++;
-			}
+			draw_material_batches(m, tiled);
+			for (int c = level.nearer ? level.nearer[m].first : -1; c >= 0; c = level.nearer[c].next)
+				draw_material_batches(c, tiled);
 		}
 	}
 }
@@ -5966,10 +6497,15 @@ static struct queued_draw
 	uint32_t order;
 	uint32_t color;
 	T3DMat4FP *matrices;
+	/* batch: the model's batch, and above QUEUED_BATCH its object's nearer
+	layer (object_nearer_layer; in bits a model's batch number never reaches,
+	so the queue takes no more memory) */
 	uint16_t model, batch;
 } queued_draws[MAXIMUM_QUEUED_DRAWS];
 static uint16_t queued_order[MAXIMUM_QUEUED_DRAWS];
 static int queued_count;
+/* the nearer layer of the object render_object is queueing (0: none) */
+static int queued_layer;
 /* (a draw whose model was dropped after it was queued: drop_queued_draws) */
 #define DRAW_DROPPED 0xFFFF
 
@@ -6035,7 +6571,7 @@ static void queue_draw(int model_index, int b, unsigned long color, T3DMat4FP *m
 		(batch->flags & MATERIAL_CHANGE_COLOR ? color & 0xFFFFFF : 0xFFFFFF);
 	draw->matrices = matrices;
 	draw->model = (uint16_t)model_index;
-	draw->batch = (uint16_t)b;
+	draw->batch = (uint16_t)(b | queued_layer << QUEUED_LAYER_SHIFT);
 	queued_order[queued_count] = (uint16_t)queued_count;
 	queued_count++;
 }
@@ -6198,7 +6734,7 @@ static void queue_flare(int model_index, int b, unsigned long color, T3DMat4FP *
 	draw->color = color;
 	draw->matrices = matrices;
 	draw->model = (uint16_t)model_index;
-	draw->batch = (uint16_t)b;
+	draw->batch = (uint16_t)(b | queued_layer << QUEUED_LAYER_SHIFT);
 	queued_order[queued_count] = (uint16_t)queued_count;
 	queued_count++;
 }
@@ -6271,6 +6807,10 @@ static inline int draw_before(const struct queued_draw *x, const struct queued_d
 {
 	if (x->order != y->order)
 		return x->order < y->order;
+	/* (an object near a nearer panel with the others alike: fewer changes
+	of tiny3d's depth offset, flush_draws) */
+	if ((x->batch ^ y->batch) >> QUEUED_LAYER_SHIFT)
+		return x->batch >> QUEUED_LAYER_SHIFT < y->batch >> QUEUED_LAYER_SHIFT;
 	if (x->color != y->color)
 		return x->color < y->color;
 	return x->matrices < y->matrices;
@@ -6789,6 +7329,7 @@ static void flush_draws(void)
 		return;
 	}
 	int flared = 0;
+	int current_layer = 0;
 
 	sort_draws();
 	for (int i = 0; i < queued_count; i++)
@@ -6799,9 +7340,10 @@ static void flush_draws(void)
 			continue;
 		struct model_record *model = &models.models[draw->model];
 		struct loaded_model *loaded = &models.loaded[draw->model];
-		struct model_batch *batch = &models.batches[model->first_batch + draw->batch];
+		int b = draw->batch & QUEUED_BATCH, layer = draw->batch >> QUEUED_LAYER_SHIFT;
+		struct model_batch *batch = &models.batches[model->first_batch + b];
 
-		if (!loaded->blocks || !loaded->blocks[draw->batch])
+		if (!loaded->blocks || !loaded->blocks[b])
 			continue;
 		/* rdpq's part first (the mode, the texture), then tiny3d's (the
 		node matrices' segment, which only the batch's block reads, and the
@@ -6829,7 +7371,7 @@ static void flush_draws(void)
 		{
 			if (flash_count && shield_flare && (flash_color = flash_of(draw->matrices)) != 0)
 				setup_flash = (unsigned)(flash_color >> 24);
-			use_setup(loaded, draw->batch, batch, draw->color);
+			use_setup(loaded, b, batch, draw->color);
 			setup_flash = 0;
 		}
 		if (!current_matrices)
@@ -6843,9 +7385,17 @@ static void flush_draws(void)
 			t3d_segment_set(SEGMENT_NODE_MATRICES, draw->matrices);
 			current_matrices = draw->matrices;
 		}
-		rspq_block_run(loaded->blocks[draw->batch]);
+		/* (an object near a nearer panel: drawn as near as the panel) */
+		if (layer != current_layer)
+		{
+			t3d_state_set_depth_offset((int16_t)(-NEARER_STEPS * layer));
+			current_layer = layer;
+		}
+		rspq_block_run(loaded->blocks[b]);
 		renderer.triangles += batch->triangle_count;
 	}
+	if (current_layer)
+		t3d_state_set_depth_offset(0);
 	if (current_matrices)
 		t3d_matrix_pop(1);
 	/* (the flare's haze took ENV's alpha: white again, as the views set it) */
@@ -6988,6 +7538,142 @@ static void flare_prepare(const struct n64_object *object, struct model_record *
 		convert_node_matrices(object, model, flare->matrices, node_count, shell);
 		flare->mode = MODEL_FLARE_DEPTH;
 	}
+}
+
+/* An object near a nearer panel (an object standing or lying against it)
+is drawn as many depth steps nearer as the panel: else, within those steps
+in front of it (2 a layer: 0.4 unit 20 units away, 0.6 at 25), the panel
+was drawn over it -- a player against Boarding Action's dark wall panels
+was gone from about 20 units. Near: the object's sphere, an eighth of a
+unit larger, meets a nearer batch's box (nearer_layer_met). Its highest
+layer; 0 in a level without nearer panels (no test), in a view's first
+person (its weapon and arms), and for the map's scenery and devices: set
+into the level (a door in its frame among them), their edges behind the
+frame were drawn over it. Bipeds, vehicles, what they carry, weapons,
+equipment and garbage on the ground and projectiles are tested. On the
+online cartridge only the player's own unit and what it carries: the
+objects an online game sends come without their type (n64_online.c), and
+a door must not be drawn over its frame; a remote player against a panel
+stays as the panels alone draw it (a few pixels lost past 20 units). The
+objects of one attachment tree (a vehicle, its riders, what they carry; a
+body and its weapon) take the highest layer any of them meets
+(n64_render_object_tree): a vehicle's sphere can meet a panel's box where
+its riders' do not, and its seats, drawn nearer, then covered them */
+static inline int object_pulled(const struct n64_object *object)
+{
+	return object->tier == N64_TIER_ACTOR || object->tier == N64_TIER_ITEM || object->lowest;
+}
+
+/* the highest layer an object's own sphere meets */
+static int object_sphere_layer(const struct n64_object *object)
+{
+	struct nearer_cached *cached = NULL;
+	int low[3], high[3], layer;
+
+	/* (its last look-up, if it has not moved since: the weapons on their
+	places, and every object in a frame's later views; the
+	layer depends on the sphere alone, so the same sphere is the same
+	answer, whichever object left it there) */
+	if (level.nearer_cache)
+	{
+		cached = &level.nearer_cache[object->key & level.nearer_cache_mask];
+		if (cached->radius >= 0.f && cached->radius == object->radius && cached->center[0] == object->center[0] &&
+			cached->center[1] == object->center[1] && cached->center[2] == object->center[2])
+			return (int)cached->layer;
+	}
+	for (int k = 0; k < 3; k++)
+	{
+		low[k] = ceil_whole((object->center[k] - object->radius - 0.125f) * WORLD_SCALE) - 1;
+		high[k] = floor_whole((object->center[k] + object->radius + 0.125f) * WORLD_SCALE) + 1;
+	}
+	layer = nearer_layer_met(low, high);
+	if (cached)
+	{
+		memcpy(cached->center, object->center, sizeof(cached->center));
+		cached->radius = object->radius;
+		cached->layer = (unsigned long)layer;
+	}
+	return layer;
+}
+
+/* a key's entry in this frame among count (power of two), or the free
+entry it would take; NULL: neither (every entry taken by other keys) */
+static struct nearer_slot *nearer_slot(struct nearer_slot *slots, unsigned long count, unsigned long key)
+{
+	for (unsigned long probe = 0; probe < count; probe++)
+	{
+		struct nearer_slot *slot = &slots[(key + probe) & (count - 1)];
+
+		if (slot->key == key || !slot->key || slot->frame != renderer.frame_index)
+			return slot;
+	}
+	return NULL;
+}
+
+void n64_render_object_tree(const struct n64_object *object, unsigned long tree)
+{
+	struct nearer_slot *slot;
+	int layer;
+
+	if (!level.nearer_trees || !tree || !object->key || !object_pulled(object))
+		return;
+	/* (this frame's pass: each object of a tree tested here, none again in
+	the views, object_nearer_layer; the first of the frame clears the
+	marks) */
+	if (level.nearer_trees_frame != renderer.frame_index)
+	{
+		memset(level.nearer_trees->marked, 0, sizeof(level.nearer_trees->marked));
+		level.nearer_trees_frame = renderer.frame_index;
+	}
+	/* (the object's tree, found by its key in the views) */
+	if (!(slot = nearer_slot(level.nearer_trees->objects, NEARER_TREE_OBJECTS, object->key)))
+	{
+		/* (a table full: this frame's objects of trees are tested in the
+		views, each with its own layer, as without trees) */
+		level.nearer_trees_full = renderer.frame_index;
+		return;
+	}
+	slot->key = object->key;
+	slot->frame = renderer.frame_index;
+	slot->value = tree;
+	level.nearer_trees->marked[(object->key >> 5) & 7] |= (uint32_t)1 << (object->key & 31);
+	if (!(layer = object_sphere_layer(object)))
+		return;
+	if (!(slot = nearer_slot(level.nearer_trees->trees, NEARER_TREES, tree)))
+	{
+		level.nearer_trees_full = renderer.frame_index;
+		return;
+	}
+	if (slot->key != tree || slot->frame != renderer.frame_index)
+	{
+		slot->key = tree;
+		slot->frame = renderer.frame_index;
+		slot->value = 0;
+	}
+	if ((unsigned long)layer > slot->value)
+		slot->value = (unsigned long)layer;
+}
+
+static int object_nearer_layer(const struct n64_object *object)
+{
+	if (!level.nearer_batch_count || renderer.first_person || !object_pulled(object))
+		return 0;
+	/* (an object of a tree, after this frame's pass, which tested each
+	object of the frame's trees before the views: its tree's layer, 0 for a
+	tree that met none; else, before the pass, its own) */
+	if (level.nearer_trees && object->key && level.nearer_trees_frame == renderer.frame_index &&
+		level.nearer_trees_full != renderer.frame_index && NEARER_MARKED(level.nearer_trees, object->key))
+	{
+		const struct nearer_slot *member = nearer_slot(level.nearer_trees->objects, NEARER_TREE_OBJECTS, object->key);
+
+		if (member && member->key == object->key && member->frame == renderer.frame_index)
+		{
+			const struct nearer_slot *tree = nearer_slot(level.nearer_trees->trees, NEARER_TREES, member->value);
+
+			return tree && tree->key == member->value && tree->frame == renderer.frame_index ? (int)tree->value : 0;
+		}
+	}
+	return object_sphere_layer(object);
 }
 
 static void render_object(const struct n64_object *object)
@@ -7177,6 +7863,8 @@ converted_already:
 		flare.mode = !flare.mode ? MODEL_FLARE_FLAT : MODEL_FLARE_DEPTH;
 	}
 
+	/* (its draws and its flare's, in this view: the panel's depth offset) */
+	queued_layer = object_nearer_layer(object);
 	/* (a run of batches alike drawn as one: its first's block holds them
 	all, mark_batch_runs) */
 	if (far)
@@ -7189,6 +7877,7 @@ converted_already:
 			if (flare.mode)
 				queue_flare(model - models.models, b, flare.color, flare.matrices, flare.mode, flare.scale, flare.haze);
 		}
+		queued_layer = 0;
 		standin_queueing = NULL;
 		return;
 	}
@@ -7216,6 +7905,7 @@ converted_already:
 					flare.scale, flare.haze);
 		}
 	}
+	queued_layer = 0;
 	standin_queueing = NULL;
 }
 

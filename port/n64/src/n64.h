@@ -304,6 +304,11 @@ void n64_decal_submit(const struct n64_paint_vertex *vertices, int count, const 
 void n64_paint_update(float dt);
 struct n64_particle_view;
 void n64_paint_draw(const struct n64_particle_view *view);
+/* the depth steps a mark (its centre in world units, its plane's unit
+normal) needs past its own pull when it lies on one of the
+level's nearer panels: they are drawn that much nearer; 0 in a level
+without them, or off them (n64_render.c) */
+int n64_render_level_nearer_steps(const float centre[3], const float normal[3]);
 /* SCREEN CHEAT's shadows on a view, after the decals (its module's, while
 it is loaded; else NULL: port/n64/game/n64_screen_cheat_stub.c) */
 extern void (*n64_screen_cheat_shadows)(const struct n64_particle_view *view);
@@ -416,6 +421,13 @@ void n64_render_view(const struct n64_view *view);
 /* after n64_render_view: objects in that view */
 /* returns whether it is in the view (not culled) */
 int n64_render_object(const struct n64_object *object);
+/* before a frame's views draw its objects, each object of an attachment
+tree -- one that rides, is carried or carries something (a seated unit, a
+held weapon, a vehicle with riders, a body with its weapon) -- with its
+tree, the key of the tree's root (its ultimate parent): every object of the
+tree is then drawn as near as the nearest of them, beside a wall panel
+drawn nearer (n64_render.c; nothing is kept on a level without them) */
+void n64_render_object_tree(const struct n64_object *object, unsigned long tree);
 void n64_render_keep_model(int model_tag_index);
 /* the model tags of the objects in the world, each once (n64_render_game.c) */
 int n64_render_game_world_models(short *tags, int most);

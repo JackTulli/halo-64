@@ -1728,8 +1728,9 @@ class LevelBuilder:
                     seen.add(i)
                     members.append(i)
             listed.append(members)
-        return self.surface_homes(listed, self.cluster_pvs(bsp_tag, bo, cluster_count), surfaces_count,
-                                  surface_info), surface_info
+        # (kept for fix_panels: which views draw a surface)
+        self.pvs = (self.cluster_pvs(bsp_tag, bo, cluster_count), cluster_count)
+        return self.surface_homes(listed, self.pvs[0], surfaces_count, surface_info), surface_info
 
     def cluster_pvs(self, bsp_tag, bo, cluster_count):
         """the BSP's potentially visible sets: visible(eye, cluster), or None"""
@@ -2041,6 +2042,94 @@ class LevelBuilder:
         material = triangles[0][0]
         return [(material,) + tuple(vertices[i][3] for i in face) for face in kept]
 
+    def fix_panels(self, surface_info, bsp_tag, clusters):
+        """the level's panels and their side faces (level_panels.py) in batches of their own,
+        drawn nearer, and the walls cut out under those left as before when CUT_UNDER_PANELS (level_cut.py);
+        returns counts"""
+        from .level_cut import CUT_UNDER_PANELS
+        from .level_eyes import PossibleEyes
+        from .level_panels import CUSTOM_EDITION_PANELS, MATERIAL_NEARER, MATERIAL_NEARER_LAYERS, Panels, draw_nearer
+        # (not a streamed campaign level: its triangles are simplified after
+        # this, decimate_triangles; not a Custom Edition map's unless
+        # CUSTOM_EDITION_PANELS)
+        if getattr(self, "streamed", False) or (self.custom and not CUSTOM_EDITION_PANELS):
+            return {}
+        panels = Panels(surface_info)
+        if not panels.walls:
+            return {}
+        copies = {}
+
+        def nearer_material(material, layer):
+            layer = min(layer, 3)
+            if (material, layer) not in copies:
+                texture, flags = self.materials[material]
+                copies[(material, layer)] = self.add_material(
+                    texture, flags | layer * MATERIAL_NEARER, self.material_shade[material],
+                    self.material_terrain[material], self.material_uv_scale[material], self.material_tint[material])
+            return copies[(material, layer)]
+
+        def can_be_nearer(material):
+            # (opaque or cut out: what is blended -- water, glass, light --
+            # is left as it is: nearer, it would cover what it meets)
+            flags = self.materials[material][1]
+            return not flags & (MATERIAL_TILED | MATERIAL_DETAIL | MATERIAL_OVERLAY | MATERIAL_NEARER_LAYERS |
+                                MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND | MATERIAL_GLOW) and \
+                material not in self.overlay_of and self.material_terrain[material] is None
+        def occludes(material):
+            # (what is drawn without depth -- blended -- hides nothing)
+            return not self.materials[material][1] & (MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND)
+
+        def two_sided(material):
+            return bool(self.materials[material][1] & MATERIAL_TWO_SIDED)
+        # (checked only from where a view can be in a game: level_eyes.py)
+        possible = PossibleEyes(self.map, self.defs, bsp_tag)
+        counts, capped, dropped = draw_nearer(surface_info, panels, list(panels.walls) + list(panels.sides),
+                                              can_be_nearer, nearer_material, occludes, two_sided, possible)
+        stats = {"panel triangles": len(panels.walls), "side triangles": len(panels.sides),
+                 "nearer": sum(counts.values()),
+                 "nearer layer 2+": sum(v for k, v in counts.items() if k > 1),
+                 "capped": len(capped), "not nearer": len(dropped), "eyes": possible.stats}
+        if CUT_UNDER_PANELS:
+            stats.update(self.cut_under_panels(surface_info, clusters, panels, dropped))
+        return stats
+
+    def cut_under_panels(self, surface_info, clusters, panels, dropped):
+        """the walls cut out under the panel triangles left as before
+        (level_cut.py: only when CUT_UNDER_PANELS); returns counts"""
+        from .level_cut import cut_walls
+        from .level_panels import MATERIAL_NEARER_LAYERS
+
+        # (a face that hides all behind it, all of it)
+        def solid(material):
+            return not self.materials[material][1] & (MATERIAL_ALPHA_TEST | MATERIAL_TRANSPARENT | MATERIAL_WATER |
+                                                      MATERIAL_BLEND | MATERIAL_GLOW)
+
+        def can_cut_panel(material):
+            return solid(material) and not self.materials[material][1] & MATERIAL_TWO_SIDED
+
+        def can_cut_wall(material):
+            # (opaque too: the panel pressed onto it closes the cut against it)
+            return solid(material) and not self.materials[material][1] & (MATERIAL_TWO_SIDED | MATERIAL_TILED |
+                                                                          MATERIAL_NEARER_LAYERS)
+        # (a surface is drawn from an eye's BSP cluster when any of its
+        # cluster's owners is in that cluster's potentially visible set
+        # (n64_render.c draw_level); none, or no sets: from everywhere. The
+        # faces that close a cut must be drawn wherever its walls are)
+        visible, cluster_count = getattr(self, "pvs", (None, 0))
+        drawn_from = {}
+        for indices, owned in clusters:
+            eyes = None if not owned or visible is None else \
+                frozenset(e for e in range(cluster_count) if any(visible(e, o) for o in owned))
+            for i in indices:
+                drawn_from[i] = eyes
+
+        def drawn_with(a, b):
+            if a not in drawn_from or b not in drawn_from:
+                return False
+            return drawn_from[a] is None or (drawn_from[b] is not None and drawn_from[b] <= drawn_from[a])
+        cut, left = cut_walls(surface_info, panels, dropped, can_cut_panel, can_cut_wall, solid, drawn_with)
+        return {"cut": cut, "not cut": sorted(set(why for members, why in left))}
+
     def chunk_batches(self, batches, limit=None):
         """a streamed level cluster's batches in chunks of near ones (each
         read when it comes into view): halved across their longest extent
@@ -2072,6 +2161,9 @@ class LevelBuilder:
     def write(self, path, bsp_tag):
         clusters, surface_info = self.build(bsp_tag)
         self.fit_detail_scales(surface_info)
+        # the panels, drawn nearer, or the walls cut out under them
+        # (level_panels.py, level_cut.py)
+        self.panel_stats = self.fix_panels(surface_info, bsp_tag, clusters)
         streamed = getattr(self, "streamed", False)
         # natural terrain's tiles: every terrain triangle, for the light
         # under each tile texel (the batches' own and their neighbours')
