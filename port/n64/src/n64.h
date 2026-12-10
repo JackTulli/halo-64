@@ -817,6 +817,7 @@ N64_ICON_UP...); as text, N64_TEXT_* */
 #define N64_TEXT_A "\x01"
 #define N64_TEXT_B "\x02"
 #define N64_TEXT_Z "\x04"
+#define N64_TEXT_L "\x05"
 #define N64_TEXT_R "\x06"
 #define N64_TEXT_STICK "\x07"
 #define N64_TEXT_DPAD "\x10"
