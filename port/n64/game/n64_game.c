@@ -1003,6 +1003,19 @@ void n64_game_local_player(
 #endif
 }
 
+/* whether a player of the game (or of the menu's setup, which sets
+n64_choice up) holds the index-th name of the players' list (n64.h) */
+__attribute__((cold)) int n64_game_name_held(
+	int index)
+{
+	int i;
+
+	for (i = 0; i < n64_choice.player_count && i < 4; i++)
+		if (n64_controls[n64_choice.ports[i] & 3].name == index + 1)
+			return 1;
+	return 0;
+}
+
 /* ---------- memory map */
 
 static struct

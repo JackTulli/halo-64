@@ -1,7 +1,8 @@
 /* The bots' names: Nintendo 64 characters -- Mario's, Zelda's, GoldenEye's,
    Perfect Dark's and Rare's other games' (the user's ask), up to 11 letters
-   (the most a player's name holds). Keep this header private to n64_bots.c;
-   the menu asks its public lobby-name API. */
+   (the most a player's name holds). The players choose theirs from it too.
+   Keep this header private to n64_bots.c and n64_bots_stub.c; the menu asks
+   their public APIs (n64_bot_lobby_name, n64_player_name). */
 #ifndef N64_BOT_NAMES_H
 #define N64_BOT_NAMES_H
 
