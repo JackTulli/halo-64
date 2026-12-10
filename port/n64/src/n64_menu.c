@@ -2086,6 +2086,13 @@ static int setup_second_controller(const struct n64_menu_choice *c, int port)
 	return -1;
 }
 
+/* the game has no room for another player: four in, or the campaign's one
+(a free controller's A joins only while there is room) */
+static int setup_full(const struct n64_menu_choice *c)
+{
+	return c->player_count >= (c->campaign ? 1 : 4);
+}
+
 static void draw_player_cards(const struct n64_menu_choice *c, int teams, int choosing_team)
 {
 	char value[48];
@@ -2111,6 +2118,9 @@ static void draw_player_cards(const struct n64_menu_choice *c, int teams, int ch
 			text_centered(menu.small, center, y + 76, TEXT_DIM, p > owner ? "RIGHT HAND" : "LEFT HAND");
 			continue;
 		}
+		/* (no room: the dim card alone, as A cannot join) */
+		if (slot < 0 && setup_full(c))
+			continue;
 		if (slot < 0)
 		{
 			if (joypad_is_connected(p))
@@ -2139,7 +2149,8 @@ static void draw_player_cards(const struct n64_menu_choice *c, int teams, int ch
 		}
 		else
 			line_fit(menu.small, center, y + 82, 2, TEXT_DIM, choosing_team ? N64_TEXT_DPAD_LEFT_RIGHT " TEAM" : teams ?
-				N64_TEXT_Z "/" N64_TEXT_R " TEAMS" : N64_TEXT_B " LEAVE", w - 12, ROW_BUTTON(menu.small));
+				N64_TEXT_Z "/" N64_TEXT_R " TEAMS" : c->player_count > 1 ? N64_TEXT_B " LEAVE" : N64_TEXT_B " BACK", w - 12,
+				ROW_BUTTON(menu.small));
 	}
 }
 
@@ -2188,6 +2199,27 @@ static void draw_teams(const struct n64_menu_choice *c)
 	hints(setup_burning(c) ? "YOUR CONSOLE WILL BURN   LEFT  RED   RIGHT  BLUE   START  PLAY" :
 		setup_experimental(c) ? "EXPERIMENTAL   LEFT  RED   RIGHT  BLUE   A/B  BACK   START  PLAY" :
 		"LEFT  RED     RIGHT  BLUE     A/B  BACK     START  PLAY");
+}
+
+/* the setup page's foot line, as the chosen row: A only where a joined
+player's A acts on it (SKILL, SELECT for CONTENT OPTIONS, PLAY for START
+GAME; a free controller's card says PRESS A TO JOIN where it can join),
+and B as it acts, as on the player's card: a player's B takes them out,
+the last one back to the title. (Beside the warning that the bots are too
+many there is no room for B and Z/R) */
+static __attribute__((cold, noinline)) void setup_hints(const struct n64_menu_choice *c, int row, int teams)
+{
+	int joined = c->player_count > 0, bots = !DIFFICULTY_GAME(c) && row == ROW_BOTS, burning = setup_burning(c);
+	char foot[112];
+
+	snprintf(foot, sizeof(foot), "%s   %s   %s   %s   %s",
+		burning ? "YOUR CONSOLE WILL BURN" : setup_experimental(c) ? "EXPERIMENTAL" : "",
+		bots ? joined ? "LEFT/RIGHT  BOTS   A  SKILL" : "LEFT/RIGHT  BOTS" :
+			joined && !DIFFICULTY_GAME(c) && row == ROW_OPTIONS ? "A  SELECT" : "",
+		bots || burning ? "" : c->player_count > 1 ? "B  LEAVE" : "B  BACK",
+		bots || burning || !teams ? "" : "Z/R  TEAMS",
+		joined && row == ROW_START ? "A/START  PLAY" : "START  PLAY");
+	hints(foot);
 }
 
 static void draw_setup(const struct n64_menu_choice *c, int row, int score_index)
@@ -2303,14 +2335,7 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 		text_centered(menu.small, (x0 + x1) / 2, 316, TEXT_COLOR, line);
 	}
 	draw_player_cards(c, teams, 0);
-	hints(setup_burning(c) && row == ROW_BOTS ? "YOUR CONSOLE WILL BURN   LEFT/RIGHT  BOTS   START  PLAY" :
-		setup_burning(c) ? "YOUR CONSOLE WILL BURN   START  PLAY" :
-		setup_experimental(c) && row == ROW_BOTS ? "EXPERIMENTAL   LEFT/RIGHT  BOTS   A  SKILL   START  PLAY" :
-		setup_experimental(c) ? teams ? "EXPERIMENTAL   A  JOIN   B  LEAVE   Z/R  TEAMS   START  PLAY" :
-			"EXPERIMENTAL   A  JOIN   B  LEAVE   START  PLAY" :
-		!DIFFICULTY_GAME(c) && row == ROW_BOTS ? "LEFT/RIGHT  BOTS        A  SKILL        START  PLAY" :
-		teams ? "A  JOIN        B  LEAVE        Z/R  TEAMS        START  PLAY" :
-		"A  JOIN        B  LEAVE        START  PLAY");
+	setup_hints(c, row, teams);
 }
 
 /* Lobby membership follows physical ports. Removing one keeps every other
@@ -2359,7 +2384,7 @@ static int team_setup_input(struct n64_menu_choice *c, int *screen, int automate
 			if (c->ports[i] == p) slot = i;
 		if (slot < 0)
 		{
-			if (pad->pressed.a && c->player_count < 4 && setup_second_controller(c, p) < 0)
+			if (pad->pressed.a && !setup_full(c) && setup_second_controller(c, p) < 0)
 			{
 				c->ports[c->player_count] = p;
 				c->teams[c->player_count] = c->player_count & 1;
@@ -2900,9 +2925,9 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 				}
 				if (slot < 0)
 				{
-					/* An unjoined pad's A always joins, on every row (but a
-					two-controller player's second controller's) */
-					if (pad->pressed.a && c->player_count < (c->campaign ? 1 : 4) && setup_second_controller(c, p) < 0)
+					/* An unjoined pad's A joins on every row while there is
+					room (but a two-controller player's second controller's) */
+					if (pad->pressed.a && !setup_full(c) && setup_second_controller(c, p) < 0)
 					{
 						c->ports[c->player_count] = p;
 						c->teams[c->player_count] = c->player_count & 1;
