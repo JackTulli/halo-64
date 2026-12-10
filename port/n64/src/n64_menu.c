@@ -2421,12 +2421,15 @@ static void draw_loading(const struct n64_menu_choice *c)
 /* the CONTROLS and CONTROL STYLE pages: their module (n64_menu_pages.h),
 loaded when one of them shows and given back when the menu leaves them, so
 that a game keeps none of it; without its file or the room for it, the
-page's title alone */
+page's title alone. While they show, the buttons' drawing is recorded and
+replayed (n64_icon_cache): those pages draw many buttons every frame */
 static void *pages_module;
 static const struct n64_menu_pages_entries *pages;
 
 static void pages_free(void)
 {
+	if (pages_module)
+		n64_icon_cache(0);
 	n64_module_free(pages_module);
 	pages_module = NULL;
 	pages = NULL;
@@ -2440,6 +2443,8 @@ static void draw_pages(int layout)
 
 		pages_module = n64_module_load_spare(N64_MENU_PAGES_MODULE, N64_MENU_PAGES_ENTRIES, 0, &address);
 		pages = pages_module ? address : NULL;
+		if (pages_module)
+			n64_icon_cache(1);
 	}
 	if (!pages)
 		page(layout ? "CONTROL STYLE" : "CONTROLS", NULL);
