@@ -2273,7 +2273,7 @@ static void draw_player_cards(const struct n64_menu_choice *c, int teams, int ch
 		}
 		else
 			line_fit(menu.small, center, y + 82, 2, TEXT_DIM, choosing_team ? N64_TEXT_DPAD_LEFT_RIGHT " TEAM" : teams ?
-				N64_TEXT_Z "/" N64_TEXT_R " TEAMS" : c->player_count > 1 ? N64_TEXT_B " LEAVE" : N64_TEXT_B " BACK", w - 12,
+				N64_TEXT_R " TEAM" : c->player_count > 1 ? N64_TEXT_B " LEAVE" : N64_TEXT_B " BACK", w - 12,
 				ROW_BUTTON(menu.small));
 	}
 }
@@ -2330,7 +2330,7 @@ player's A acts on it (SKILL, SELECT for CONTENT OPTIONS, PLAY for START
 GAME; a free controller's card says PRESS A TO JOIN where it can join),
 and B as it acts, as on the player's card: a player's B takes them out,
 the last one back to the title. (Beside the warning that the bots are too
-many there is no room for B and Z/R) */
+many there is no room for B and Z) */
 static __attribute__((cold, noinline)) void setup_hints(const struct n64_menu_choice *c, int row, int teams)
 {
 	int joined = c->player_count > 0, bots = !DIFFICULTY_GAME(c) && row == ROW_BOTS, burning = setup_burning(c);
@@ -2341,7 +2341,7 @@ static __attribute__((cold, noinline)) void setup_hints(const struct n64_menu_ch
 		bots ? joined ? "LEFT/RIGHT  BOTS   A  SKILL" : "LEFT/RIGHT  BOTS" :
 			joined && !DIFFICULTY_GAME(c) && row == ROW_OPTIONS ? "A  SELECT" : "",
 		bots || burning ? "" : c->player_count > 1 ? "B  LEAVE" : "B  BACK",
-		bots || burning || !teams ? "" : "Z/R  TEAMS",
+		bots || burning || !teams ? "" : "Z  TEAMS",
 		joined && row == ROW_START ? "A/START  PLAY" : "START  PLAY");
 	hints(foot);
 }
@@ -2487,6 +2487,15 @@ static void setup_sync_players(struct n64_menu_choice *c, int automated_roster)
 	}
 }
 
+/* a player's team: TEAM SETUP's D-pad, the setup page's R. The cards, the
+players' colours and TEAM SETUP's lists follow c->teams, and the bots fill
+the smaller team from it (n64_bot_lobby_team); the players may all be on
+one team */
+static void setup_set_team(struct n64_menu_choice *c, int slot, int team)
+{
+	c->teams[slot] = team;
+}
+
 /* On this page Left/Right belongs to each player's card. The ordinary
 setup's Left/Right continues to change its selected game/map/bots row. */
 static int team_setup_input(struct n64_menu_choice *c, int *screen, int automated_roster)
@@ -2512,8 +2521,8 @@ static int team_setup_input(struct n64_menu_choice *c, int *screen, int automate
 				setup_join(c, p);
 			continue;
 		}
-		if (pad->left) c->teams[slot] = 0;
-		else if (pad->right) c->teams[slot] = 1;
+		if (pad->left) setup_set_team(c, slot, 0);
+		else if (pad->right) setup_set_team(c, slot, 1);
 		if (pad->pressed.a || pad->pressed.b) back = 1;
 		if (pad->pressed.start) start = 1;
 	}
@@ -3065,16 +3074,29 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 							screen = SCREEN_TITLE;
 						continue;
 					}
-					if ((pad->pressed.z || pad->pressed.r) && !DIFFICULTY_GAME(c) &&
-						n64_menu_game_teams(c->game_type))
+					/* (a team game: Z opens TEAM SETUP; R moves the player to
+					the other team at once, as TEAM SETUP's D-pad does) */
+					if (!DIFFICULTY_GAME(c) && n64_menu_game_teams(c->game_type))
 					{
-						screen = SCREEN_TEAMS;
-						break;
+						if (pad->pressed.z)
+						{
+							screen = SCREEN_TEAMS;
+							break;
+						}
+						if (pad->pressed.r)
+							setup_set_team(c, slot, !c->teams[slot]);
 					}
 					/* (C-left, C-right, or a C stick pushed left or right:
 					the player's name) */
 					if (N64_PLAYER_NAMES && (pad->pressed.c_left || pad->pressed.c_right))
 						n64_controls[p].name = (unsigned short)name_step(c, slot, pad->pressed.c_right ? 1 : -1);
+					/* (L, R, or the triggers: the player's colour, the one
+					the pause menu's COLOR page sets, in a game without teams
+					-- the teams' are red and blue) */
+					if (N64_PLAYER_COLOURS && !DIFFICULTY_GAME(c) && !n64_menu_game_teams(c->game_type) &&
+						(pad->pressed.l || pad->pressed.r))
+						n64_controls[p].colour = (unsigned char)((player_colour(c, slot) + (pad->pressed.r ? 1 : -1) +
+							N64_COLOURS) % N64_COLOURS + 1);
 					/* (A on the bots' row: their skill) */
 					if (pad->pressed.a && row == ROW_BOTS && !DIFFICULTY_GAME(c))
 						c->bot_skill = (c->bot_skill + 1) & 3;
