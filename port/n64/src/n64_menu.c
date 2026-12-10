@@ -1141,11 +1141,32 @@ missing or damaged record leaves the defaults. */
 static unsigned char saved[SAVED_BYTES];
 static int saved_read, saved_present;
 
-static unsigned char saved_checksum(const unsigned char *bytes)
+/* the players' names (N64_PLAYER_NAMES), a record of their own from byte
+64, past the settings and the online cartridge's name (48-63): seven blocks,
+"H64P", its version, each controller's name as its text (11 bytes, 0 after
+a shorter one), the checksum last. A name the list has not got, or a
+missing or damaged record: none (PLAYER and the port's number) */
+#define NAMES_AT 64
+#define NAMES_BYTES 56
+#define NAMES_VERSION 1
+#define NAMES_LENGTH 11 /* each name's bytes */
+
+static unsigned char names_saved[NAMES_BYTES];
+
+/* two names in the list's alphabetical order, case ignored: below 0, 0 or
+above 0, as strcmp */
+static int name_order(const char *a, const char *b)
+{
+	while (*a && (*a | (*a >= 'A' && *a <= 'Z') << 5) == (*b | (*b >= 'A' && *b <= 'Z') << 5))
+		a++, b++;
+	return (*a | (*a >= 'A' && *a <= 'Z') << 5) - (*b | (*b >= 'A' && *b <= 'Z') << 5);
+}
+
+static unsigned char saved_checksum(const unsigned char *bytes, int size)
 {
 	unsigned sum = 0x5A;
 
-	for (int i = 0; i < SAVED_BYTES - 1; i++)
+	for (int i = 0; i < size - 1; i++)
 		sum = sum * 31 + bytes[i];
 	return (unsigned char)(sum ^ (sum >> 8) ^ (sum >> 16));
 }
@@ -1230,13 +1251,44 @@ static __attribute__((cold)) void settings_pack(unsigned char *bytes)
 		bytes[45] = (unsigned char)(colours >> 8);
 		bytes[46] = (unsigned char)(colours >> 16);
 	}
-	bytes[SAVED_BYTES - 1] = saved_checksum(bytes);
+	bytes[SAVED_BYTES - 1] = saved_checksum(bytes, SAVED_BYTES);
+}
+
+static __attribute__((cold)) void names_pack(unsigned char *bytes)
+{
+	memset(bytes, 0, NAMES_BYTES);
+	memcpy(bytes, "H64P", 4);
+	bytes[4] = NAMES_VERSION;
+	for (int p = 0; p < 4; p++)
+		if (n64_controls[p].name)
+			strncpy((char *)bytes + 5 + p * NAMES_LENGTH, n64_player_name(n64_controls[p].name - 1), NAMES_LENGTH);
+	bytes[NAMES_BYTES - 1] = saved_checksum(bytes, NAMES_BYTES);
+}
+
+static __attribute__((cold)) int names_unpack(const unsigned char *bytes)
+{
+	if (memcmp(bytes, "H64P", 4) || bytes[4] != NAMES_VERSION ||
+		bytes[NAMES_BYTES - 1] != saved_checksum(bytes, NAMES_BYTES))
+		return 0;
+	for (int p = 0; p < 4; p++)
+	{
+		char text[NAMES_LENGTH + 1];
+
+		memcpy(text, bytes + 5 + p * NAMES_LENGTH, NAMES_LENGTH);
+		text[NAMES_LENGTH] = 0;
+		n64_controls[p].name = 0;
+		for (int i = 0; text[0] && i < n64_player_name_count(); i++)
+			if (!name_order(text, n64_player_name(i)))
+				n64_controls[p].name = (unsigned short)(i + 1);
+	}
+	return 1;
 }
 
 /* the record's settings taken, each checked (out of range: its default) */
 static __attribute__((cold)) int settings_unpack(const unsigned char *bytes)
 {
-	if (memcmp(bytes, "H64S", 4) || bytes[4] != SAVED_VERSION || bytes[SAVED_BYTES - 1] != saved_checksum(bytes))
+	if (memcmp(bytes, "H64S", 4) || bytes[4] != SAVED_VERSION ||
+		bytes[SAVED_BYTES - 1] != saved_checksum(bytes, SAVED_BYTES))
 		return 0;
 	menu.chunky = bytes[5] < RESOLUTION_COUNT ? bytes[5] : 0;
 	/* (480i asked for in a record from before high detail, or high detail
@@ -1330,14 +1382,38 @@ static __attribute__((cold)) void settings_load(void)
 		joybus_exec_cmd(4, sizeof(read_block), EEPROM_BLOCK_SIZE, read_block, saved + block * EEPROM_BLOCK_SIZE);
 	}
 	debugf("n64: settings %s\n", settings_unpack(saved) ? "read" : "not kept yet (defaults)");
+	if (N64_PLAYER_NAMES)
+	{
+		for (int block = 0; block < NAMES_BYTES / EEPROM_BLOCK_SIZE; block++)
+		{
+			const uint8_t read_block[2] = {0x04, (uint8_t)(NAMES_AT / EEPROM_BLOCK_SIZE + block)};
+
+			joybus_exec_cmd(4, sizeof(read_block), EEPROM_BLOCK_SIZE, read_block,
+				names_saved + block * EEPROM_BLOCK_SIZE);
+		}
+		/* (none kept: the record as it would be written now, so that it is
+		written only once a name is chosen) */
+		debugf("n64: names %s\n", names_unpack(names_saved) ? "read" : "not kept yet");
+		if (memcmp(names_saved, "H64P", 4))
+			names_pack(names_saved);
+	}
 }
 
 static __attribute__((cold)) void settings_save(void)
 {
-	unsigned char now[SAVED_BYTES];
+	unsigned char now[NAMES_BYTES > SAVED_BYTES ? NAMES_BYTES : SAVED_BYTES];
 
 	if (!saved_present)
 		return;
+	if (N64_PLAYER_NAMES)
+	{
+		names_pack(now);
+		if (memcmp(now, names_saved, NAMES_BYTES))
+		{
+			eeprom_write_bytes(now, NAMES_AT, NAMES_BYTES);
+			memcpy(names_saved, now, NAMES_BYTES);
+		}
+	}
 	settings_pack(now);
 	if (!memcmp(now, saved, SAVED_BYTES))
 		return;
@@ -2093,6 +2169,54 @@ static int setup_full(const struct n64_menu_choice *c)
 	return c->player_count >= (c->campaign ? 1 : 4);
 }
 
+/* the players' names (N64_PLAYER_NAMES): each joined player's from the
+bots' list, stepped with C-left and C-right in its alphabetical order (case
+ignored) with none -- PLAYER and the port's number -- before the first and
+after the last; another player's name passed over, as Halo's server gives a
+player whose name another one has a name of its own
+(networking/network_server_manager.c) */
+
+/* whether a joined player other than the slot's holds the name (a name's
+index + 1) */
+static int name_taken(const struct n64_menu_choice *c, int slot, int name)
+{
+	for (int i = 0; name && i < c->player_count; i++)
+		if (i != slot && n64_controls[c->ports[i] & 3].name == name)
+			return 1;
+	return 0;
+}
+
+/* the slot's next name (step 1) or last (-1) after the one it holds, past
+the others' (0: none) */
+static __attribute__((cold, noinline)) int name_step(const struct n64_menu_choice *c, int slot, int step)
+{
+	int now = n64_controls[c->ports[slot] & 3].name, best = 0;
+
+	for (int i = 0; i < n64_player_name_count(); i++)
+	{
+		const char *name = n64_player_name(i);
+
+		if (name_taken(c, slot, i + 1) || (now && name_order(name, n64_player_name(now - 1)) * step <= 0) ||
+			(best && name_order(name, n64_player_name(best - 1)) * step >= 0))
+			continue;
+		best = i + 1;
+	}
+	return best;
+}
+
+/* a controller joins the game: on the next team in turn, with its saved
+name unless another player holds it (then the next free one, as Halo's
+server renames a player) */
+static __attribute__((cold, noinline)) void setup_join(struct n64_menu_choice *c, int port)
+{
+	c->ports[c->player_count] = port;
+	c->teams[c->player_count] = c->player_count & 1;
+	c->player_count++;
+	setup_normalize_bots(c, 0);
+	if (N64_PLAYER_NAMES && name_taken(c, c->player_count - 1, n64_controls[port & 3].name))
+		n64_controls[port & 3].name = (unsigned short)name_step(c, c->player_count - 1, 1);
+}
+
 static void draw_player_cards(const struct n64_menu_choice *c, int teams, int choosing_team)
 {
 	char value[48];
@@ -2385,12 +2509,7 @@ static int team_setup_input(struct n64_menu_choice *c, int *screen, int automate
 		if (slot < 0)
 		{
 			if (pad->pressed.a && !setup_full(c) && setup_second_controller(c, p) < 0)
-			{
-				c->ports[c->player_count] = p;
-				c->teams[c->player_count] = c->player_count & 1;
-				c->player_count++;
-				setup_normalize_bots(c, 0);
-			}
+				setup_join(c, p);
 			continue;
 		}
 		if (pad->left) c->teams[slot] = 0;
@@ -2929,10 +3048,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 					room (but a two-controller player's second controller's) */
 					if (pad->pressed.a && !setup_full(c) && setup_second_controller(c, p) < 0)
 					{
-						c->ports[c->player_count] = p;
-						c->teams[c->player_count] = c->player_count & 1;
-						c->player_count++;
-						setup_normalize_bots(c, 0);
+						setup_join(c, p);
 						continue;
 					}
 					if (pad->pressed.b && !c->player_count)
@@ -2955,6 +3071,10 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 						screen = SCREEN_TEAMS;
 						break;
 					}
+					/* (C-left, C-right, or a C stick pushed left or right:
+					the player's name) */
+					if (N64_PLAYER_NAMES && (pad->pressed.c_left || pad->pressed.c_right))
+						n64_controls[p].name = (unsigned short)name_step(c, slot, pad->pressed.c_right ? 1 : -1);
 					/* (A on the bots' row: their skill) */
 					if (pad->pressed.a && row == ROW_BOTS && !DIFFICULTY_GAME(c))
 						c->bot_skill = (c->bot_skill + 1) & 3;
@@ -3000,9 +3120,10 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		for (int i = 0; i < c->player_count; i++)
 			c->colors[i] = player_colour(c, i);
 
-		/* (the settings kept when their page is left) */
+		/* (the settings kept when their page is left; the players' names
+		and colours when the setup page is left for the title) */
 		if (screen != previous_screen && (previous_screen == SCREEN_SETTINGS || previous_screen == SCREEN_CONTROLS ||
-			previous_screen == SCREEN_LAYOUT))
+			previous_screen == SCREEN_LAYOUT || (previous_screen == SCREEN_SETUP && screen == SCREEN_TITLE)))
 			settings_save();
 		if (cycle && menu.frame >= cycle_frame + 30.f)
 			start = 1;

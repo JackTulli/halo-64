@@ -235,6 +235,10 @@ struct n64_controls
 	/* the player's colour, chosen on the pause menu's COLOR page: 0 none
 	(the player's place's colour), else a Halo colour (N64_COLOURS) + 1 */
 	unsigned char colour;
+	/* the player's name, chosen on the game setup page (C-left / C-right):
+	0 none (PLAYER and its port's number), else the index of a name of the
+	bots' name list (n64_player_name) + 1 */
+	unsigned short name;
 	/* (xdk_input.c's) the buttons last read */
 	unsigned short last_buttons;
 };
@@ -961,6 +965,17 @@ programs leave that code out */
 #define N64_COLOURS 18
 extern const long n64_profile_color_table[N64_COLOURS];
 extern const char n64_colour_names[N64_COLOURS][7];
+/* the players' names: the bots' list (port/n64/game/n64_bot_names.h), up
+to 11 letters (the most a Halo player's name holds). N64_PLAYER_NAMES:
+chosen on the game setup page, kept in the EEPROM, the players' in local
+games -- not on the campaign and online cartridges, as the colours. The
+list's count, the index-th name (n64_bots_stub.c) */
+#define N64_PLAYER_NAMES N64_PLAYER_COLOURS
+int n64_player_name_count(void);
+const char *n64_player_name(int index);
+/* whether a player of the game being set up or played holds the index-th
+name: then no bot takes it (n64_game.c) */
+int n64_game_name_held(int index);
 
 /* ---------- the HUD (n64_hud.c): drawn by the game's own HUD code
 (port/n64/game/n64_hud_game.c passes its quads, text and blips on).
