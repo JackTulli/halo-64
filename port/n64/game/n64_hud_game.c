@@ -17,6 +17,7 @@ pixels_offset; the others have none, and the game skips them
 
 #include "bitmaps/bitmap_group.h"
 #include "rasterizer/rasterizer.h"
+#include "main/main_runtime.h"
 #include "render/render.h"
 
 #include "../src/n64.h"
@@ -64,6 +65,42 @@ static real hud_y(
 	real y)
 {
 	return y * n64_render_layout_scale_y();
+}
+
+/* The original-style HUD's elements' window across, for the pause menu
+(n64_hud.c pause_room): from the left edge of the leftmost (the motion
+tracker's range label) to the right edge of the rightmost (the weapon
+panel), over all the views, in the 320x240 display's units across the
+screen, squeezed about each view's middle by squeeze (hud_x: the anamorphic
+picture's 0.75, or 1). As Halo places them: in each view's window
+(compute_window_bounds: the frame's safe area, split views 4 units apart)
+less the HUD's inset (n64_render_game.c), the label at the window's left
+edge (a unit in with split views), the panels' right edge 8 units in from
+its right edge (13 with split views) -- the stock HUD's places (its tags), with
+every weapon and in both HUD styles (HUD STYLE 64's menu keeps ORIGINAL's
+size). The views' count (0 without a view) */
+int n64_hud_elements_window(float squeeze, float *x0, float *x1)
+{
+	long count = main_get_window_count(), i;
+	short inset = (short)(n64_hud_inset() * 2);
+
+	if (count < 1)
+		return 0;
+	*x0 = 1e9f;
+	*x1 = -1e9f;
+	for (i = 0; i < count; i++)
+	{
+		rectangle2d view, window;
+		real middle, left, right;
+
+		compute_window_bounds(i, count, &view, &window);
+		middle = (view.x0 + view.x1) * 0.5f;
+		left = window.x0 + inset + (count > 1 ? 1 : 0);
+		right = window.x1 - inset - (count > 1 ? 13 : 8);
+		*x0 = MIN(*x0, (middle + (left - middle) * squeeze) * 0.5f);
+		*x1 = MAX(*x1, (middle + (right - middle) * squeeze) * 0.5f);
+	}
+	return (int)count;
 }
 
 void *_texture_cache_bitmap_get_hardware_format(
@@ -559,6 +596,40 @@ static void table_fill(
 	n64_hud_fill(x0, (float)y0, x1, (float)y1, table_fade(color, alpha));
 }
 
+/* PRESS A with the A button as the pause menu draws it (n64_hud_button),
+in the row from y, x its left (or with right, its right); its width (with
+draw 0, only that). Without the HUD font, the text alone */
+static real table_prompt(
+	const struct n64_table_layout *l,
+	real alpha,
+	real x,
+	int y,
+	int right,
+	int draw)
+{
+	int ascent, descent, top, baseline;
+	real word = table_width(l, "PRESS "), button;
+
+	/* (the text's baseline in its row, as table_layout places it) */
+	n64_hud_text_metrics(&ascent, &descent, &top);
+	baseline = y + (l->pitch - (top + descent) + 1) / 2 + top;
+	button = n64_hud_button(0.f, baseline, y, y + l->pitch, "A", alpha, 0);
+	if (button <= 0.f)
+	{
+		if (draw)
+			table_text(l, alpha, x, y, right, TABLE_TEXT, "PRESS A", 0.f);
+		return table_width(l, "PRESS A");
+	}
+	if (right)
+		x -= word + button;
+	if (draw)
+	{
+		table_text(l, alpha, x, y, 0, TABLE_TEXT, "PRESS", 0.f);
+		n64_hud_button(x + word, baseline, y, y + l->pitch, "A", alpha, 1);
+	}
+	return word + button;
+}
+
 /* the columns' widths (the widest text of each); the table's width */
 static real table_measure(
 	const struct n64_table *t,
@@ -619,7 +690,7 @@ static real table_content(
 		content = MAX(content, table_width(l, title));
 	if (l->team_line)
 		content = MAX(content, table_width(l, t->team_name[0]) + table_width(l, t->team_score[0]) +
-			table_width(l, t->team_name[1]) + table_width(l, t->team_score[1]) + table_width(l, "PRESS A") +
+			table_width(l, t->team_name[1]) + table_width(l, t->team_score[1]) + table_prompt(l, 0.f, 0.f, 0, 0, 0) +
 			l->gap * 2.f + 2.f * MAX(l->gap * 0.5f, space));
 	return content;
 }
@@ -824,7 +895,7 @@ void n64_hud_score_table(
 			x += table_width(l, t->team_score[k]) + l->gap;
 		}
 		if (prompt_alpha > 0.f)
-			table_text(l, prompt_alpha, l->x1 - l->pad, y, 1, TABLE_TEXT, "PRESS A", 0.f);
+			table_prompt(l, prompt_alpha, l->x1 - l->pad, y, 1, 1);
 		y += l->pitch;
 	}
 	if (l->headings)
@@ -884,11 +955,12 @@ void n64_hud_score_table(
 	{
 		/* (on a panel of its own: readable over a bright sky; its room is kept
 		while it is hidden, so the table does not move) */
-		real width = table_width(l, "PRESS A");
+		real width;
 
 		y = l->y0 + l->height + l->padv;
+		width = table_prompt(l, prompt_alpha, 0.f, y, 0, 0);
 		table_fill(prompt_alpha, cx - width * 0.5f - l->pad, y - 1, cx + width * 0.5f + l->pad, y + l->pitch, TABLE_PANEL);
-		table_text(l, prompt_alpha, cx - width * 0.5f, y, 0, TABLE_TEXT, "PRESS A", 0.f);
+		table_prompt(l, prompt_alpha, cx - width * 0.5f, y, 0, 1);
 	}
 }
 

@@ -893,6 +893,34 @@ void n64_render_show_counter(int on)
 	renderer.hide_counter = !on;
 }
 
+/* (draw_counter's, each frame: the line below its last line, 0 when it is
+hidden) */
+static int counter_bottom;
+
+int n64_render_counter_bottom(void)
+{
+	return counter_bottom;
+}
+
+/* (set by a pause screen, cleared each frame by draw_crosshairs; whether a
+pause screen covers this frame, set by the game before its views are drawn) */
+static int pause_covers, pause_covered;
+
+void n64_render_pause_covers(void)
+{
+	pause_covers = 1;
+}
+
+void n64_render_set_pause_covered(int on)
+{
+	pause_covered = on != 0;
+}
+
+int n64_render_pause_covered(void)
+{
+	return pause_covered;
+}
+
 /* chunky mode: a view's 3D is drawn into the left half of its rectangle,
 then each of its pixels doubled across the whole rectangle, before its HUD
 (drawn at full width); medium, into its left four fifths (256 of 320), then
@@ -7240,7 +7268,9 @@ static void draw_crosshairs(void)
 		rdpq_fill_rectangle(x, y - 5, x + 1, y - 1);
 		rdpq_fill_rectangle(x, y + 2, x + 1, y + 6);
 	}
-	if (renderer.view_count == 2)
+	/* (not over a pause screen: it covers both views, and the line would
+	cross its text) */
+	if (renderer.view_count == 2 && !pause_covers)
 	{
 		/* the line between the two views: two of the 3D's lines, in the
 		display's pixels (n64_render_hud_rect) */
@@ -7250,6 +7280,7 @@ static void draw_crosshairs(void)
 		rdpq_set_mode_fill(RGBA32(0, 0, 0, 0xFF));
 		rdpq_fill_rectangle(0, y0, SCREEN_WIDTH, y1);
 	}
+	pause_covers = 0;
 }
 
 static void draw_counter(void)
@@ -7289,6 +7320,7 @@ static void draw_counter(void)
 	}
 	else
 		notice_high_detail_until = 0;
+	counter_bottom = 0;
 	if (renderer.hide_counter)
 		return;
 	rdpq_sync_pipe();
@@ -7341,7 +7373,12 @@ static void draw_counter(void)
 		line += 10;
 	}
 	if (n64_game_debug_line_2(text, sizeof(text)))
+	{
 		rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, 8, line, "%s", text);
+		line += 10;
+	}
+	/* (the last line's baseline is 10 above line: the line under it) */
+	counter_bottom = line - 9;
 }
 
 void n64_profile_poll(void);

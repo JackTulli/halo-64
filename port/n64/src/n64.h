@@ -279,6 +279,10 @@ void n64_controls_save(void);
 turning rates times them, source/game/player_control.c): the sensitivity of
 whichever turns that way in the player's scheme, the stick or the C buttons */
 void n64_look_speed(int local_player_index, float *yaw, float *pitch);
+/* whether a port's look speed for the stick (or with c_buttons, for the C
+buttons) turns the player in its scheme: the stick's but in NORTH, the C
+buttons' only where they look (NORTH, GOLDENEYE, GOLDEN STYLE) */
+int n64_look_speed_acts(int port, int c_buttons);
 int n64_golden_raw(int local_player_index, float *x, float *y, int *aim);
 int n64_golden_selected(int local_player_index);
 int n64_golden_active(int local_player_index);
@@ -491,6 +495,17 @@ a smaller one (n64_render.c load_model) */
 void n64_render_view_model_arms(int on);
 /* the FPS counter in the corner (off in the menu) */
 void n64_render_show_counter(int on);
+/* the line below the FPS counter's last line at the last frame (0: none
+drawn): the pause screens keep below it */
+int n64_render_counter_bottom(void);
+/* a pause screen covers this frame's picture (n64_hud.c): the line between
+two views, drawn after the HUD, is left out of it */
+void n64_render_pause_covers(void);
+/* whether a pause screen covers this frame, from the game's pause input
+before the views are drawn (n64_game.c): Halo's HUD leaves its messages out
+under it (hud.c hud_draw_screen) */
+void n64_render_set_pause_covered(int on);
+int n64_render_pause_covered(void);
 /* the menu's display, 640x480 interlaced (two buffers and a z-buffer of
 that size), or back to the game's 320x240: the old display's memory freed
 first, the game's buffers where they were before the menu */
@@ -786,6 +801,72 @@ void n64_text_draw(const struct n64_font *font, int x, int y, unsigned long colo
 void n64_text_draw_scaled(const struct n64_font *font, float x, int y, unsigned long color, const char *text,
 	float x_scale);
 
+/* ---------- the controller's buttons in the menus' text (n64_icons.c):
+a byte in a line of text each, drawn as a small picture of the N64
+controller's button (A, B, START, Z, L, R, the stick), or of its D-pad or C
+buttons with the ones named lit (N64_ICON_DPAD or N64_ICON_C with
+N64_ICON_UP...); as text, N64_TEXT_* */
+#define N64_ICON_A 0x01
+#define N64_ICON_B 0x02
+#define N64_ICON_START 0x03
+#define N64_ICON_Z 0x04
+#define N64_ICON_L 0x05
+#define N64_ICON_R 0x06
+#define N64_ICON_STICK 0x07
+#define N64_ICON_UP 1
+#define N64_ICON_DOWN 2
+#define N64_ICON_LEFT 4
+#define N64_ICON_RIGHT 8
+#define N64_ICON_DPAD 0x10
+#define N64_ICON_C 0x80
+#define N64_IS_ICON(c) (((unsigned char)(c) >= N64_ICON_A && (unsigned char)(c) <= N64_ICON_STICK) || \
+	((unsigned char)(c) & 0xF0) == N64_ICON_DPAD || ((unsigned char)(c) & 0xF0) == N64_ICON_C)
+#define N64_TEXT_A "\x01"
+#define N64_TEXT_B "\x02"
+#define N64_TEXT_Z "\x04"
+#define N64_TEXT_R "\x06"
+#define N64_TEXT_STICK "\x07"
+#define N64_TEXT_DPAD "\x10"
+#define N64_TEXT_DPAD_DOWN "\x12"
+#define N64_TEXT_DPAD_UP_DOWN "\x13"
+#define N64_TEXT_DPAD_LEFT "\x14"
+#define N64_TEXT_DPAD_RIGHT "\x18"
+#define N64_TEXT_DPAD_LEFT_RIGHT "\x1C"
+#define N64_TEXT_C_UP "\x81"
+#define N64_TEXT_C_DOWN "\x82"
+#define N64_TEXT_C_UP_DOWN "\x83"
+#define N64_TEXT_C_LEFT_RIGHT "\x8C"
+#define N64_TEXT_C_BUTTONS "\x8F"
+/* the N64's colours: A blue, B green, START red */
+#define N64_ICON_A_COLOR 0xFF3C6CE0u
+#define N64_ICON_B_COLOR 0xFF30A048u
+#define N64_ICON_START_COLOR 0xFFD03838u
+/* a button (code) h lines high from x (in the screen's pixels), its top at
+top, square on the screen (px: the display's pixels across for a line
+down; squeeze: the anamorphic picture's, else 1), its letters in font;
+alpha (0 to 1) fades it. Its width in the screen's pixels; with draw 0,
+only that */
+float n64_icon_draw(const struct n64_font *font, int code, float x, int top, int h, float px, float squeeze,
+	float alpha, int draw);
+/* a round button (A, B; label NULL: none), or one with round ends and its
+label between them (START): h lines high, its ends' radius across pixels,
+its label scale times the font's width; its width */
+float n64_icon_round(const struct n64_font *font, float x, int top, int h, float across, const char *label,
+	float scale, unsigned long argb, unsigned long label_argb);
+/* text naming buttons as the controls do ("Z", "LEFT Z", "D-LEFT", "C UP /
+DOWN", "L / C LEFT", "R (HOLD)", "STICK" ...: n64_fire_button_name, the
+CONTROL STYLE page's), each name as its byte, into out */
+const char *n64_icon_names(const char *text, char *out, int size);
+/* the input that looks in a port's scheme, as text with its button: the
+stick, C up and down (GOLDENEYE, GOLDEN STYLE), the C buttons (NORTH), a
+two-controller scheme's LEFT or RIGHT stick; "" for a GameCube
+controller's */
+const char *n64_look_input_text(int port);
+/* the buttons' drawing recorded and replayed while on (n64_icons.c): the
+menu's CONTROLS and CONTROL STYLE pages turn it on while they show; off, its
+memory given back */
+void n64_icon_cache(int on);
+
 /* ---------- the menu (n64_menu.c): split screen multiplayer's setup */
 
 /* the CONTENT page's IMPACT FX (n64_menu_choice.enhanced_fx): the weapons',
@@ -964,6 +1045,11 @@ void n64_render_set_standins(int on);
 overscan (Settings: HUD INSET; port.json flag "debug_hud_inset=<pixels>") */
 void n64_hud_set_inset(int pixels);
 int n64_hud_inset(void);
+/* the original-style HUD's elements' window across, over all the views, in
+the 320x240 display's units, the views' HUD squeezed by squeeze (0.75 with
+the anamorphic picture); the views' count, 0 without a view (n64_hud_game.c;
+the pause menu's width) */
+int n64_hud_elements_window(float squeeze, float *x0, float *x1);
 void n64_hud_quad(const struct n64_hud_quad *quad);
 /* a teammate's marker (n64_hud.c; n64_hud_game.c n64_hud_game_marker) */
 void n64_hud_marker_quad(const struct n64_hud_quad *quad);
@@ -972,6 +1058,14 @@ float n64_hud_text_width(const char *text);
 int n64_hud_text_height(void);
 int n64_hud_text_metrics(int *ascent, int *descent, int *top);
 float n64_hud_text_squeezed(int x, int y, unsigned long color, const char *text, float scale);
+/* the controller's button named label (A, B or START) as the pause screens
+draw it (n64_icons.c n64_icon_round: A a blue round button, B a green
+one, START a red one with round ends, its name on it in white), in the
+screen's pixels from x, around the capitals of HUD text whose baseline is at
+y, up to 2 lines over and under them but inside the lines top to bottom;
+alpha (0 to 1) fades it. Its width on the screen; with draw 0, only that (0 without the
+HUD font: no button) */
+float n64_hud_button(float x, int y, int top, int bottom, const char *label, float alpha, int draw);
 void n64_hud_fill(float x0, float y0, float x1, float y1, unsigned long argb);
 int n64_hud_ensure_sprite(int number);
 int n64_hud_ensure_sprite_at(int number, float s, float t);
@@ -1185,12 +1279,19 @@ struct n64_pause_screen
 	const struct n64_score_row *rows;
 	int row_count;
 	int selected; /* 0 Controls, then Color (with 3 options), the last Main Menu */
-	/* (3: the options are Controls, Color and Main Menu, selected 0 to 2,
-	two shown at a time; else 2: Controls and Main Menu) */
+	/* (3: the options are Controls, Color and Main Menu, selected 0 to 2;
+	else 2: Controls and Main Menu) */
 	int options;
+	/* where the rows don't all fit, the first row shown, counted from the
+	row of the first player on a controller (n64_hud_pause keeps it in range
+	and writes it back; N64_PAUSE_ROW_START: as far down as shows that row) */
+	int *row_scroll;
 };
 
-void n64_hud_pause(const struct n64_pause_screen *screen);
+#define N64_PAUSE_ROW_START (-1000)
+
+/* the scoreboard; the rows that did not fit (0: all shown) */
+int n64_hud_pause(const struct n64_pause_screen *screen);
 void n64_hud_pause_controls(const int *ports, int count, const int *selected_rows);
 /* the COLOR page: each player's panel, its colour (a Halo colour) */
 void n64_hud_pause_colours(const int *ports, int count, const signed char *colours);
