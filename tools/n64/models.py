@@ -131,6 +131,38 @@ def transform_point(m, p):
 # alpha (GLOW_ALPHA, n64_render.c: 112 of 255), transparent below the floor
 POWERUP_ENERGY_GAIN = 2.25
 POWERUP_ENERGY_FLOOR = 20
+# the active camouflage's and the overshield's energy (tinted_glow_texture): Halo adds its light to the
+# frame, which the N64's blender cannot (it wraps past white), so the energy is
+# blended: an intensity texture of its light's strength, which is its alpha
+# too, coloured by its vertices (the light's hue where it is dim) and paler
+# where it is strong (n64_render.c MODEL_TINTED_GLOW); 64 texels a side (at
+# 32, as an RGBA16 texture at a fixed alpha, its veins -- Halo's pattern --
+# were lost and it read as a solid ball)
+POWERUP_GLOW_SIZE = 64
+# (texels whose light is under this share of white lie outside the energy's
+# shape, the holes in its sphere: transparent)
+POWERUP_GLOW_EDGE = 0.03
+# the powerups' glass (tinted_glass_texture): a film at POWERUP_GLASS_ALPHA,
+# its vertices' colour the background tint times POWERUP_GLASS_SHADE; the
+# tinted glow's mode adds the texel times its lift (n64_render.c
+# TINTED_GLOW_LIFT: 0.24 x (110, 90, 70), about +26, +21, +17 of 255), so the
+# film is about (152, 155, 208) of 255; one-sided -- the pyramid
+# and the cube are closed and convex, so their front panes alone cover the
+# whole shape once (two-sided, each pixel was drawn twice for the same flat
+# film); Halo multiplies what is behind by the tint and adds faint
+# reflections, which the blender cannot: a faint grey-blue film
+POWERUP_GLASS_SHADE = 0.75
+POWERUP_GLASS_ALPHA = 0.24
+
+
+# the active camouflage's and the overshield's energy shaders, by name (Bungie's
+# tags swap the names: the camouflage's model is "over shield", its energy blue)
+# -- not the other powerups' that a Custom Edition map may add (double speed,
+# full spectrum vision)
+POWERUP_ENERGY_SHADERS = frozenset(("powerups\\over shield\\shaders\\over shield",
+                                    "powerups\\active camoflage\\shaders\\active camoflage"))
+# their models (tinted_glass_texture: their glass alone)
+POWERUP_MODELS = frozenset(("powerups\\over shield\\over shield", "powerups\\active camoflage\\active camoflage"))
 
 
 def is_powerup_energy(shader_name):
@@ -257,6 +289,12 @@ class ModelConverter:
         self.masked = {}
         # glow textures of one emitted colour (glow_texture: MATERIAL_BLEND)
         self.solid_glows = set()
+        # intensity textures of translucent glows, their vertices' colour
+        # unlit (tinted_glow_texture: MATERIAL_BLEND)
+        self.tinted_glows = set()
+        # (the model being written, its tag's name in lower case: the
+        # powerups' glass is drawn on the two pickups' models alone)
+        self.current_model = ""
         # by model tag index: a factor for its vertices' positions, flags
         # for its batches, no far version (tools/n64/ui.py's sky)
         self.position_scales = {}
@@ -467,15 +505,32 @@ class ModelConverter:
             texture = self.glass_tint_texture(tag)
             if texture >= 0:
                 return texture, flags | MATERIAL_BLEND, None
-        # the powerups' glass panels, near clear in Halo (a faint blue tint,
-        # faint reflections), left out: cut-outs of their grey reflection
-        # cube, they were grey patches over the energy inside
+        # the powerups' glass (the active camouflage's pyramid, the
+        # overshield's cube, which their clamps hold): near clear in Halo, a
+        # faint blue tint and faint reflections -- a faint film of its tint
+        # (its first map, a grey reflection cube, was a grey patch over the
+        # energy inside; left out, the clamps floated)
         if tag.group_name == "sgla" and tag.name.lower().endswith("\\powerup glass"):
-            return None, 0, None
-        # the powerups' energy (the overshield's red, active camouflage's
-        # blue: grey noise maps coloured by the shader's stages, added to the
-        # frame in Halo): its stages evaluated into a coloured texture, drawn
-        # translucent -- its first map alone was a grey cut-out
+            # (on the two pickups' models alone: a Custom Edition map's other
+            # powerups -- double speed, full spectrum vision -- and the item
+            # collection's model share this shader and keep it left out)
+            texture = self.tinted_glass_texture(tag) if self.current_model in POWERUP_MODELS else -1
+            if texture < 0:
+                return None, 0, None
+            return texture, (flags | MATERIAL_BLEND) & ~MATERIAL_TWO_SIDED, None
+        # the active camouflage's and the overshield's energy (the
+        # camouflage's blue, the overshield's red: grey noise maps coloured by
+        # the shader's stages, added to the frame in Halo; the PC version's, a
+        # chicago shader, in its own colour map -- its first map, a grey dust
+        # that slides over it, was drawn alone, a grey sphere): its light as a
+        # translucent glow
+        if tag.group_name in ("sotr", "schi") and tag.name.lower() in POWERUP_ENERGY_SHADERS:
+            texture = self.tinted_glow_texture(tag)
+            if texture >= 0:
+                return texture, flags | MATERIAL_BLEND, None
+        # (another powerup's energy, a transparent generic shader: its stages
+        # evaluated into a coloured texture, drawn translucent -- its first
+        # map alone was a grey cut-out)
         if tag.group_name == "sotr" and is_powerup_energy(tag.name):
             texture = self.stages_texture(tag)
             if texture >= 0:
@@ -645,19 +700,107 @@ class ModelConverter:
         key = ("stages", shader_tag.index)
         if key in self.masked:
             return self.masked[key]
-        index = -1
         img = evaluate_stages(self.map, self.defs, shader_tag, 32)
-        if img is not None:
-            rgb = img.convert("RGB").point(lambda v: min(255, int(v * POWERUP_ENERGY_GAIN)))
-            seen = [px for px in rgb.getdata() if max(px) >= POWERUP_ENERGY_FLOOR]
-            if seen:
-                # (the transparent texels take the mean colour: filtered, they
-                # would otherwise darken the edges)
-                mean = tuple(sum(px[k] for px in seen) // len(seen) for k in range(3))
-                out = Image.new("RGBA", rgb.size)
-                out.putdata([px + (255,) if max(px) >= POWERUP_ENERGY_FLOOR else mean + (0,)
-                             for px in rgb.getdata()])
-                index = self.textures.write_texture(out, shader_tag.name, fmt="RGBA16")
+        index = self.energy_glow_texture(img, shader_tag.name) if img is not None else -1
+        self.masked[key] = index
+        return index
+
+    def energy_glow_texture(self, img, name):
+        """a powerup energy's colour (an image) as stages_texture's
+        translucent glow (RGBA16), or -1 if it adds next to nothing"""
+        rgb = img.convert("RGB").point(lambda v: min(255, int(v * POWERUP_ENERGY_GAIN)))
+        seen = [px for px in rgb.getdata() if max(px) >= POWERUP_ENERGY_FLOOR]
+        if not seen:
+            return -1
+        # (the transparent texels take the mean colour: filtered, they
+        # would otherwise darken the edges)
+        mean = tuple(sum(px[k] for px in seen) // len(seen) for k in range(3))
+        out = Image.new("RGBA", rgb.size)
+        out.putdata([px + (255,) if max(px) >= POWERUP_ENERGY_FLOOR else mean + (0,)
+                     for px in rgb.getdata()])
+        return self.textures.write_texture(out, name, fmt="RGBA16")
+
+    def tinted_glow_texture(self, shader_tag):
+        """a powerup energy's light -- the original game's shader's stages evaluated
+        (tools/n64/stages.py), the PC version's colour map lifted by its dust
+        (chicago_energy_image) -- as an intensity texture (I4) of its
+        strength: its light as Halo adds it (0 to 1, no floor, no gain) within
+        the energy's shape, 0 outside it; its vertices' colour the light's hue
+        where it is dim, the dimmer half of its shape (texture_colour, unlit:
+        tinted_glows). Drawn as MATERIAL_BLEND, which with an intensity
+        texture is n64_render.c's MODEL_TINTED_GLOW. Or -1"""
+        key = ("tinted glow", shader_tag.index)
+        if key in self.masked:
+            return self.masked[key]
+        index = -1
+        size = POWERUP_GLOW_SIZE
+        # (evaluated at twice the size, then averaged: the veins' share of a
+        # texel kept)
+        img = evaluate_stages(self.map, self.defs, shader_tag, 2 * size) if shader_tag.group_name == "sotr" else \
+            self.chicago_energy_image(shader_tag, 2 * size)
+        rgb = list(img.convert("RGB").resize((size, size), Image.BOX).getdata()) if img is not None else []
+        lights = [max(px) / 255.0 for px in rgb]
+        within = sorted(v for v in lights if v > POWERUP_GLOW_EDGE)
+        if within:
+            out = Image.new("L", (size, size))
+            # (in I4's 16 steps, as mksprite writes them)
+            out.putdata([round(v * 15) * 17 if v > POWERUP_GLOW_EDGE else 0 for v in lights])
+            index = self.textures.write_texture(out, shader_tag.name, fmt="I4")
+            median = within[len(within) // 2]
+            dim = [px for px, v in zip(rgb, lights) if POWERUP_GLOW_EDGE < v <= median]
+            self.texture_colour[index] = tuple(sum(px[k] / max(px) for px in dim) / len(dim) for k in range(3))
+            self.tinted_glows.add(index)
+        self.masked[key] = index
+        return index
+
+    def chicago_energy_image(self, shader_tag, size):
+        """a PC powerup energy shader's (shader_transparent_chicago) colour
+        at size x size, or None: Halo's map chain adds (dust 0 + dust 1) x
+        colour + colour, its two dust maps sliding -- here the colour map
+        (the first whose bitmap is the powerup's own, under powerups\\) times
+        the dust's mean lift (1 + twice the first map's mean)"""
+        f = self.f("ShaderTransparentChicago")
+        mf = self.f("ShaderTransparentChicagoMap")
+        map_size = self.defs.size("ShaderTransparentChicagoMap")
+        count, pointer = struct.unpack("<iI", self.map.read(shader_tag.address + f["maps"], 8))
+
+        def image(i):
+            datum = struct.unpack("<I", self.map.read(pointer + i * map_size + mf["map"] + 12, 4))[0]
+            bitmap = self.map.tag(datum) if datum != 0xFFFFFFFF else None
+            images = bitmap_images(self.map, bitmap, self.defs) if bitmap is not None else []
+            try:
+                img = decode(self.map, images[0], size).convert("RGB") if images else None
+            except ValueError:
+                img = None
+            return bitmap, img
+
+        maps = [image(i) for i in range(min(max(count, 0), 4))]
+        colour = next((img for bitmap, img in maps if img is not None and bitmap.name.lower().startswith("powerups\\")),
+                      None)
+        if colour is None or maps[0][1] is None or maps[0][1] is colour:
+            return None
+        dust = maps[0][1]
+        lift = 1.0 + 2.0 * sum(sum(ch.getdata()) for ch in dust.split()) / (3 * dust.width * dust.height * 255.0)
+        return colour.resize((size, size), Image.BILINEAR).point(lambda v: min(255, int(v * lift)))
+
+    def tinted_glass_texture(self, shader_tag):
+        """a powerup's glass as a tinted glow (tinted_glow_texture's drawing):
+        an intensity texture (I8) of POWERUP_GLASS_ALPHA, its vertices' colour
+        the glass's background tint times POWERUP_GLASS_SHADE (the mode adds
+        TINTED_GLOW_LIFT times the texel: the film about (152, 155, 208) of
+        255), or -1 if it has no tint"""
+        key = ("tinted glass", shader_tag.index)
+        if key in self.masked:
+            return self.masked[key]
+        index = -1
+        fields = self.f("ShaderTransparentGlass")
+        tint = struct.unpack("<3f", self.map.read(shader_tag.address + fields["background tint color"], 12)) \
+            if "background tint color" in fields else (0.0, 0.0, 0.0)
+        if max(tint) > 0.05:
+            index = self.textures.write_texture(Image.new("L", (4, 4), round(POWERUP_GLASS_ALPHA * 255)),
+                                                shader_tag.name, fmt="I8")
+            self.texture_colour[index] = tuple(max(0.0, min(1.0, c)) * POWERUP_GLASS_SHADE for c in tint)
+            self.tinted_glows.add(index)
         self.masked[key] = index
         return index
 
@@ -1069,6 +1212,9 @@ class ModelConverter:
         colour = self.texture_colour.get(texture)
         if colour is not None:
             flags &= ~MATERIAL_CHANGE_COLOR
+        # (a tinted glow's vertices: its colour alone, unlit)
+        if texture in self.tinted_glows:
+            vertices = [v[:3] + (1.0,) + v[4:] for v in vertices]
         # a part whose texture coordinates span more than s10.5 holds (Blood
         # Gulch's trees: bark repeated ~100 times, 8,000 texels): its batches
         # each within MODEL_UV_EXTENT, the triangles in order of their
@@ -1180,6 +1326,7 @@ class ModelConverter:
             first_batch = len(batches)
             self.current_scale = self.position_scales.get(tag.index, 1.0)
             self.current_flags = self.extra_flags.get(tag.index, 0)
+            self.current_model = tag.name.lower()
             a = tag.address
             u_scale, v_scale = struct.unpack("<2f", self.map.read(a + mf["base map u scale"], 8))
             u_scale = u_scale or 1.0
