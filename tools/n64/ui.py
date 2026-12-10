@@ -42,10 +42,18 @@ RING = "scenery\\halo\\halo"
 SKY_RADIUS = 30.0
 # a model batch drawn first, without depth (models.py, n64_render.c)
 MATERIAL_SKY = 64
-# the sky's backdrop baked at this many texels a side (in 64-texel windows,
-# models.py's atlas_windows), and about how many stars it keeps
-SKY_ATLAS = 256
-SKY_STARS = 1800
+# the sky's nebula (the space shader's map that the stars are added to;
+# Halo draws the shader unlit): its brightness an I8 texture SKY_SIZE a side
+# (each texel the brightest of its colour's channels, stretched to the full
+# range), its colour on the vertices (the map blurred by SKY_HUE_BLUR of its
+# texels, over that brightest channel, times the stretch undone: the RDP's
+# texture x shade gives the map's colour back), no light. (It was baked with
+# the stars into one CI4 64x64 under the models' light: 16 colours for the
+# whole sphere drew flat blotches with hard edges, at half brightness away
+# from the light, and the stars, far finer than its texels, came out as
+# grey speckle.)
+SKY_SIZE = 64
+SKY_HUE_BLUR = 6
 # the sky's planets, Threshold and Basis: left out (as cut-outs of their
 # transparent shaders they looked crude)
 SKY_LEFT_OUT = ("\\threshold", "\\basis")
@@ -412,54 +420,24 @@ def chicago_maps(xmap, defs, shader_tag):
     return maps
 
 
-def tiled(xmap, defs, tag, u_scale, v_scale, size, pool=False):
-    """a map tiled u_scale by v_scale times over size x size texels: averaged,
-    or with pool the brightest of the texels each one covers"""
-    img = decode(xmap, bitmap_images(xmap, tag, defs)[0], 4096).convert("RGB")
-    tiles_u, tiles_v = max(1, round(u_scale)), max(1, round(v_scale))
-    sheet = Image.new("RGB", (img.width * tiles_u, img.height * tiles_v))
-    for y in range(tiles_v):
-        for x in range(tiles_u):
-            sheet.paste(img, (x * img.width, y * img.height))
-    if not pool:
-        return sheet.resize((size, size), Image.BICUBIC)
-    step_x, step_y = sheet.width / size, sheet.height / size
-    result = Image.new("RGB", (size, size))
-    for dy in range(max(1, int(step_y))):
-        for dx in range(max(1, int(step_x))):
-            sample = sheet.transform((size, size), Image.AFFINE, (step_x, 0, dx, 0, step_y, dy), Image.NEAREST)
-            result = ImageChops.lighter(result, sample)
-    return result
-
-
-def space_backdrop(xmap, defs, shader_tag, size=SKY_ATLAS, stars=SKY_STARS):
+def space_nebula(xmap, defs, shader_tag):
     """the menu sky's space shader (a chicago shader: star mask times stars,
-    plus space, added to a black framebuffer) baked into one image. The
-    stars are tiled far finer than any N64 texture shows: the brightest in
-    each place are kept, spaced out, about as many as the screen shows"""
-    maps = chicago_maps(xmap, defs, shader_tag)
-    # (the Xbox's order: current map, then the next by the colour function)
-    layers = [tiled(xmap, defs, tag, u, v, size, pool=(max(u, v) * 64 > size)) for tag, _, u, v in maps]
-    result = layers[0]
-    for (tag, function, u, v), layer in zip(maps, layers[1:]):
-        if function == 2:  # multiply
-            result = ImageChops.multiply(result, layer)
-        elif function == 4:  # add
-            result = ImageChops.add(result, layer)
-        else:
-            result = layer
-    # the stars alone (what the backdrop adds to the darkest map), thinned
-    # to the local maxima above the level that keeps about 'stars' of them
-    base = min(layers, key=lambda layer: sum(layer.convert("L").getextrema()))
-    glow = ImageChops.subtract(result, base).convert("L")
-    peaks = glow.filter(ImageFilter.MaxFilter(5))
-    values = list(glow.getdata())
-    is_peak = [g == p and g > 0 for g, p in zip(values, peaks.getdata())]
-    ranked = sorted((g for g, peak in zip(values, is_peak) if peak), reverse=True)
-    level = ranked[min(len(ranked) - 1, stars)] if ranked else 255
-    kept = Image.new("L", glow.size)
-    kept.putdata([g if peak and g > level else 0 for g, peak in zip(values, is_peak)])
-    return ImageChops.add(base, Image.merge("RGB", (kept, kept, kept)))
+    plus space, added to a black framebuffer): its last map, the nebula the
+    others are added to, as RGB"""
+    tag = chicago_maps(xmap, defs, shader_tag)[-1][0]
+    return decode(xmap, bitmap_images(xmap, tag, defs)[0], 4096).convert("RGB")
+
+
+def bilinear_wrapped(image, uv):
+    """an RGB image's colour at a texture coordinate (1 = the whole image),
+    filtered, repeating"""
+    w, h = image.size
+    x, y = uv[0] * w - 0.5, uv[1] * h - 0.5
+    x0, y0 = math.floor(x), math.floor(y)
+    fx, fy = x - x0, y - y0
+    texel = lambda i, j: image.getpixel(((x0 + i) % w, (y0 + j) % h))
+    return tuple((texel(0, 0)[k] * (1 - fx) + texel(1, 0)[k] * fx) * (1 - fy) +
+                 (texel(0, 1)[k] * (1 - fx) + texel(1, 1)[k] * fx) * fy for k in range(3))
 
 
 class UIModels(ModelConverter):
@@ -471,13 +449,9 @@ class UIModels(ModelConverter):
     ring_place = (1.0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
 
     def shader_texture(self, shader_datum):
-        # the sky's star field is its backdrop: drawn whole, not cut out, in
-        # windows of a bigger image (texture_windows)
         tag = self.map.tag(shader_datum)
         if tag is not None and tag.name.endswith("\\space"):
-            image = space_backdrop(self.map, self.defs, tag)
-            whole = self.textures.write_texture(image, tag.name)
-            return whole, 0, ("backdrop", image, whole, tag.name)
+            return self.nebula_texture(tag)
         if tag is not None and tag.name.endswith(SKY_LEFT_OUT + (RING_SHADOW,)):
             return None, 0, None
         if tag is not None and tag.name.endswith(RING_HULL):
@@ -490,9 +464,18 @@ class UIModels(ModelConverter):
         return super().shader_texture(shader_datum)
 
     def texture_windows(self, bitmap, vertices, triangles):
-        if bitmap is not None and bitmap[0] == "backdrop":
-            _, image, whole, name = bitmap
-            return self.atlas_windows(image, None, whole, name, vertices, triangles)
+        if bitmap is not None and bitmap[0] == "nebula":
+            # (SKY_SIZE) each vertex the nebula's colour where it lies, over
+            # its brightest channel, times the texture's stretch undone; no
+            # light; the texture whole (it covers the sphere once)
+            _, hue, top = bitmap
+            for i in {i for tri in triangles for i in tri}:
+                v = vertices[i]
+                colour = bilinear_wrapped(hue, v[2])
+                brightest = max(colour)
+                colour = tuple(c / brightest for c in colour) if brightest >= 1.0 else (1.0, 1.0, 1.0)
+                vertices[i] = (v[0], v[1], v[2], tuple(c * top / 255.0 for c in colour), v[4])
+            return None
         if bitmap is not None and bitmap[0] == "ring":
             _, image, whole, name = bitmap
             groups = self.ring_cells(image, name, vertices, triangles)
@@ -666,6 +649,26 @@ class UIModels(ModelConverter):
         # (the ring's shadow is read in the same space as the part)
         self.part_space = (nodes_inverse, u_scale, v_scale)
         return super().convert_part(part_address, nodes_inverse, u_scale, v_scale, *rest, **options)
+
+    def nebula_texture(self, tag):
+        """the sky's nebula (SKY_SIZE): (texture, flags, ('nebula', the map
+        blurred for the vertices' colour, the texture's stretch))"""
+        image = space_nebula(self.map, self.defs, tag)
+        small = image.resize((SKY_SIZE, SKY_SIZE), Image.LANCZOS)
+        brightest = [max(p) for p in small.getdata()]
+        top = max(brightest) or 1
+        grey = Image.new("L", small.size)
+        grey.putdata([min(255, int(round(v * 255 / top))) for v in brightest])
+        work = self.textures.out_dir / "tex" / f".{self.textures.map_name}"
+        work.mkdir(parents=True, exist_ok=True)
+        index = len(self.textures.textures)
+        png = work / f"{self.textures.texture_prefix}nebula{index:02d}.png"
+        grey.save(png)
+        name = self.textures.make_sprite(png, "I8")
+        from .level import Texture
+        mean = image.resize((1, 1), Image.BOX).getpixel((0, 0))
+        self.textures.textures.append(Texture(name, SKY_SIZE, SKY_SIZE, tuple(c / 255.0 for c in mean)))
+        return index, 0, ("nebula", image.filter(ImageFilter.GaussianBlur(SKY_HUE_BLUR)), top)
 
     def hull_texture(self, tag):
         """the ring's outer surface (RING_HULL): (texture, flags, ('hull',
@@ -905,7 +908,7 @@ class UIModels(ModelConverter):
             if tag.group_name == "mode" and tag.name in (SKY, RING):
                 found.append(tag)
                 self.budgets[tag.index] = 100000 if tag.name == SKY else RING_BUDGET
-                # (for texture_windows: the backdrop's windows, the ring's
+                # (for texture_windows: the nebula's colours, the ring's
                 # cells)
                 self.first_person.add(tag.index)
         # the sky first: drawn first (n64_menu.c)

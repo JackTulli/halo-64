@@ -1416,6 +1416,16 @@ static struct
 	unsigned long long start_ticks;
 	int period, good, installed;
 } menu_pace;
+/* The title's sky (MATERIAL_SKY batches: tools/n64/ui.py, the title only)
+drawn with the RDP's ordered dither: its nebula is dark (no channel over 84
+of 255), and the menu's 16-bit picture keeps 32 levels a channel, so without
+dither its shades fell into a few flat steps with hard edges; dithered, the
+shades between are a fine pattern. Bayer's, or the magic square where the
+menu's display has the VI's dedither filter (Settings: DEDITHER), which
+rebuilds the colour from it (the N64's programming manual's advice,
+gDPSetColorDither). Colour only; chosen as the menu's display opens, with
+its filters (use_setup) */
+static rdpq_dither_t sky_dither = DITHER_BAYER_NONE;
 
 static void menu_pace_field(void *unused)
 {
@@ -1522,6 +1532,7 @@ void n64_render_set_menu_display(int on)
 		menu_pace.period = 0;
 		menu_pace.held = NULL;
 		menu_pace.fit_us = (get_tv_type() == TV_PAL ? 2 * 20000 : 2 * 16683) - 5000;
+		sky_dither = want_dedither ? DITHER_SQUARE_NONE : DITHER_BAYER_NONE;
 		vi_install_vblank_handler(menu_pace_field, NULL);
 		menu_pace.installed = 1;
 		display_init((resolution_t){.width = 640, .height = 480, .interlaced = INTERLACE_FULL}, DEPTH_16_BPP, 2,
@@ -5849,6 +5860,11 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	if (mode != current_model_mode)
 	{
 		rspq_block_run(model_modes[mode]);
+		/* (the title's sky, its textured batches: sky_dither; the mode is
+		the sky's alone, and the next mode's block sets the dither again) */
+		if ((batch->flags & MATERIAL_SKY) && mode < MODEL_CLOAK_FIRST &&
+			mode % MODEL_MODES_WITH_DEPTH == MODEL_MODE_TEXTURED)
+			rdpq_mode_dithering(sky_dither);
 		current_model_mode = mode;
 		current_model_opacity = -1;
 	}
