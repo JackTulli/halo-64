@@ -4381,6 +4381,36 @@ static void clear_depth(int narrow)
 	rspq_flush();
 }
 
+/* The menu's next display buffer, the mixer fed during the wait. With two
+buffers the CPU waits here until the frame before is shown (the RDP's
+drawing, and the 640x480 display's fields shown in pairs). The menu fed the
+mixer only twice a frame, close together (n64_render_view,
+n64_render_frame_end). A feed queues at most two buffers in practice at
+SOUND QUALITY CLEAN (mixer_try_play stops while the RSP mixes the ones
+before) and one at CRUNCHY (three buffers, all but one filled): at most
+92.9 ms of music a frame at either rate.
+In the emulator (ares), with each frame held to stand in for the N64's
+frame time, frames of six fields (100.1 ms NTSC) in a row ran dry for about
+7 ms each (an estimate). A heavier title scene with the setup page can
+take frames to six fields. Now the mixer is also fed during
+the wait, whenever the audio queue has a buffer free; a display buffer
+free at once takes no feed. display_get waits in the same kind of spin:
+its kirq_wait returns at once without the kernel. The game's frames take
+display_get as before */
+static surface_t *menu_display_get(void)
+{
+	surface_t *surface = NULL;
+
+	RSP_WAIT_LOOP(200)
+	{
+		if ((surface = display_try_get()))
+			break;
+		if (audio_get_queued_buffers() < audio_get_num_buffers())
+			n64_sound_poll();
+	}
+	return surface;
+}
+
 void n64_render_frame_begin(void)
 {
 	unsigned long before_display = TICKS_READ();
@@ -4415,6 +4445,8 @@ void n64_render_frame_begin(void)
 			hud_clear_frames = 2;
 		hud_cleared_views = renderer.view_total;
 	}
+	else if (display_mode == DISPLAY_MENU)
+		renderer.surface = menu_display_get();
 	else
 		renderer.surface = display_get();
 	render_wait_us = TICKS_TO_US(TICKS_READ() - before_display);
