@@ -441,10 +441,13 @@ static int n64_score_rows(
 		int at;
 
 		csmemset(&row, 0, sizeof(row));
-		/* the players on the controllers by their port, as the menu
-		names them; the bots by their names (n64_bots.c) */
+		/* the players on the controllers by the names they chose (their
+		Halo names, in capitals as the bots' here), else their port, as the
+		menu names them; the bots by their names (n64_bots.c) */
 		row.human = player->local_player_index >= 0 && player->local_player_index < 4;
-		if (row.human)
+		if (row.human && n64_game_player_name(player->local_player_index))
+			n64_ascii(row.name, sizeof(row.name), player->name);
+		else if (row.human)
 			snprintf(row.name, sizeof(row.name), "PLAYER %d", n64_choice.ports[player->local_player_index] + 1);
 		else
 		{
@@ -959,6 +962,41 @@ void n64_game_local_player(
 	if (n64_choice.campaign)
 		*team = 1; /* _game_team_player: n64_campaign.c's Marines */
 #endif
+}
+
+/* the name the index-th player on the controllers chose on the setup
+page, in the list's own case (NULL: none -- PLAYER and the port's number --
+or an online game, a campaign) */
+__attribute__((cold)) char const *n64_game_player_name(
+	long index)
+{
+	int name, i;
+
+	if (!N64_PLAYER_NAMES || n64_choice.online || n64_choice.campaign || index < 0 || index >= n64_choice.player_count ||
+		index >= 4)
+		return NULL;
+	name = n64_controls[n64_choice.ports[index] & 3].name;
+	/* (an earlier player's name: none -- only a test's roster, set up
+	without the setup page's joins, can hold one twice) */
+	for (i = 0; name && i < index; i++)
+		if (n64_controls[n64_choice.ports[i] & 3].name == name)
+			name = 0;
+	return name ? n64_player_name(name - 1) : NULL;
+}
+
+/* main.c's create_local_players: the index-th player's Halo name (up to
+11 letters), as n64_game_player_name has it; else left as it is */
+__attribute__((cold)) void n64_game_local_player_name(
+	long index,
+	wchar_t *name)
+{
+	char const *chosen = n64_game_player_name(index);
+	int c;
+
+	for (c = 0; chosen && c < 11 && chosen[c]; c++)
+		name[c] = (wchar_t)chosen[c];
+	if (chosen)
+		name[c] = 0;
 }
 
 /* whether a player of the game (or of the menu's setup, which sets
