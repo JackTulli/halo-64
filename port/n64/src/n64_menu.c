@@ -771,6 +771,57 @@ static void text_right(struct n64_font *font, int right, int y, unsigned long co
 	menu_text(font, right - n64_text_width(font, text), y, color, text);
 }
 
+/* a line of text with the controller's buttons in it (N64_ICON_*,
+n64_icons.c), its words scale times the font's width, its buttons h
+lines high, centred on the capitals (ROW_BUTTON in a row, HINT_BUTTON in a
+note, a hint or a help line). Its width; with draw, drawn from x, its
+baseline at y. (Only on the menu's pages: compiled for size) */
+#define ROW_BUTTON(font) (n64_font_cap_height(font) + 2)
+#define HINT_BUTTON(font) (n64_font_cap_height(font) + 4)
+
+static __attribute__((cold)) float line(struct n64_font *font, float x, int y, unsigned long color, const char *text,
+	float scale, int h, int draw)
+{
+	char part[64];
+	float from = x;
+	int top = y - (n64_font_cap_height(font) + h) / 2, n;
+
+	while (*text)
+	{
+		if (N64_IS_ICON(*text))
+		{
+			x += n64_icon_draw(font, (unsigned char)*text++, squeezed_x(x), top, h, 1.f, squeeze(), 1.f, draw) /
+				squeeze();
+			continue;
+		}
+		for (n = 0; text[n] && !N64_IS_ICON(text[n]) && n < (int)sizeof(part) - 1; n++)
+			part[n] = text[n];
+		part[n] = 0;
+		text += n;
+		if (draw && scale == 1.f && squeeze() == 1.f)
+			menu_text(font, (int)floorf(x + 0.5f), y, color, part);
+		else if (draw)
+			n64_text_draw_scaled(font, squeezed_x(x), y, color, part, scale * squeeze());
+		x += n64_text_width(font, part) * scale;
+	}
+	return x - from;
+}
+
+/* the line from x, ending at x or centred on it (align: 0, 1, 2), its words
+narrower where it would be wider than maximum (its buttons keep their
+size) */
+static __attribute__((cold)) void line_fit(struct n64_font *font, float x, int y, int align, unsigned long color,
+	const char *text, float maximum, int h)
+{
+	float buttons = line(font, 0.f, y, color, text, 0.f, h, 0), words = line(font, 0.f, y, color, text, 1.f, h, 0) - buttons;
+	float scale = buttons + words > maximum && words > 0.f ? fmaxf(0.f, maximum - buttons) / words : 1.f;
+
+	/* (from a whole pixel: the font's own width draws its letters there) */
+	if (align)
+		x -= (buttons + words * scale) * (align == 1 ? 1.f : 0.5f);
+	line(font, floorf(x + 0.5f), y, color, text, scale, h, 1);
+}
+
 /* the chosen item's text, pulsing */
 static unsigned long pulsing(void)
 {
@@ -801,7 +852,8 @@ static void box(int x0, int y0, int x1, int y1)
 /* the page's buttons along its foot, on a band under a rule: groups three
 or more spaces apart, each "KEY  WHAT IT DOES" (two spaces between), the
 key bright and what it does dimmer; a group without two spaces in it is a
-warning, in orange */
+warning, in orange. The keys are drawn as the controller's buttons
+(n64_icon_names; LEFT and RIGHT: the D-pad's) */
 #define TEXT_WARNING 0xFFFFA040u
 #define HINT_Y 454
 
@@ -816,7 +868,8 @@ static void hints(const char *text)
 {
 	char groups[6][64];
 	const char *split[6];
-	int count = 0, width = 0, x;
+	int count = 0;
+	float width = 0.f, x;
 
 	while (*text && count < 6)
 	{
@@ -840,25 +893,32 @@ static void hints(const char *text)
 		split[i] = NULL;
 		if (pair)
 		{
+			char key[64];
+
 			*pair = 0;
 			split[i] = pair + 2;
 			while (*split[i] == ' ')
 				split[i]++;
+			/* (the key as buttons; split points past it, in the same group) */
+			n64_icon_names(!strcmp(groups[i], "LEFT") ? N64_TEXT_DPAD_LEFT : !strcmp(groups[i], "RIGHT") ?
+				N64_TEXT_DPAD_RIGHT : groups[i], key, (int)(split[i] - groups[i]));
+			strcpy(groups[i], key);
 		}
-		width += n64_text_width(menu.small, groups[i]) + (split[i] ? 8 + n64_text_width(menu.small, split[i]) : 0) +
-			(i ? 30 : 0);
+		width += line(menu.small, 0.f, HINT_Y, 0, groups[i], 1.f, HINT_BUTTON(menu.small), 0) +
+			(split[i] ? 8 + n64_text_width(menu.small, split[i]) : 0) + (i ? 30 : 0);
 	}
 	foot_band();
-	x = (SCREEN_W - width) / 2;
+	x = floorf((SCREEN_W - width) * 0.5f);
 	for (int i = 0; i < count; i++)
 	{
-		menu_text(menu.small, x, HINT_Y, split[i] ? TEXT_BRIGHT : TEXT_WARNING, groups[i]);
-		x += n64_text_width(menu.small, groups[i]);
+		x += line(menu.small, x, HINT_Y, split[i] ? TEXT_BRIGHT : TEXT_WARNING, groups[i], 1.f, HINT_BUTTON(menu.small),
+			1);
+		if (split[i] && squeeze() == 1.f)
+			menu_text(menu.small, (int)x + 8, HINT_Y, TEXT_COLOR, split[i]);
+		else if (split[i])
+			n64_text_draw_scaled(menu.small, squeezed_x(x + 8.f), HINT_Y, TEXT_COLOR, split[i], squeeze());
 		if (split[i])
-		{
-			menu_text(menu.small, x + 8, HINT_Y, TEXT_COLOR, split[i]);
 			x += 8 + n64_text_width(menu.small, split[i]);
-		}
 		x += 30;
 	}
 }
@@ -1357,6 +1417,10 @@ void n64_controls_step(int port, int row, int step, int cycle)
 	second controller) */
 	else if (row == CONTROL_C_SPEED && N64_SCHEME_IS_DUAL(controls->scheme))
 		n64_input_partner_step(port, step);
+	/* (a look speed that does nothing in this scheme, shown as -: kept for
+	the schemes where it turns the player) */
+	else if (!n64_look_speed_acts(port, row == CONTROL_C_SPEED))
+		return;
 	else
 	{
 		signed char *speed = row == CONTROL_STICK_SPEED ? &controls->stick_speed : &controls->c_speed;
@@ -1603,7 +1667,7 @@ static void draw_online(int chosen)
 	else if (!count)
 	{
 		text_centered(menu.large, SCREEN_W / 2, 200, TEXT_BRIGHT, "NO GAMES");
-		text_centered(menu.small, SCREEN_W / 2, 240, TEXT_COLOR, "Z  LOOK AGAIN");
+		line_fit(menu.small, SCREEN_W / 2, 240, 2, TEXT_COLOR, N64_TEXT_Z " LOOK AGAIN", SCREEN_W, HINT_BUTTON(menu.small));
 		if (status[0])
 			text_centered(menu.small, SCREEN_W / 2, 320, TEXT_DIM, status);
 	}
@@ -1667,18 +1731,20 @@ static void draw_title(int item)
 #endif
 }
 
-/* what each scheme is, in a line (the CONTROLS page's help, CONTROL STYLE's) */
+/* what each scheme is, in a line (the CONTROLS page's help, CONTROL
+STYLE's), the N64 controller's buttons drawn (a GameCube controller's
+named) */
 static const char *const scheme_help[N64_SCHEME_GAMECUBE + 1] = {
-	"THE STICK LOOKS, THE C BUTTONS MOVE",
-	"STANDARD, BUT R JUMPS AND A THROWS GRENADES",
-	"THE STICK WALKS AND TURNS, C LEFT AND RIGHT STRAFE",
-	"THE STICK WALKS AND STRAFES, THE C BUTTONS LOOK",
-	"R AIMS; C UP/DOWN ZOOM; D-LEFT THROWS GRENADES",
-	"THE STICK LOOKS, THE D-PAD MOVES",
-	"2 CONTROLLERS: THE LEFT STICK MOVES, THE RIGHT ONE LOOKS",
-	"2 CONTROLLERS: THE RIGHT STICK MOVES, THE LEFT ONE LOOKS",
-	"2 CONTROLLERS: LEFT WALKS AND TURNS, RIGHT STRAFES AND LOOKS",
-	"2 CONTROLLERS: RIGHT WALKS AND TURNS, LEFT STRAFES AND LOOKS",
+	N64_TEXT_STICK " LOOKS, " N64_TEXT_C_BUTTONS " MOVE",
+	"STANDARD, BUT " N64_TEXT_R " JUMPS AND " N64_TEXT_A " THROWS GRENADES",
+	N64_TEXT_STICK " WALKS AND TURNS, " N64_TEXT_C_LEFT_RIGHT " STRAFE",
+	N64_TEXT_STICK " WALKS AND STRAFES, " N64_TEXT_C_BUTTONS " LOOK",
+	N64_TEXT_R " AIMS; " N64_TEXT_C_UP_DOWN " ZOOM; " N64_TEXT_DPAD_LEFT " THROWS GRENADES",
+	N64_TEXT_STICK " LOOKS, " N64_TEXT_DPAD " MOVES",
+	"2 CONTROLLERS: THE LEFT " N64_TEXT_STICK " MOVES, THE RIGHT ONE LOOKS",
+	"2 CONTROLLERS: THE RIGHT " N64_TEXT_STICK " MOVES, THE LEFT ONE LOOKS",
+	"2 CONTROLLERS: LEFT " N64_TEXT_STICK " WALKS AND TURNS, RIGHT STRAFES AND LOOKS",
+	"2 CONTROLLERS: RIGHT " N64_TEXT_STICK " WALKS AND TURNS, LEFT STRAFES AND LOOKS",
 	"THE MAIN STICK MOVES, THE C-STICK LOOKS, AS ON THE XBOX",
 };
 
@@ -1707,13 +1773,6 @@ static void text_centered_fit(struct n64_font *font, int center, int y, unsigned
 	text_fit(font, center - (full < width ? full : width) / 2, y, color, text, width);
 }
 
-static void text_right_fit(struct n64_font *font, int right, int y, unsigned long color, const char *text, int width)
-{
-	int full = n64_text_width(font, text);
-
-	text_fit(font, right - (full < width ? full : width), y, color, text, width);
-}
-
 /* the controllers taken as two-controller players' second ones on the
 CONTROLS and CONTROL STYLE pages (every controller a player's own but
 those): owner[port] = the port of the player it belongs to, or -1 */
@@ -1731,7 +1790,10 @@ static void controls_owners(signed char pairs[4], int owner[4])
 chosen and changed with its own buttons; each row says what it is. A
 controller that is a two-controller player's second one says so instead
 (its player's panel chooses it, SECOND PAD). Z: CONTROL STYLE, the scheme
-drawn */
+drawn. Values that name buttons show them (the N64 controller's; a
+GameCube controller's named): FIRE BUTTON its button, LOOK the input that
+looks before NORMAL or INVERTED; a look speed that does nothing in the
+scheme (n64_look_speed_acts) a dim "-", kept as it is */
 static void draw_controls(void)
 {
 	static const char *const labels[CONTROL_COUNT] = {
@@ -1741,12 +1803,14 @@ static void draw_controls(void)
 	int chosen_dual = N64_SCHEME_IS_DUAL(n64_controls_scheme(menu.control_pad));
 	int chosen_gamecube = n64_input_gamecube(menu.control_pad & 3);
 	const char *help;
-	char text[24], help_text[64];
+	char text[48], help_text[80];
 	signed char pairs[4];
 	int owner[4];
 
 	controls_owners(pairs, owner);
-	page("CONTROLS", "Z  SEE LAYOUT   B  BACK");
+	page("CONTROLS", NULL);
+	line_fit(menu.small, SAFE_RIGHT - 8, 60, 1, TEXT_COLOR, N64_TEXT_Z " SEE LAYOUT   " N64_TEXT_B " BACK", SCREEN_W,
+		HINT_BUTTON(menu.small));
 	for (int p = 0; p < 4; p++)
 	{
 		const struct n64_controls *controls = &n64_controls[p];
@@ -1781,20 +1845,33 @@ static void draw_controls(void)
 			/* (seven rows: 17 apart, the last one's frame inside the panel) */
 			int row_y = y + 59 + row * 17, selected = menu.control_row[p] == row;
 			const char *value = text, *label = labels[row];
-			int label_width, fixed = 0;
+			int label_width, fixed = 0, unused = 0;
 
 			switch (row)
 			{
-			/* (a GameCube controller: its one scheme, fixed) */
-			case CONTROL_SCHEME: value = n64_scheme_name(n64_controls_scheme(p)); fixed = gamecube; break;
+			/* (a GameCube controller: its one scheme, fixed; D-PAD MOVE with
+			the D-pad drawn) */
+			case CONTROL_SCHEME:
+				value = n64_icon_names(n64_scheme_name(n64_controls_scheme(p)), text, sizeof(text));
+				fixed = gamecube;
+				break;
 			case CONTROL_CROUCH: value = controls->toggle_crouch ? "TOGGLE" : "HOLD"; break;
-			case CONTROL_LOOK: value = controls->inverted ? "INVERTED" : "NORMAL"; break;
+			case CONTROL_LOOK:
+				value = n64_look_input_text(p);
+				snprintf(text, sizeof(text), "%s%s%s", value, *value ? " " : "", controls->inverted ? "INVERTED" : "NORMAL");
+				value = text;
+				break;
 			/* (fire on the grenade's button when swapped) */
-			case CONTROL_FIRE: value = n64_fire_button_name(p); break;
+			case CONTROL_FIRE:
+				value = gamecube ? n64_fire_button_name(p) : n64_icon_names(n64_fire_button_name(p), text, sizeof(text));
+				break;
 			case CONTROL_STICK_SPEED:
 				if (gamecube)
 					label = "C-STICK SPEED";
-				snprintf(text, sizeof(text), "%d", 5 + controls->stick_speed);
+				if (!n64_look_speed_acts(p, 0))
+					value = "-", fixed = unused = 1;
+				else
+					snprintf(text, sizeof(text), "%d", 5 + controls->stick_speed);
 				break;
 			case CONTROL_C_SPEED:
 				/* (two controllers: the C buttons do not look; the row
@@ -1807,6 +1884,8 @@ static void draw_controls(void)
 					label = "SECOND PAD";
 					n64_input_partner_text(p, pairs[p], text, sizeof(text));
 				}
+				else if (!n64_look_speed_acts(p, 1))
+					value = "-", fixed = unused = 1;
 				else
 					snprintf(text, sizeof(text), "%d", 5 + controls->c_speed);
 				break;
@@ -1815,17 +1894,19 @@ static void draw_controls(void)
 			label_width = n64_text_width(menu.small, label) + 12;
 			if (selected)
 			{
-				char arrows[40];
+				char arrows[56];
 
 				chosen(x + 6, row_y - 15, x + w - 6, row_y + 5);
 				snprintf(arrows, sizeof(arrows), fixed ? "%s" : "<  %s  >", value);
 				menu_text(menu.small, x + 14, row_y, TEXT_BRIGHT, label);
-				text_right_fit(menu.small, x + w - 14, row_y, TEXT_BRIGHT, arrows, w - 28 - label_width);
+				line_fit(menu.small, x + w - 14, row_y, 1, unused ? TEXT_DIM : TEXT_BRIGHT, arrows, w - 28 - label_width,
+					ROW_BUTTON(menu.small));
 			}
 			else
 			{
 				menu_text(menu.small, x + 14, row_y, TEXT_DIM, label);
-				text_right_fit(menu.small, x + w - 14, row_y, TEXT_COLOR, value, w - 28 - label_width);
+				line_fit(menu.small, x + w - 14, row_y, 1, unused ? TEXT_DIM : TEXT_COLOR, value, w - 28 - label_width,
+					ROW_BUTTON(menu.small));
 			}
 		}
 	}
@@ -1836,25 +1917,45 @@ static void draw_controls(void)
 		help = scheme_line(menu.control_pad);
 		break;
 	case CONTROL_CROUCH:
-		help = chosen_dual ? (chosen_controls->toggle_crouch ? "C-DOWN OR D-DOWN (EITHER PAD) CROUCHES OR STANDS" :
-			"HOLD C-DOWN OR D-DOWN (EITHER PAD) TO CROUCH") :
-			chosen_controls->toggle_crouch ? "D-PAD DOWN CROUCHES OR STANDS" : "HOLD D-PAD DOWN TO CROUCH";
+		help = chosen_dual ? (chosen_controls->toggle_crouch ? N64_TEXT_C_DOWN " OR " N64_TEXT_DPAD_DOWN
+			" (EITHER PAD) CROUCHES OR STANDS" : "HOLD " N64_TEXT_C_DOWN " OR " N64_TEXT_DPAD_DOWN " (EITHER PAD) TO CROUCH") :
+			chosen_gamecube ? (chosen_controls->toggle_crouch ? "D-PAD DOWN CROUCHES OR STANDS" :
+			"HOLD D-PAD DOWN TO CROUCH") : chosen_controls->toggle_crouch ? N64_TEXT_DPAD_DOWN " CROUCHES OR STANDS" :
+			"HOLD " N64_TEXT_DPAD_DOWN " TO CROUCH";
 		break;
 	case CONTROL_LOOK:
-		help = chosen_controls->inverted ? "PUSH UP TO LOOK DOWN" : "PUSH UP TO LOOK UP";
+		/* (the input that looks: pushed up, or C up pressed) */
+		if (chosen_gamecube)
+			help = chosen_controls->inverted ? "PUSH UP TO LOOK DOWN" : "PUSH UP TO LOOK UP";
+		else
+		{
+			const char *look = n64_look_input_text(menu.control_pad);
+
+			snprintf(help_text, sizeof(help_text), (unsigned char)look[0] & N64_ICON_C ? "%s" N64_TEXT_C_UP " TO LOOK %s" :
+				"PUSH %s UP TO LOOK %s", (unsigned char)look[0] & N64_ICON_C ? "PRESS " : look,
+				chosen_controls->inverted ? "DOWN" : "UP");
+			help = help_text;
+		}
 		break;
 	case CONTROL_FIRE:
 		snprintf(help_text, sizeof(help_text), "%s FIRES, %s THROWS GRENADES",
 			n64_fire_button_name(menu.control_pad), n64_grenade_button_name(menu.control_pad));
-		help = help_text;
+		help = chosen_gamecube ? help_text : n64_icon_names(help_text, help_text, sizeof(help_text));
 		break;
 	case CONTROL_STICK_SPEED:
-		help = chosen_dual ? "HOW FAST THE STICKS TURN YOU (1-10)" : "HOW FAST THE STICK TURNS YOU (1-10)";
+		/* (NORTH: the C buttons turn) */
+		help = !n64_look_speed_acts(menu.control_pad, 0) ? N64_TEXT_STICK " DOES NOT TURN YOU IN THIS SCHEME" :
+			chosen_dual ? "HOW FAST THE STICKS TURN YOU (1-10)" : chosen_gamecube ? "HOW FAST THE STICK TURNS YOU (1-10)" :
+			"HOW FAST " N64_TEXT_STICK " TURNS YOU (1-10)";
 		break;
 	case CONTROL_C_SPEED:
+		/* (the C buttons turn in NORTH; in GOLDENEYE and GOLDEN STYLE they
+		look up and down; elsewhere they move or do the D-pad's) */
 		help = chosen_gamecube ? "A GAMECUBE CONTROLLER HAS NO C BUTTONS" :
 			chosen_dual ? "THE CONTROLLER IN YOUR OTHER HAND (AUTO: PORTS 1+3, 2+4)" :
-			"HOW FAST THE C BUTTONS TURN YOU (1-10)";
+			!n64_look_speed_acts(menu.control_pad, 1) ? N64_TEXT_C_BUTTONS " DO NOT TURN YOU IN THIS SCHEME" :
+			n64_controls_scheme(menu.control_pad) == N64_SCHEME_NORTH ? "HOW FAST " N64_TEXT_C_BUTTONS " TURN YOU (1-10)" :
+			"HOW FAST " N64_TEXT_C_UP_DOWN " LOOK UP AND DOWN (1-10)";
 		break;
 	default:
 		/* (a GameCube controller's own motor: only with the 5 V a
@@ -1873,12 +1974,12 @@ static void draw_controls(void)
 	snprintf(text, sizeof(text), "PLAYER %d:", (menu.control_pad & 3) + 1);
 	{
 		int label = n64_text_width(menu.small, text) + 8, room = SAFE_RIGHT - SAFE_LEFT - label;
-		int shown = n64_text_width(menu.small, help) < room ? n64_text_width(menu.small, help) : room;
-		int x = (SCREEN_W - label - shown) / 2;
+		float full = line(menu.small, 0.f, HINT_Y, 0, help, 1.f, HINT_BUTTON(menu.small), 0);
+		int x = (SCREEN_W - label - (int)fminf(full, room)) / 2;
 
 		foot_band();
 		menu_text(menu.small, x, HINT_Y, TEXT_BRIGHT, text);
-		text_fit(menu.small, x + label, HINT_Y, TEXT_COLOR, help, room);
+		line_fit(menu.small, x + label, HINT_Y, 0, TEXT_COLOR, help, room, HINT_BUTTON(menu.small));
 	}
 }
 
@@ -2063,23 +2164,12 @@ struct layout_entry
 	const char *button, *action;
 };
 
-/* a button's name in its own colour: A blue, B green, the C buttons
-yellow, START red; a GameCube controller's A green, B red, C-stick yellow
-and Z purple */
-static unsigned long button_color(const char *button, int gamecube)
+/* a GameCube controller's button's name in its own colour: A green, B red,
+C-stick yellow and Z purple (the N64 controller's are drawn: entry_button) */
+static unsigned long button_color(const char *button)
 {
-	if (gamecube)
-		return button[0] == 'A' && !button[1] ? 0xFF6CD890u : button[0] == 'B' && !button[1] ? 0xFFFF7C7Cu :
-			button[0] == 'C' ? 0xFFF4D24Cu : button[0] == 'Z' ? 0xFFB49CFFu : TEXT_BRIGHT;
-	if (button[0] == 'A' && (!button[1] || button[1] == ' '))
-		return 0xFF7C9CFFu;
-	if (button[0] == 'B' && (!button[1] || button[1] == ' '))
-		return 0xFF6CD890u;
-	if (button[0] == 'C' && button[1] == ' ')
-		return 0xFFF4D24Cu;
-	if (!strncmp(button, "START", 5))
-		return 0xFFFF7C7Cu;
-	return TEXT_BRIGHT;
+	return button[0] == 'A' && !button[1] ? 0xFF6CD890u : button[0] == 'B' && !button[1] ? 0xFFFF7C7Cu :
+		button[0] == 'C' ? 0xFFF4D24Cu : button[0] == 'Z' ? 0xFFB49CFFu : TEXT_BRIGHT;
 }
 
 /* what a controller's buttons do with its scheme (as xdk_input.c's
@@ -2179,7 +2269,14 @@ static int layout_entries(int port, struct layout_entry *entries)
 (SAFE_LEFT to SAFE_RIGHT, 16 in from each side and 16 between the columns):
 each column's names as wide as its widest (at most 124), the first column
 as wide as its names and widest action (leaving the second 128 or more),
-the second in the rest; an action wider than its room condensed */
+the second in the rest; an action wider than its room condensed. The
+names as the N64 controller's buttons (entry_button; a GameCube
+controller's named) */
+static const char *entry_button(const char *button, int gamecube, char *out, int size)
+{
+	return gamecube ? button : n64_icon_names(button, out, size);
+}
+
 #define ENTRIES_ROOM (SAFE_RIGHT - SAFE_LEFT - 48)
 
 struct entries_columns
@@ -2187,14 +2284,17 @@ struct entries_columns
 	int x[2], name[2], action[2];
 };
 
-static void entries_place(const struct layout_entry *entries, int count, int rows, struct entries_columns *at)
+static void entries_place(const struct layout_entry *entries, int count, int rows, int gamecube,
+	struct entries_columns *at)
 {
 	int actions[2] = {0, 0}, first;
 
 	at->name[0] = at->name[1] = 0;
 	for (int k = 0; k < count && k < 2 * rows; k++)
 	{
-		int c = k / rows, width = n64_text_width(menu.small, entries[k].button);
+		char text[24];
+		int c = k / rows, width = (int)ceilf(line(menu.small, 0.f, 0, 0, entry_button(entries[k].button, gamecube, text,
+			sizeof(text)), 1.f, HINT_BUTTON(menu.small), 0));
 
 		width = width < 124 ? width : 124;
 		at->name[c] = width > at->name[c] ? width : at->name[c];
@@ -2220,25 +2320,29 @@ static void draw_entries(const struct layout_entry *entries, int count, int top,
 {
 	struct entries_columns at;
 
-	entries_place(entries, count, rows, &at);
+	entries_place(entries, count, rows, gamecube, &at);
 	for (int i = 0; i < count; i++)
 	{
 		int c = (i / rows) & 1, y = top + (i % rows) * spacing;
+		char text[24];
 
-		text_fit(menu.small, at.x[c], y, button_color(entries[i].button, gamecube), entries[i].button, at.name[c]);
+		line_fit(menu.small, at.x[c], y, 0, gamecube ? button_color(entries[i].button) : TEXT_BRIGHT,
+			entry_button(entries[i].button, gamecube, text, sizeof(text)), at.name[c], HINT_BUTTON(menu.small));
 		text_fit(menu.small, at.x[c] + at.name[c] + 10, y, TEXT_COLOR, entries[i].action, at.action[c]);
 	}
 }
 
-/* a button and what it does, centred on center */
+/* a button (drawn) and what it does, centred on center */
 static void pair_centered(int center, int y, const char *button, const char *action)
 {
-	int width = n64_text_width(menu.small, button) + 10 + n64_text_width(menu.small, action);
+	char text[24];
+	int key = (int)ceilf(line(menu.small, 0.f, y, 0, n64_icon_names(button, text, sizeof(text)), 1.f,
+		HINT_BUTTON(menu.small), 0));
+	int width = key + 10 + n64_text_width(menu.small, action);
 	int x = center - (width < 270 ? width : 270) / 2;
 
-	menu_text(menu.small, x, y, button_color(button, 0), button);
-	text_fit(menu.small, x + n64_text_width(menu.small, button) + 10, y, TEXT_COLOR, action,
-		270 - n64_text_width(menu.small, button) - 10);
+	line(menu.small, x, y, TEXT_BRIGHT, text, 1.f, HINT_BUTTON(menu.small), 1);
+	text_fit(menu.small, x + key + 10, y, TEXT_COLOR, action, 270 - key - 10);
 }
 
 static void draw_layout(void)
@@ -2257,7 +2361,7 @@ static void draw_layout(void)
 	/* (a GameCube controller: its set's one scheme, no stepping) */
 	snprintf(text, sizeof(text), gamecube ? "%s" : "<  %s  >", n64_scheme_name(scheme));
 	text_centered(menu.large, SCREEN_W / 2, 100, pulsing(), text);
-	text_centered_fit(menu.small, SCREEN_W / 2, 121, TEXT_COLOR, scheme_line(port), SAFE_RIGHT - SAFE_LEFT);
+	line_fit(menu.small, SCREEN_W / 2, 121, 2, TEXT_COLOR, scheme_line(port), SAFE_RIGHT - SAFE_LEFT, HINT_BUTTON(menu.small));
 	if (gamecube)
 	{
 		draw_gamecube_pad(SCREEN_W / 2, 192, 0.95f);
@@ -2690,7 +2794,7 @@ static void draw_player_cards(const struct n64_menu_choice *c, int teams, int ch
 		{
 			if (joypad_is_connected(p))
 			{
-				text_centered(menu.large, center, y + 44, TEXT_COLOR, "PRESS A");
+				line_fit(menu.large, center, y + 44, 2, TEXT_COLOR, "PRESS " N64_TEXT_A, SCREEN_W, HINT_BUTTON(menu.large));
 				text_centered(menu.small, center, y + 66, TEXT_DIM, "TO JOIN");
 			}
 			else
@@ -2713,8 +2817,8 @@ static void draw_player_cards(const struct n64_menu_choice *c, int teams, int ch
 				partner[p] >= 0 ? value : "NO 2ND CONTROLLER", w - 12);
 		}
 		else
-			text_centered(menu.small, center, y + 82, TEXT_DIM,
-				choosing_team ? "LEFT/RIGHT  TEAM" : teams ? "Z/R  TEAMS" : "B  LEAVE");
+			line_fit(menu.small, center, y + 82, 2, TEXT_DIM, choosing_team ? N64_TEXT_DPAD_LEFT_RIGHT " TEAM" : teams ?
+				N64_TEXT_Z "/" N64_TEXT_R " TEAMS" : N64_TEXT_B " LEAVE", w - 12, ROW_BUTTON(menu.small));
 	}
 }
 
@@ -2971,7 +3075,7 @@ static void draw_results(const char *const *lines, int count)
 		else
 			text_centered(menu.small, SCREEN_W / 2, 200 + i * (count > 6 ? 20 : 26), TEXT_COLOR, lines[i]);
 	}
-	text_centered(menu.small, SCREEN_W / 2, bottom - 12, TEXT_DIM, "PRESS A");
+	line_fit(menu.small, SCREEN_W / 2, bottom - 12, 2, TEXT_DIM, "PRESS " N64_TEXT_A, SCREEN_W, HINT_BUTTON(menu.small));
 }
 
 /* the loading screen: on the menu's screen, and once more on the game's
