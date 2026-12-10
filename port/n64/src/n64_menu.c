@@ -197,15 +197,22 @@ static int player_colour(const struct n64_menu_choice *c, int index)
 
 /* a player card's colour: the menu's own shade of the four colours the
 players' places have, chosen or not (so that a chosen RED and a place's red
-look alike); Halo's for the others */
+look alike); Halo's for the others. In a game without teams a player whose
+colour an earlier player has in that colour's shade, as their Spartan
+(n64_colour_shade) */
 static unsigned long card_colour(const struct n64_menu_choice *c, int index)
 {
-	int colour = player_colour(c, index);
+	int colour = player_colour(c, index), earlier = 0;
+	unsigned long rgb = (unsigned long)n64_profile_color_table[colour];
 
 	for (int i = 0; i < 4; i++)
 		if (colour == player_colors[i])
-			return player_rgb[i];
-	return (unsigned long)n64_profile_color_table[colour];
+			rgb = player_rgb[i];
+	if (!N64_PLAYER_COLOURS || c->firefight || c->campaign || c->online || n64_menu_game_teams(c->game_type))
+		return rgb;
+	for (int i = 0; i < index; i++)
+		earlier += player_colour(c, i) == colour;
+	return n64_colour_shade(rgb, earlier);
 }
 
 int n64_menu_map_from_folder(const char *folder)
