@@ -59,13 +59,13 @@ chosen and changed with its own buttons; each row says what it is. A
 controller that is a two-controller player's second one says so instead
 (its player's panel chooses it, SECOND PAD). Z: CONTROL STYLE, the scheme
 drawn. Values that name buttons show them (the N64 controller's; a
-GameCube controller's named): FIRE BUTTON its button, LOOK the input that
+GameCube controller's named): FIRE its button, LOOK the input that
 looks before NORMAL or INVERTED; a look speed that does nothing in the
 scheme (n64_look_speed_acts) a dim "-", kept as it is */
 static void draw_controls(void)
 {
 	static const char *const labels[CONTROL_COUNT] = {
-		"SCHEME", "CROUCH", "LOOK", "FIRE BUTTON", "STICK SPEED", "C BUTTON SPEED", "RUMBLE",
+		"SCHEME", "CROUCH", "LOOK", "FIRE", "STICK SPEED", "C SPEED", "RUMBLE",
 	};
 	const struct n64_controls *chosen_controls = &n64_controls[menu.control_pad & 3];
 	int chosen_dual = N64_SCHEME_IS_DUAL(n64_controls_scheme(menu.control_pad));
@@ -688,7 +688,7 @@ static void draw_layout(void)
 		text_centered(menu.small, SCREEN_W / 2, 328, TEXT_DIM, "EITHER CONTROLLER");
 		draw_entries(entries, count, 347, 5, 18, 0);
 	}
-	hints("LEFT/RIGHT  CHANGE STYLE   B  BACK");
+	hints("LEFT/RIGHT  CHANGE   B  BACK");
 }
 
 static void pages_controls(struct n64_font *small, struct n64_font *large, int control_pad, const int *control_row)

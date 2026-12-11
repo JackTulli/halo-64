@@ -445,7 +445,7 @@ card shows whose it is, and it cannot join as a player of its own.
 | **Dual classic left** | strafe and look up/down | walk and turn |
 
 The aiming hand's Z fires and the other hand's Z throws a grenade (the
-FIRE BUTTON row swaps them). Every other button works on either
+FIRE row swaps them). Every other button works on either
 controller: A jumps, B reloads, R throws a grenade, L and C left are melee,
 C up and D-pad up switch weapons, C down and D-pad down crouch, C right and
 D-pad left zoom, D-pad right switches grenades (held: flashlight), START
@@ -511,7 +511,7 @@ grenade, both analog; A jumps, B reloads, X is melee, Y switches weapons, Z
 zooms, and the D-pad and START do what they do in the standard scheme.
 CONTROL STYLE (Z on the CONTROLS page) shows the whole layout.
 
-FIRE BUTTON swaps R and L; C-STICK SPEED (the STICK SPEED row) sets how fast
+FIRE swaps R and L; C-STICK SPEED (the STICK SPEED row) sets how fast
 the C-stick turns; crouch, look and rumble are as for an N64 controller,
 and the port's N64 scheme is kept for when an N64 controller is back. A
 GameCube controller is never a two-controller scheme's second controller. Its

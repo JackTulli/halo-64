@@ -2403,7 +2403,9 @@ static __attribute__((cold, noinline)) void setup_hints(const struct n64_menu_ch
 
 static void draw_setup(const struct n64_menu_choice *c, int row, int score_index)
 {
-	static const char *labels[ROW_COUNT] = {"GAME TYPE", "MAP", "SCORE TO WIN", "BOTS        A  SKILL", "CONTENT OPTIONS", "START GAME"};
+	/* (BOTS with the button that steps their skill) */
+	static const char *labels[ROW_COUNT] = {"GAME TYPE", "MAP", "SCORE TO WIN", "BOTS   " N64_TEXT_A " SKILL", "CONTENT OPTIONS",
+		"START GAME"};
 	char value[48];
 	/* (Firefight: the difficulty in the game type's row, no score; the
 	players one team) */
@@ -2431,8 +2433,8 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 				c->player_count ? (selected ? pulsing() : TEXT_COLOR) : TEXT_DIM, labels[r]);
 			continue;
 		}
-		menu_text(menu.small, x0 + 14, y + 13, selected ? TEXT_COLOR : TEXT_DIM,
-			DIFFICULTY_GAME(c) && r == ROW_GAME_TYPE ? "DIFFICULTY" : labels[r]);
+		line(menu.small, x0 + 14, y + 13, selected ? TEXT_COLOR : TEXT_DIM,
+			DIFFICULTY_GAME(c) && r == ROW_GAME_TYPE ? "DIFFICULTY" : labels[r], 1.f, ROW_BUTTON(menu.small), 1);
 		if (r == ROW_GAME_TYPE && DIFFICULTY_GAME(c))
 			snprintf(value, sizeof(value), "%s", difficulties[c->difficulty & 3]);
 		else if (r == ROW_GAME_TYPE)
@@ -2601,7 +2603,17 @@ static void draw_results(const char *const *lines, int count)
 		else
 			text_centered(menu.small, SCREEN_W / 2, 200 + i * (count > 6 ? 20 : 26), TEXT_COLOR, lines[i]);
 	}
-	line_fit(menu.small, SCREEN_W / 2, bottom - 12, 2, TEXT_DIM, "PRESS " N64_TEXT_A, SCREEN_W, HINT_BUTTON(menu.small));
+	/* (A, which goes on, as a notice on the card's bottom edge: the button,
+	then the word) */
+	{
+		float width = line(menu.small, 0.f, bottom, 0, N64_TEXT_A " CONTINUE", 1.f, HINT_BUTTON(menu.small), 0);
+		int x0 = (int)(SCREEN_W / 2 - width / 2) - 12, x1 = (int)(SCREEN_W / 2 + width / 2) + 12;
+
+		panel(x0, bottom - 14, x1, bottom + 14, 0xFF00081C);
+		frame_line(x0, bottom - 14, x1, bottom + 14, FRAME_COLOR);
+		line_fit(menu.small, SCREEN_W / 2, bottom + 5, 2, TEXT_COLOR, N64_TEXT_A " CONTINUE", SCREEN_W,
+			HINT_BUTTON(menu.small));
+	}
 }
 
 /* the loading screen: on the menu's screen, and once more on the game's
