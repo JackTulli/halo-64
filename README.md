@@ -564,12 +564,13 @@ heal, and the HUD shows the health alone). UI: TEAMMATE MARKERS (on, or
 off: no marker over a teammate) and MOTION TRACKER (on, or off: Halo's own
 "other players on radar" option off; no player or bot shows on a tracker,
 and the menu's game types then draw no tracker; the bots lose their
-tracker sense too). EXTRAS: IMPACT FX (enhanced, original or off), BIG
-HEAD and PAINTBALL. The UI group is saved with the settings. The RULES and
-EXTRAS groups stay as chosen for the session: a new session starts with
-shields on. Firefight has no content options: its games keep the shields,
-the motion tracker and the teammates' markers. The online cartridge has
-TEAMMATE MARKERS in its SETTINGS and no MOTION TRACKER row.
+tracker sense too). EXTRAS: IMPACT FX (enhanced or original; PARTICLES
+OFF in SETTINGS turns every particle off), BIG HEAD and PAINTBALL. The UI
+group is saved with the settings. The RULES and EXTRAS groups stay as
+chosen for the session: a new session starts with shields on. Firefight
+has no content options: its games keep the shields, the motion tracker
+and the teammates' markers. The online cartridge has TEAMMATE MARKERS in
+its SETTINGS and no MOTION TRACKER row.
 
 ## Editing the campaign level
 

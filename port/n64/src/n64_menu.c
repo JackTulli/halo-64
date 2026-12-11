@@ -2132,7 +2132,7 @@ static void draw_settings(int item)
 		[SETTING_ZOOM_SHADE] = {"OUTSIDE A ZOOMED SCOPE: BLEND SHADES (SLOWER),", "DITHER STIPPLES; AUTO MEASURES THE DRAWING SPEED"},
 		[SETTING_FIELD_OF_VIEW] = {"HOW WIDE YOU SEE IN FIRST PERSON, IN DEGREES", "ACROSS (70 AS IN HALO; WIDER DRAWS MORE: SLOWER)"},
 		[SETTING_ANIMATIONS] = {"HALF: POSES, YOUR GUN'S TOO, AT HALF THE RATE", "(HALVED AGAIN WITH 3 OR 4 PLAYERS)"},
-		[SETTING_PARTICLES] = {"MUZZLE FLASHES, SPARKS, DUST AND BLOOD", ""},
+		[SETTING_PARTICLES] = {"MUZZLE FLASHES, SPARKS, DUST AND BLOOD", "(OFF: NONE AT ALL, IMPACT FX'S TOO)"},
 		[SETTING_PROJECTILES] = {"TRACERS AND GLOWING BOLTS; HEAVY: SHORT TRAILS,", "FULL: LONG TRAILS TOO (SLOWER; LESS IF NO ROOM)"},
 		[SETTING_SHIELD_FLARE] = {"THE GOLD VEINS AND WISPS OVER A SHIELD THAT IS", "HIT; SIMPLE: A GOLD FLASH (FASTER); OFF: NONE"},
 		[SETTING_DECALS] = {"BULLET HOLES, BLOOD AND SCORCH MARKS ON", "WALLS AND FLOORS (OFF: A LITTLE FASTER)"},
@@ -2240,8 +2240,7 @@ static __attribute__((cold, noinline)) int content_text(const void *context, int
 		return screen_cheat_chosen(c) ? GROUP_FIXED : GROUP_ROW;
 	case CONTENT_FEEDBACK:
 		*label = "IMPACT FX";
-		text = c->enhanced_fx == N64_IMPACT_FX_ENHANCED ? "ENHANCED" : c->enhanced_fx == N64_IMPACT_FX_OFF ? "OFF" :
-			"ORIGINAL";
+		text = c->enhanced_fx == N64_IMPACT_FX_ENHANCED ? "ENHANCED" : "ORIGINAL";
 		break;
 	case CONTENT_BIG_HEAD: *label = "BIG HEAD"; text = c->big_head ? "ON" : "OFF"; break;
 	case CONTENT_PAINTBALL: *label = "PAINTBALL"; text = c->paintball ? "ON" : "OFF"; break;
@@ -2274,8 +2273,8 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 		item == CONTENT_MARKERS || item == CONTENT_TRACKER ? screen_cheat_chosen(c) ?
 			"SCREEN CHEAT HAS NO MOTION TRACKER AND NO MARKERS" : item == CONTENT_TRACKER ?
 			"THE MOTION TRACKER, FOR EVERY PLAYER AND BOT" : "A GREEN TRIANGLE OVER EACH TEAMMATE IN TEAM GAMES" :
-		item == CONTENT_FEEDBACK ? c->enhanced_fx == N64_IMPACT_FX_OFF ? "NO PARTICLES FROM WEAPONS, GRENADES OR IMPACTS" :
-			"WEAPON, GRENADE AND IMPACT FEEDBACK" :
+		item == CONTENT_FEEDBACK ? c->enhanced_fx == N64_IMPACT_FX_ENHANCED ?
+			"MORE WEAPON, GRENADE AND IMPACT FEEDBACK" : "HALO'S OWN WEAPON, GRENADE AND IMPACT FEEDBACK" :
 		item == CONTENT_BIG_HEAD ? "LARGER HEADS; ORIGINAL HIT DETECTION" :
 		item == CONTENT_PAINTBALL ? "COLORED IMPACTS AT EACH WEAPON'S DECAL SIZE" : "BACK TO GAME SETUP";
 	/* (the UI group's rows are kept in the settings record, as SETTINGS'
@@ -2286,6 +2285,8 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 		note = "HALO'S FRIEND INDICATORS; SAVED WITH THE SETTINGS";
 	else if (item == CONTENT_TRACKER)
 		note = "HALO'S OTHER PLAYERS ON RADAR; SAVED WITH THE SETTINGS";
+	else if (item == CONTENT_FEEDBACK)
+		note = "NO PARTICLES AT ALL: PARTICLES OFF IN SETTINGS";
 	text_centered(menu.small, SCREEN_W / 2, 394, TEXT_COLOR, help);
 	text_centered(menu.small, SCREEN_W / 2, 414, TEXT_DIM, note);
 	hints("A, LEFT, RIGHT  CHANGE        B  BACK");
@@ -2919,6 +2920,8 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 	if (c->weapon_set < 0 || c->weapon_set >= WEAPON_SET_COUNT)
 		c->weapon_set = 0;
 	c->vehicle_set = vehicle_choices[vehicle_choice(c->vehicle_set)];
+	if (c->enhanced_fx != N64_IMPACT_FX_ORIGINAL)
+		c->enhanced_fx = N64_IMPACT_FX_ENHANCED;
 	if (c->game_type < 0 || c->game_type >= GAME_TYPE_COUNT)
 		c->game_type = 0;
 	if (score_index < 0)
@@ -3134,14 +3137,11 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 				if (step && content == CONTENT_WEAPONS) c->weapon_set = (c->weapon_set + WEAPON_SET_COUNT + step) % WEAPON_SET_COUNT;
 				if (step && content == CONTENT_VEHICLES)
 					c->vehicle_set = vehicle_choices[(vehicle_choice(c->vehicle_set) + VEHICLE_CHOICE_COUNT + step) % VEHICLE_CHOICE_COUNT];
+				/* (ENHANCED or ORIGINAL; no particles at all is SETTINGS'
+				PARTICLES OFF) */
 				if (step && content == CONTENT_FEEDBACK)
-				{
-					/* (ENHANCED, ORIGINAL, OFF, round) */
-					static const int order[3] = {N64_IMPACT_FX_ENHANCED, N64_IMPACT_FX_ORIGINAL, N64_IMPACT_FX_OFF};
-					int at = c->enhanced_fx == N64_IMPACT_FX_ORIGINAL ? 1 : c->enhanced_fx == N64_IMPACT_FX_OFF ? 2 : 0;
-
-					c->enhanced_fx = order[(at + 3 + step) % 3];
-				}
+					c->enhanced_fx = c->enhanced_fx == N64_IMPACT_FX_ENHANCED ? N64_IMPACT_FX_ORIGINAL :
+						N64_IMPACT_FX_ENHANCED;
 				if (step && content == CONTENT_SHIELDS) c->no_shields = !c->no_shields;
 				if (step && content == CONTENT_MARKERS && !screen_cheat_chosen(c)) menu.no_markers = !menu.no_markers;
 				if (step && content == CONTENT_TRACKER && !screen_cheat_chosen(c)) menu.no_tracker = !menu.no_tracker;
@@ -3455,7 +3455,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			n64_render_frame_end();
 			/* the game in chunky mode or not from its first frame */
 			n64_render_set_chunky(menu.chunky >= RESOLUTION_HIGH ? 0 : menu.chunky);
-			n64_particles_set_enabled(!menu.no_particles && c->enhanced_fx != N64_IMPACT_FX_OFF);
+			n64_particles_set_enabled(!menu.no_particles);
 			n64_particles_set_enhanced(c->enhanced_fx == N64_IMPACT_FX_ENHANCED);
 			n64_render_set_view_model_quality(menu.view_model);
 			n64_hud_set_inset(menu.hud_inset);

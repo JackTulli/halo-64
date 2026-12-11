@@ -865,12 +865,12 @@ void n64_icon_cache(int on);
 /* ---------- the menu (n64_menu.c): split screen multiplayer's setup */
 
 /* the CONTENT page's IMPACT FX (n64_menu_choice.enhanced_fx): the weapons',
-grenades' and impacts' particles enhanced, as they were, or none at all */
+grenades' and impacts' particles enhanced, or as Halo has them (none at
+all: SETTINGS' PARTICLES OFF) */
 enum n64_impact_fx
 {
 	N64_IMPACT_FX_ORIGINAL = 0,
-	N64_IMPACT_FX_ENHANCED = 1,
-	N64_IMPACT_FX_OFF = 2
+	N64_IMPACT_FX_ENHANCED = 1
 };
 
 enum n64_vehicle_selection
