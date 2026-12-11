@@ -235,6 +235,10 @@ struct n64_controls
 	/* the player's colour, chosen on the pause menu's COLOR page: 0 none
 	(the player's place's colour), else a Halo colour (N64_COLOURS) + 1 */
 	unsigned char colour;
+	/* the player's name, chosen on the game setup page (C-left / C-right):
+	0 none (PLAYER and its port's number), else the index of a name of the
+	bots' name list (n64_player_name) + 1 */
+	unsigned short name;
 	/* (xdk_input.c's) the buttons last read */
 	unsigned short last_buttons;
 };
@@ -279,6 +283,10 @@ void n64_controls_save(void);
 turning rates times them, source/game/player_control.c): the sensitivity of
 whichever turns that way in the player's scheme, the stick or the C buttons */
 void n64_look_speed(int local_player_index, float *yaw, float *pitch);
+/* whether a port's look speed for the stick (or with c_buttons, for the C
+buttons) turns the player in its scheme: the stick's but in NORTH, the C
+buttons' only where they look (NORTH, GOLDENEYE, GOLDEN STYLE) */
+int n64_look_speed_acts(int port, int c_buttons);
 int n64_golden_raw(int local_player_index, float *x, float *y, int *aim);
 int n64_golden_selected(int local_player_index);
 int n64_golden_active(int local_player_index);
@@ -457,7 +465,8 @@ void n64_render_hud_end(void);
 markers are drawn, and drawn: outside the view's HUD recording, which is
 shown again between its turns (n64_render_game.c) */
 int n64_render_hud_markers_wanted(void);
-/* TEAMMATE MARKERS on or off (n64_render_game.c; the menu's SETTINGS) */
+/* TEAMMATE MARKERS on or off (n64_render_game.c; the menu's CONTENT
+OPTIONS, the online cartridge's SETTINGS) */
 void n64_render_set_markers(int on);
 void n64_render_hud_markers(void);
 /* (short of room, after the projectiles' module) the teammates' markers'
@@ -786,15 +795,82 @@ void n64_text_draw(const struct n64_font *font, int x, int y, unsigned long colo
 void n64_text_draw_scaled(const struct n64_font *font, float x, int y, unsigned long color, const char *text,
 	float x_scale);
 
+/* ---------- the controller's buttons in the menus' text (n64_icons.c):
+a byte in a line of text each, drawn as a small picture of the N64
+controller's button (A, B, START, Z, L, R, the stick), or of its D-pad or C
+buttons with the ones named lit (N64_ICON_DPAD or N64_ICON_C with
+N64_ICON_UP...); as text, N64_TEXT_* */
+#define N64_ICON_A 0x01
+#define N64_ICON_B 0x02
+#define N64_ICON_START 0x03
+#define N64_ICON_Z 0x04
+#define N64_ICON_L 0x05
+#define N64_ICON_R 0x06
+#define N64_ICON_STICK 0x07
+#define N64_ICON_UP 1
+#define N64_ICON_DOWN 2
+#define N64_ICON_LEFT 4
+#define N64_ICON_RIGHT 8
+#define N64_ICON_DPAD 0x10
+#define N64_ICON_C 0x80
+#define N64_IS_ICON(c) (((unsigned char)(c) >= N64_ICON_A && (unsigned char)(c) <= N64_ICON_STICK) || \
+	((unsigned char)(c) & 0xF0) == N64_ICON_DPAD || ((unsigned char)(c) & 0xF0) == N64_ICON_C)
+#define N64_TEXT_A "\x01"
+#define N64_TEXT_B "\x02"
+#define N64_TEXT_Z "\x04"
+#define N64_TEXT_L "\x05"
+#define N64_TEXT_R "\x06"
+#define N64_TEXT_STICK "\x07"
+#define N64_TEXT_DPAD "\x10"
+#define N64_TEXT_DPAD_DOWN "\x12"
+#define N64_TEXT_DPAD_UP_DOWN "\x13"
+#define N64_TEXT_DPAD_LEFT "\x14"
+#define N64_TEXT_DPAD_RIGHT "\x18"
+#define N64_TEXT_DPAD_LEFT_RIGHT "\x1C"
+#define N64_TEXT_C_UP "\x81"
+#define N64_TEXT_C_DOWN "\x82"
+#define N64_TEXT_C_UP_DOWN "\x83"
+#define N64_TEXT_C_LEFT_RIGHT "\x8C"
+#define N64_TEXT_C_BUTTONS "\x8F"
+/* the N64's colours: A blue, B green, START red */
+#define N64_ICON_A_COLOR 0xFF3C6CE0u
+#define N64_ICON_B_COLOR 0xFF30A048u
+#define N64_ICON_START_COLOR 0xFFD03838u
+/* a button (code) h lines high from x (in the screen's pixels), its top at
+top, square on the screen (px: the display's pixels across for a line
+down; squeeze: the anamorphic picture's, else 1), its letters in font;
+alpha (0 to 1) fades it. Its width in the screen's pixels; with draw 0,
+only that */
+float n64_icon_draw(const struct n64_font *font, int code, float x, int top, int h, float px, float squeeze,
+	float alpha, int draw);
+/* a round button (A, B; label NULL: none), or one with round ends and its
+label between them (START): h lines high, its ends' radius across pixels,
+its label scale times the font's width; its width */
+float n64_icon_round(const struct n64_font *font, float x, int top, int h, float across, const char *label,
+	float scale, unsigned long argb, unsigned long label_argb);
+/* text naming buttons as the controls do ("Z", "LEFT Z", "D-LEFT", "C UP /
+DOWN", "L / C LEFT", "R (HOLD)", "STICK" ...: n64_fire_button_name, the
+CONTROL STYLE page's), each name as its byte, into out */
+const char *n64_icon_names(const char *text, char *out, int size);
+/* the input that looks in a port's scheme, as text with its button: the
+stick, C up and down (GOLDENEYE, GOLDEN STYLE), the C buttons (NORTH), a
+two-controller scheme's LEFT or RIGHT stick; "" for a GameCube
+controller's */
+const char *n64_look_input_text(int port);
+/* the buttons' drawing recorded and replayed while on (n64_icons.c): the
+menu's CONTROLS and CONTROL STYLE pages turn it on while they show; off, its
+memory given back */
+void n64_icon_cache(int on);
+
 /* ---------- the menu (n64_menu.c): split screen multiplayer's setup */
 
 /* the CONTENT page's IMPACT FX (n64_menu_choice.enhanced_fx): the weapons',
-grenades' and impacts' particles enhanced, as they were, or none at all */
+grenades' and impacts' particles enhanced, or as Halo has them (none at
+all: SETTINGS' PARTICLES OFF) */
 enum n64_impact_fx
 {
 	N64_IMPACT_FX_ORIGINAL = 0,
-	N64_IMPACT_FX_ENHANCED = 1,
-	N64_IMPACT_FX_OFF = 2
+	N64_IMPACT_FX_ENHANCED = 1
 };
 
 enum n64_vehicle_selection
@@ -840,6 +916,10 @@ struct n64_menu_choice
 	/* SHIELDS OFF: Halo's own no-shields game option, for the whole game
 	(0, the default: shields on) */
 	int no_shields;
+	/* MOTION TRACKER OFF: Halo's OTHER PLAYERS ON RADAR off, for the whole
+	game (0, the default: on). The menu's CONTENT OPTIONS, kept with the
+	settings; not on the online cartridge */
+	int no_tracker;
 	/* an online game (the online cartridge, HALO_N64_ONLINE): the Link's
 	game played, the map its; whether it has teams and the player's team.
 	to_online: the next menu opens on ONLINE */
@@ -891,6 +971,27 @@ programs leave that code out */
 #define N64_COLOURS 18
 extern const long n64_profile_color_table[N64_COLOURS];
 extern const char n64_colour_names[N64_COLOURS][7];
+/* the players' names: the bots' list (port/n64/game/n64_bot_names.h), up
+to 11 letters (the most a Halo player's name holds). N64_PLAYER_NAMES:
+chosen on the game setup page, kept in the EEPROM, the players' in local
+games -- not on the campaign and online cartridges, as the colours. The
+list's count, the index-th name (n64_bots_stub.c) */
+#define N64_PLAYER_NAMES N64_PLAYER_COLOURS
+int n64_player_name_count(void);
+const char *n64_player_name(int index);
+/* whether a player of the game being set up or played holds the index-th
+name: then no bot takes it (n64_game.c) */
+int n64_game_name_held(int index);
+/* the name the index-th player on the controllers chose, in the list's
+case; NULL: none (PLAYER and the port's number), an online game, a
+campaign (n64_game.c) */
+const char *n64_game_player_name(long index);
+/* a colour, 0xRRGGBB, as the k-th player after the first who share it in
+a game without teams has it (k 0: as it is): its hue turned +20, -20, +40
+degrees; white, black and gray, whose hue cannot move, a step lighter or
+darker (n64_game.c). The players' Spartans (n64_game_player_shade), their
+setup cards and the pause scoreboard's swatches */
+unsigned long n64_colour_shade(unsigned long rgb, int k);
 
 /* ---------- the HUD (n64_hud.c): drawn by the game's own HUD code
 (port/n64/game/n64_hud_game.c passes its quads, text and blips on).
@@ -1172,8 +1273,9 @@ struct n64_score_row
 	short kills, deaths;
 	signed char team; /* 0 red, 1 blue; -1 without teams */
 	unsigned char human;
-	/* without teams, the Spartan's colour: Halo's colour + 1 (0 none) */
-	unsigned char colour;
+	/* without teams, the Spartan's colour: Halo's colour + 1 (0 none), and
+	its shade (n64_colour_shade's k) */
+	unsigned char colour, shade;
 };
 
 #define N64_SCORE_ROWS 16

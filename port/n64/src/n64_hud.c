@@ -3219,7 +3219,8 @@ PAUSE_CODE void n64_hud_pause(const struct n64_pause_screen *screen)
 			pause_box(x0 + pad, y, x0 + pad + cap, y + cap, pause_team_colors[row->team & 1]);
 		/* (without teams, the Spartan's colour in the team's place) */
 		else if (N64_PLAYER_COLOURS && row->colour)
-			pause_swatch(x0 + pad, y, cap, cap, unit, (unsigned long)n64_profile_color_table[row->colour - 1]);
+			pause_swatch(x0 + pad, y, cap, cap, unit, n64_colour_shade((unsigned long)n64_profile_color_table[row->colour - 1],
+				row->shade));
 		pause_text(name_x, y + cap, PAUSE_LEFT, color, row->name);
 		if (pause_colour_name(row))
 			pause_text(name_x + n64_text_width(hud_font, row->name) + gap, y + cap, PAUSE_LEFT, PAUSE_TEXT,
