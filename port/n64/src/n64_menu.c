@@ -2522,13 +2522,17 @@ static void draw_player_cards(const struct n64_menu_choice *c, int teams, int ch
 				partner[p] >= 0 ? value : "NO 2ND CONTROLLER", w - 12);
 		}
 		else
-			/* (the player's own buttons: with names, C-left / C-right for
-			the name; then in a team game R, which moves the player to the
-			other team (Z for TEAM SETUP is on the foot line), else B as it
-			acts) */
-			line_fit(menu.small, center, y + 82, 2, TEXT_DIM, choosing_team ? N64_TEXT_DPAD_LEFT_RIGHT " TEAM" :
-				N64_PLAYER_NAMES ? teams ? N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_R " TEAM" : c->player_count > 1 ?
-				N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_B " LEAVE" : N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_B " BACK" :
+			/* (the player's own buttons: on TEAM SETUP, left to the red
+			team, right to the blue (the page's buttons are on its foot
+			line). Else, with names, C-left / C-right for the name; then in a
+			team game R, which moves the player to the other team (Z for TEAM
+			SETUP is on the foot line), else B as it acts: LEAVE takes the
+			player out; with one player, BACK goes back to the title, as the
+			foot line says) */
+			line_fit(menu.small, center, y + 82, 2, TEXT_DIM, choosing_team ? N64_TEXT_DPAD_LEFT " RED   "
+				N64_TEXT_DPAD_RIGHT " BLUE" : N64_PLAYER_NAMES ? teams ? N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_R " TEAM" :
+				c->player_count > 1 ? N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_B " LEAVE" :
+				N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_B " BACK" :
 				teams ? N64_TEXT_R " TEAM" : c->player_count > 1 ? N64_TEXT_B " LEAVE" : N64_TEXT_B " BACK",
 				w - 8, ROW_BUTTON(menu.small));
 	}
@@ -2574,8 +2578,9 @@ static void draw_teams(const struct n64_menu_choice *c)
 			text_centered(menu.small, center, 189, TEXT_DIM, "NO PLAYERS");
 	}
 	draw_player_cards(c, 1, 1);
-	/* (the bots' warning on the roster line above) */
-	hints("LEFT  RED     RIGHT  BLUE     A/B  BACK     START  PLAY");
+	/* (the bots' warning on the roster line above; each player's LEFT /
+	RIGHT on their card) */
+	hints("A/B  BACK     START  PLAY");
 }
 
 /* the setup page's foot line, as the chosen row: A only where a joined
