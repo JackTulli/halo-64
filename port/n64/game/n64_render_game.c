@@ -299,6 +299,13 @@ void render_initialize_for_new_map(
 
 	for (i = 0; i < N64_DOT_COLORS; i++)
 		n64_dot_colors[i].definition = NONE;
+	/* (the round's start, its first ticks before its first picture:
+	n64_game.c) */
+	{
+		extern void n64_game_round_begin(void);
+
+		n64_game_round_begin();
+	}
 	/* (SCREEN CHEAT's module, with the map and before the level's models:
 	n64_screen_cheat_stub.c) */
 	n64_screen_cheat_map_begin();
@@ -1402,7 +1409,10 @@ void render_frame_present(
 	{
 		/* START: the pause menu, over the frame (n64_game.c) */
 		extern void n64_game_pause_frame(void);
+		/* (a round's first frame: n64_game.c) */
+		extern void n64_game_round_frame(void);
 
+		n64_game_round_frame();
 		n64_game_pause_frame();
 	}
 	n64_render_frame_end();

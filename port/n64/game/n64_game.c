@@ -1778,6 +1778,99 @@ static struct
 ticks (its scores, then the menu) */
 static long n64_game_end_tick = -1;
 
+/* ---------- a round's start: its first ticks before its first picture
+
+A round's first second ran at a few frames a second, longer on the maps with
+vehicles: its first frame read every model and HUD image its views show at
+once (0.2-0.5 s on the N64, estimated), and the map's empty vehicles settled
+on their wheels, a few ms each a tick until at rest -- the first ~30 ticks
+cost 2-3 times the ticks after (Death Island with four views: 47 ms a tick
+against 18 in the emulator) -- up to 4 ticks a frame. Now a round's first
+ticks run before its first picture (the screen stays as the load left it):
+they run unseen and nobody acts in them (each player stands as its unit
+faces, the bots do not think yet, and the controllers read as untouched),
+until the map's empty vehicles are at rest or ROUND_HOLD_TICKS have passed
+(the engine marks a vehicle at rest after about a second without motion:
+game tick 28-38 on the maps measured); then its first frame is drawn (the
+screen stays as the load left it until the frame is done) and the game's
+clock starts again from that frame, so that its own time is not played as
+4 ticks at once. Not in an online game (the Link's game keeps the
+clock) or the campaign; in Firefight only the first frame's part (its
+covenant act on their own) */
+#define ROUND_HOLD_TICKS 60
+
+/* the round's start: 0 played, 1 its first ticks held, 2 its first frame not
+yet shown */
+static int n64_round_state;
+/* objects.c's objects_update: the vehicles that it updated in the last tick
+and that are not at rest (not the items: they rest sooner and cost
+little, and one may never rest -- Area 54's overshield falls without end) */
+int n64_objects_settling;
+
+/* render_initialize_for_new_map's (n64_render_game.c), as a map's game
+begins */
+void n64_game_round_begin(
+	void)
+{
+	n64_round_state = 0;
+#ifndef HALO_N64_ONLINE
+	if (n64_choice.campaign)
+		return;
+	n64_round_state = n64_choice.firefight ? 2 : 1;
+	if (n64_round_state == 1)
+		n64_input_blocked = 1;
+#endif
+}
+
+/* main.c's and update_client_dequeue's: the round's first ticks, which no
+frame shows and in which nobody acts */
+boolean n64_game_round_held(
+	void)
+{
+	return n64_round_state == 1;
+}
+
+/* update_client_dequeue's (player_queues_new.c) while the round's first ticks
+are held, instead of the bots' actions: each player with a unit stands,
+facing as its unit faces, with the weapon, grenade and zoom it has. One not
+spawned yet keeps the action it would have had (it may spawn in this tick,
+players_update_before_game, and its unit takes the action's facing then): a
+controller's player its own, a bot the one the bots give a player without a
+unit (bots_actions: standing, facing 0) */
+void n64_game_round_hold_actions(
+	struct player_action *actions)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = data_iterator_next(&iterator)) != NULL)
+	{
+		struct player_action *action = &actions[DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index)];
+
+		if (player->unit_index == NONE && n64_bot_number(iterator.datum_index) < 0)
+			continue;
+		csmemset(action, 0, sizeof(*action));
+		action->desired_weapon_index = NONE;
+		action->desired_grenade_index = NONE;
+		action->desired_zoom_level = NONE;
+		if (player->unit_index != NONE)
+			euler_angles2d_from_vector3d(&action->desired_facing,
+				&unit_get(player->unit_index)->unit.desired_facing_vector);
+	}
+}
+
+/* render_frame_present's (n64_render_game.c), each frame before it is
+shown: the round's first frame, done -- the clock started again from it */
+void n64_game_round_frame(
+	void)
+{
+	if (n64_round_state != 2)
+		return;
+	n64_round_state = 0;
+	main_start_time();
+}
+
 void n64_game_tick(
 	void)
 {
@@ -1810,6 +1903,16 @@ void n64_game_tick(
 		n64_online_game_tick_end();
 	}
 #endif
+	/* (the round's first ticks: until its vehicles are at rest, or for
+	ROUND_HOLD_TICKS at most; a START pressed meanwhile is forgotten) */
+	if (n64_round_state == 1 && game_time_get() >= 3 &&
+		(!n64_objects_settling || game_time_get() >= ROUND_HOLD_TICKS))
+	{
+		n64_round_state = 2;
+		n64_input_blocked = 0;
+		n64_input_poll();
+		n64_input_clear_pressed();
+	}
 	n64_profile_zone = 0;
 	/* (the audio fed between ticks too: a slow frame runs several) */
 	n64_sound_poll();
