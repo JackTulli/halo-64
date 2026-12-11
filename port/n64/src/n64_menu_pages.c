@@ -55,10 +55,11 @@ static const char *scheme_line(int port)
 }
 
 /* the CONTROLS page: a panel for each controller (two by two), its own rows
-chosen and changed with its own buttons; each row says what it is. A
-controller that is a two-controller player's second one says so instead
-(its player's panel chooses it, SECOND PAD). Z: CONTROL STYLE, the scheme
-drawn. Values that name buttons show them (the N64 controller's; a
+chosen and changed with its own buttons, which its foot line names; each
+row says what it is. A controller that is a two-controller player's second
+one says so instead (its player's panel chooses it, SECOND PAD). Z: CONTROL
+STYLE, the scheme drawn; Z and B on the page's foot line, what the last
+controller to move chose in the page's head. Values that name buttons show them (the N64 controller's; a
 GameCube controller's named): FIRE its button, LOOK the input that
 looks before NORMAL or INVERTED; a look speed that does nothing in the
 scheme (n64_look_speed_acts) a dim "-", kept as it is */
@@ -77,8 +78,6 @@ static void draw_controls(void)
 
 	controls_owners(pairs, owner);
 	page("CONTROLS", NULL);
-	line_fit(menu.small, SAFE_RIGHT - 8, 60, 1, TEXT_COLOR, N64_TEXT_Z " SEE LAYOUT   " N64_TEXT_B " BACK", SCREEN_W,
-		HINT_BUTTON(menu.small));
 	for (int p = 0; p < 4; p++)
 	{
 		const struct n64_controls *controls = &n64_controls[p];
@@ -110,8 +109,8 @@ static void draw_controls(void)
 		panel(x + 14, y + 38, x + w - 14, y + 38 + LINE, 0x808CC0FF);
 		for (int row = 0; row < CONTROL_COUNT; row++)
 		{
-			/* (seven rows: 17 apart, the last one's frame inside the panel) */
-			int row_y = y + 59 + row * 17, selected = menu.control_row[p] == row;
+			/* (seven rows: 14 apart, the panel's foot line under them) */
+			int row_y = y + 55 + row * 14, selected = menu.control_row[p] == row;
 			const char *value = text, *label = labels[row];
 			int label_width, fixed = 0, unused = 0;
 
@@ -164,7 +163,7 @@ static void draw_controls(void)
 			{
 				char arrows[56];
 
-				chosen(x + 6, row_y - 15, x + w - 6, row_y + 5);
+				chosen(x + 6, row_y - 12, x + w - 6, row_y + 2);
 				snprintf(arrows, sizeof(arrows), fixed ? "%s" : "<  %s  >", value);
 				menu_text(menu.small, x + 14, row_y, TEXT_BRIGHT, label);
 				line_fit(menu.small, x + w - 14, row_y, 1, unused ? TEXT_DIM : TEXT_BRIGHT, arrows, w - 28 - label_width,
@@ -177,6 +176,9 @@ static void draw_controls(void)
 					ROW_BUTTON(menu.small));
 			}
 		}
+		/* (the controller's own buttons) */
+		line_fit(menu.small, center, y + h - 7, 2, TEXT_DIM, N64_TEXT_DPAD_UP_DOWN " ROW   " N64_TEXT_DPAD_LEFT_RIGHT
+			" CHANGE", w - 16, HINT_BUTTON(menu.small));
 	}
 	/* what the last controller to move chose */
 	switch (menu.control_row[menu.control_pad & 3])
@@ -240,15 +242,18 @@ static void draw_controls(void)
 		help = help_text;
 	}
 	snprintf(text, sizeof(text), "PLAYER %d:", (menu.control_pad & 3) + 1);
+	/* (as the page's note, at the head's right: narrowed to the room the
+	title leaves) */
 	{
-		int label = n64_text_width(menu.small, text) + 8, room = SAFE_RIGHT - SAFE_LEFT - label;
-		float full = line(menu.small, 0.f, HINT_Y, 0, help, 1.f, HINT_BUTTON(menu.small), 0);
-		int x = (SCREEN_W - label - (int)fminf(full, room)) / 2;
+		int label = n64_text_width(menu.small, text) + 8;
+		int room = SAFE_RIGHT - 8 - (SAFE_LEFT + 8 + n64_text_width(menu.large, "CONTROLS") + 24) - label;
+		float full = line(menu.small, 0.f, 60, 0, help, 1.f, HINT_BUTTON(menu.small), 0);
+		int x = SAFE_RIGHT - 8 - label - (int)fminf(full, room);
 
-		foot_band();
-		menu_text(menu.small, x, HINT_Y, TEXT_BRIGHT, text);
-		line_fit(menu.small, x + label, HINT_Y, 0, TEXT_COLOR, help, room, HINT_BUTTON(menu.small));
+		menu_text(menu.small, x, 60, TEXT_BRIGHT, text);
+		line_fit(menu.small, x + label, 60, 0, TEXT_COLOR, help, room, HINT_BUTTON(menu.small));
 	}
+	hints("Z  SEE LAYOUT   B  BACK");
 }
 
 /* ---------- the CONTROL STYLE page (Z on CONTROLS): a controller's scheme
