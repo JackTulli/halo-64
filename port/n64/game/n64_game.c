@@ -1290,6 +1290,13 @@ void n64_map_boot_complete(void)
 	}
 }
 
+/* the loading screen's progress through a map's load (n64_loading.c): the
+image read, then its relocations; the level's setup (n64_render_game.c) to
+LOAD_SETUP_PROGRESS, the round's held ticks the rest */
+#define LOAD_READ_STEP (64 * 1024UL)
+#define LOAD_READ_PROGRESS 0.45f
+#define LOAD_RELOCATED_PROGRESS 0.55f
+
 static void *n64_map_load(
 	char const *name)
 {
@@ -1327,6 +1334,9 @@ static void *n64_map_load(
 	/* Free the decoder and every transient render allocation before growing
 	the arena back into its original reserved span. */
 	n64_file_close(file);
+	/* (the loading screen out of the game's z-buffer, which closes with the
+	display: its own display and block once the arena is grown, below) */
+	n64_loading_map_close();
 	n64_render_prepare_map_image();
 	/* The reclaimable RSP reserve may sit in the arena's released tail. */
 	n64_uncached_reserve_release();
@@ -1415,8 +1425,24 @@ static void *n64_map_load(
 		n64_fatal(text);
 	}
 	n64_map.image_size = n64_map.header.image_size;
-	if (n64_file_read(file, n64_map.image, n64_map.header.image_size) != n64_map.header.image_size)
-		n64_fatal("could not read map image");
+	/* (the loading screen while the image is read: its own display and
+	block, taken now -- after the arena and the image, before the
+	relocations' 4 KB, leaving room for them -- and given back before the
+	game's display is made again; it moves with the read, 64 KB a step) */
+	n64_loading_read_begin();
+	{
+		unsigned long done = 0, step = n64_loading_shown() ? LOAD_READ_STEP : n64_map.header.image_size;
+
+		while (done < n64_map.header.image_size)
+		{
+			unsigned long count = n64_map.header.image_size - done < step ? n64_map.header.image_size - done : step;
+
+			if (n64_file_read(file, n64_map.image + done, count) != (long)count)
+				n64_fatal("could not read map image");
+			done += count;
+			n64_loading_step(LOAD_READ_PROGRESS * done / n64_map.header.image_size);
+		}
+	}
 
 	/* the relocations follow the image, 8-byte aligned */
 	offset = (sizeof(n64_map.header) + n64_map.header.image_size + 7) & ~7UL;
@@ -1439,10 +1465,15 @@ static void *n64_map_load(
 		for (i = 0; i < count; i++)
 			*(unsigned long *)(n64_map.image + relocations[i]) += base;
 		remaining -= count;
+		n64_loading_step(LOAD_READ_PROGRESS + (LOAD_RELOCATED_PROGRESS - LOAD_READ_PROGRESS) *
+			(float)(n64_map.header.relocation_count - remaining) / n64_map.header.relocation_count);
 	}
 	free(relocations);
 	n64_file_close(file);
+	n64_loading_read_end();
 	n64_render_finish_map_image();
+	/* (and in the game's new z-buffer until the round's first frame) */
+	n64_loading_map_open();
 
 	csstrncpy(n64_map.name, name, sizeof(n64_map.name) - 1);
 	n64_animation_open(name);
@@ -1786,13 +1817,13 @@ once (0.2-0.5 s on the N64, estimated), and the map's empty vehicles settled
 on their wheels, a few ms each a tick until at rest -- the first ~30 ticks
 cost 2-3 times the ticks after (Death Island with four views: 47 ms a tick
 against 18 in the emulator) -- up to 4 ticks a frame. Now a round's first
-ticks run before its first picture (the screen stays as the load left it):
+ticks run before its first picture (the loading screen shows meanwhile):
 they run unseen and nobody acts in them (each player stands as its unit
 faces, the bots do not think yet, and the controllers read as untouched),
 until the map's empty vehicles are at rest or ROUND_HOLD_TICKS have passed
 (the engine marks a vehicle at rest after about a second without motion:
 game tick 28-38 on the maps measured); then its first frame is drawn (the
-screen stays as the load left it until the frame is done) and the game's
+loading screen shows until the frame is done) and the game's
 clock starts again from that frame, so that its own time is not played as
 4 ticks at once. Not in an online game (the Link's game keeps the
 clock) or the campaign; in Firefight only the first frame's part (its
@@ -1907,6 +1938,10 @@ void n64_game_tick(
 		n64_online_game_tick_end();
 	}
 #endif
+	/* (the loading screen through the round's first ticks: n64_loading.c) */
+	if (n64_round_state == 1)
+		n64_loading_held_tick(N64_LOAD_SETUP_PROGRESS + (1.f - N64_LOAD_SETUP_PROGRESS) *
+			(float)game_time_get() / ROUND_HOLD_TICKS);
 	/* (the round's first ticks: until its vehicles are at rest, or for
 	ROUND_HOLD_TICKS at most; a START pressed meanwhile is forgotten) */
 	if (n64_round_state == 1 && game_time_get() >= 3 &&

@@ -306,6 +306,8 @@ void render_initialize_for_new_map(
 
 		n64_game_round_begin();
 	}
+	/* (the loading screen between the level's setup steps: n64_loading.c) */
+	n64_loading_step(0.58f);
 	/* (SCREEN CHEAT's module, with the map and before the level's models:
 	n64_screen_cheat_stub.c) */
 	n64_screen_cheat_map_begin();
@@ -314,9 +316,12 @@ void render_initialize_for_new_map(
 	using the existing lighter geometry/model set under the 8 MiB ceiling. */
 	n64_render_set_players(player_spawn_count);
 	n64_render_load_level(n64_loaded_map_name(), player_spawn_count > 2 || n64_heap_free() < 1024 * 1024);
+	n64_loading_step(0.64f);
 	n64_hud_set_map(n64_loaded_map_name());
+	n64_loading_step(0.67f);
 	n64_particles_load(n64_loaded_map_name());
 	n64_debug_starting_weapon();
+	n64_loading_step(N64_LOAD_SETUP_PROGRESS);
 	return;
 }
 

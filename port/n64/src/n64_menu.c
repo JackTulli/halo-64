@@ -3551,13 +3551,16 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		if (start)
 		{
 			/* the game's 320x240 display back (its buffers where they were
-			before the menu), the loading screen on it while the map loads */
+			before the menu), the loading screen on it while the map loads:
+			the menu's, then Halo's own (n64_loading.c) where the cartridge
+			has it */
 			n64_render_set_menu_display(0);
 			n64_render_frame_begin();
 			n64_render_set_anamorphic(menu.widescreen);
 			draw_scene();
 			draw_loading(c);
 			n64_render_frame_end();
+			n64_loading_begin(menu.widescreen);
 			/* the game in chunky mode or not from its first frame */
 			n64_render_set_chunky(menu.chunky >= RESOLUTION_HIGH ? 0 : menu.chunky);
 			n64_particles_set_enabled(!menu.no_particles && c->enhanced_fx != N64_IMPACT_FX_OFF);

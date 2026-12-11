@@ -856,6 +856,42 @@ void n64_menu_memory_begin(void);
 void n64_map_boot_complete(void);
 void n64_render_prepare_map_image(void);
 void n64_render_finish_map_image(void);
+/* the game's z-buffer (high and ultra detail: the display's), cached, and
+its bytes: nothing uses it from the moment it is made until a frame clears
+it (the loading screen's room: n64_loading.c); NULL where there is none */
+void *n64_render_zbuf_home(unsigned long *size);
+/* the loading screen's own 320x240 display (two pictures in room, size
+bytes) while the map is read, the game's closed; with room NULL, closed:
+1 where it is made */
+int n64_render_loading_display(void *room, unsigned long size);
+
+/* ---------- the loading screen (n64_loading.c): Halo's own, from the
+menu's end until the round's first frame */
+
+/* the menu's end, the menu's loading picture drawn on the game's display:
+the screen up (it is drawn from the map's read), 1 where the cartridge has
+it */
+int n64_loading_begin(int widescreen);
+/* n64_map_load's: before the game's display closes for the map's read; once
+the maps' home is grown for the image (its own display and block); after
+the read, before the game's display is made again; after it (the game's
+z-buffer). The first and the last also where the round's first frame makes
+the display again in more detail (n64_render.c) */
+void n64_loading_map_close(void);
+void n64_loading_read_begin(void);
+void n64_loading_read_end(void);
+void n64_loading_map_open(void);
+/* whether it shows now (the loader then reads in steps) */
+int n64_loading_shown(void);
+/* the load's progress (0 to 1): a drawing at most every 50 ms; in the
+round's held ticks, every tick */
+void n64_loading_step(float progress);
+void n64_loading_held_tick(float progress);
+/* the round's first frame (n64_render_frame_begin), or the menu: gone */
+void n64_loading_end(void);
+/* the progress at the level's setup's end (n64_render_game.c); the round's
+held ticks take it to 1 */
+#define N64_LOAD_SETUP_PROGRESS 0.7f
 void n64_menu_memory_end(void);
 void *n64_menu_alloc(unsigned long size);
 void n64_menu_free(void *p);
@@ -1160,6 +1196,9 @@ void n64_uncached_arena_end(void);
 int n64_hud64_arena_owns(const void *block);
 void n64_hud64_arena_give_back(void *block);
 void n64_module_free(void *module);
+/* a module given a home of the caller's (n64_module_load_into) let go of
+with its home, which is the caller's to reuse: nothing freed */
+void n64_module_forget(void *module);
 /* as n64_module_load, but only into room the heap has: nothing is dropped
 or given back for it (the projectiles' module, which gives way to all) */
 void *n64_module_load_spare(const char *path, const char *name, unsigned long margin, void **address);

@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from tools.ninja_syntax import Writer, escape_path  # noqa: E402
 from tools.n64.version import VERSION  # noqa: E402
+from tools.n64 import loading_image  # noqa: E402
 
 def posix(value):
     return str(value).replace("\\", "/")
@@ -43,11 +44,47 @@ TINY3D = Path(os.environ.get("TINY3D", Path.home() / "n64" / "tiny3d"))
 # The installer and archive/PC normalization tools produce the explicit input
 # files before conversion. They are not imported by the converter dependency
 # closure and must not invalidate every converted level when their UI changes.
-NON_CONVERTER_TOOLS = frozenset({"package_rombuilder.py", "pc_input.py", "pc_prepare.py", "xiso.py", "fx_pool.py"})
+# (The loading screen's image is its own step: tools/n64/loading_image.py.)
+NON_CONVERTER_TOOLS = frozenset({"package_rombuilder.py", "pc_input.py", "pc_prepare.py", "xiso.py", "fx_pool.py",
+                                 "loading_image.py"})
 
 
 def converter_source(path):
     return path.name not in NON_CONVERTER_TOOLS and not path.name.startswith(("rombuilder", "test_"))
+
+
+# The loading screen's image (port/n64/src/n64_loading.c) comes from the game's
+# program on the disc; whether that program has it is found once a build file.
+LOADING_PROGRAM = Path("build/xbox/disc/default.xbe")
+LOADING_IMAGE_RULE = "cd $root && $python -m tools.n64.loading_image $in -o $out --optional"
+loading_found = {}
+
+
+def loading_image_step(n, fsdir, program=LOADING_PROGRAM):
+    """The build step of the loading screen's image, rom:/ui/loading.bin
+    (tools/n64/loading_image.py, LOADING_IMAGE_RULE), and its file; or None
+    where the program is missing, cannot be read or has no image: one line
+    says which, an earlier build's file is removed, and the build goes on (the
+    cartridge shows the menu's loading screen while a map loads). The step is
+    --optional and the program a phony target too: a program removed, or
+    changed to one without the image, after this does not stop the build
+    either (the step then says so, and the file is left out)."""
+    if program not in loading_found:
+        levels, missing = loading_image.image_from(program)
+        if missing:
+            print(f"N64 LOADING: {missing}: built without the loading screen's image (the menu's loading screen "
+                  "shows while a map loads)")
+        loading_found[program] = levels is not None
+        if levels is not None:
+            # (missing later: out of date, not Ninja's "no known rule" stop)
+            n.build(posix(program), "phony")
+    loading = fsdir / "ui" / "loading.bin"
+    if loading_found[program]:
+        n.build(posix(loading), "loading_image", posix(program), implicit=["tools/n64/loading_image.py"])
+        return posix(loading)
+    if loading.is_file():
+        loading.unlink()
+    return None
 
 
 # The MSVC/Xbox environment of the game (see tools/linux_build.py for the
@@ -257,17 +294,19 @@ def main(argv=None):
     # online cartridges, whose games have no bots, have none), and SCREEN
     # CHEAT's, rom:/screencheat.dso (the program keeps the mode and the
     # bodies' test, port/n64/game/n64_screen_cheat_stub.c; the campaign
-    # cartridge, whose menu has no game types, has none); no
-    # link-time optimisation, no small data
+    # cartridge, whose menu has no game types, has none), and the loading
+    # screen's, rom:/loading.dso (the program keeps the hooks,
+    # port/n64/src/n64_loading.c); no link-time optimisation, no small data
     # (-G0: a module reaches the program's data by address). Each module is
     # linked on its own with its one export
     module_sources = {"port/n64/src/n64_hud64.c": "hud64", "port/n64/game/n64_hud64_game.c": "hud64",
                       "port/n64/src/n64_projectiles.c": "projectiles", "port/n64/game/n64_projectiles_game.c": "projectiles",
                       "port/n64/src/n64_projectiles_full.c": "projectiles_full", "port/n64/game/n64_bots.c": "bots",
-                      "port/n64/game/n64_screen_cheat.c": "screencheat", "port/n64/src/n64_screen_cheat_draw.c": "screencheat"}
+                      "port/n64/game/n64_screen_cheat.c": "screencheat", "port/n64/src/n64_screen_cheat_draw.c": "screencheat",
+                      "port/n64/src/n64_loading_draw.c": "loading"}
     module_exports = {"hud64": "n64_hud64_entries", "projectiles": "n64_projectiles_entries",
                       "projectiles_full": "n64_projectiles_full_entries", "bots": "n64_bots_entries",
-                      "screencheat": "n64_screen_cheat_entries"}
+                      "screencheat": "n64_screen_cheat_entries", "loading": "n64_loading_entries"}
 
     def module_flags(cflags):
         flags = [f for f in cflags.split(" ") if f not in ("-flto", "-ffat-lto-objects") and not re.fullmatch(r"-G\d+", f)]
@@ -315,6 +354,8 @@ def main(argv=None):
     n.rule("convert_ui", command="cd $root && export N64_INST=$n64inst INVADER_DEFINITIONS=$definitions && $python -m tools.n64.ui $in --filesystem $fsdir --emblem assets/gametype/screen-cheat.png",
            pool="convert",
            description="N64 MENU $out")
+    n.rule("loading_image", command=LOADING_IMAGE_RULE,
+           description="N64 LOADING $out")
     n.rule("convert_music", command="cd $root && export INVADER_DEFINITIONS=$definitions && $python -m tools.n64.music $in --filesystem $fsdir",
            pool="convert",
            description="N64 MUSIC $out")
@@ -537,6 +578,9 @@ def main(argv=None):
             n.build(pictures, "pc_thumbnails", posix(args.pc_ui_bitmap), implicit=tool_sources + converter_tools + [posix(ui_scene)],
                     variables={"bitmap": q(args.pc_ui_bitmap), "outputdir": q(fsdir / "ui")})
             fs_files.extend(pictures)
+        loading = loading_image_step(n, fsdir)
+        if loading:
+            fs_files.append(loading)
         # the main menu's music (tools/n64/music.py, port/n64/src/n64_sound.c)
         music = [posix(fsdir / "music" / f"title_{name}.wav64") for name in ("in", "loop0", "loop1", "loop2")]
         n.build(music, "convert_music", "build/xbox/disc/maps/ui.map", implicit=tool_sources,
