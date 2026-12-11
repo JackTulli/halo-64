@@ -665,6 +665,9 @@ static void n64_pause_end(
 	n64_paused = FALSE;
 	n64_pause_controls = 0;
 	n64_controls_save();
+	/* (the pause screens' font, only while paused: freed once the RDP has
+	drawn the last pause frame, the CPU not waiting for it) */
+	n64_hud_pause_font_release(1);
 	/* Aim is transient, but other players' crouch toggles survive a pause. */
 	n64_golden_reset();
 	{
@@ -910,6 +913,8 @@ void n64_game_menu(
 	int count = n64_result_count;
 
 	n64_result_count = 0;
+	/* (a game left while paused: its pause screens' font freed) */
+	n64_hud_pause_font_release(0);
 	n64_menu_run(&n64_choice, n64_result_lines, count);
 	n64_game_start();
 	/* (nothing of the last game's pause carried into this one) */

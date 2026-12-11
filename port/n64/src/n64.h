@@ -791,6 +791,11 @@ void n64_render_view_particles(void);
 /* ---------- Halo's fonts (n64_font.c): rom:/fonts/<name>.* from
 tools/n64/ui.py (large, small, interstate) */
 
+/* the pause screens' 240-line font (n64_hud.c) freed: late 1 at the
+pause's end, once the RDP has drawn the frames queued (no wait on the CPU);
+0 at once, after rspq_wait (before the menu) (n64_game.c) */
+void n64_hud_pause_font_release(int late);
+
 struct n64_font;
 struct n64_font *n64_font_load(const char *name);
 void n64_font_free(struct n64_font *font);
@@ -862,6 +867,10 @@ float n64_icon_round(const struct n64_font *font, float x, int top, int h, float
 DOWN", "L / C LEFT", "R (HOLD)", "STICK" ...: n64_fire_button_name, the
 CONTROL STYLE page's), each name as its byte, into out */
 const char *n64_icon_names(const char *text, char *out, int size);
+/* the font's own squeeze across (1, or 3/4 for the pause screens' font for
+the anamorphic picture, n64_hud.c): the letters on the buttons not squeezed
+twice */
+extern float n64_icon_font_squeeze;
 /* the input that looks in a port's scheme, as text with its button: the
 stick, C up and down (GOLDENEYE, GOLDEN STYLE), the C buttons (NORTH), a
 two-controller scheme's LEFT or RIGHT stick; "" for a GameCube

@@ -3047,6 +3047,94 @@ the font's own width: in the order of n64_scheme_name's) */
 static const char *const pause_scheme_short[N64_SCHEME_GAMECUBE + 1] = {"STANDARD", "BUMPER J.", "GOLDENEYE", "NORTH",
 	"GOLDEN ST.", "D-PAD MOVE", "DUAL MOD.", "DUAL MOD. L", "DUAL CLAS.", "DUAL CLAS. L", "GAMECUBE"};
 
+/* The pause screens' fonts: at HIGH DETAIL's 640x240, a 240-line font made
+by the converter from Halo's large font (tools/n64/font240.py: a 7-line
+capital, solid rows, the main menu's widths; pause640, and pause640w three
+quarters as wide for the anamorphic picture, drawn without a filter); at
+STANDARD (320x240) and ULTRA DETAIL (480 lines) Halo's small font, the HUD's
+(it reads better there: at 320 pixels across the large font's letters are
+blockier). The 240-line font (6.3 KB of the heap; pause640w 5.3 KB) is
+loaded when a pause screen first needs it and freed when the pause ends
+(n64_game.c) or the display no longer uses it; only where the heap has
+PAUSE_FONT_SPARE free and a PAUSE_FONT_PIECE piece, else the small font for
+that pause. pause_small: the small font; pause_font_pre: the font's own
+squeeze (3/4 for pause640w, else 1) */
+#define PAUSE_FONT_SPARE (48 * 1024)
+#define PAUSE_FONT_PIECE (16 * 1024)
+static struct n64_font *pause_font, *pause_small;
+static int pause_font_kind = -1;
+static float pause_font_pre = 1.f;
+
+/* (a late free: the RDP has drawn every frame queued before it) */
+static void pause_font_free_late(void *font)
+{
+	n64_font_free(font);
+	debugf("n64: pause font freed, heap %lu B free\n", n64_heap_free());
+}
+
+void n64_hud_pause_font_release(int late)
+{
+	/* (the frames still queued may read its atlas. With late, at the
+	pause's end, it is freed when the RDP has drawn them, the CPU not
+	waiting: the callback frees this font, never one loaded after it.
+	Without, the CPU waits for the RDP first (rspq_wait): at a display
+	change while paused, so that the other font has its room, and before
+	the menu, where a stall costs no frame of the game) */
+	if (pause_font && late)
+		rdpq_call_deferred(pause_font_free_late, pause_font);
+	else if (pause_font)
+	{
+		rspq_wait();
+		n64_font_free(pause_font);
+	}
+	pause_font = NULL;
+	pause_font_kind = -1;
+}
+
+static PAUSE_CODE __attribute__((noinline)) void pause_font_in(void)
+{
+	static const char *const names[2] = {"pause640", "pause640w"};
+	float squeeze = n64_render_hud_squeeze();
+	int kind = squeeze < 1.f ? 1 : 0;
+
+	if (!hud_font_loaded)
+	{
+		hud_font = n64_font_load("small");
+		hud_font_loaded = 1;
+	}
+	pause_small = hud_font;
+	pause_font_pre = 1.f;
+	if (!hud_font || n64_render_screen_width() < 640 || n64_render_screen_height() >= 480)
+	{
+		n64_hud_pause_font_release(0);
+		return;
+	}
+	if (kind != pause_font_kind)
+	{
+		unsigned long before = n64_heap_free();
+
+		n64_hud_pause_font_release(0);
+		if (before >= PAUSE_FONT_SPARE && n64_heap_has(PAUSE_FONT_PIECE))
+			pause_font = n64_font_load(names[kind]);
+		pause_font_kind = kind;
+		debugf("n64: pause font %s %s, heap %lu B free before, %lu after\n", names[kind], pause_font ? "loaded" :
+			"not loaded", before, n64_heap_free());
+	}
+	if (!pause_font)
+		return;
+	hud_font = pause_font;
+	pause_font_pre = kind ? squeeze : 1.f;
+	n64_icon_font_squeeze = pause_font_pre;
+}
+
+/* after a pause screen: the HUD's font again */
+static PAUSE_CODE void pause_font_out(void)
+{
+	hud_font = pause_small;
+	pause_font_pre = 1.f;
+	n64_icon_font_squeeze = 1.f;
+}
+
 /* the display's pixels from its left for x units from the layout's left */
 static float pause_x(float x)
 {
@@ -3094,12 +3182,15 @@ static void pause_frame(float x0, int y0, float x1, int y1, unsigned long argb)
 
 enum { PAUSE_LEFT, PAUSE_RIGHT, PAUSE_CENTRE };
 
-/* a text's width in units: on this display (in its pixels), or with
-standard as the 320x240 display shows it (what the screens' sizes are
-worked out from) */
+/* a text's width in units: on this display (in its pixels, the font's own
+squeeze undone), or with standard as the 320x240 display shows it in the
+small font (what the screens' sizes are worked out from: the same at every
+HUD RESOLUTION, whichever font draws) */
 static float pause_tw(const char *text, int standard)
 {
-	return n64_text_width(hud_font, text) / (standard ? 1.f : pause_sx);
+	if (standard)
+		return n64_text_width(pause_small ? pause_small : hud_font, text);
+	return n64_text_width(hud_font, text) / (pause_sx * pause_font_pre);
 }
 
 /* the display's line for a baseline at y: the capitals where the 320x240
@@ -3124,7 +3215,8 @@ static void pause_text_scaled(float x, int y, int align, unsigned long color, co
 		x -= width;
 	else if (align == PAUSE_CENTRE)
 		x -= width * 0.5f;
-	n64_text_draw_scaled(hud_font, floorf(pause_x(x) + 0.5f), pause_base(y), color, text, pause_squeeze * scale);
+	n64_text_draw_scaled(hud_font, floorf(pause_x(x) + 0.5f), pause_base(y), color, text,
+		pause_squeeze * scale / pause_font_pre);
 }
 
 /* Condense a long preset name inside its own column, using the same font. */
@@ -3339,7 +3431,7 @@ static int pause_button_across(int h)
 standard, as the 320x240 display shows them; text: their text's part) */
 static PAUSE_CODE float pause_prompts_need(const struct pause_prompt *prompts, int count, int standard, float *text)
 {
-	int h = PAUSE_START_HEIGHT(n64_font_cap_height(hud_font)), i;
+	int h = PAUSE_START_HEIGHT(n64_font_cap_height(standard && pause_small ? pause_small : hud_font)), i;
 	float across = standard ? (int)(h * 0.5f + 0.5f) : pause_button_across(h) / pause_sx;
 
 	*text = (count - 1) * pause_tw("  ", standard);
@@ -3362,10 +3454,11 @@ static PAUSE_CODE void pause_prompts(const struct pause_prompt *prompts, int cou
 	x -= w * 0.5f;
 	for (i = 0; i < count; i++)
 	{
-		float bw = n64_icon_round(hud_font, pause_x(x), top, h, across * pause_squeeze, prompts[i].button, pause_squeeze * scale,
-			prompts[i].argb, PAUSE_BRIGHT) / (pause_sx * pause_squeeze);
+		float bw = n64_icon_round(hud_font, pause_x(x), top, h, across * pause_squeeze, prompts[i].button,
+			pause_squeeze * scale / pause_font_pre, prompts[i].argb, PAUSE_BRIGHT) / (pause_sx * pause_squeeze);
 
-		n64_text_draw_scaled(hud_font, floorf(pause_x(x + bw) + 0.5f), y, PAUSE_DIM, prompts[i].does, pause_squeeze * scale);
+		n64_text_draw_scaled(hud_font, floorf(pause_x(x + bw) + 0.5f), y, PAUSE_DIM, prompts[i].does,
+			pause_squeeze * scale / pause_font_pre);
 		x += bw + (pause_tw(prompts[i].does, 0) + space) * scale;
 	}
 }
@@ -3434,8 +3527,8 @@ static PAUSE_CODE float pause_panel_need(int standard)
 		value = MAX(value, pause_tw(n64_scheme_name(i), standard));
 	name = MAX(8 + name + (int)(value * 0.75f) + (n64_gamepad_players > 2 ? 4 : 0), pause_tw("PLAYER 1  -  PORT 1",
 		standard));
-	return MAX(name, pause_line(0.f, 0, 0, PAUSE_FOOT_CONTROLS, 1.f, PAUSE_FOOT(n64_font_cap_height(hud_font)) & ~1, 0,
-		standard));
+	return MAX(name, pause_line(0.f, 0, 0, PAUSE_FOOT_CONTROLS, 1.f, PAUSE_FOOT(n64_font_cap_height(standard &&
+		pause_small ? pause_small : hud_font)) & ~1, 0, standard));
 }
 
 /* how wide the CONTROLS and COLOR pages want the menu, as the 320x240
@@ -3455,12 +3548,13 @@ static PAUSE_CODE float pause_pages_need(int pad)
 /* the card's width in a room room units wide: as wide as its content
 (content: its widest line's) and the CONTROLS and COLOR pages need with its
 padding across (*across: PAUSE_PAD_MOST where the room allows, less where
-it does not, down to its least), at most the room */
+it does not, down to its least; from the small font's capital, as the
+content's widths: the card as wide in either font), at most the room */
 static PAUSE_CODE float pause_card_across(float content, float room, int *across)
 {
 	float need;
 
-	for (*across = PAUSE_PAD_MOST(n64_font_cap_height(hud_font));; (*across)--)
+	for (*across = PAUSE_PAD_MOST(n64_font_cap_height(pause_small ? pause_small : hud_font));; (*across)--)
 	{
 		need = MAX(content + 2 * *across, pause_pages_need(*across));
 		if (need <= room || *across <= PAUSE_PAD_LEAST)
@@ -3485,15 +3579,43 @@ static PAUSE_CODE void pause_head(float x0, float x1, int y, const char *title, 
 	pause_box(x0, y + cap + 2, x1, y + cap + 3, PAUSE_RULE);
 }
 
-PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
+/* the scoreboard's columns' widths in units (w: the name, the score, the
+kills, the deaths), each its widest text's, with its heading: on this
+display, or with standard as the 320x240 display shows them in the small
+font */
+static PAUSE_CODE void pause_columns(const struct n64_pause_screen *screen, int rows, int standard, float *w)
+{
+	static const char *const headings[4] = {"NAME", "SCORE", "KILLS", "DEATHS"};
+	char number[12];
+	int i;
+
+	for (i = 0; i < 4; i++)
+		w[i] = pause_tw(headings[i], standard);
+	for (i = 0; i < rows; i++)
+	{
+		const struct n64_score_row *row = &screen->rows[i];
+
+		w[0] = MAX(w[0], pause_tw(row->name, standard));
+		w[1] = MAX(w[1], pause_tw(row->score, standard));
+		snprintf(number, sizeof(number), "%d", row->kills);
+		w[2] = MAX(w[2], pause_tw(number, standard));
+		snprintf(number, sizeof(number), "%d", row->deaths);
+		w[3] = MAX(w[3], pause_tw(number, standard));
+	}
+}
+
+static PAUSE_CODE int pause_card(const struct n64_pause_screen *screen)
 {
 	const int gap = 8;
 	int pad, across, rows = screen->row_count, cap, pitch, fixed, avail, shown, first, mine, total, inner;
-	int name_width, score_width, kills_width, deaths_width, marker, button_width, standard, swatch;
+	int marker, swatch;
 	int box_height, footer, hang, top, y, i, button_pad, rows_top;
 	/* (Color between Controls and Main Menu: three options, else two) */
 	int options = N64_PLAYER_COLOURS && screen->options > 2 ? 3 : 2;
 	float x0, x1, left, name_x, score_x, kills_x, deaths_x, spacing, fit, text, content, need, place, room_for;
+	/* (the columns' widths on this display, and as the 320x240 display
+	shows them in the small font: the card's size) */
+	float w[4], standard[4], button_width;
 	struct pause_room room;
 	char number[12];
 
@@ -3504,42 +3626,28 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 
 	/* the columns at least as wide as their widest text: the names (the
 	colour shows on the swatch before each), the numbers under their
-	headings (in the font's pixels: as the 320x240 display shows them) */
+	headings */
 	cap = n64_font_cap_height(hud_font);
-	name_width = n64_text_width(hud_font, "NAME");
-	score_width = n64_text_width(hud_font, "SCORE");
-	kills_width = n64_text_width(hud_font, "KILLS");
-	deaths_width = n64_text_width(hud_font, "DEATHS");
-	for (i = 0; i < rows; i++)
-	{
-		const struct n64_score_row *row = &screen->rows[i];
-
-		name_width = MAX(name_width, n64_text_width(hud_font, row->name));
-		score_width = MAX(score_width, n64_text_width(hud_font, row->score));
-		snprintf(number, sizeof(number), "%d", row->kills);
-		kills_width = MAX(kills_width, n64_text_width(hud_font, number));
-		snprintf(number, sizeof(number), "%d", row->deaths);
-		deaths_width = MAX(deaths_width, n64_text_width(hud_font, number));
-	}
+	pause_columns(screen, rows, 0, w);
+	pause_columns(screen, rows, 1, standard);
 	/* (each row's swatch a capital high on the display and square on the
 	screen, 3 units before its name) */
 	swatch = cap / pause_sy;
 	marker = swatch + 3;
-	standard = cap + 3 + name_width + score_width + kills_width + deaths_width;
-	text = marker + (name_width + score_width + kills_width + deaths_width) / pause_sx;
+	text = marker + w[0] + w[1] + w[2] + w[3];
 	/* the card as wide as its content needs, as the 320x240 display shows
-	it, not as the room is (content spread wider reads worse): its columns
-	16 units apart, its options side by side, its head (the title and its
-	note on one line, 24 units apart at least), with the padding either
-	side, and what the CONTROLS and COLOR pages need (they open as wide as
-	the card: the menu keeps its width); with WIDESCREEN as wide on the
-	screen as without it. Never wider than the room: there the padding
-	narrower, down to its least, then the columns' gaps, down to 8 units,
-	then the text */
-	button_width = n64_text_width(hud_font, "MAIN MENU");
-	content = MAX(standard + 3 * 16, options * (button_width + 2 * 6) + (options - 1) * gap);
-	content = MAX(content, n64_text_width(hud_font, screen->title) + n64_text_width(hud_font, screen->note ?
-		screen->note : "") + 24);
+	it in the small font, not as the room is (content spread wider reads
+	worse): its columns 16 units apart, its options side by side, its head
+	(the title and its note on one line, 24 units apart at least), with the
+	padding either side, and what the CONTROLS and COLOR pages need (they
+	open as wide as the card: the menu keeps its width); with WIDESCREEN as
+	wide on the screen as without it. Never wider than the room: there the
+	padding narrower, down to its least, then the columns' gaps, down to 8
+	units, then the text */
+	button_width = pause_tw("MAIN MENU", 1);
+	content = MAX(n64_font_cap_height(pause_small) + 3 + standard[0] + standard[1] + standard[2] + standard[3] + 3 * 16,
+		options * (button_width + 2 * 6) + (options - 1) * gap);
+	content = MAX(content, pause_tw(screen->title, 1) + pause_tw(screen->note ? screen->note : "", 1) + 24);
 	/* Without the anamorphic picture, narrower by the share that the HUD's
 	elements take off the card with it (pause_room), for the same content:
 	the menu narrowed alike in either picture */
@@ -3640,9 +3748,9 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 	spacing = MIN(spacing, ((text + 3 * 16) * 1.6f - text) / 3.f);
 	left = pause_middle - (marker + (text - marker) * fit + 3 * spacing) * 0.5f;
 	name_x = left + marker;
-	score_x = name_x + (name_width + score_width) / pause_sx * fit + spacing;
-	kills_x = score_x + kills_width / pause_sx * fit + spacing;
-	deaths_x = kills_x + deaths_width / pause_sx * fit + spacing;
+	score_x = name_x + (w[0] + w[1]) * fit + spacing;
+	kills_x = score_x + w[2] * fit + spacing;
+	deaths_x = kills_x + w[3] * fit + spacing;
 	/* (the first row shown: the game's scroll, counted from the row of the
 	first player on a controller (the first row without one), so that the
 	view follows that player as an online game's rows re-sort; at the start,
@@ -3994,14 +4102,30 @@ static PAUSE_CODE void pause_page(const int *ports, int count, const int *select
 	hud.tmem_pixels = NULL;
 }
 
+/* each pause screen in the font for this display (pause_font_in), the
+HUD's after it */
+PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
+{
+	int hidden;
+
+	pause_font_in();
+	hidden = pause_card(screen);
+	pause_font_out();
+	return hidden;
+}
+
 void n64_hud_pause_controls(const int *ports, int count, const int *selected_rows)
 {
+	pause_font_in();
 	pause_page(ports, count, selected_rows, NULL);
+	pause_font_out();
 }
 
 #if N64_PLAYER_COLOURS
 void n64_hud_pause_colours(const int *ports, int count, const signed char *colours)
 {
+	pause_font_in();
 	pause_page(ports, count, NULL, colours);
+	pause_font_out();
 }
 #endif
