@@ -1780,22 +1780,46 @@ static void draw_title(int item)
 		blit(menu.logo, (SCREEN_W - menu.logo->width) / 2, 30, 1.f);
 	for (int i = 0; i < TITLE_COUNT; i++)
 		list_item(SCREEN_W / 2, 306 + i * 36, 280, i == item, items[i]);
-	text_centered(menu.small, SCREEN_W / 2, 450, TEXT_DIM,
-		CAMPAIGN_CARTRIDGE ? "THE SECOND MISSION" :
-#ifdef HALO_N64_PC_EXPANSION
-		"PC EXPANSION   -   EXPERIMENTAL BUILD"
+	/* the foot, as the pages' legends but without their band (the title
+	draws its scene every frame): a rule, A SELECT in the middle of it
+	and the release at its right end. Over the rule at the right, as a
+	page's note over its title's rule, what the cartridge is: its name
+	and its note (the multiplayer cartridge needs neither). A row beside
+	the list's bands is narrowed to the room to their right */
+	{
+#ifdef HALO_N64_CAMPAIGN
+		static const char *const cartridge[2] = {"", "THE SECOND MISSION"};
+#elif defined(HALO_N64_PC_EXPANSION)
+		static const char *const cartridge[2] = {"PC EXPANSION", "EXPERIMENTAL BUILD"};
 #elif defined(HALO_N64_CUSTOM_MAPS)
-		"CUSTOM EDITION MAPS   -   UP TO 4 PLAYERS"
+		static const char *const cartridge[2] = {"", "CUSTOM EDITION MAPS"};
 #elif defined(HALO_N64_ONLINE)
-		"ONLINE   -   WITH HALO 64 LINK ON YOUR COMPUTER"
+		static const char *const cartridge[2] = {"ONLINE", "WITH HALO 64 LINK ON YOUR COMPUTER"};
 #else
-		"SPLIT SCREEN   -   UP TO 4 PLAYERS"
+		static const char *const cartridge[2] = {"", ""};
 #endif
-	);
+		float key = line(menu.small, 0.f, HINT_Y, 0, N64_TEXT_A, 1.f, HINT_BUTTON(menu.small), 0);
+		float x = floorf((SCREEN_W - key - 8 - n64_text_width(menu.small, "SELECT")) * 0.5f);
+		/* (the list's last band's foot) */
+		int bands = 306 + (TITLE_COUNT - 1) * 36 + 10;
+
+		panel(SAFE_LEFT, HINT_Y - 22, SAFE_RIGHT, HINT_Y - 22 + LINE, 0x608CC0FF);
+		line(menu.small, x, HINT_Y, TEXT_BRIGHT, N64_TEXT_A, 1.f, HINT_BUTTON(menu.small), 1);
+		menu_text(menu.small, (int)(x + key + 8), HINT_Y, TEXT_COLOR, "SELECT");
+		for (int i = 0; i < 2; i++)
+		{
+			int y = HINT_Y - 46 + i * 16, width = n64_text_width(menu.small, cartridge[i]);
+			int room = y - n64_font_cap_height(menu.small) - 4 < bands ? SAFE_RIGHT - 8 - (SCREEN_W / 2 + 280 / 2 + 8) :
+				SAFE_RIGHT - SAFE_LEFT - 16;
+
+			if (cartridge[i][0])
+				text_fit(menu.small, SAFE_RIGHT - 8 - (width < room ? width : room), y, TEXT_DIM, cartridge[i], room);
+		}
 #ifdef HALO64_VERSION
-	/* (the release this program is from: tools/n64/version.py) */
-	text_right(menu.small, SAFE_RIGHT, 450, TEXT_DIM, "V" HALO64_VERSION);
+		/* (the release this program is from: tools/n64/version.py) */
+		text_right(menu.small, SAFE_RIGHT - 8, HINT_Y, TEXT_DIM, "V" HALO64_VERSION);
 #endif
+	}
 }
 
 /* text at most width wide, condensed across to fit: from x, centred on
