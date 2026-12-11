@@ -1391,10 +1391,54 @@ void n64_render_finish_map_image(void)
 	display_mode = DISPLAY_GAME;
 }
 
+void *n64_render_zbuf_home(unsigned long *size)
+{
+	/* (the game's own, or -- high and ultra detail -- libdragon's, which
+	try_high_detail has made) */
+	const surface_t *zbuf = display_mode == DISPLAY_GAME || hud3d.buffer ? &game_zbuf :
+		display_mode == DISPLAY_GAME_HIGH ? display_get_zbuf() : NULL;
+
+	*size = 0;
+	if (!zbuf || !zbuf->buffer)
+		return NULL;
+	*size = (unsigned long)zbuf->stride * zbuf->height;
+	return CachedAddr(zbuf->buffer);
+}
+
+int n64_render_loading_display(void *room, unsigned long size)
+{
+	static void *rooms[1];
+	static unsigned long sizes[1];
+	static const char whole[1] = {0};
+
+	if (!room)
+	{
+		/* (as game_display_close: the VI's writes made with the interrupts
+		off) */
+		disable_interrupts();
+		display_close();
+		enable_interrupts();
+		n64_display_set_room(NULL, NULL, NULL, 0);
+		return 0;
+	}
+	/* (its pictures cut from the room in turn, freeing them nothing: the
+	room is the caller's) */
+	rooms[0] = room;
+	sizes[0] = size;
+	n64_display_set_room(rooms, sizes, whole, 1);
+	n64_display_lend_room(1);
+	display_init(RESOLUTION_320x240, DEPTH_16_BPP, 2, GAMMA_NONE, display_filters());
+	n64_display_lend_room(0);
+	return 1;
+}
+
 void n64_render_set_menu_display(int on)
 {
 	heap_stats_t heap;
 
+	/* (a loading screen still up -- a load that went back to the menu --
+	gone before the game's display, its z-buffer with it) */
+	n64_loading_end();
 	on = on != 0;
 	if (on == (display_mode == DISPLAY_MENU))
 		return;
@@ -1798,6 +1842,9 @@ static void try_high_detail(void)
 			n64_heap_free() / 1024, (models.loaded_bytes + models.texture_bytes) / 1024, pieces);
 		return;
 	}
+	/* (the loading screen out of the z-buffer that closes with the display:
+	drawn again into the next, n64_render_frame_begin) */
+	n64_loading_map_close();
 	rspq_wait();
 	game_display_close();
 	drop_all_models();
@@ -4398,7 +4445,15 @@ void n64_render_frame_begin(void)
 				n64_uncached_reserve_spent());
 	}
 	if ((want_high_detail || want_hud_detail) && display_mode == DISPLAY_GAME && !tried_high_detail && level.data)
+	{
 		try_high_detail();
+		/* (the loading screen, where the display was made again, drawn once
+		more into the new one -- from its z-buffer -- so that the screen is
+		not black while this first frame is drawn: n64_loading.c) */
+		n64_loading_map_open();
+	}
+	/* (and gone before the frame clears the z-buffer it is in) */
+	n64_loading_end();
 	if (hud3d.buffer)
 	{
 		/* (the HUD at 640x240: the 3D into hud3d first, and the display's

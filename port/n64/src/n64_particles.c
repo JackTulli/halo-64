@@ -467,9 +467,13 @@ static int fx_bank_validate(FILE *file, uint32_t identity, uint32_t *minimum, ui
     uint32_t bytes, crc = 0xffffffffu;
     if (!fx_file_bytes(file, &bytes) || !fx_read_at(file, 0, header, sizeof(header)) ||
         !n64_fx_bank_header(header, bytes, identity, minimum, maximum)) return 0;
-    for (uint32_t offset = *minimum; offset < *maximum;) {
+    for (uint32_t offset = *minimum, reads = 0; offset < *maximum; reads++) {
         uint32_t count = *maximum - offset;
         if (count > sizeof(scratch)) count = sizeof(scratch);
+        /* (the loading screen moves through the bank's check, 64 KB a step:
+        half a second on Infinity in the emulator (ares); n64_loading.c) */
+        if ((reads & 255) == 255)
+            n64_loading_step(0.67f + 0.02f * (float)(offset - *minimum) / (float)(*maximum - *minimum));
         if (fread(scratch, 1, count, file) != count) return 0;
         crc = n64_fx_crc32_update(crc, scratch, count);
         offset += count;

@@ -124,8 +124,8 @@ def elf_files(cartridge):
 # HUD STYLE 64's (rom:/hud64.dso), the projectiles' tracers, trails and
 # glows (rom:/projectiles.dso), PROJECTILES FULL's long contrails
 # (rom:/projectiles_full.dso), the bots' (rom:/bots.dso) and SCREEN CHEAT's
-# (rom:/screencheat.dso)
-MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "screencheat.dso")
+# (rom:/screencheat.dso), and the loading screen's (rom:/loading.dso)
+MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "screencheat.dso", "loading.dso")
 
 
 def module_files(cartridge):
@@ -441,6 +441,9 @@ class RomBuilder:
         self.lock = threading.Lock()
         # (the title music, the same on every cartridge: converted once)
         self.music = None
+        # the loading screen's image, once read from the game's program
+        # (tools/n64/loading_image.py): its file's bytes, b"" without it
+        self.loading_image = None
         # what the player should hear of when the build is done (Custom
         # Edition maps left out)
         self.notes = []
@@ -944,6 +947,7 @@ class RomBuilder:
         elif cartridge == "campaign":
             decal_args += ["--campaign"]
         self.run_worker(f"Preparing impact decals ({label})", "decal_bank", decal_args)
+        self.add_loading_image(fsdir)
         # the cartridge's file system
         self.run_worker(f"Tidying the files ({label})", "prune", [str(fsdir), *names, "ui"])
         packed_fs = fsdir
@@ -964,6 +968,25 @@ class RomBuilder:
             self.multiplayer_dfs = dfs
             self.multiplayer_fs = packed_fs
         return self.make_rom(rom_cartridge or cartridge, dfs, "online" if rom_cartridge == "online" else label)
+
+    def add_loading_image(self, fsdir):
+        """the loading screen's image (rom:/ui/loading.bin), from the game's
+        program on the disc, or in the folder of maps (default.xbe); without
+        it (none, not readable, no image in it: one line says which) the
+        cartridge shows the menu's loading screen while a map loads, and the
+        build goes on"""
+        from . import loading_image
+        if self.loading_image is None:
+            levels, missing = loading_image.image_from(self.source.path)
+            self.loading_image = loading_image.convert(levels) if levels is not None else b""
+            if missing:
+                self.log(f"({missing}: the menu's loading screen is shown while a map loads)")
+        target = fsdir / "ui" / "loading.bin"
+        if self.loading_image:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(self.loading_image)
+        elif target.is_file():
+            target.unlink()
 
     def make_rom(self, cartridge, dfs, label):
         """the ROM: the cartridge's program, its symbols, (HUD STYLE 64) the

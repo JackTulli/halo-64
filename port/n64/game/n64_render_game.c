@@ -299,6 +299,15 @@ void render_initialize_for_new_map(
 
 	for (i = 0; i < N64_DOT_COLORS; i++)
 		n64_dot_colors[i].definition = NONE;
+	/* (the round's start, its first ticks before its first picture:
+	n64_game.c) */
+	{
+		extern void n64_game_round_begin(void);
+
+		n64_game_round_begin();
+	}
+	/* (the loading screen between the level's setup steps: n64_loading.c) */
+	n64_loading_step(0.58f);
 	/* (SCREEN CHEAT's module, with the map and before the level's models:
 	n64_screen_cheat_stub.c) */
 	n64_screen_cheat_map_begin();
@@ -307,9 +316,12 @@ void render_initialize_for_new_map(
 	using the existing lighter geometry/model set under the 8 MiB ceiling. */
 	n64_render_set_players(player_spawn_count);
 	n64_render_load_level(n64_loaded_map_name(), player_spawn_count > 2 || n64_heap_free() < 1024 * 1024);
+	n64_loading_step(0.64f);
 	n64_hud_set_map(n64_loaded_map_name());
+	n64_loading_step(0.67f);
 	n64_particles_load(n64_loaded_map_name());
 	n64_debug_starting_weapon();
+	n64_loading_step(N64_LOAD_SETUP_PROGRESS);
 	return;
 }
 
@@ -1402,7 +1414,10 @@ void render_frame_present(
 	{
 		/* START: the pause menu, over the frame (n64_game.c) */
 		extern void n64_game_pause_frame(void);
+		/* (a round's first frame: n64_game.c) */
+		extern void n64_game_round_frame(void);
 
+		n64_game_round_frame();
 		n64_game_pause_frame();
 	}
 	n64_render_frame_end();

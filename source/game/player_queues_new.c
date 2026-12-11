@@ -750,8 +750,15 @@ boolean update_client_dequeue(
 	/* the bots' actions, as a controller's would be (port/n64/game/n64_bots.c) */
 	{
 		extern void n64_bots_actions(struct player_action *actions);
+		/* (a round's first ticks, before its first picture: nobody acts,
+		the bots do not think yet; port/n64/game/n64_game.c) */
+		extern boolean n64_game_round_held(void);
+		extern void n64_game_round_hold_actions(struct player_action *actions);
 
-		n64_bots_actions(actions);
+		if (n64_game_round_held())
+			n64_game_round_hold_actions(actions);
+		else
+			n64_bots_actions(actions);
 	}
 #endif
 	update_client_globals.next_update_number_to_dequeue += 1;
