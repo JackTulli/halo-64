@@ -20,14 +20,17 @@ priority (mixer_ch_alloc: lower priority, quieter, older).
 
 The mixer is fed at the end of every frame (n64_sound_poll, from
 n64_render_frame_end) and between the game's ticks and views, in the menu
-and in games alike, so the audio never runs dry; with nothing playing it
-plays silence.
+and in games alike; with nothing playing it plays silence. A game's load
+(its map's read and its level's setup) feeds it nothing for seconds: the
+output ends on silence before it and starts again from silence after it
+(sound_end_on_silence).
 */
 
 #include <libdragon.h>
 #include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "n64.h"
@@ -35,6 +38,8 @@ plays silence.
 #define SOUND_RATE 22050
 /* SOUND QUALITY CRUNCHY's (n64_sound_set_crunchy) */
 #define CRUNCHY_RATE 11025
+/* the mixer's volume ramp (libdragon's MIXER_DECLICK_SAMPLES) */
+#define VOLUME_RAMP_SAMPLES 128
 /* the music: a stereo pair */
 #define MUSIC_CHANNEL 0
 #define LOOP_VERSIONS 3
@@ -51,6 +56,9 @@ wav64_t *wav64_loadfd(int fd, const char *debug_file_name, wav64_loadparms_t *pa
 static struct
 {
 	int ready;
+	/* a game's load begun: its first feed starts on silence
+	(sound_end_on_silence) */
+	int restart;
 	/* SOUND QUALITY: mixed at CRUNCHY_RATE (set before the sound is made) */
 	int crunchy;
 	/* the music: playing at all, past its start, the track streaming */
@@ -189,11 +197,40 @@ void n64_music_start(void)
 	music_play("rom:/music/title_in.wav64");
 }
 
+/* Before a game's load (n64_music_stop, as the game starts): the output
+ends on silence, what the mixer gives faded out over one buffer, then a
+buffer of silence. The load feeds the mixer nothing for seconds, and the
+audio interface runs dry at the end of what was queued; it used to run dry
+on a sample of the music's waveform, which a low thump seconds into the
+load, outside the emulator, followed (n64_sound_poll, after the load).
+What the interface outputs while dry is not documented: ending on silence
+makes it silence for each of its likely ways (the last sample held, zero,
+the last buffer again) */
+static void sound_end_on_silence(void)
+{
+	int length = audio_get_buffer_length();
+	short *buffer = audio_write_begin();
+
+	mixer_poll(buffer, length);
+	for (int i = 0; i < length; i++)
+	{
+		int gain = (length - 1 - i) * 32768 / length;
+
+		buffer[2 * i] = (short)(buffer[2 * i] * gain >> 15);
+		buffer[2 * i + 1] = (short)(buffer[2 * i + 1] * gain >> 15);
+	}
+	audio_write_end();
+	audio_write_silence();
+	sound.restart = 1;
+}
+
+/* (as a game starts, just before its load) */
 void n64_music_stop(void)
 {
 	if (!sound.music_on)
 		return;
 	sound.music_on = 0;
+	sound_end_on_silence();
 	if (sound.track)
 	{
 		mixer_ch_stop(MUSIC_CHANNEL);
@@ -229,6 +266,32 @@ void n64_sound_poll(void)
 	time sampled) */
 	if (n64_debug_flag("profile_sound"))
 		n64_profile_zone = 1;
+	/* The first feed after a game's load (where the thump was heard): the
+	output starts again from silence. In the emulator (ares) that feed
+	brought three things. The audio interface, run dry, starts on a buffer
+	as soon as it is queued, and mixer_try_play queues each one before the
+	RSP has mixed it: the interface played the buffer's old samples, the
+	menu's music from a turn of the ring back, until the mix landed (17-25
+	samples). The mix's first 128 samples held every sound started in the
+	load (up to 12 voices) at the volume its channel had in the last game,
+	through the mixer's volume ramp: the mixer's clock does not move in a
+	load, so the ramp ran there (peaks of 6,100-13,700 of 32,767, also where
+	a round's start holds its sounds silent). And the output stepped from
+	the music's last sample.
+	Now those 128 samples are mixed and dropped (into the first buffer,
+	then cleared) and every free buffer is filled with silence before the
+	mixer's: the buffers the mixer fills next have played silence */
+	if (sound.restart)
+	{
+		short *buffer = audio_write_begin();
+
+		sound.restart = 0;
+		mixer_poll(buffer, VOLUME_RAMP_SAMPLES);
+		memset(buffer, 0, audio_get_buffer_length() * 2 * sizeof(short));
+		audio_write_end();
+		while (audio_can_write())
+			audio_write_silence();
+	}
 	if (n64_debug_flag("debug_sound_level"))
 	{
 		/* (measuring: mixed here, synchronously, and the output's loudest
