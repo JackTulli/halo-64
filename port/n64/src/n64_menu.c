@@ -1678,9 +1678,12 @@ static void draw_naming(void)
 		for (int column = 0; column < KEY_COLUMNS; column++)
 		{
 			char key[2] = {keys[row][column], 0};
-			int selected = row == naming.row && column == naming.column;
+			int selected = row == naming.row && column == naming.column, x = x0 + column * 36 + 18, y = 230 + row * 44;
 
-			text_centered(menu.large, x0 + column * 36 + 18, 230 + row * 44, selected ? pulsing() : TEXT_COLOR, key);
+			/* (the chosen key as the menu's chosen rows: a band in a frame) */
+			if (selected)
+				chosen(x - 15, y - 22, x + 15, y + 10);
+			text_centered(menu.large, x, y, selected ? pulsing() : TEXT_COLOR, key);
 		}
 	}
 	text_centered(menu.small, SCREEN_W / 2, 400, TEXT_DIM, "THE NAME OTHER PLAYERS SEE, FROM THE NEXT GAME YOU JOIN");
