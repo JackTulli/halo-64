@@ -556,13 +556,17 @@ gamepad that has motors).
 | HUD INSET | moves the HUD in from the edges, for televisions that cut them off |
 | FPS COUNTER | frames a second and timings at the top of the screen |
 
-A multiplayer game's **CONTENT** screen (game setup) sets the WEAPONS
-players and bots start with, the VEHICLES (map default, or none at all),
-SHIELDS (on, or off: Halo's own no-shields option, in every game type; hits
-take health at once, only health packs heal, and the HUD shows the health
-alone), IMPACT FX (enhanced, original or off), BIG HEAD and PAINTBALL.
-Like the other content options, SHIELDS stays as chosen for the session:
-a new session starts with shields on.
+A multiplayer game's **CONTENT OPTIONS** page (game setup) has three
+groups. RULES: the WEAPONS players and bots start with, the VEHICLES (map
+default, or none at all) and SHIELDS (on, or off: Halo's own no-shields
+option, in every game type; hits take health at once, only health packs
+heal, and the HUD shows the health alone). UI: TEAMMATE MARKERS (on, or
+off: no marker over a teammate). EXTRAS: IMPACT FX (enhanced, original or
+off), BIG HEAD and PAINTBALL. The UI group is saved with the settings. The
+RULES and EXTRAS groups stay as chosen for the session: a new session
+starts with shields on. Firefight has no content options: its games keep
+the shields and the teammates' markers. The online cartridge has TEAMMATE
+MARKERS in its SETTINGS.
 
 ## Editing the campaign level
 

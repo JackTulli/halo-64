@@ -1061,8 +1061,9 @@ the view turns: drawn in it, a marker trailed its teammate by as much as
 the view turned meanwhile. Wanted: the game shows them to the view's
 player (hud_n64_players_shown); a game without teammates' markers
 (Slayer) draws none and builds no frustum */
-/* TEAMMATE MARKERS (the menu's SETTINGS, at a game's start): off, no
-marker pass, no teammate table and no sprite asked for -- nothing spent */
+/* TEAMMATE MARKERS (the menu's CONTENT OPTIONS, the online cartridge's
+SETTINGS; at a game's start): off, no marker pass, no teammate table and no
+sprite asked for -- nothing spent */
 static int markers_on = 1;
 
 void n64_render_set_markers(
