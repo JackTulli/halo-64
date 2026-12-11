@@ -569,6 +569,8 @@ void n64_voice_stop_all(void);
 /* the game's voices silent while the game is paused (they play on
 unheard), and heard again */
 void n64_sound_pause(int paused);
+/* a round's sounds unheard until its first frame is shown (n64_game.c) */
+void n64_sound_hold(int held);
 void n64_sound_statistics(unsigned long *started, unsigned long *stolen, unsigned long *refused);
 
 /* ---------- particles (n64_particles.c): what effects make, simply */

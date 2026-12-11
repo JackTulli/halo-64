@@ -43,6 +43,8 @@ plays silence.
 #define VOICE_COUNT 12
 /* a voice's highest pitch (its buffer is sized for it) */
 #define MAXIMUM_PITCH 2.0f
+/* a round's sounds fading in after its hold (n64_sound_hold) */
+#define HOLD_FADE_MS 40
 
 /* libdragon's (audio/wav64_internal.h): a wav64 file read from where an
 open file is (the bank's offset) */
@@ -64,8 +66,11 @@ static struct
 	int bank;
 	unsigned long *offsets;
 	int file_count;
-	/* the game paused (n64_sound_pause): its voices silent */
+	/* its voices silent: bit 0 the game paused (n64_sound_pause), bit 1 a
+	round's start (n64_sound_hold) */
 	int paused;
+	/* the output samples still to fade in after a round's hold */
+	int fade;
 	struct
 	{
 		wav64_t *wav;
@@ -202,6 +207,31 @@ void n64_music_stop(void)
 	}
 }
 
+/* A round's first output after its hold (n64_sound_hold): mixed here at
+once, so that it is done before it is queued, and faded in from silence to
+full over HOLD_FADE_MS. The whole output, not each voice: only the held
+voices are heard then, and libdragon's gain ramps (a voice's own fade)
+would add about 2.5 KB of code */
+static void sound_fade_in(void)
+{
+	int length = audio_get_buffer_length(), total = audio_get_frequency() * HOLD_FADE_MS / 1000;
+
+	while (sound.fade > 0 && audio_can_write())
+	{
+		short *buffer = audio_write_begin();
+
+		mixer_poll(buffer, length);
+		for (int i = 0; i < length && sound.fade > 0; i++, sound.fade--)
+		{
+			int gain = (total - sound.fade) * 32768 / total;
+
+			buffer[2 * i] = (short)(buffer[2 * i] * gain >> 15);
+			buffer[2 * i + 1] = (short)(buffer[2 * i + 1] * gain >> 15);
+		}
+		audio_write_end();
+	}
+}
+
 void n64_sound_poll(void)
 {
 	if (!sound.ready)
@@ -252,7 +282,14 @@ void n64_sound_poll(void)
 		}
 	}
 	else
-		mixer_try_play();
+	{
+		if (sound.fade)
+			sound_fade_in();
+		/* (and on only when the fade is queued: a buffer freed meanwhile
+		would take unfaded output before it) */
+		if (!sound.fade)
+			mixer_try_play();
+	}
 	n64_profile_zone = zone;
 	sound.poll_ticks += TICKS_READ() - start;
 }
@@ -473,12 +510,14 @@ void n64_voice_stop_all(void)
 		mixer_ch_stop(FIRST_VOICE + i);
 }
 
-/* The pause menu's: the voices go on playing (a looping sound where it
-was when the game goes on; a shot's sound runs out), unheard; a volume set
-meanwhile is kept for after */
-void n64_sound_pause(int paused)
+/* The voices silent for one reason more (quiet) or one less, and heard
+again when no reason is left: they go on playing (a looping sound where it
+was when they are heard again; a shot's sound runs out), unheard; a volume
+set meanwhile is kept for after */
+static void sound_quiet(int reason, int quiet)
 {
-	paused = paused != 0;
+	int paused = quiet ? sound.paused | reason : sound.paused & ~reason;
+
 	if (!sound.ready || paused == sound.paused)
 		return;
 	sound.paused = paused;
@@ -487,6 +526,35 @@ void n64_sound_pause(int paused)
 		if (sound.voices[i].wav)
 			voice_volume(i, sound.voices[i].volume, sound.voices[i].pan);
 	}
+}
+
+/* the pause menu's */
+void n64_sound_pause(int paused)
+{
+	sound_quiet(1, paused);
+}
+
+/* A round's start (port/n64/game/n64_game.c): from the round's beginning
+until its first frame is shown. The mixer is fed once after each game tick
+and at a frame's views and end; the held ticks can take longer than the
+audio one feed gives (130-160 ms each on Infinity with every vehicle, in the
+emulator (ares)), and the first frame reads every model in view between two
+feeds, so the audio ran dry there, again and again, while the round's first
+sounds (its vehicles, the map's ambience) played: a buzz just before the
+first picture. Now those sounds play on unheard until then, and the round
+is heard from its first picture.
+
+Heard again, they fade in over HOLD_FADE_MS (sound_fade_in): they go on
+from the middle of their waveforms (the map's ambience loops, an engine),
+and the mixer's own volume ramp (128 samples, 6 ms) brought them in from
+silence nearly at once: a small pop */
+void n64_sound_hold(int held)
+{
+	/* (when the hold is the last reason left: the pause menu's end is not
+	faded) */
+	if (!held && sound.ready && sound.paused == 2)
+		sound.fade = audio_get_frequency() * HOLD_FADE_MS / 1000;
+	sound_quiet(2, held);
 }
 
 void n64_sound_statistics(unsigned long *started, unsigned long *stolen, unsigned long *refused)
