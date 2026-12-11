@@ -1812,6 +1812,8 @@ begins */
 void n64_game_round_begin(
 	void)
 {
+	/* (and its sounds unheard until its first frame is shown: n64_sound.c) */
+	n64_sound_hold(0);
 	n64_round_state = 0;
 #ifndef HALO_N64_ONLINE
 	if (n64_choice.campaign)
@@ -1819,6 +1821,7 @@ void n64_game_round_begin(
 	n64_round_state = n64_choice.firefight ? 2 : 1;
 	if (n64_round_state == 1)
 		n64_input_blocked = 1;
+	n64_sound_hold(1);
 #endif
 }
 
@@ -1869,6 +1872,7 @@ void n64_game_round_frame(
 		return;
 	n64_round_state = 0;
 	main_start_time();
+	n64_sound_hold(0);
 }
 
 void n64_game_tick(

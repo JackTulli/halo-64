@@ -64,7 +64,8 @@ static struct
 	int bank;
 	unsigned long *offsets;
 	int file_count;
-	/* the game paused (n64_sound_pause): its voices silent */
+	/* its voices silent: bit 0 the game paused (n64_sound_pause), bit 1 a
+	round's start (n64_sound_hold) */
 	int paused;
 	struct
 	{
@@ -473,12 +474,14 @@ void n64_voice_stop_all(void)
 		mixer_ch_stop(FIRST_VOICE + i);
 }
 
-/* The pause menu's: the voices go on playing (a looping sound where it
-was when the game goes on; a shot's sound runs out), unheard; a volume set
-meanwhile is kept for after */
-void n64_sound_pause(int paused)
+/* The voices silent for one reason more (quiet) or one less, and heard
+again when no reason is left: they go on playing (a looping sound where it
+was when they are heard again; a shot's sound runs out), unheard; a volume
+set meanwhile is kept for after */
+static void sound_quiet(int reason, int quiet)
 {
-	paused = paused != 0;
+	int paused = quiet ? sound.paused | reason : sound.paused & ~reason;
+
 	if (!sound.ready || paused == sound.paused)
 		return;
 	sound.paused = paused;
@@ -487,6 +490,26 @@ void n64_sound_pause(int paused)
 		if (sound.voices[i].wav)
 			voice_volume(i, sound.voices[i].volume, sound.voices[i].pan);
 	}
+}
+
+/* the pause menu's */
+void n64_sound_pause(int paused)
+{
+	sound_quiet(1, paused);
+}
+
+/* A round's start (port/n64/game/n64_game.c): from the round's beginning
+until its first frame is shown. The mixer is fed once after each game tick
+and at a frame's views and end; the held ticks can take longer than the
+audio one feed gives (130-160 ms each on Infinity with every vehicle, in the
+emulator (ares)), and the first frame reads every model in view between two
+feeds, so the audio ran dry there, again and again, while the round's first
+sounds (its vehicles, the map's ambience) played: a buzz just before the
+first picture. Now those sounds play on unheard until then, and the round
+is heard from its first picture */
+void n64_sound_hold(int held)
+{
+	sound_quiet(2, held);
 }
 
 void n64_sound_statistics(unsigned long *started, unsigned long *stolen, unsigned long *refused)
