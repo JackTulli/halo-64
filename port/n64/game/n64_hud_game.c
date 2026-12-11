@@ -17,6 +17,7 @@ pixels_offset; the others have none, and the game skips them
 
 #include "bitmaps/bitmap_group.h"
 #include "rasterizer/rasterizer.h"
+#include "main/main_runtime.h"
 #include "render/render.h"
 
 #include "../src/n64.h"
@@ -64,6 +65,42 @@ static real hud_y(
 	real y)
 {
 	return y * n64_render_layout_scale_y();
+}
+
+/* The original-style HUD's elements' window across, for the pause menu
+(n64_hud.c pause_room): from the left edge of the leftmost (the motion
+tracker's range label) to the right edge of the rightmost (the weapon
+panel), over all the views, in the 320x240 display's units across the
+screen, squeezed about each view's middle by squeeze (hud_x: the anamorphic
+picture's 0.75, or 1). As Halo places them: in each view's window
+(compute_window_bounds: the frame's safe area, split views 4 units apart)
+less the HUD's inset (n64_render_game.c), the label at the window's left
+edge (a unit in with split views), the panels' right edge 8 units in from
+its right edge (13 with split views) -- the stock HUD's places (its tags), with
+every weapon and in both HUD styles (HUD STYLE 64's menu keeps ORIGINAL's
+size). The views' count (0 without a view) */
+int n64_hud_elements_window(float squeeze, float *x0, float *x1)
+{
+	long count = main_get_window_count(), i;
+	short inset = (short)(n64_hud_inset() * 2);
+
+	if (count < 1)
+		return 0;
+	*x0 = 1e9f;
+	*x1 = -1e9f;
+	for (i = 0; i < count; i++)
+	{
+		rectangle2d view, window;
+		real middle, left, right;
+
+		compute_window_bounds(i, count, &view, &window);
+		middle = (view.x0 + view.x1) * 0.5f;
+		left = window.x0 + inset + (count > 1 ? 1 : 0);
+		right = window.x1 - inset - (count > 1 ? 13 : 8);
+		*x0 = MIN(*x0, (middle + (left - middle) * squeeze) * 0.5f);
+		*x1 = MAX(*x1, (middle + (right - middle) * squeeze) * 0.5f);
+	}
+	return (int)count;
 }
 
 void *_texture_cache_bitmap_get_hardware_format(
@@ -559,6 +596,41 @@ static void table_fill(
 	n64_hud_fill(x0, (float)y0, x1, (float)y1, table_fade(color, alpha));
 }
 
+/* the notice: the A button as the pause menu draws it (n64_hud_button),
+then CONTINUE (the menus' one word for it), in the row from y, x its left
+(or with right, its right); its width (with draw 0, only that). Without the
+HUD font, the text alone */
+static real table_prompt(
+	const struct n64_table_layout *l,
+	real alpha,
+	real x,
+	int y,
+	int right,
+	int draw)
+{
+	int ascent, descent, top, baseline;
+	real word = table_width(l, " CONTINUE"), button;
+
+	/* (the text's baseline in its row, as table_layout places it) */
+	n64_hud_text_metrics(&ascent, &descent, &top);
+	baseline = y + (l->pitch - (top + descent) + 1) / 2 + top;
+	button = n64_hud_button(0.f, baseline, y, y + l->pitch, "A", alpha, 0);
+	if (button <= 0.f)
+	{
+		if (draw)
+			table_text(l, alpha, x, y, right, TABLE_TEXT, "A CONTINUE", 0.f);
+		return table_width(l, "A CONTINUE");
+	}
+	if (right)
+		x -= button + word;
+	if (draw)
+	{
+		n64_hud_button(x, baseline, y, y + l->pitch, "A", alpha, 1);
+		table_text(l, alpha, x + button, y, 0, TABLE_TEXT, " CONTINUE", 0.f);
+	}
+	return button + word;
+}
+
 /* the columns' widths (the widest text of each); the table's width */
 static real table_measure(
 	const struct n64_table *t,
@@ -604,7 +676,7 @@ static void table_columns(
 	l->columns[i] = -1;
 }
 
-/* the widest line: the columns, the title, the teams' line with PRESS A */
+/* the widest line: the columns, the title, the teams' line with A CONTINUE */
 static real table_content(
 	const struct n64_table *t,
 	struct n64_table_layout *l,
@@ -619,7 +691,7 @@ static real table_content(
 		content = MAX(content, table_width(l, title));
 	if (l->team_line)
 		content = MAX(content, table_width(l, t->team_name[0]) + table_width(l, t->team_score[0]) +
-			table_width(l, t->team_name[1]) + table_width(l, t->team_score[1]) + table_width(l, "PRESS A") +
+			table_width(l, t->team_name[1]) + table_width(l, t->team_score[1]) + table_prompt(l, 0.f, 0.f, 0, 0, 0) +
 			l->gap * 2.f + 2.f * MAX(l->gap * 0.5f, space));
 	return content;
 }
@@ -627,7 +699,7 @@ static real table_content(
 /* the view's layout. Down first: rows 3 to 0 px apart (the font's tallest
 glyph and lowest packed), with 3 px of padding, then 1; while the game ends,
 then without the headings, then without the title too; after it, a team
-game, the teams grouped, then their totals on one line with PRESS A, then
+game, the teams grouped, then their totals on one line with A CONTINUE, then
 that without the headings; free for all, then without the headings. Then
 across, for those rows: the most columns at the widest spacing that fit
 (while the game ends, then without the headings); then the text squeezed,
@@ -696,7 +768,7 @@ static void table_layout(
 			{
 				l->pitch = (short)(cap + desc + extra);
 				lines = l->title + l->team_line + l->headings + t->count + (l->grouped ? 2 : 0);
-				/* (PRESS A: under the table; or on the teams' line) */
+				/* (A CONTINUE: under the table; or on the teams' line) */
 				l->prompt_line = t->postgame && !l->team_line;
 				l->height = (short)(lines * l->pitch + (l->headings ? l->rule : 0) + 2 * l->padv);
 				fit = l->height + (l->prompt_line ? l->pitch + l->padv : 0) <= avail_h;
@@ -813,7 +885,7 @@ void n64_hud_score_table(
 	}
 	if (l->team_line)
 	{
-		/* (the teams' totals on one line, PRESS A at its end) */
+		/* (the teams' totals on one line, A CONTINUE at its end) */
 		real x = l->x0 + l->pad;
 
 		for (k = 0; k < 2; k++)
@@ -824,7 +896,7 @@ void n64_hud_score_table(
 			x += table_width(l, t->team_score[k]) + l->gap;
 		}
 		if (prompt_alpha > 0.f)
-			table_text(l, prompt_alpha, l->x1 - l->pad, y, 1, TABLE_TEXT, "PRESS A", 0.f);
+			table_prompt(l, prompt_alpha, l->x1 - l->pad, y, 1, 1);
 		y += l->pitch;
 	}
 	if (l->headings)
@@ -884,11 +956,12 @@ void n64_hud_score_table(
 	{
 		/* (on a panel of its own: readable over a bright sky; its room is kept
 		while it is hidden, so the table does not move) */
-		real width = table_width(l, "PRESS A");
+		real width;
 
 		y = l->y0 + l->height + l->padv;
+		width = table_prompt(l, prompt_alpha, 0.f, y, 0, 0);
 		table_fill(prompt_alpha, cx - width * 0.5f - l->pad, y - 1, cx + width * 0.5f + l->pad, y + l->pitch, TABLE_PANEL);
-		table_text(l, prompt_alpha, cx - width * 0.5f, y, 0, TABLE_TEXT, "PRESS A", 0.f);
+		table_prompt(l, prompt_alpha, cx - width * 0.5f, y, 0, 1);
 	}
 }
 

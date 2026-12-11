@@ -1351,6 +1351,20 @@ int n64_firefight_results(
 	snprintf(lines[count++], 64, "REACHED WAVE %ld", firefight.wave);
 	snprintf(lines[count++], 64, "SCORE %ld", firefight.score);
 	for (i = 0; i < firefight.player_count && count < maximum; i++)
-		snprintf(lines[count++], 64, "PLAYER %d   %ld COVENANT", i + 1, firefight.kills[i]);
+	{
+		/* (by the name the player chose, in capitals as the menu's other
+		lines, else their number) */
+		char const *name = n64_game_player_name(i);
+		int c;
+
+		if (name)
+			snprintf(lines[count], 64, "%s   %ld COVENANT", name, firefight.kills[i]);
+		else
+			snprintf(lines[count], 64, "PLAYER %d   %ld COVENANT", i + 1, firefight.kills[i]);
+		for (c = 0; lines[count][c]; c++)
+			if (lines[count][c] >= 'a' && lines[count][c] <= 'z')
+				lines[count][c] -= 32;
+		count++;
+	}
 	return count;
 }

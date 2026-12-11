@@ -6,7 +6,8 @@ Halo it takes:
 - the scene behind Halo's main menu: the space sky (sky\\sky_ui) and the
   ring (scenery\\halo\\halo) as models (levels/ui.mdl, models.py), the ring's
   placement and the menu's camera points (ui/scene.bin);
-- its fonts (fonts/<name>.font: an I8 atlas and the glyphs' places);
+- its fonts (fonts/<name>.font: an I8 atlas and the glyphs' places), and
+  from the large one the pause screens' 240-line font (font240.py);
 - pictures: the Halo logo, the multiplayer maps' and game types' pictures
   (ui/<name>.sprite).
 
@@ -26,7 +27,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
-from . import toolpaths
+from . import font240, toolpaths
 from .bitmaps import bitmap_images, decode
 from .level import MKSPRITE, MATERIAL_TWO_SIDED
 from .models import ModelConverter, strip_triangles, transform_point
@@ -161,6 +162,12 @@ def export_font(xmap, defs, tag, out):
         table += struct.pack(">HHHBBbbB", code, px, py, width, height, ox, oy, max(0, min(255, advance)))
         table += b"\0"
     (out / f"{name}.glyphs").write_bytes(table)
+    if name == "large":
+        # the pause screens' 240-line font, made from this one (font240.py)
+        font240.make_pause_fonts(atlas, ascent, descent,
+                                 {code: (px, py, width, height, ox, oy, max(0, min(255, advance)))
+                                  for (code, advance, width, height, ox, oy, data), (px, py) in zip(glyphs, places)},
+                                 out, MKSPRITE)
     return len(glyphs)
 
 
