@@ -198,6 +198,12 @@ static void n64_game_start(
 	shield meter). Firefight keeps its shields */
 	if (!n64_choice.firefight && n64_choice.no_shields)
 		SET_FLAG(variant.universal_variant.flags, _game_variant_no_shields_bit, TRUE);
+	/* MOTION TRACKER OFF: Halo's OTHER PLAYERS ON RADAR off (game_engine.c:
+	no player or bot on any tracker; the menu's game types then draw no
+	tracker at all, in either HUD STYLE; the bots sense none, n64_bots.c).
+	Firefight keeps its tracker */
+	if (!n64_choice.firefight && n64_choice.no_tracker)
+		variant.universal_variant.flags &= ~FLAG(_game_variant_draw_object_in_motion_sensor_bit);
 
 	if (n64_choice.firefight)
 		variant.universal_variant.score_to_win = N64_SCORE_TO_WIN_NONE;
@@ -320,6 +326,8 @@ void n64_game_setup(
 	n64_choice.paintball = n64_debug_flag("debug_paintball");
 	/* (port.json flag "debug_no_shields": SHIELDS OFF) */
 	n64_choice.no_shields = n64_debug_flag("debug_no_shields");
+	/* (port.json flag "debug_no_tracker": MOTION TRACKER OFF) */
+	n64_choice.no_tracker = n64_debug_flag("debug_no_tracker");
 	if (n64_debug_flag("debug_golden_style"))
 		for (i = 0; i < 4; i++) n64_controls[i].scheme = N64_SCHEME_GOLDEN_STYLE;
 	/* (port.json flags "debug_high_detail", "debug_ultra_detail": the 3D in

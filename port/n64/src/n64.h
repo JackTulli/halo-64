@@ -916,6 +916,10 @@ struct n64_menu_choice
 	/* SHIELDS OFF: Halo's own no-shields game option, for the whole game
 	(0, the default: shields on) */
 	int no_shields;
+	/* MOTION TRACKER OFF: Halo's OTHER PLAYERS ON RADAR off, for the whole
+	game (0, the default: on). The menu's CONTENT OPTIONS, kept with the
+	settings; not on the online cartridge */
+	int no_tracker;
 	/* an online game (the online cartridge, HALO_N64_ONLINE): the Link's
 	game played, the map its; whether it has teams and the player's team.
 	to_online: the next menu opens on ONLINE */

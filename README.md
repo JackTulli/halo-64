@@ -561,12 +561,15 @@ groups. RULES: the WEAPONS players and bots start with, the VEHICLES (map
 default, or none at all) and SHIELDS (on, or off: Halo's own no-shields
 option, in every game type; hits take health at once, only health packs
 heal, and the HUD shows the health alone). UI: TEAMMATE MARKERS (on, or
-off: no marker over a teammate). EXTRAS: IMPACT FX (enhanced, original or
-off), BIG HEAD and PAINTBALL. The UI group is saved with the settings. The
-RULES and EXTRAS groups stay as chosen for the session: a new session
-starts with shields on. Firefight has no content options: its games keep
-the shields and the teammates' markers. The online cartridge has TEAMMATE
-MARKERS in its SETTINGS.
+off: no marker over a teammate) and MOTION TRACKER (on, or off: Halo's own
+"other players on radar" option off; no player or bot shows on a tracker,
+and the menu's game types then draw no tracker; the bots lose their
+tracker sense too). EXTRAS: IMPACT FX (enhanced, original or off), BIG
+HEAD and PAINTBALL. The UI group is saved with the settings. The RULES and
+EXTRAS groups stay as chosen for the session: a new session starts with
+shields on. Firefight has no content options: its games keep the shields,
+the motion tracker and the teammates' markers. The online cartridge has
+TEAMMATE MARKERS in its SETTINGS and no MOTION TRACKER row.
 
 ## Editing the campaign level
 
@@ -695,7 +698,8 @@ Builder carries, are built without them: `python3 tools/n64_build.py
   detail in the games `debug_map` and `debug_cycle` start),
   `debug_view_model=<0-3>`, `debug_no_counter` (no frames-a-second counter
   in a game `debug_map` starts), `debug_no_shields` (the session starts
-  with SHIELDS OFF: games the menu starts and games `debug_map` starts).
+  with SHIELDS OFF: games the menu starts and games `debug_map` starts),
+  `debug_no_tracker` (MOTION TRACKER OFF in a game `debug_map` starts).
 - Drawing: `debug_chase` (view 1 follows its player), `debug_overview`,
   `debug_untextured`, `debug_no_level`, `debug_no_objects`,
   `debug_no_first_person`, `debug_no_hud` (a plain crosshair instead),

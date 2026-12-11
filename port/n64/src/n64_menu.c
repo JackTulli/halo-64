@@ -280,6 +280,9 @@ static struct
 	/* TEAMMATE MARKERS off (n64_render_set_markers; CONTENT OPTIONS, the
 	online cartridge's SETTINGS; saved) */
 	int no_markers;
+	/* MOTION TRACKER off (n64_menu_choice.no_tracker at a game's start;
+	CONTENT OPTIONS; saved) */
+	int no_tracker;
 	/* HIGH DETAIL VIDEO STANDARD; 0, SAFE, the default (a temporary
 	workaround: n64_render_set_standard_video) */
 	int standard_video;
@@ -1011,7 +1014,7 @@ enum { ROW_GAME_TYPE, ROW_MAP, ROW_SCORE, ROW_BOTS, ROW_OPTIONS, ROW_START, ROW_
 /* CONTENT OPTIONS' rows, in the page's order: its groups (content_groups):
 RULES, the match's own; UI, what the players' screens show of it, kept with
 the settings; EXTRAS, the optional modifiers */
-enum { CONTENT_WEAPONS, CONTENT_VEHICLES, CONTENT_SHIELDS, CONTENT_MARKERS,
+enum { CONTENT_WEAPONS, CONTENT_VEHICLES, CONTENT_SHIELDS, CONTENT_MARKERS, CONTENT_TRACKER,
 	CONTENT_FEEDBACK, CONTENT_BIG_HEAD, CONTENT_PAINTBALL, CONTENT_BACK, CONTENT_COUNT };
 static const char *const weapon_sets[] = {"MAP DEFAULT", "PISTOL + AR",
 #ifdef HALO_N64_PC_EXPANSION
@@ -1063,6 +1066,9 @@ enum { TITLE_MULTIPLAYER, TITLE_FIREFIGHT, TITLE_CONTROLS, TITLE_SETTINGS, TITLE
 #define CAMPAIGN_CARTRIDGE 0
 #define ONLINE_CARTRIDGE 0
 #endif
+/* MOTION TRACKER's row and its saved bit: the cartridges with a game setup
+of their own (on the online cartridge the Link's game decides) */
+#define TRACKER_ROW (!CAMPAIGN_CARTRIDGE && !ONLINE_CARTRIDGE)
 /* a game played at a difficulty, not to a score: Firefight, a campaign */
 #define DIFFICULTY_GAME(c) ((c)->firefight || (c)->campaign)
 /* the buzz a controller gives when its rumble is turned on (frames) */
@@ -1274,6 +1280,11 @@ static __attribute__((cold)) void settings_pack(unsigned char *bytes)
 		bytes[45] = (unsigned char)(colours >> 8);
 		bytes[46] = (unsigned char)(colours >> 16);
 	}
+	/* (byte 46's bit 4, past the colours' 20 bits: MOTION TRACKER off; 0,
+	on, in the records kept before the row. A build from before it reads
+	only the colours' bits) */
+	if (TRACKER_ROW)
+		bytes[46] |= (unsigned char)((menu.no_tracker != 0) << 4);
 	bytes[SAVED_BYTES - 1] = saved_checksum(bytes, SAVED_BYTES);
 }
 
@@ -1330,6 +1341,7 @@ static __attribute__((cold)) int settings_unpack(const unsigned char *bytes)
 	menu.terrain_detail = (bytes[14] & 0x3F) <= 3 ? bytes[14] & 0x3F : 0;
 	menu.standard_video = (bytes[14] >> 6) & 1;
 	menu.no_markers = bytes[14] >> 7;
+	menu.no_tracker = TRACKER_ROW && ((bytes[46] >> 4) & 1);
 	menu.no_decals = bytes[15] & 1;
 	menu.antialias = (bytes[15] >> 1) & 1;
 	menu.dedither = (bytes[15] >> 2) & 1;
@@ -1880,28 +1892,31 @@ left, its value on the right; chosen, a band in a frame and the value
 between arrows, as setting_row's. The band is the row's height, the
 capitals in its middle: as many lines above them as under them (an odd
 spare line under) */
-static void group_row(int x0, int x1, int top, int pitch, int selected, const char *label, const char *value)
+static void group_row(int x0, int x1, int top, int pitch, int selected, int fixed, const char *label,
+	const char *value)
 {
 	char arrows[96];
 	int y = top + (pitch + n64_font_cap_height(menu.large)) / 2;
 
 	if (selected)
-	{
 		chosen(x0, top, x1, top + pitch);
+	if (selected && !fixed)
+	{
 		snprintf(arrows, sizeof(arrows), "<  %s  >", value);
 		value = arrows;
 	}
 	menu_text(menu.large, x0 + 14, y, selected ? TEXT_BRIGHT : TEXT_COLOR, label);
-	text_right(menu.large, x1 - 14, y, selected ? pulsing() : TEXT_COLOR, value);
+	text_right(menu.large, x1 - 14, y, fixed ? TEXT_DIM : selected ? pulsing() : TEXT_COLOR, value);
 }
 
 /* a list of rows in groups (SETTINGS, CONTENT OPTIONS) between top and end:
 each group's name over its first row; row_text gives a row's name and
-value (GROUP_ROW), BACK (GROUP_BACK) or that it is hidden (GROUP_HIDDEN).
+value (GROUP_ROW; GROUP_FIXED: a value that cannot change now, dim and
+without arrows), BACK (GROUP_BACK) or that it is hidden (GROUP_HIDDEN).
 Scrolled to keep the chosen row in view with the next one under it (and the
 group's name over a group's first row); a bar at the right shows where when
 the rows do not all fit */
-enum { GROUP_HIDDEN, GROUP_ROW, GROUP_BACK };
+enum { GROUP_HIDDEN, GROUP_ROW, GROUP_BACK, GROUP_FIXED };
 #define GROUP_BACK_PITCH 34
 #define GROUP_LINES 40
 
@@ -1950,10 +1965,15 @@ static __attribute__((cold, noinline)) void group_list(int x0, int x1, int top, 
 		over it as of the band under it) */
 		if (lines[last] < 0)
 			group_line(x0, x1, y + (group_pitch + n64_font_cap_height(menu.small)) / 2, groups[-1 - lines[last]].name);
-		else if (row_text(context, lines[last], &label, value, sizeof(value)) == GROUP_BACK)
-			list_item((x0 + x1) / 2, y + GROUP_BACK_PITCH - 10, 180, lines[last] == item, "BACK");
 		else
-			group_row(x0, x1, y, pitch, lines[last] == item, label, value);
+		{
+			int kind = row_text(context, lines[last], &label, value, sizeof(value));
+
+			if (kind == GROUP_BACK)
+				list_item((x0 + x1) / 2, y + GROUP_BACK_PITCH - 10, 180, lines[last] == item, "BACK");
+			else
+				group_row(x0, x1, y, pitch, lines[last] == item, kind == GROUP_FIXED, label, value);
+		}
 	}
 	if (first > 0 || last < n)
 	{
@@ -2184,6 +2204,13 @@ static const struct row_group content_groups[] = {
 	{CONTENT_WEAPONS, "RULES"}, {CONTENT_MARKERS, "UI"}, {CONTENT_FEEDBACK, "EXTRAS"},
 };
 
+/* whether the game type chosen is a Screen Cheat one: no motion tracker and
+no teammates' markers in it (n64_game.c), whatever the UI group says */
+static int screen_cheat_chosen(const struct n64_menu_choice *c)
+{
+	return strstr(game_types[c->game_type].variant, "screen_cheat") != NULL;
+}
+
 /* a CONTENT OPTIONS row's name and value (group_list's row_text; context:
 the choice) */
 static __attribute__((cold, noinline)) int content_text(const void *context, int r, const char **label, char *value,
@@ -2203,7 +2230,14 @@ static __attribute__((cold, noinline)) int content_text(const void *context, int
 		text = vehicle_sets[vehicle_choices[vehicle_choice(c->vehicle_set)]];
 		break;
 	case CONTENT_SHIELDS: *label = "SHIELDS"; text = c->no_shields ? "OFF" : "ON"; break;
-	case CONTENT_MARKERS: *label = "TEAMMATE MARKERS"; text = menu.no_markers ? "OFF" : "ON"; break;
+	/* (Screen Cheat: off, whatever was chosen; the choice kept for the
+	other game types) */
+	case CONTENT_MARKERS:
+	case CONTENT_TRACKER:
+		*label = r == CONTENT_MARKERS ? "TEAMMATE MARKERS" : "MOTION TRACKER";
+		snprintf(value, size, "%s", screen_cheat_chosen(c) || (r == CONTENT_MARKERS ? menu.no_markers : menu.no_tracker) ?
+			"OFF" : "ON");
+		return screen_cheat_chosen(c) ? GROUP_FIXED : GROUP_ROW;
 	case CONTENT_FEEDBACK:
 		*label = "IMPACT FX";
 		text = c->enhanced_fx == N64_IMPACT_FX_ENHANCED ? "ENHANCED" : c->enhanced_fx == N64_IMPACT_FX_OFF ? "OFF" :
@@ -2237,15 +2271,21 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 		item == CONTENT_VEHICLES ? vehicle_help[vehicle] :
 		item == CONTENT_SHIELDS ? c->no_shields ? "NO SHIELDS: HITS TAKE HEALTH; HEALTH PACKS HEAL" :
 			"ENERGY SHIELDS FOR PLAYERS AND BOTS" :
-		item == CONTENT_MARKERS ? "A GREEN TRIANGLE OVER EACH TEAMMATE IN TEAM GAMES" :
+		item == CONTENT_MARKERS || item == CONTENT_TRACKER ? screen_cheat_chosen(c) ?
+			"SCREEN CHEAT HAS NO MOTION TRACKER AND NO MARKERS" : item == CONTENT_TRACKER ?
+			"THE MOTION TRACKER, FOR EVERY PLAYER AND BOT" : "A GREEN TRIANGLE OVER EACH TEAMMATE IN TEAM GAMES" :
 		item == CONTENT_FEEDBACK ? c->enhanced_fx == N64_IMPACT_FX_OFF ? "NO PARTICLES FROM WEAPONS, GRENADES OR IMPACTS" :
 			"WEAPON, GRENADE AND IMPACT FEEDBACK" :
 		item == CONTENT_BIG_HEAD ? "LARGER HEADS; ORIGINAL HIT DETECTION" :
 		item == CONTENT_PAINTBALL ? "COLORED IMPACTS AT EACH WEAPON'S DECAL SIZE" : "BACK TO GAME SETUP";
 	/* (the UI group's rows are kept in the settings record, as SETTINGS'
 	are: the rest of the page holds until power-off) */
-	if (item == CONTENT_MARKERS)
+	if ((item == CONTENT_MARKERS || item == CONTENT_TRACKER) && screen_cheat_chosen(c))
+		note = "YOUR CHOICE HOLDS IN THE OTHER GAME TYPES";
+	else if (item == CONTENT_MARKERS)
 		note = "HALO'S FRIEND INDICATORS; SAVED WITH THE SETTINGS";
+	else if (item == CONTENT_TRACKER)
+		note = "HALO'S OTHER PLAYERS ON RADAR; SAVED WITH THE SETTINGS";
 	text_centered(menu.small, SCREEN_W / 2, 394, TEXT_COLOR, help);
 	text_centered(menu.small, SCREEN_W / 2, 414, TEXT_DIM, note);
 	hints("A, LEFT, RIGHT  CHANGE        B  BACK");
@@ -3103,7 +3143,8 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 					c->enhanced_fx = order[(at + 3 + step) % 3];
 				}
 				if (step && content == CONTENT_SHIELDS) c->no_shields = !c->no_shields;
-				if (step && content == CONTENT_MARKERS) menu.no_markers = !menu.no_markers;
+				if (step && content == CONTENT_MARKERS && !screen_cheat_chosen(c)) menu.no_markers = !menu.no_markers;
+				if (step && content == CONTENT_TRACKER && !screen_cheat_chosen(c)) menu.no_tracker = !menu.no_tracker;
 				if (step && content == CONTENT_BIG_HEAD) c->big_head = !c->big_head;
 				if (step && content == CONTENT_PAINTBALL) c->paintball = !c->paintball;
 				if (pad->pressed.b || pad->pressed.start || (pad->pressed.a && content == CONTENT_BACK)) screen = SCREEN_SETUP;
@@ -3425,6 +3466,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			/* (Firefight's setup has no CONTENT OPTIONS: its games keep
 			TEAMMATE MARKERS on, as they keep their shields) */
 			n64_render_set_markers(c->firefight || !menu.no_markers);
+			c->no_tracker = TRACKER_ROW && menu.no_tracker;
 			n64_projectiles_set_mode(menu.projectiles);
 			n64_render_set_shield_flare(menu.shield_flare);
 			n64_paint_set_decals(!menu.no_decals);
