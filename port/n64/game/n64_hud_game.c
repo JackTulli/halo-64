@@ -596,9 +596,10 @@ static void table_fill(
 	n64_hud_fill(x0, (float)y0, x1, (float)y1, table_fade(color, alpha));
 }
 
-/* PRESS A with the A button as the pause menu draws it (n64_hud_button),
-in the row from y, x its left (or with right, its right); its width (with
-draw 0, only that). Without the HUD font, the text alone */
+/* the notice: the A button as the pause menu draws it (n64_hud_button),
+then CONTINUE (the menus' one word for it), in the row from y, x its left
+(or with right, its right); its width (with draw 0, only that). Without the
+HUD font, the text alone */
 static real table_prompt(
 	const struct n64_table_layout *l,
 	real alpha,
@@ -608,7 +609,7 @@ static real table_prompt(
 	int draw)
 {
 	int ascent, descent, top, baseline;
-	real word = table_width(l, "PRESS "), button;
+	real word = table_width(l, " CONTINUE"), button;
 
 	/* (the text's baseline in its row, as table_layout places it) */
 	n64_hud_text_metrics(&ascent, &descent, &top);
@@ -617,17 +618,17 @@ static real table_prompt(
 	if (button <= 0.f)
 	{
 		if (draw)
-			table_text(l, alpha, x, y, right, TABLE_TEXT, "PRESS A", 0.f);
-		return table_width(l, "PRESS A");
+			table_text(l, alpha, x, y, right, TABLE_TEXT, "A CONTINUE", 0.f);
+		return table_width(l, "A CONTINUE");
 	}
 	if (right)
-		x -= word + button;
+		x -= button + word;
 	if (draw)
 	{
-		table_text(l, alpha, x, y, 0, TABLE_TEXT, "PRESS", 0.f);
-		n64_hud_button(x + word, baseline, y, y + l->pitch, "A", alpha, 1);
+		n64_hud_button(x, baseline, y, y + l->pitch, "A", alpha, 1);
+		table_text(l, alpha, x + button, y, 0, TABLE_TEXT, " CONTINUE", 0.f);
 	}
-	return word + button;
+	return button + word;
 }
 
 /* the columns' widths (the widest text of each); the table's width */
@@ -675,7 +676,7 @@ static void table_columns(
 	l->columns[i] = -1;
 }
 
-/* the widest line: the columns, the title, the teams' line with PRESS A */
+/* the widest line: the columns, the title, the teams' line with A CONTINUE */
 static real table_content(
 	const struct n64_table *t,
 	struct n64_table_layout *l,
@@ -698,7 +699,7 @@ static real table_content(
 /* the view's layout. Down first: rows 3 to 0 px apart (the font's tallest
 glyph and lowest packed), with 3 px of padding, then 1; while the game ends,
 then without the headings, then without the title too; after it, a team
-game, the teams grouped, then their totals on one line with PRESS A, then
+game, the teams grouped, then their totals on one line with A CONTINUE, then
 that without the headings; free for all, then without the headings. Then
 across, for those rows: the most columns at the widest spacing that fit
 (while the game ends, then without the headings); then the text squeezed,
@@ -767,7 +768,7 @@ static void table_layout(
 			{
 				l->pitch = (short)(cap + desc + extra);
 				lines = l->title + l->team_line + l->headings + t->count + (l->grouped ? 2 : 0);
-				/* (PRESS A: under the table; or on the teams' line) */
+				/* (A CONTINUE: under the table; or on the teams' line) */
 				l->prompt_line = t->postgame && !l->team_line;
 				l->height = (short)(lines * l->pitch + (l->headings ? l->rule : 0) + 2 * l->padv);
 				fit = l->height + (l->prompt_line ? l->pitch + l->padv : 0) <= avail_h;
@@ -884,7 +885,7 @@ void n64_hud_score_table(
 	}
 	if (l->team_line)
 	{
-		/* (the teams' totals on one line, PRESS A at its end) */
+		/* (the teams' totals on one line, A CONTINUE at its end) */
 		real x = l->x0 + l->pad;
 
 		for (k = 0; k < 2; k++)
