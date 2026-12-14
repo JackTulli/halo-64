@@ -338,8 +338,12 @@ LIGHTMAP_SPLIT_DIFFERENCE = 0.1
 # lightmaps are a little green and blue beside Blood Gulch's (red over green
 # 0.94-0.99, blue over green 0.84-0.87; Blood Gulch's 1.0 and 0.79), and its
 # rocks and ground looked cold -- warmed past Blood Gulch's. Every lightmap
-# sample and lighting summary of the map's level takes it (LevelBuilder.light),
-# and so the terrain tiles, which are lit from the vertices
+# sample and lighting summary of the map's natural materials takes it
+# (NATURAL_MATERIAL_TYPES: dirt, sand, stone, snow, wood, leaves, ice;
+# LevelBuilder.light), and so the terrain tiles, which are lit from the
+# vertices. The bases' Forerunner metals keep their lightmaps' own colour:
+# tinted, the blue base's blue light turned grey-violet and the red base's
+# grey metal orange-brown
 LIGHT_TINTS = {"beavercreek": (1.08, 1.0, 0.86)}
 
 
@@ -609,6 +613,9 @@ class LevelBuilder:
         self.map_name = map_name
         # the map's light's tint (LIGHT_TINTS), or None
         self.light_tint = LIGHT_TINTS.get(map_name)
+        # (the tint of the material being lit: light_tint on a natural
+        # material, none on the others -- build)
+        self.tint = self.light_tint
         self.out_dir = Path(out_dir)
         self.textures = []
         # the shared textures this map uses (tex/<map>.list)
@@ -1652,6 +1659,8 @@ class LevelBuilder:
                 material = self.material(shader_datum)
                 if material in self.dropped:
                     continue
+                # (the map's light tint on its natural materials alone)
+                self.tint = self.light_tint if self.light_tint and self.natural_shader(shader_datum) else None
                 verts = []
                 same_vertex = {}
                 data = x.read(cv_ptr, rv_count * 32)
@@ -1676,8 +1685,8 @@ class LevelBuilder:
                             d = -(n[0] * ld[0] + n[1] * ld[1] + n[2] * ld[2])
                             if d > 0:
                                 color = [c + l * d for c, l in zip(color, lc)]
-                        if self.light_tint:
-                            color = [c * t for c, t in zip(color, self.light_tint)]
+                        if self.tint:
+                            color = [c * t for c, t in zip(color, self.tint)]
                     lightmap = (page, lightmap_uvs[v][0] / 32767.0, lightmap_uvs[v][1] / 32767.0) if lightmap_uvs else None
                     if material in self.water_colour:
                         # water: its flat colour, never split by light
@@ -1704,6 +1713,7 @@ class LevelBuilder:
                     triangles = self.split_by_lightmap((verts[a], verts[c], verts[b]))
                     surface_info[s] = [(self.triangle_material(material, t),) + t for t in triangles]
                 self.split_terrain = None
+                self.tint = self.light_tint
 
         # clusters: their surfaces (surface indices), batched per material
         cluster_count, cluster_ptr = struct.unpack("<iI", x.read(base + bo["clusters"], 8))
@@ -1912,11 +1922,22 @@ class LevelBuilder:
 
     def light(self, page, u, v):
         """the lightmap's colour around (u, v) (sample_lightmap), times the
-        map's light tint (LIGHT_TINTS); None where there is none"""
+        map's light tint on a natural material (LIGHT_TINTS, self.tint); None
+        where there is none"""
         color = sample_lightmap(page, u, v)
-        if color is None or not self.light_tint:
+        if color is None or not self.tint:
             return color
-        return [c * t for c, t in zip(color, self.light_tint)]
+        return [c * t for c, t in zip(color, self.tint)]
+
+    def natural_shader(self, shader_datum):
+        """whether a level shader is an environment shader of a natural
+        material type (NATURAL_MATERIAL_TYPES: dirt, sand, stone, snow, wood,
+        leaves, ice)"""
+        tag = self.map.tag(shader_datum)
+        if tag is None or tag.group_name != "senv":
+            return False
+        f = self.fields("ShaderEnvironment")
+        return struct.unpack("<H", self.map.read(tag.address + f["material type"], 2))[0] in NATURAL_MATERIAL_TYPES
 
     def lightmap_pages(self, bsp_tag, bo):
         """the BSP's lightmap bitmap: each page as (width, height, pixels)"""
