@@ -505,6 +505,11 @@ struct model_record
 	uint16_t far_first, far_count;
 };
 struct region_record { uint16_t permutation_count, first_permutation; };
+/* a permutation record's bit (below it the geometry's index): the geometry
+drawn without its energy-shield batches (MATERIAL_SHIELD), and the model's
+far version too while an object shows it, if that has any -- a Covenant
+shield stand's depleted shield (tools/n64/models.py PERMUTATION_NO_SHIELD) */
+#define PERMUTATION_NO_SHIELD 0x4000
 struct geometry_record { uint16_t first_batch, batch_count; };
 struct model_batch
 {
@@ -3707,7 +3712,7 @@ static void load_models(const char *map_name)
 	long file_size = ftell(file);
 	if (file_size < (long)sizeof(header) || fseek(file, 0, SEEK_SET) ||
 		fread(&header, 1, sizeof(header), file) != sizeof(header) ||
-		memcmp(header.magic, "H64O", 4) || header.version != 4 ||
+		memcmp(header.magic, "H64O", 4) || header.version != 5 ||
 		header.vertices_offset < sizeof(header) || header.vertices_offset > (unsigned long)file_size ||
 		!file_span(header.vertices_offset, header.textures_offset, header.texture_count, sizeof(struct level_texture)) ||
 		!file_span(header.vertices_offset, header.models_offset, header.model_count, sizeof(struct model_record)) ||
@@ -7309,9 +7314,27 @@ converted_already:
 	all, mark_batch_runs) */
 	if (far)
 	{
+		/* (a region whose permutation leaves its shield out: the far
+		version's shield batches too -- the depleted stand's. There are
+		any only where models.py convert_far keeps a stand's shield in its
+		far version) */
+		int no_shield = 0;
+
+		for (int r = 0; r < model->region_count && r < object->region_count; r++)
+		{
+			struct region_record *region = &models.regions[model->first_region + r];
+			int permutation = object->region_permutations[r];
+			int geometry_index = permutation < region->permutation_count ?
+				models.permutations[region->first_permutation + permutation] : -1;
+
+			if (geometry_index >= 0 && (geometry_index & PERMUTATION_NO_SHIELD))
+				no_shield = 1;
+		}
 		for (int b = model->far_first; b < model->far_first + model->far_count;
 			b += batch_run_length(model->first_batch + b))
 		{
+			if (no_shield && (models.batches[model->first_batch + b].flags & MATERIAL_SHIELD))
+				continue;
 			if (!flare_only)
 				queue_draw(model - models.models, b, color, matrices);
 			if (flare.mode)
@@ -7324,7 +7347,7 @@ converted_already:
 	{
 		struct region_record *region = &models.regions[model->first_region + r];
 		int permutation = r < object->region_count ? object->region_permutations[r] : 0;
-		int geometry_index;
+		int geometry_index, no_shield;
 		struct geometry_record *geometry;
 
 		if (!region->permutation_count)
@@ -7334,9 +7357,13 @@ converted_already:
 		geometry_index = models.permutations[region->first_permutation + permutation];
 		if (geometry_index < 0)
 			continue;
-		geometry = &models.geometries[geometry_index];
+		no_shield = geometry_index & PERMUTATION_NO_SHIELD;
+		geometry = &models.geometries[geometry_index & ~PERMUTATION_NO_SHIELD];
 		for (int b = geometry->first_batch; b < geometry->first_batch + geometry->batch_count; b += batch_run_length(b))
 		{
+			/* (a run is one texture and flags: its first's) */
+			if (no_shield && (models.batches[b].flags & MATERIAL_SHIELD))
+				continue;
 			if (!flare_only)
 				queue_draw(model - models.models, b - model->first_batch, color, matrices);
 			if (flare.mode)
