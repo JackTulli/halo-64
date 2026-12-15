@@ -576,7 +576,7 @@ class RomBuilder:
         try:
             maps = self.provide_maps()
             if "pc_expansion" in self.cartridges:
-                self.prepare_pc()
+                self.prepare_pc(maps)
             if "custom" in self.cartridges:
                 self.prepare_custom(maps)
             # (the multiplayer cartridge before the online one, whose files it shares)
@@ -636,7 +636,9 @@ class RomBuilder:
             self.step(10, "Maps copied from the disc")
         return maps
 
-    def prepare_pc(self):
+    def prepare_pc(self, maps):
+        """the PC maps made Xbox maps (pc_prepare.py), with the Xbox maps'
+        HUD images in place of Halo PC's 2x ones"""
         from .pc_input import PCMapSource
         source = PCMapSource(self.pc_source)
         try:
@@ -650,7 +652,8 @@ class RomBuilder:
             source.close()
         destination = self.input_stage / "pc-preparation"
         self.run_worker("Preparing your PC expansion maps", "pc_prepare",
-                        [str(raw), "--work", str(destination), "--tools", str(self.pc_tools)])
+                        [str(raw), "--work", str(destination), "--tools", str(self.pc_tools),
+                         "--xbox-maps", str(maps)])
         result = json.loads((destination / "result.json").read_text(encoding="utf-8"))
         self.pc_maps = Path(result["maps"])
         self.pc_bitmap = Path(result["ui_bitmap"])

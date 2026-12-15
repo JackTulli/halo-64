@@ -17,18 +17,19 @@ rom:/hud/<hash>.sprite, named in number order by rom:/hud/<map>.list (the
 full-width ones by rom:/hud/<map>-wide.list, in the same order, after a line
 "#<bytes>": the memory they all load into, for the game's room check).
 
-Each image of more than 256x256 texels -- the PC HUD's 512x512 unit
-meters, ammo meters and ammo glyphs, mostly empty -- also gets a sprite for
+Each image of more than 256x256 texels -- Halo PC's 512x512 unit meters,
+ammo meters and ammo glyphs, mostly empty, where a map has them
+(pc_prepare.py takes the Xbox's in their place) -- also gets a sprite for
 each of its
 bitmap's sprite rectangles, cropped from its own sprites (the same texels,
 one texel of margin): numbered after the images, named at the end of both
 lists, and placed by rom:/hud/<map>.subs, a line "<image> <sprite> <s0>
 <t0> <s1> <t1>" each (the half-size set's texels). The HUD draws a quad
 inside such a rectangle from that sprite (n64_hud.c): a weapon's bullet row
-needs a few KB, not its image's 128 (pack). On the Custom Edition cartridge
-(pack_meters) so does each meter image of 256x256 texels: the Xbox HUD's
-unit and ammunition meters, which every Custom Edition map has, take 32 KB
-each at half size for a few strips. On a map with such images the HUD's
+needs a few KB, not its image's 128 (pack). On the Custom Edition and PC
+Expansion cartridges (pack_meters) so does each meter image of 256x256
+texels: the Xbox HUD's unit and ammunition meters, which every map of those
+cartridges has, take 32 KB each at half size for a few strips. On a map with such images the HUD's
 digits image and the motion sensor's images, drawn on every frame, each get
 one more: the digits
 cropped to their glyphs' rectangles, the motion sensor's (drawn whole, no
@@ -55,8 +56,8 @@ HUD_GROUPS = ("unhi", "wphi", "grhi", "hudg", "hud#")
 # images have no more, the PC HUD's 512x512 ones four times as many
 PACKED_TEXELS = 256 * 256
 # a meter image of this many texels or more is packed where meters are
-# (HudExporter pack_meters: the Custom Edition cartridge's maps): the Xbox
-# HUD's unit and ammunition meters, 256x256
+# (HudExporter pack_meters: the Custom Edition and PC Expansion cartridges'
+# maps): the Xbox HUD's unit and ammunition meters, 256x256
 PACKED_METER_TEXELS = 256 * 256
 # the packed sprites the HUD reads a map (n64_hud.c MAXIMUM_PACKED_SPRITES):
 # more would be ignored there

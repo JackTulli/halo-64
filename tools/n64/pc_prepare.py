@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -23,13 +24,25 @@ EXTRAS = ("dangercanyon", "deathisland", "gephyrophobia", "icefields", "infinity
 TOOL_NAMES = tuple(f"invader-{name}.exe" for name in
                    ("extract", "convert", "refactor", "bludgeon", "edit", "sound", "build")) + ("ffmpeg.exe",)
 UI_BITMAP = Path("ui/shell/bitmaps/mp_map_grafix.bitmap")
+# Halo PC's own versions of these HUD images are its HUD art drawn at twice
+# the size (the elements drawn from them carry "use high res scale", which
+# halves them); the Xbox maps' images of the same names hold the same
+# sequences at the size the Xbox draws. With the Xbox maps (xbox_maps), each
+# is taken from XBOX_HUD_SOURCE in place of Halo PC's, where every HUD element
+# naming it uses a sequence the Xbox image has (_xbox_hud_images)
+XBOX_HUD_IMAGES = tuple("ui\\hud\\bitmaps\\combined\\" + name for name in
+                        ("hud_unit_meters", "hud_ammo_meters", "hud_ammo_alphas", "hud_unit_backgrounds"))
+XBOX_HUD_SOURCE = "bloodgulch"
 RECIPE = {
-    "id": "halo-retail-pc-to-xbox-intermediate-v2",
+    "id": "halo-retail-pc-to-xbox-intermediate-v3",
     "input_version": 7, "output_version": 5, "maps": EXTRAS,
     "conversions": [["gbxmodel", "model"],
                     ["shader_transparent_chicago_extended", "shader_transparent_chicago"]],
     "repairs": ["invalid-indices", "invalid-enums", "scorpion-headlight-index-0"],
-    "hud": "clear use_high_res_scale and halve explicit width/height (zero defaults to one)",
+    "hud_images": "with the Xbox maps: the Xbox's " + ", ".join(n.rsplit("\\", 1)[1] for n in XBOX_HUD_IMAGES) +
+                  " in place of Halo PC's, where the Xbox image has every sequence the HUD uses",
+    "hud": "clear use_high_res_scale and halve explicit width/height (zero defaults to one); "
+           "keep width/height where the element is drawn from an Xbox image",
     "audio": "embedded complete Vorbis streams -> ffmpeg pcm_s16le -> lossless Invader 16-bit_pcm, jobs=2",
     "build": ["-g", "xbox-ntsc", "-E", "-H"],
     "ui": str(UI_BITMAP).replace("\\", "/"),
@@ -223,6 +236,79 @@ def _normalize_hud(tags, invoke, one_to_one=frozenset()):
     return changes
 
 
+def _sequence_field(name):
+    """the sequence index field beside a HUD element's bitmap field: "shield
+    panel meter sequence index" for "shield panel meter meter bitmap",
+    "sequence index" for "interface bitmap" or "meter bitmap\""""
+    return re.sub(r"(interface |meter )?bitmap$", "sequence index", name)
+
+
+def _hud_sequences(tags, keys):
+    """{bitmap key: the largest sequence index a HUD element names in it} for
+    the bitmaps of keys (bitmap_key's), from the HUD tags; None for a bitmap
+    named by a block with no sequence index beside it (a crosshair's: its
+    overlays have theirs), which is then not checked"""
+    from .tagfile import TagFile
+    used = {}
+
+    def visit(block, name, depth=0):
+        if depth > 64:
+            raise PCPrepareError("HUD definition nesting exceeds the supported limit.")
+        fields = block.defs.fields(name)
+        names = {field.name for _, field in fields}
+        for _, field in fields:
+            if field.kind == "TagDependency" and field.name.endswith("bitmap"):
+                path = block.path(field.name)
+                key = bitmap_key(path) if path else None
+                if key in keys:
+                    sequence = _sequence_field(field.name)
+                    if sequence not in names:
+                        used[key] = None
+                    elif used.get(key, -1) is not None:
+                        # (an index of 0xFFFF is none)
+                        index = block.get(sequence)
+                        used[key] = max(used.get(key, -1), -1 if index == 0xFFFF else index)
+            elif field.kind == "TagReflexive":
+                for element in block.blocks(field.name):
+                    visit(element, field.struct, depth + 1)
+
+    for extension, structure in _HUD_KINDS:
+        for path in _tag_files(tags, extension):
+            visit(TagFile(path).root, structure)
+    return used
+
+
+def _xbox_hud_images(tags, staging, xbox_map, invoke, log):
+    """XBOX_HUD_IMAGES from the Xbox map in place of Halo PC's in tags, each
+    where every HUD element naming it uses a sequence the Xbox image has (a
+    sequence only Halo PC's has keeps Halo PC's image); the images replaced
+    (bitmap_key's)"""
+    from .tagfile import TagFile, TagFileError
+    names = [name.replace("\\", "/") + ".bitmap" for name in XBOX_HUD_IMAGES]
+    args = ["-t", staging]
+    for name in names:
+        args += ["-s", name]
+    invoke("extract", *args, xbox_map)
+    used = _hud_sequences(tags, {bitmap_key(name) for name in names})
+    replaced = set()
+    for name in names:
+        key, source, target = bitmap_key(name), staging / name, tags / name
+        if key not in used:
+            continue
+        try:
+            sequences = len(TagFile(source).root.blocks("bitmap group sequence")) if source.is_file() else 0
+        except (OSError, TagFileError) as error:
+            raise PCPrepareError(f"The Xbox map's {name} could not be read: {error}") from error
+        if used[key] is None or used[key] >= sequences:
+            named = "it without a sequence index of its own" if used[key] is None else f"its sequence {used[key]}"
+            log(f"{name}: Halo PC's image kept (the HUD names {named}; the Xbox's has {sequences} sequences)")
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        replaced.add(key)
+    return frozenset(replaced)
+
+
 def _normalize_vorbis(tags, audio, invoke, run_ffmpeg):
     changed = []
     for path in _tag_files(tags, "sound"):
@@ -306,18 +392,24 @@ def validate_xbox_map(path, name):
             raise PCPrepareError(f"Invalid Xbox tag table bounds: {path.name}")
 
 
-def prepare_pc_maps(maps, work, tools, log=print):
+def prepare_pc_maps(maps, work, tools, log=print, xbox_maps=None):
     """Return a fresh ``maps`` directory; UI tags and manifest are its siblings.
 
     ``maps`` must be staged retail PC maps with all six expansion maps and ui.
     bitmaps.map and sounds.map, when available, remain beside them for Invader.
     ``tools`` is the explicit trusted directory containing all TOOL_NAMES.
+    ``xbox_maps``, when given, is the Xbox maps' folder: XBOX_HUD_SOURCE's
+    HUD images replace Halo PC's (XBOX_HUD_IMAGES); it is only read.
     Failed workspaces are retained for diagnosis; no user directory is deleted.
     """
     tools = validate_tools(tools)
     maps, work = (Path(value).expanduser().resolve() for value in (maps, work))
     if not maps.is_dir():
         raise PCPrepareError("PC normalization requires a staged retail Maps directory.")
+    xbox_map = None
+    if xbox_maps is not None:
+        xbox_map = Path(xbox_maps).expanduser().resolve() / f"{XBOX_HUD_SOURCE}.map"
+        validate_xbox_map(xbox_map, XBOX_HUD_SOURCE)
     source = PCMapSource(maps)
     source.validate((*EXTRAS, "ui"))
     # A dedicated work root is required; never create derived data in inputs.
@@ -332,6 +424,8 @@ def prepare_pc_maps(maps, work, tools, log=print):
     manifest = {"recipe": RECIPE, "source": str(maps), "tools_directory": str(tools),
                 "inputs": [_digest(path) for path in sorted(maps.glob("*.map"))],
                 "tools": [_digest(tools / name) for name in TOOL_NAMES], "commands": [], "status": "running"}
+    if xbox_map is not None:
+        manifest["xbox_hud_source"] = _digest(xbox_map)
 
     def save():
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -368,13 +462,20 @@ def prepare_pc_maps(maps, work, tools, log=print):
         for name in EXTRAS:
             invoke("extract", "-O", "-m", maps, "-t", tags, maps / f"{name}.map")
             log(f"Extracted PC expansion map {name}")
+        one_to_one = frozenset()
+        if xbox_map is not None:
+            staging = root / "xbox-hud-tags"
+            staging.mkdir()
+            one_to_one = _xbox_hud_images(tags, staging, xbox_map, invoke, log)
+            log(f"{len(one_to_one)} of Halo PC's {len(XBOX_HUD_IMAGES)} 2x HUD images replaced by the Xbox's")
+        manifest["hud_images"] = sorted(one_to_one)
         for old, new in RECIPE["conversions"]:
             invoke("convert", "-O", "-t", tags, "-g", old, new, "-b", f"*.{old}")
             invoke("refactor", "-t", tags, "-M", "no-move", "-g", old, new)
         for kind in ("invalid-indices", "invalid-enums"):
             invoke("bludgeon", "-t", tags, "-T", kind, "-b", "*")
         invoke("edit", "-t", tags, "vehicles\\scorpion\\headlights scorpion.lens_flare", "-S", "reflections[0].bitmap_index", "0")
-        manifest["hud_changes"] = _normalize_hud(tags, invoke)
+        manifest["hud_changes"] = _normalize_hud(tags, invoke, one_to_one)
         manifest["sound_changes"] = _normalize_vorbis(tags, audio, invoke, ffmpeg)
         for name in EXTRAS:
             target = output / (name + ".map")
@@ -402,8 +503,10 @@ def main(argv=None):
     parser.add_argument("maps", type=Path, help="staged retail PC Maps directory")
     parser.add_argument("--work", required=True, type=Path, help="directory for fresh derived workspaces")
     parser.add_argument("--tools", required=True, type=Path, help="explicit trusted Invader/ffmpeg directory")
+    parser.add_argument("--xbox-maps", type=Path,
+                        help=f"the Xbox maps ({XBOX_HUD_SOURCE}.map): its HUD images in place of Halo PC's 2x ones")
     options = parser.parse_args(argv)
-    output = prepare_pc_maps(options.maps, options.work, options.tools)
+    output = prepare_pc_maps(options.maps, options.work, options.tools, xbox_maps=options.xbox_maps)
     result = {"maps": str(output.resolve()), "ui_bitmap": str((output.parent / "ui-tags" / UI_BITMAP).resolve())}
     with tempfile.NamedTemporaryFile(mode="w", dir=options.work, prefix=".pc-result-", suffix=".json", encoding="utf-8", delete=False) as stream:
         json.dump(result, stream, indent=2)
