@@ -127,11 +127,35 @@ def _count(value, field):
     return number
 
 
-def _normalize_hud(tags, invoke):
-    kinds = (("unit_hud_interface", "UnitHUDInterface"),
-             ("weapon_hud_interface", "WeaponHUDInterface"),
-             ("grenade_hud_interface", "GrenadeHUDInterface"))
-    files = [(list(_tag_files(tags, extension)), structure) for extension, structure in kinds]
+_HUD_KINDS = (("unit_hud_interface", "UnitHUDInterface"),
+              ("weapon_hud_interface", "WeaponHUDInterface"),
+              ("grenade_hud_interface", "GrenadeHUDInterface"))
+
+
+def bitmap_key(path):
+    """a bitmap tag's path as one_to_one (_normalize_hud) and XBOX_HUD_IMAGES
+    compare it: / between its folders, lower case, its extension"""
+    path = path.replace("\\", "/").casefold()
+    return path if path.endswith(".bitmap") else path + ".bitmap"
+
+
+def _bitmap_fields(definitions, name):
+    return [field.name for _, field in definitions.fields(name)
+            if field.kind == "TagDependency" and field.name.endswith("bitmap")]
+
+
+def _normalize_hud(tags, invoke, one_to_one=frozenset()):
+    """Halo PC's HUD scaling made the Xbox's: each element flagged "use high
+    res scale" (Halo PC's art at twice the size, drawn at half) has the flag
+    cleared and its width and height scales halved -- but for an element
+    drawn from a bitmap of one_to_one (bitmap_key's: art at the Xbox's own
+    size, as the Xbox maps' images), which keeps its scales. An element's
+    bitmap is the one its own block names for it (the dependency beside its
+    flags: "shield panel meter meter bitmap" for "shield panel meter scaling
+    flags"), else the block's that holds it (a crosshair's overlays: the
+    crosshair's bitmap); an element with neither (numbers, the motion
+    sensor's centre) is halved."""
+    files = [(list(_tag_files(tags, extension)), structure) for extension, structure in _HUD_KINDS]
     if not any(paths for paths, _ in files):
         return []
     from .tagdefs import TagDefinitions
@@ -146,11 +170,20 @@ def _normalize_hud(tags, invoke):
                              for _, field in definitions.fields(name))
         return memo[name]
 
+    def owner(name, field):
+        """the bitmap field of block name that a reflexive's elements are
+        drawn from: the one named for them ("total grenades overlay bitmap"
+        for "total grenades overlays"), else its only one, else None"""
+        bitmaps = _bitmap_fields(definitions, name)
+        singular = field.name[:-1] if field.name.endswith("s") else field.name
+        named = [b for b in bitmaps if b == singular + " bitmap"]
+        return named[0] if named else bitmaps[0] if len(bitmaps) == 1 else None
+
     for paths, structure in files:
         for path in paths:
             tag = str(path.relative_to(tags)).replace("/", "\\")
 
-            def visit(name, prefix="", depth=0):
+            def visit(name, prefix="", depth=0, inherited=None):
                 if depth > 64:
                     raise PCPrepareError("HUD definition nesting exceeds the supported limit.")
                 for _, field in definitions.fields(name):
@@ -163,21 +196,29 @@ def _normalize_hud(tags, invoke):
                         if flag == "1":
                             stem = key[:-len("scaling_flags")]
                             edits = ["-S", bit, "0"]
-                            for axis in ("width", "height"):
-                                key_scale = stem + axis + "_scale"
-                                old = float(invoke("edit", "-t", tags, tag, "-G", key_scale))
-                                if not math.isfinite(old):
-                                    raise PCPrepareError(f"Non-finite HUD scale in {tag}.")
-                                edits.extend(("-S", key_scale, str((old or 1.0) * 0.5)))
+                            own = [b for b in _bitmap_fields(definitions, name)
+                                   if b.startswith(field.name[:-len("scaling flags")])]
+                            bitmap = prefix + own[0].replace(" ", "_") if len(own) == 1 else inherited
+                            keep = bool(one_to_one) and bitmap is not None and \
+                                bitmap_key(invoke("edit", "-t", tags, tag, "-G", bitmap)) in one_to_one
+                            if not keep:
+                                for axis in ("width", "height"):
+                                    key_scale = stem + axis + "_scale"
+                                    old = float(invoke("edit", "-t", tags, tag, "-G", key_scale))
+                                    if not math.isfinite(old):
+                                        raise PCPrepareError(f"Non-finite HUD scale in {tag}.")
+                                    edits.extend(("-S", key_scale, str((old or 1.0) * 0.5)))
                             invoke("edit", "-t", tags, tag, *edits)
-                            changes.append({"tag": tag, "flag": bit, "scale": "half"})
+                            changes.append({"tag": tag, "flag": bit, "scale": "kept" if keep else "half"})
                     elif field.kind in ("struct", "TagReflexive") and contains(field.struct):
+                        bitmap = owner(name, field)
+                        inner = prefix + bitmap.replace(" ", "_") if bitmap else None
                         if field.kind == "struct":
-                            visit(field.struct, key + ".", depth + 1)
+                            visit(field.struct, key + ".", depth + 1, inner)
                         else:
                             count = _count(invoke("edit", "-t", tags, tag, "-C", key), key)
                             for index in range(count):
-                                visit(field.struct, key + f"[{index}].", depth + 1)
+                                visit(field.struct, key + f"[{index}].", depth + 1, inner)
             visit(structure)
     return changes
 
