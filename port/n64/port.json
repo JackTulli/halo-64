@@ -133,7 +133,7 @@
     ],
     "defines": ["HALO_N64_PC_EXPANSION"],
     "rom": "halo-pc-expansion.z64",
-    "rom_elf_compression": 0,
+    "rom_elf_compression": 1,
     "title": "HALO 64 PC EXPANSION",
     "flags": []
   },
