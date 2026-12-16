@@ -279,6 +279,67 @@ static void rotate_vectors3d_by_angular_velocity(
 #ifdef HALO_N64
 /* the ticks the current vehicle's physics step covers (physics_update) */
 static real n64_physics_step = 1.f;
+
+/* How far from its physics origin (the world matrix of
+physics_instance_new, not the center of mass) a vehicle's step reaches, for
+its near list (collisions.c, n64_near_list_objects): without "mass_points",
+the ground planes' spheres and antigravity rays of the mass points where
+physics_compute_new puts them; with them, the mass points as they are (the
+penetration rays' starts). The reach only decides which queries take the
+list; each query tests itself against the list's sphere. */
+static real n64_physics_reach(
+	struct physics_instance const *instance,
+	struct mass_point_datum const *mass_points)
+{
+	struct physics_definition const *physics = instance->physics;
+	real reach = 0.0f;
+	short mass_point_index;
+
+	for (mass_point_index = 0;
+		mass_point_index < physics->mass_points.count;
+		mass_point_index++)
+	{
+		struct mass_point_definition const *mass_point = TAG_BLOCK_GET_ELEMENT(
+			&physics->mass_points,
+			mass_point_index,
+			struct mass_point_definition);
+		real point_reach;
+
+		if (mass_points)
+		{
+			point_reach = distance3d(
+				&mass_points[mass_point_index].position,
+				&instance->world_matrix.position);
+		}
+		else
+		{
+			/* (the ground plane's sphere: its radius and the feature
+			query's 1/16; an antigravity ray: its radius and height) */
+			real_point3d position;
+			real extra = 0.0625f;
+
+			matrix4x3_transform_point(&instance->world_matrix, &mass_point->position, &position);
+			if (mass_point->powered_mass_point_index != NONE)
+			{
+				struct powered_mass_point_definition const *powered = TAG_BLOCK_GET_ELEMENT(
+					&physics->powered_mass_points,
+					mass_point->powered_mass_point_index,
+					struct powered_mass_point_definition);
+
+				if (TEST_FLAG(powered->flags, _powered_mass_point_antigrav_bit) &&
+					powered->antigrav_height > extra)
+					extra = powered->antigrav_height;
+			}
+			point_reach = distance3d(&position, &instance->world_matrix.position) +
+				mass_point->radius + extra;
+		}
+		if (point_reach > reach)
+			reach = point_reach;
+	}
+
+	/* (rounding room) */
+	return reach + 0.0625f;
+}
 #endif
 
 real global_gravity = 0.0035651792f;
@@ -1421,6 +1482,13 @@ void physics_update_new(
 	{
 		short passes_remaining = 4;
 		unsigned long stuck_mass_point_flags;
+#ifdef HALO_N64
+		/* (each pass's rays run from the mass points where they are to where
+		they would go: about the points' reach from the old physics origin
+		and from the pass's: collisions.c, n64_near_list_objects) */
+		real points_reach = n64_physics_reach(instance, mass_points);
+		struct n64_near_list near_list;
+#endif
 
 		while (passes_remaining-- > 0)
 		{
@@ -1438,6 +1506,12 @@ void physics_update_new(
 				-instance->physics->center_of_mass.z);
 			matrix4x3_transform_point(&world_matrix, &center_of_mass, &center_of_mass);
 			world_matrix.position = center_of_mass;
+#ifdef HALO_N64
+			n64_collision_near_list_begin(
+				&near_list,
+				&instance->world_matrix.position,
+				points_reach + distance3d(&instance->world_matrix.position, &center_of_mass));
+#endif
 
 			for (mass_point_index = 0;
 				mass_point_index < instance->physics->mass_points.count;
@@ -1476,6 +1550,9 @@ void physics_update_new(
 					}
 				}
 			}
+#ifdef HALO_N64
+			n64_collision_near_list_end();
+#endif
 
 			if (!found_collision)
 			{
@@ -2249,12 +2326,32 @@ void physics_update(
 		}
 	}
 
+#ifdef HALO_N64
+	{
+		/* (the ground planes' queries walk only the objects near the
+		vehicle: collisions.c, n64_near_list_objects) */
+		struct n64_near_list near_list;
+
+		n64_collision_near_list_begin(
+			&near_list,
+			&instance.world_matrix.position,
+			n64_physics_reach(&instance, NULL));
+		physics_compute_new(
+			&instance,
+			powered_mass_points,
+			mass_points,
+			&total_force,
+			&total_torque);
+		n64_collision_near_list_end();
+	}
+#else
 	physics_compute_new(
 		&instance,
 		powered_mass_points,
 		mass_points,
 		&total_force,
 		&total_torque);
+#endif
 #ifdef HALO_N64
 	scale_vector3d(&total_force, n64_physics_step, &total_force);
 	scale_vector3d(&total_torque, n64_physics_step, &total_torque);

@@ -97,6 +97,7 @@ static long *code_00180fa0(
 
 #ifdef HALO_N64
 extern struct cluster_partition light_cluster_partition;
+unsigned long n64_cluster_partition_changes;
 #endif
 
 /* ---------- public code */
@@ -304,6 +305,9 @@ void cluster_partition_reconnect(
 	match_assert("c:\\halo\\SOURCE\\structures\\cluster_partitions.c", 0x72, position);
 	match_assert("c:\\halo\\SOURCE\\structures\\cluster_partitions.c", 0x73, location);
 
+#ifdef HALO_N64
+	n64_cluster_partition_changes++;
+#endif
 	cluster_count = structure_clusters_in_sphere(
 		location->cluster_index,
 		position,
@@ -342,6 +346,9 @@ void cluster_partition_disconnect(
 {
 	long cluster_reference_index = *first_cluster_reference;
 
+#ifdef HALO_N64
+	n64_cluster_partition_changes++;
+#endif
 	while (cluster_reference_index != NONE)
 	{
 		struct data_reference *cluster_reference = (struct data_reference *)datum_get(
