@@ -401,8 +401,59 @@ static void update_hold_ticks(
 	long *down_time,
 	boolean down)
 {
-	long now = (long)system_milliseconds();
+	long now;
 
+#ifdef HALO_N64
+	/* While a game's clock runs, the N64 counts a held button in the
+	game's ticks: the original game counted reads, one a frame, and a
+	frame ran one tick. In milliseconds the count followed how long the
+	frames took: a 4-tick hold of the action button reached the weapon
+	swap's 7 on slow frames and not on fast ones, so the same input made
+	two different games (on the N64 and in the emulator (ares)). A hold
+	started in ticks keeps -1 - its tick, one started in milliseconds its
+	time (0 or more). A hold that comes from the other clock or from an
+	earlier game is counted on from this read; while held, the count never
+	goes down. */
+	if (game_time_initialized())
+	{
+		long tick = game_time_get();
+
+		if (!down)
+		{
+			*ticks = 0;
+		}
+		else if (*ticks == 0)
+		{
+			*ticks = 1;
+			*down_time = -1 - tick;
+		}
+		else
+		{
+			long held;
+
+			if (*down_time >= 0 || -1 - *down_time > tick)
+			{
+				*down_time = -1 - tick;
+			}
+			held = tick - (-1 - *down_time);
+			held = PIN(1 + held, 2, (long)UNSIGNED_CHAR_MAX);
+			if (held > *ticks)
+			{
+				*ticks = (byte)held;
+			}
+		}
+
+		return;
+	}
+#endif
+	now = (long)system_milliseconds();
+#ifdef HALO_N64
+	if (down && *ticks != 0 && *down_time < 0)
+	{
+		/* (a hold from a game's clock: on from its count) */
+		*down_time = now - ((long)(*ticks - 1) * 1000 + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND;
+	}
+#endif
 	if (!down)
 	{
 		*ticks = 0;
