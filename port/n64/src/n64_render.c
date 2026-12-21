@@ -5835,7 +5835,24 @@ void n64_render_first_person_begin(void)
 	/* the game's first-person near and far planes (rasterizer.c), and the
 	weapon in front of whatever the world put in this view's depth */
 	t3d_viewport_set_perspective(viewport, renderer.fov, renderer.aspect, 0.01171875f * WORLD_SCALE, 16.0f * WORLD_SCALE);
-	t3d_viewport_attach(viewport);
+	{
+		/* The models are drawn from the eye: the camera goes to the RSP
+		without its translation, and convert_node_matrices takes the eye from
+		each node's place. The RSP multiplies the camera by each node's
+		matrix in tiny3d's 16.16 fixed point, and with both in the world's
+		place the camera's rounded rotation times a place far from the
+		world's origin (Blood Gulch's ends are thousands of N64 units out)
+		put the gun a few pixels off, a different few each time the view
+		turned by a fraction of a degree. The frustum stays the world's: the
+		CPU culls with it */
+		T3DMat4 world_camera = viewport->matCamera;
+
+		viewport->matCamera.m[3][0] = 0.f;
+		viewport->matCamera.m[3][1] = 0.f;
+		viewport->matCamera.m[3][2] = 0.f;
+		t3d_viewport_attach(viewport);
+		viewport->matCamera = world_camera;
+	}
 	apply_fog();
 	/* (the view's own rectangle: the viewport's scissor; a view narrower than
 	the picture -- its rectangle, not the 3D's width, which the 3D
@@ -6883,6 +6900,14 @@ static void convert_node_matrices(const struct n64_object *object, struct model_
 			{m[10] * (WORLD_SCALE * 65536.0f), m[11] * (WORLD_SCALE * 65536.0f), m[12] * (WORLD_SCALE * 65536.0f)},
 		};
 
+		/* (a first-person model's place from the eye: its pass's camera has
+		no translation, n64_render_first_person_begin) */
+		if (renderer.first_person)
+		{
+			rows[3][0] = (m[10] - renderer.eye[0]) * (WORLD_SCALE * 65536.0f);
+			rows[3][1] = (m[11] - renderer.eye[1]) * (WORLD_SCALE * 65536.0f);
+			rows[3][2] = (m[12] - renderer.eye[2]) * (WORLD_SCALE * 65536.0f);
+		}
 		if (!renderer.first_person && n < 64 && object->head_node >= 0 && object->head_node < node_count &&
 			(object->head_mask[n >> 5] & (1UL << (n & 31))))
 		{

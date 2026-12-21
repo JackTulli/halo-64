@@ -390,6 +390,12 @@ static short first_person_weapon_index_from_unit_index(
 /* ---------- globals */
 
 static struct first_person_weapon *first_person_weapons;
+#ifdef HALO_N64
+/* each local player's last drawn frame, in ticks: how long the view turned
+between it and the frame before (player_control_take_facing_seconds), the
+time the turning sway's facing change was made over */
+static real first_person_weapon_frame_ticks[MAXIMUM_LOCAL_PLAYERS]= { 1.0f, 1.0f, 1.0f, 1.0f };
+#endif
 
 /* ---------- public code */
 
@@ -648,6 +654,14 @@ void first_person_weapon_render_update(
 	if (render.local_player_index!=NONE)
 	{
 		struct first_person_weapon *first_person_weapon= first_person_weapon_get(render.local_player_index);
+#ifdef HALO_N64
+		/* (how long the view turned since this player's last drawn frame,
+		with the gun drawn or not; no less than half a tick, so that a
+		frame with no time divides nothing) */
+		real frame_ticks= player_control_take_facing_seconds(render.local_player_index)*TICKS_PER_SECOND;
+
+		frame_ticks= MAX(frame_ticks, 0.5f);
+#endif
 
 		if (first_person_weapon->unit_index!=NONE &&
 			first_person_weapon->weapon_index!=NONE)
@@ -658,6 +672,9 @@ void first_person_weapon_render_update(
 			first_person_weapon_set_visibility(render.local_player_index, visible);
 			if (first_person_weapon->visible)
 			{
+#ifdef HALO_N64
+				first_person_weapon_frame_ticks[render.local_player_index]= frame_ticks;
+#endif
 				first_person_weapon_build_node_matrices(render.local_player_index);
 			}
 		}
@@ -1922,6 +1939,16 @@ static void first_person_weapon_update(
 			turning.j= signed_angular_difference(
 				first_person_weapon->last_render_facing.pitch,
 				first_person_weapon->render_facing.pitch)*-30.0f;
+#ifdef HALO_N64
+			/* the facing change between the last two drawn frames, which the
+			original drew a tick apart, as a tick's worth. N64 frames last one
+			to four ticks, and a frame's change read as one tick's pushed the
+			sway that many times too far: a different push each frame as the
+			frames' lengths differ, the gun rocking from side to side on a
+			slow turn. A tick's share of the change */
+			turning.i/= first_person_weapon_frame_ticks[local_player_index];
+			turning.j/= first_person_weapon_frame_ticks[local_player_index];
+#endif
 
 			turning.i= PIN(turning.i, -1.0f, 1.0f);
 			turning.j= PIN(turning.j, -1.0f, 1.0f);

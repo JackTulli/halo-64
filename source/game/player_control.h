@@ -165,6 +165,13 @@ void player_control_unzoom(
 	long unit_index);
 real_euler_angles2d const *player_control_get_facing_angles(
 	short local_player_index);
+#ifdef HALO_N64
+/* the seconds the local player's view has turned over since the last call,
+which starts them again (the first-person gun's turning sway, once a drawn
+frame) */
+real player_control_take_facing_seconds(
+	short local_player_index);
+#endif
 real_vector3d *player_control_get_facing_direction(
 	short local_player_index,
 	real_vector3d *facing_direction);
