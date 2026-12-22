@@ -170,6 +170,40 @@ short collision_move_sphere(
 	real_vector3d *clipped_velocity,
 	short maximum_collision_count,
 	struct collision_plane *collisions);
+
+#ifdef HALO_N64
+/* A near list: while a vehicle's physics step holds one, a collision query
+inside the list's sphere walks, in each cluster, only the objects listed for
+it: those near the sphere, in the cluster's order (physics.c; collisions.c,
+n64_near_list_objects) */
+enum
+{
+	N64_NEAR_LIST_CLUSTERS = 4,
+	N64_NEAR_LIST_OBJECTS = 32,
+};
+
+struct n64_near_list
+{
+	real_point3d center;
+	real radius;
+	real slop;
+	unsigned long partition_changes;
+	short cluster_count;
+	struct
+	{
+		short cluster_index;
+		short object_count; /* NONE: too many to list: the cluster is walked in full */
+		long object_indices[N64_NEAR_LIST_OBJECTS];
+	} clusters[N64_NEAR_LIST_CLUSTERS];
+};
+
+void n64_collision_near_list_begin(
+	struct n64_near_list *list,
+	real_point3d const *center,
+	real radius);
+void n64_collision_near_list_end(
+	void);
+#endif
 /* ---------- globals */
 
 /* ---------- public code */
