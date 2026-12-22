@@ -43,7 +43,9 @@ void *n64_menu_alloc(unsigned long size)
         b->free = 0;
         return b + 1;
     }
-    return malloc(size);
+    /* (no room there -- a cartridge whose largest map is small: from the heap,
+     * aligned as an asset must be; malloc gives 8 bytes, the loader stops) */
+    return memalign(16, size);
 }
 
 static int in_arena(const void *p)
