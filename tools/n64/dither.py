@@ -134,3 +134,89 @@ def cutout(img, dither=False):
     out.putdata(dither_indices([p[:3] for p in rgba], img.width, palette,
                                lambda i: 15 if rgba[i][3] < CUTOUT_ALPHA else range(15)))
     return out, transparency
+
+
+def fitted_palette(counts, size):
+    """at most `size` colours for {(r, g, b): texels}, the squared errors'
+    sum small: the group of the largest error split in two until there are
+    enough, all settled between (Lloyd). A median cut splits by the number of
+    texels, and a small light lost its colour to the metal around it"""
+    # (alike in the 5 bits the N64 keeps: one colour)
+    alike = {}
+    for (r, g, b), n in sorted(counts.items()):
+        group = alike.setdefault((r >> 3, g >> 3, b >> 3), [0, 0, 0, 0])
+        for k, v in enumerate((r * n, g * n, b * n, n)):
+            group[k] += v
+    colours = [(r / n, g / n, b / n, n) for r, g, b, n in alike.values()]
+
+    def settle(means):
+        """the colours by the nearest mean, and the groups' own means"""
+        groups = [[] for _ in means]
+        for c in colours:
+            r, g, b, _ = c
+            best = None
+            for i, (x, y, z) in enumerate(means):
+                d = (r - x) * (r - x) + (g - y) * (g - y) + (b - z) * (b - z)
+                if best is None or d < best:
+                    best, at = d, i
+            groups[at].append(c)
+        groups = [g for g in groups if g]
+        return groups, [[sum(c[k] * c[3] for c in g) / sum(c[3] for c in g) for k in range(3)] for g in groups]
+
+    groups, means = settle([(0.0, 0.0, 0.0)])
+    while len(means) < size:
+        worst = None
+        for i, g in enumerate(groups):
+            spread = [sum((c[k] - means[i][k]) ** 2 * c[3] for c in g) for k in range(3)]
+            if worst is None or sum(spread) > worst[0]:
+                worst = (sum(spread), i, spread.index(max(spread)))
+        spread, i, k = worst
+        if len(groups[i]) < 2 or spread <= 0.0:
+            break
+        halves = [[c for c in groups[i] if (c[k] > means[i][k]) == high] for high in (False, True)]
+        means[i:i + 1] = [[sum(c[j] * c[3] for c in g) / sum(c[3] for c in g) for j in range(3)] for g in halves]
+        groups, means = settle(means)
+    for _ in range(4):
+        groups, means = settle(means)
+    return [tuple(int(v + 0.5) for v in m) for m in means]
+
+
+def fitted(img, used, mask=None, transparent=None):
+    """img in 16 colours fitted to its texels in use (a flag each): inside
+    the mask (level.py split_palette) entries 8-15, outside 0-7; with
+    `transparent` (the least opaque alpha) entry 15, or 7 of a split palette,
+    is transparent. The paletted image and its PNG transparency (or None)"""
+    rgba = list(img.convert("RGBA").getdata())
+    halves = [0] * len(rgba) if mask is None else [int(m >= 128) for m in mask.getdata()]
+    cut = [transparent is not None and p[3] < transparent for p in rgba]
+    each = 16 if mask is None else 8
+    palette = []
+    for half in range(16 // each):
+        size = each - 1 if transparent is not None and half == 0 else each
+        texels = [(p[:3], u) for p, h, c, u in zip(rgba, halves, cut, used) if h == half and not c]
+        counts = {}
+        for c, _ in [t for t in texels if t[1]] or texels or [((0, 0, 0), 0)]:
+            counts[c] = counts.get(c, 0) + 1
+        entries = fitted_palette(counts, size)
+        entries += entries[-1:] * (size - len(entries))
+        if size < each:
+            total = sum(counts.values())
+            entries.append(tuple(int(sum(c[k] * n for c, n in counts.items()) / total) for k in range(3)))
+        palette += entries
+    cache, indices = {}, []
+    for p, half, c in zip(rgba, halves, cut):
+        if c:
+            indices.append(each - 1)
+            continue
+        key = (p[:3], half)
+        if key not in cache:
+            size = each - 1 if transparent is not None and half == 0 else each
+            cache[key] = min(range(half * each, half * each + size),
+                             key=lambda i: sum((palette[i][k] - p[k]) ** 2 for k in range(3)))
+        indices.append(cache[key])
+    out = Image.new("P", img.size)
+    out.putpalette([c for colour in palette for c in colour])
+    out.putdata(indices)
+    if transparent is None:
+        return out, None
+    return out, bytes([255] * (each - 1) + [0] + [255] * (16 - each))

@@ -307,8 +307,9 @@ def pack_normal(n):
 
 
 class Texture:
-    def __init__(self, name, width, height, colour=(1.0, 1.0, 1.0), mipmapped=False):
+    def __init__(self, name, width, height, colour=(1.0, 1.0, 1.0), mipmapped=False, fmt=TEXTURE_FORMAT):
         self.name, self.width, self.height = name, width, height
+        self.fmt = fmt
         # the texture's average colour (0..1), for drawing it untextured
         self.colour = colour
         # whether it has mipmaps (a tiled batch's detail map is drawn at its
@@ -613,6 +614,8 @@ class LevelBuilder:
         self.textures = []
         # the shared textures this map uses (tex/<map>.list)
         self.used_textures = set()
+        # no sprites, only sizes (models.py ModelConverter.trial)
+        self.trial = False
         self.texture_by_bitmap = {}
         self.materials = []
         self.material_by_shader = {}
@@ -833,7 +836,8 @@ class LevelBuilder:
                 box=box, dither=dither) if img is not None else -1
         return self.texture_by_bitmap[key]
 
-    def write_texture(self, img, tag_name, mask=None, fmt=None, cutout=False, box=None, dither=False):
+    def write_texture(self, img, tag_name, mask=None, fmt=None, cutout=False, box=None, dither=False,
+                      used=None):
         """a texture from an image; with a mask (L, the image's size: a
         player's colour change), a CI4 texture's palette is split: entries
         0-7 for the texels outside the mask, 8-15 for those in it (the
@@ -844,7 +848,8 @@ class LevelBuilder:
         (fit_box): the texture picker's full colour 32x64. Dithered (a CI4
         texture: the picker's "more dithering"), each texel's entry is
         chosen with the error spread (dither.py). The size's limit and the
-        box are times texture_scale"""
+        box are times texture_scale. With `used` (a flag for each texel, the
+        size of a CI4 texture), the palette is fitted to those texels"""
         # at most 64 texels a side and 4 KB of TMEM with mipmaps: CI4 64x64
         # is 2 KB, its mipmaps about 0.7 KB more
         fmt = fmt or TEXTURE_FORMAT
@@ -865,13 +870,19 @@ class LevelBuilder:
             r, g, b = (ch.point(lambda v: min(255, int(v * k))) for ch in (r, g, b))
             img = Image.merge("RGBA", (r, g, b, a))
         index = len(self.textures)
+        if self.trial:
+            self.textures.append(Texture("", w2, h2, (0.0, 0.0, 0.0), fmt=fmt))
+            return index
         # made in a directory of the map's own, then shared by content:
         # rom:/tex/<hash>.sprite (every map's weapons are the same)
         work_dir = self.out_dir / "tex" / f".{self.map_name}"
         work_dir.mkdir(parents=True, exist_ok=True)
         png = work_dir / f"{self.texture_prefix}{index:02d}.png"
         dither = dither and fmt == "CI4"
-        if mask is not None and fmt == "CI4" and cutout:
+        if used is not None and fmt == "CI4" and len(used) == w2 * h2:
+            paletted, transparency = dithering.fitted(img, used, mask, CUTOUT_ALPHA if cutout else None)
+            paletted.save(png, **({"transparency": transparency} if transparency else {}))
+        elif mask is not None and fmt == "CI4" and cutout:
             paletted, transparency = dithering.split(img, mask, True, dither)
             paletted.save(png, transparency=transparency)
         elif mask is not None and fmt == "CI4":
@@ -894,7 +905,7 @@ class LevelBuilder:
         alpha = list(img.getchannel("A").getdata()) if img.mode == "RGBA" else None
         pixels = [p for i, p in enumerate(rgb.getdata()) if alpha is None or alpha[i] >= 128] or list(rgb.getdata())
         colour = tuple(sum(p[k] for p in pixels) / len(pixels) / 255.0 for k in range(3))
-        self.textures.append(Texture(name, w2, h2, colour))
+        self.textures.append(Texture(name, w2, h2, colour, fmt=fmt))
         return index
 
     def make_sprite(self, png, fmt, mipmaps=False):
@@ -902,6 +913,9 @@ class LevelBuilder:
         # (no mipmaps but on the detail maps: the renderer's doubling
         # combiner needs both RDP cycles, and interpolated mipmapping would
         # need one of them)
+        if self.trial:
+            png.unlink()
+            return ""
         toolpaths.run([MKSPRITE, "--format", fmt, "--mipmap", "BOX" if mipmaps else "NONE",
                         "--compress", "1", "-o", str(png.parent), str(png)], check=True, capture_output=True)
         png.unlink()
@@ -970,7 +984,7 @@ class LevelBuilder:
         name = self.make_sprite(png, fmt)
         shade = top / 255.0
         mean = sum(grey.getdata()) / (w * h) / 255.0 * shade * self.texture_brightness
-        self.textures.append(Texture(name, w, h, (mean, mean, mean)))
+        self.textures.append(Texture(name, w, h, (mean, mean, mean), fmt=fmt))
         self.grey_by_bitmap[key] = (index, shade)
         return self.grey_by_bitmap[key]
 
@@ -1157,7 +1171,7 @@ class LevelBuilder:
         png = work_dir / f"{self.texture_prefix}o{index:02d}.png"
         grey.save(png)
         name = self.make_sprite(png, fmt, mipmaps=mipmaps)
-        self.textures.append(Texture(name, size[0], size[1], (1.0, 1.0, 1.0), mipmapped=mipmaps))
+        self.textures.append(Texture(name, size[0], size[1], (1.0, 1.0, 1.0), mipmapped=mipmaps, fmt=fmt))
         return index, (images[0].width, images[0].height), sum(levels) / len(levels) / 255.0
 
     def dropped_shader(self, tag):
@@ -1403,7 +1417,7 @@ class LevelBuilder:
             png = work_dir / f"{self.texture_prefix}d{index:02d}.png"
             grey.save(png)
             name = self.make_sprite(png, "I4", mipmaps=True)
-            self.textures.append(Texture(name, DETAIL_SIZE, DETAIL_SIZE, (0.5, 0.5, 0.5), mipmapped=True))
+            self.textures.append(Texture(name, DETAIL_SIZE, DETAIL_SIZE, (0.5, 0.5, 0.5), mipmapped=True, fmt="I4"))
             result = (index, (images[0].width, images[0].height))
         elif img is not None:
             fmt = "I8" if option.startswith("grain-i8") else "I4"
@@ -1427,7 +1441,7 @@ class LevelBuilder:
             grey.save(png)
             mipmapped = not self.colour_tiles
             name = self.make_sprite(png, fmt, mipmaps=mipmapped)
-            self.textures.append(Texture(name, size[0], size[1], (0.5, 0.5, 0.5), mipmapped=mipmapped))
+            self.textures.append(Texture(name, size[0], size[1], (0.5, 0.5, 0.5), mipmapped=mipmapped, fmt=fmt))
             result = (index, (images[0].width, images[0].height))
         self.detail_by_bitmap[key] = result
         return result
