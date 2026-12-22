@@ -41,9 +41,9 @@ struct collision_surface
 	short material_index;
 };
 
-#ifdef HALO_N64_CAMPAIGN
-/* (the campaign cartridge's: 16-bit indices, NONE -1 as before -- an
-edge's are plain indices, read into longs unchanged; bsp3d.h) */
+#ifdef HALO_N64
+/* (16-bit indices, NONE -1 as before -- an edge's are plain indices, read
+into longs unchanged; bsp3d.h) */
 struct collision_edge
 {
 	short vertex_indices[2];
@@ -71,7 +71,7 @@ typedef char collision_surface_first_edge_index_offset_assert[
 	offsetof(struct collision_surface, first_edge_index) == 0x04 ? 1 : -1];
 typedef char collision_surface_material_index_offset_assert[
 	offsetof(struct collision_surface, material_index) == 0x0A ? 1 : -1];
-#ifdef HALO_N64_CAMPAIGN
+#ifdef HALO_N64
 typedef char collision_edge_size_assert[
 	sizeof(struct collision_edge) == 0x0C ? 1 : -1];
 #else

@@ -18,19 +18,45 @@ header included in hcex build.
 
 /* ---------- macros */
 
-#ifdef HALO_N64_CAMPAIGN
-/* The campaign cartridge's collision is half the size (tools/n64/
-collision.py): 16-bit indices. A BSP's child (a node, a leaf, NONE: solid),
-a 2D root (a node or a surface) and a reference's plane designator (flipped
-or not) keep their flag in bit 15 and NONE is 0xFFFF; BSP_FLAGGED_INDEX
-gives the 32-bit form the rest of the code reads (the flag in bit 31) */
+#ifdef HALO_N64
+/* The N64's collision is two thirds the size (tools/n64/collision.py): 16-bit
+indices, in two stored forms, told apart by their type. BSP_FLAGGED_INDEX gives
+the 32-bit form the rest of the code reads for both (the flag in bit 31).
+- bsp_flagged_index: a 2D root (a node or a surface) and a reference's plane
+  designator (flipped or not) keep their flag in bit 15 and NONE is 0xFFFF.
+- bsp_child_index: a 3D node's child (a node, a leaf, NONE: solid) is one
+  signed number, stored BSP_CHILD_BIAS below itself: a node from 0 up, NONE
+  -1, a leaf from -2 down. So a level may have 45,056 nodes and 20,479 leaves
+  (Infinity: 38,962 and 19,389), and a walk down the nodes adds the bias and
+  tests the sign, no more. */
 typedef unsigned short bsp_flagged_index;
+typedef short bsp_child_index;
+#define BSP_CHILD_BIAS 0x3000
+/* (in place always: as a call it costs a node more than the smaller data
+saves) */
+#define BSP_INDEX_INLINE static __inline __attribute__((always_inline))
+BSP_INDEX_INLINE long bsp_flagged_index_unpack(long value)
+{
+	if (value >= 0)
+		return value;
+
+	return value == NONE ? NONE : (long)(value & (LONG_MIN | 0x7FFF));
+}
+BSP_INDEX_INLINE long bsp_child_index_unpack(long child)
+{
+	child += BSP_CHILD_BIAS;
+	if (child >= 0)
+		return child;
+
+	return child == NONE ? NONE : (long)(LONG_MIN | (-2 - child));
+}
 #define BSP_FLAGGED_INDEX(value) \
-	((unsigned short)(value) == 0xFFFF ? (long)NONE : \
-	((unsigned short)(value) & 0x8000) ? (long)(LONG_MIN | (long)((unsigned short)(value) & 0x7FFF)) : \
-	(long)(unsigned short)(value))
+	(__builtin_types_compatible_p(__typeof__(value), bsp_child_index) ? \
+		bsp_child_index_unpack(value) : \
+		bsp_flagged_index_unpack((short)(value)))
 #else
 typedef long bsp_flagged_index;
+typedef long bsp_child_index;
 #define BSP_FLAGGED_INDEX(value) ((long)(value))
 #endif
 
@@ -42,11 +68,11 @@ struct bsp3d
 	struct tag_block planes;
 };
 
-#ifdef HALO_N64_CAMPAIGN
+#ifdef HALO_N64
 struct bsp3d_node
 {
 	short plane_designator;
-	bsp_flagged_index children[2];
+	bsp_child_index children[2];
 };
 
 typedef char bsp3d_node_size_check[

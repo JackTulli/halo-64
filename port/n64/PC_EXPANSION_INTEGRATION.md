@@ -69,7 +69,7 @@ in the PC field.
 
 Use Python 3.11 or later. Follow the repository's toolchain setup for libdragon,
 tiny3d, the MIPS compiler and Ninja. Supply matching Invader definitions, FourCC
-header and P8 palette. Do not mix older programs with the current MP32/CP16 map
+header and P8 palette. Do not mix older programs with the current MP17/CP17 map
 formats or the N64F shared-effect reader.
 
 For an explicit developer build after preparing local normalized Xbox-v5 PC
