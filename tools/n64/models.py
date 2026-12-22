@@ -43,9 +43,15 @@ The output file (big-endian):
                   model's data from the cartridge when it is first drawn.
 """
 
+import collections
+import contextlib
+import copy
+import io
 import math
 import os
 import struct
+import tempfile
+import weakref
 from pathlib import Path
 
 from PIL import Image
@@ -53,6 +59,7 @@ from PIL import Image
 from .bitmaps import bitmap_images, decode
 from .level import is_light_volume
 from .stages import evaluate as evaluate_stages
+from . import first_person
 from .decimate import decimate
 from .level import (LevelBuilder, MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_CHANGE_COLOR, MATERIAL_GLOW,
                     MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS, Texture,
@@ -80,6 +87,24 @@ MODEL_BUDGET = 400
 # first-person weapon's surface (with the budget alone the pistol lost its
 # muzzle); the others keep their budget alone
 FIRST_PERSON_DEVIATION = float(os.environ.get("N64_FIRST_PERSON_DEVIATION", "0.015"))
+# a first-person model whose animations show how it is seen (first_person.py),
+# by quality (convert.py VIEW_MODEL_QUALITIES): the triangles the hands keep,
+# the most and the least a weapon keeps, and between those what a collapse may
+# cost it (pixels shown times pixels moved squared). SPLIT: the 3-4 player
+# sets', whose views are a quarter of the screen
+FIRST_PERSON_SHAPES = ((770, 1250, 780, 400), (842, 1250, 830, 260), (1084, 1250, 930, 140))
+FIRST_PERSON_SHAPES_SPLIT = ((600, 800, 400, 1500), (700, 900, 440, 1300), (842, 1000, 660, 600))
+# the hands' least `most` on a map with more weapons than Halo's own
+# multiplayer maps have (each weapon's poses need other fingers), and that of
+# a weapon without texture windows (with less the fuel rod gun came apart)
+HANDS_WEAPONS = 11
+HANDS_LEAST = 700
+ONE_TEXTURE_LEAST = 470
+# a base map's colour is strong (first_person.py keeps it in sight) where its
+# channels are this far apart, and by half of the largest (colour_marks); a
+# triangle is looked at in a grid of up to so many places a side, one a texel
+STRONG_COLOUR = 45
+MARK_SAMPLES = 12
 # a far version keeps this share of the model's triangles (at least
 # FAR_MINIMUM)
 FAR_SHARE = 0.25
@@ -150,6 +175,10 @@ def part_size(vertices, triangles):
     lo = [min(vertices[i][1][k] for i in used) for k in range(3)]
     hi = [max(vertices[i][1][k] for i in used) for k in range(3)]
     return math.sqrt(sum((b - a) ** 2 for a, b in zip(lo, hi)))
+
+
+# the atlas with the PC flamethrower's painted dragon face
+PAINTED_ATLAS = "weapons\\flamethrower\\bitmaps\\flamethrower"
 
 
 def split_painted_faces(vertices, triangles, atlas_size, span=WINDOW - 2):
@@ -234,6 +263,218 @@ def vertex_node(n0, n1, weight, node_count):
     return node if 0 <= node < node_count else 0
 
 
+def repeats(vertices, triangles):
+    """whether most of a part's triangles lie outside their base map (it
+    repeats over them): windows of it would be many, it stays whole"""
+    outside = sum(any(not -1e-3 <= c <= 1.001 for i in tri for c in vertices[i][2]) for tri in triangles)
+    return 2 * outside > len(triangles)
+
+
+SOURCE_OUTLINES = weakref.WeakKeyDictionary()
+
+# (first_person.outline_poses, and outlines: the source models', and the
+# weapon's, by tag index, made part by part and as it is to be made, or None)
+View = collections.namedtuple("View", "poses whole index before now", defaults=(None, None, None))
+
+# a first-person model made: its triangles seen (made_triangles), its memory
+# (first_person_bytes), its batches and the most triangles of a geometry
+Made = collections.namedtuple("Made", "triangles size batches largest")
+
+# what the game counts for a batch (its recorded commands: n64_render.c
+# model_allocation), and for a texture beside its texels and palette: 64, and
+# a sprite's 136 of headers
+BATCH_BYTES, TEXTURE_BYTES = 768, 64 + 136
+
+
+def first_person_bytes(batches, vertex_data, index_data, textures):
+    """the memory the game counts for a model: its data, its batches'
+    recorded commands and its textures (each index, two of the same contents
+    too: the game reads both)"""
+    size = len(vertex_data) + len(index_data) + len(batches) * BATCH_BYTES
+    for texture in {batch[0] for batch in batches} - {-1}:
+        texture = textures[texture]
+        bits = int(texture.fmt.strip("RGBACI"))
+        size += texture.width * texture.height * bits // 8 + TEXTURE_BYTES
+        if texture.fmt.startswith("CI"):
+            size += 2 << bits
+    return size
+
+
+class TriedModel:
+    """a first-person model made in a trial converter to some numbers of
+    triangles, and the number chosen (ModelConverter.first_person_choices)"""
+
+    def __init__(self, converter, tag):
+        self.tag = tag
+        self.regions = converter.geometry_sources(tag)
+        # (only between geometries do the textures' names count: geometry)
+        self.converter = converter = converter.trial(len({gi for region in self.regions for gi in region} - {-1}) > 1)
+        # (the game draws a region's first permutation)
+        self.drawn = sorted({r[0] for r in self.regions if r and r[0] >= 0})
+        self.names, self.source = converter.first_person_source(tag, converter.first_person_setup(tag), self.drawn)
+        self.made = {}
+        self.views = []
+        self.most = None
+
+    def make(self, most):
+        """the model Made to `most` triangles a geometry (0: part by part),
+        as ModelConverter.write makes it"""
+        if most not in self.made:
+            batches, vertex_data, index_data = [], bytearray(), bytearray()
+            records, known = [], {}
+            setup = self.converter.first_person_setup(self.tag)
+            for gi in (gi for region in self.regions for gi in region if gi >= 0):
+                self.converter.geometry(self.tag, gi, setup, most, 0.0, batches, vertex_data, index_data, records, known)
+            triangles = [made_triangles(batches[first:first + count], vertex_data, index_data)
+                         for first, count in records]
+            drawn = {known[region[0]] for region in self.regions if region and region[0] >= 0}
+            self.made[most] = Made([t for record in sorted(drawn) for t in triangles[record]],
+                                   first_person_bytes(batches, vertex_data, index_data, self.converter.textures.textures),
+                                   len(batches), max(map(len, triangles), default=0))
+        return self.made[most]
+
+    def left_open(self, view, most, weapon):
+        """the pixels (first_person.open_pixels) a view leaves open with
+        this model made to `most`, and a weapon's outlines or None"""
+        mine = first_person.outlines(view.poses, self.names, self.make(most).triangles)
+        return first_person.open_pixels(view.whole, first_person.together(mine, weapon) if weapon else mine)
+
+    def choose(self, most):
+        """the number of triangles, about `most`, that is no worse in its
+        views than part by part (first_person.no_worse), or 0"""
+        def measure(most, before=False):
+            made = self.make(most)
+            opened = [pixels for view in self.views
+                      for pixels in self.left_open(view, most, view.before if before else view.now)]
+            return opened, made.size, made.batches
+
+        self.most = first_person.no_worse(measure, measure(0, True), most) if self.views else 0
+
+    def idle(self):
+        """[(its nodes' matrices, what the source covers, its lights)] of its
+        weapons' idle poses"""
+        found = []
+        for graph in self.converter.first_person_graphs[self.tag.index]:
+            place, poses = still = first_person.idle_poses(self.converter.map, self.converter.defs, graph)
+            whole = self.converter.source_outlines(graph, still, self.names, self.source, first_person.SCREEN)
+            for pose, rows in zip(poses, whole or ()):
+                matrices = [pose[place[name]] for name in self.names]
+                found.append((matrices, rows, first_person.lights(self.source, matrices)))
+        return found
+
+    def larger_gaps(self):
+        """what the source closes them with (first_person.gap_corners), of the
+        gaps in this weapon alone, held still, that are larger than in one
+        made part by part: where the background shows (first_person.gaps), a
+        light that was covered (light_spot), and a piece of its outline that
+        only the other one has (lump)"""
+        idle, setup = self.idle(), self.converter.first_person_setup(self.tag)
+
+        def covers(triangles):
+            return [first_person.covered(triangles, pose[0], first_person.SCREEN) for pose in idle]
+
+        def gaps(triangles, covered):
+            return [first_person.gaps(whole, made) +
+                    [first_person.light_spot(whole, lights, first_person.lights(triangles, matrices))]
+                    for (matrices, whole, lights), made in zip(idle, covered)]
+
+        triangles = self.make(0).triangles if self.most == 0 else [
+            t for gi in self.drawn for t in self.converter.first_person_shown(self.tag, gi, setup, self.most)]
+        made = covers(triangles)
+        now, before = gaps(triangles, made), None
+        held = set()
+        for kind in range(len(now[0]) if now else 0):
+            if max(gap[kind][0] for gap in now) <= first_person.GAP_CLOSE:
+                continue
+            before = before or gaps(self.make(0).triangles, covers(self.make(0).triangles))
+            most = max(gap[kind][0] for gap in before) + first_person.GAP_CLOSE
+            for (matrices, *_), gap in zip(idle, now):
+                if gap[kind][0] > most:
+                    held |= first_person.gap_corners(gap[kind][1], self.source, matrices)
+        for (matrices, whole, _), mine in zip(idle, made):
+            if first_person.lump(whole, mine)[0] > first_person.LUMP_MOST:
+                other = first_person.covered(self.make(0).triangles, matrices, first_person.SCREEN)
+                pixels, piece = first_person.lump([a & b for a, b in zip(whole, other)], mine)
+                if pixels > first_person.LUMP_MOST:
+                    held |= first_person.gap_corners(piece, self.source, matrices)
+        return held
+
+    def close_gaps(self, again):
+        """makes a weapon with larger_gaps `again`, the triangles held that
+        close them; part by part where they stay"""
+        for tries in range(first_person.GAP_TRIES + 1):
+            held = self.larger_gaps() if self.most != 0 else None
+            if not held:
+                return
+            if tries == first_person.GAP_TRIES:
+                break
+            index = self.tag.index
+            self.converter.held[index] = self.converter.held.get(index, set()) | held
+            self.made = {0: self.make(0)}
+            again()
+        self.most = 0
+
+    def worse_weapons(self):
+        """the weapons (tag indices) that leave more open, as they are to be
+        made, with these hands part by part than part by part themselves"""
+        return {view.index for view in self.views if view.now is not None and
+                any(now > before + first_person.CLOSE for now, before in
+                    zip(self.left_open(view, 0, view.now), self.left_open(view, 0, view.before)))}
+
+
+def packed_place(place):
+    """a place in its node's space as the vertices have it"""
+    return [max(-32768, min(32767, int(round(c * MODEL_SCALE)))) for c in place]
+
+
+def seen_as(flags):
+    """(two-sided, glows) of a material"""
+    return bool(flags & MATERIAL_TWO_SIDED), bool(flags & MATERIAL_GLOW)
+
+
+def made_triangles(batches, vertex_data, index_data):
+    """build_batches' triangles: [([(node, place), ...], two-sided, glows)]"""
+    out = []
+    for _, flags, segments, count, at in batches:
+        corners = {}
+        for node, slot, members, pair in segments:
+            for i in range(members):
+                place = struct.unpack_from(">3h", vertex_data, (pair + i // 2) * 32 + i % 2 * 8)
+                corners[slot + i] = node, tuple(c / MODEL_SCALE for c in place)
+        out += [([corners[i] for i in index_data[at + 3 * t:at + 3 * t + 3]], *seen_as(flags)) for t in range(count)]
+    return out
+
+
+def colour_marks(parts):
+    """by part and triangle (their triangle_colours), the share of it whose
+    colour is strong or the player's, and how far apart its colours are (both
+    0..1). What glows without a base map: strong, all. A model nearly all of
+    one colour (a skull): strong is what is not that one's shade"""
+    seen = [c for part in parts for colours in part for c in colours or () if not c[3]]
+    mean = [sum(c[k] for c in seen) / max(1, len(seen)) for k in range(3)]
+    light = max(1.0, sum(mean) / 3)
+
+    def apart(c):
+        """from the mean at this colour's brightness"""
+        level = sum(c[:3]) / 3 / light
+        d = [c[k] - mean[k] * level for k in range(3)]
+        return max(d) - min(d)
+
+    one = 20 * sum(apart(c) > STRONG_COLOUR for c in seen) <= len(seen)
+
+    def strong(c):
+        least = max(STRONG_COLOUR, max(c[:3]) / 2)
+        return max(c[:3]) - min(c[:3]) > least and (not one or apart(c) > least)
+
+    def mark(colours):
+        if not colours:
+            return (0.0, 0.0) if colours is None else (1.0, 0.0)
+        return (sum(c[3] > 0 or strong(c) for c in colours) / len(colours),
+                max(max(c[k] for c in colours) - min(c[k] for c in colours) for k in range(4)) / 255)
+
+    return [[mark(colours) for colours in part] for part in parts]
+
+
 class ModelConverter:
     # the reductions for open shapes and big static models (OPEN_EDGE_RETRY,
     # BIG_STATIC_TRIANGLES): Custom Edition maps' (convert.py --custom); the
@@ -264,6 +505,11 @@ class ModelConverter:
         self.no_far = set()
         self.current_scale = 1.0
         self.current_flags = 0
+        # by first-person model's tag index: the animation graphs of the
+        # weapons that show it (first_person.py)
+        self.first_person_graphs = {}
+        # and the vertices of its that stay as they are (close_gaps)
+        self.held = {}
         self.models = []
         # the lighter set of 3-4 player games: the objects' budgets scaled,
         # the first-person models' (weapons and hands) set
@@ -274,6 +520,7 @@ class ModelConverter:
         # quarter of the screen: a looser bound reaches the budget, one
         # 64-texel atlas is one texture load a part instead of several)
         self.first_person_deviation = FIRST_PERSON_DEVIATION
+        self.first_person_shape = FIRST_PERSON_SHAPES[0]
         self.detail_atlas = DETAIL_ATLAS
         # the share of a side the first-person models' textures keep (their
         # atlas, its windows and their other textures: convert.py's maps
@@ -342,6 +589,8 @@ class ModelConverter:
                     self.static.add(model.index)
         # the first-person views: each weapon's model, and the hands
         wf = self.f("Weapon")
+        # (every weapon's animations move the hands)
+        graphs = []
         for tag in self.map.tags:
             if tag.group_name == "weap":
                 datum = struct.unpack("<I", self.map.read(tag.address + wf["first person model"] + 12, 4))[0]
@@ -351,6 +600,13 @@ class ModelConverter:
                 if model is not None:
                     self.budgets[model.index] = self.first_person_budget
                     self.first_person.add(model.index)
+                    datum = struct.unpack("<I", self.map.read(tag.address + wf["first person animations"] + 12, 4))[0]
+                    graph = self.map.tag(datum)
+                    if graph is not None and graph.group_name == "antr":
+                        of_model = self.first_person_graphs.setdefault(model.index, [])
+                        for known in (of_model, graphs):
+                            if graph not in known:
+                                known.append(graph)
         gf = self.f("Globals")
         for tag in self.map.tags:
             if tag.group_name == "matg":
@@ -364,6 +620,10 @@ class ModelConverter:
                         self.budgets[model.index] = self.first_person_budget
                         self.first_person.add(model.index)
                         self.hands.add(model.index)
+                        self.first_person_graphs[model.index] = graphs
+        # (by name: maps with the same weapons share the files)
+        for of_model in self.first_person_graphs.values():
+            of_model.sort(key=lambda graph: graph.name)
         self.budgets.update(self.budget_overrides)
         return found
 
@@ -632,7 +892,8 @@ class ModelConverter:
         sprite = self.textures.make_sprite(png, "IA4" if alpha is not None else "I4")
         mean = sum(grey.getdata()) / (grey.width * grey.height) / 255.0
         self.textures.textures.append(Texture(sprite, grey.width, grey.height,
-                                              tuple(min(1.0, mean * c) for c in colour)))
+                                              tuple(min(1.0, mean * c) for c in colour),
+                                              fmt="IA4" if alpha is not None else "I4"))
         self.texture_colour[index] = colour
         return index
 
@@ -836,6 +1097,220 @@ class ModelConverter:
         for group_texture, st_of, group_triangles in groups:
             self.build_batches(vertices, group_triangles, group_texture, flags, st_of, batches, vertex_data, index_data)
 
+    def first_person_meshes(self, tag, parts, nodes_inverse, u_scale, v_scale, shaders):
+        """a first-person model's parts (part_mesh_and_map) and its nodes'
+        names"""
+        meshes = [self.part_mesh_and_map(part, nodes_inverse, u_scale, v_scale, shaders) for part in parts]
+        nf = self.f("ModelNode")
+        nsize = self.defs.size("ModelNode")
+        count, pointer = self.block(tag.address + self.f("Model")["nodes"])
+        return [m for m in meshes if m[1] and m[2] is not None], \
+            [self.map.read(pointer + i * nsize + nf["name"], 32).split(b"\0")[0] for i in range(count)]
+
+    def first_person_source(self, tag, setup, drawn):
+        """a first-person model's nodes' names and the source triangles of
+        its `drawn` geometries (made_triangles' form)"""
+        names, source = [], []
+        for gi in drawn:
+            meshes, names = self.first_person_meshes(tag, self.geometry_parts(tag, gi), *setup)
+            source += [([vertices[i][:2] for i in triangle], *seen_as(flags))
+                       for vertices, triangles, _, flags, _ in meshes for triangle in triangles]
+        return names, source
+
+    def hands_most(self, tag):
+        """the triangles the hands keep"""
+        most = self.first_person_shape[0]
+        return max(most, HANDS_LEAST) if len(self.first_person_graphs[tag.index]) > HANDS_WEAPONS else most
+
+    def trial(self, sprites):
+        """a converter like this one to try models with, which leaves this
+        one as it is: its textures have only sizes, or `sprites` of their own
+        in a temporary folder (their names are of their contents)"""
+        trial = copy.copy(self)
+        trial.textures = copy.copy(self.textures)
+        for maker in (trial, trial.textures):
+            for name, value in list(vars(maker).items()):
+                if isinstance(value, (dict, list, set)):
+                    setattr(maker, name, copy.copy(value))
+        trial.other_caches = tuple(copy.copy(cache) for cache in self.other_caches)
+        trial.textures.textures = [copy.copy(texture) for texture in self.textures.textures]
+        trial.textures.trial = not sprites
+        if sprites:
+            trial.folder = tempfile.TemporaryDirectory()
+            trial.textures.out_dir = Path(trial.folder.name)
+        return trial
+
+    def first_person_choices(self, models):
+        """by a Custom Edition map's first-person model, the triangles for
+        convert_first_person to leave it, so that no view is worse than of
+        models made part by part (first_person.no_worse); 0 to make it so.
+        First the weapons, each by itself; then the hands, with each weapon
+        as it is made, against both part by part: what one leaves open the
+        other can hide. Where the hands stay part by part, a weapon that has
+        more open with those goes back too, and the hands are tried again"""
+        with contextlib.redirect_stdout(io.StringIO()):
+            tried = {tag.index: TriedModel(self, tag) for tag in models if tag.index in self.first_person_graphs}
+            weapons = {index: model for index, model in tried.items() if index not in self.hands}
+            for model in weapons.values():
+                model.views = self.first_person_views(model, {})
+                most = max(self.first_person_budget, model.make(0).largest)
+                model.choose(most)
+                model.close_gaps(lambda: model.choose(most))
+            back = True
+            while back:
+                back = set()
+                for hands in (model for index, model in tried.items() if index in self.hands):
+                    hands.views = self.first_person_views(hands, weapons)
+                    hands.choose(self.hands_most(hands.tag))
+                    if hands.most == 0:
+                        back |= hands.worse_weapons()
+                for index in back:
+                    weapons[index].most = 0
+        return self.first_person_tried(tried.values())
+
+    def first_person_tried(self, tried):
+        """the triangles chosen of TriedModels, by tag index; what they hold,
+        held here too"""
+        for model in tried:
+            self.held[model.tag.index] = model.converter.held.get(model.tag.index, ())
+        return {model.tag.index: model.most for model in tried}
+
+    def first_person_checked(self, models):
+        """first_person_choices for Halo's own maps, whose models are worse in
+        two ways only. A weapon with a larger gap than part by part
+        (TriedModel.larger_gaps) is made with what closes it held, or part by
+        part. And in the sets with smaller first-person textures (convert.py
+        SMALL_FIRST_PERSON_TEXTURE_MAPS: Infinity's for 3-4 players), where a
+        weapon could find no room, a model that needs more memory is made part
+        by part: the skull there would need 558 bytes more at LOW"""
+        small = self.first_person_texture_scale != 1.0
+
+        def again():
+            made, before = model.make(None), model.make(0)
+            model.most = None if first_person.fits(made.size, made.batches, before[1:3]) else 0
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            tried = [TriedModel(self, tag) for tag in models if tag.index in self.first_person_graphs and
+                     (small or tag.index not in self.hands)]
+            for model in tried:
+                if small and model.make(None).size > model.make(0).size:
+                    model.most = 0
+                elif model.tag.index not in self.hands:
+                    model.close_gaps(again)
+        return self.first_person_tried(tried)
+
+    def first_person_views(self, model, weapons):
+        """what is seen of a first-person model (a TriedModel) in its
+        weapons' animations: a View for each. The hands': with each of the
+        `weapons` (TriedModels by tag index), as it is to be made"""
+        views = []
+        for graph in self.first_person_graphs[model.tag.index]:
+            poses = first_person.outline_poses(self.map, self.defs, graph)
+            whole = self.source_outlines(graph, poses, model.names, model.source)
+            if whole is None:
+                continue
+            held = [(index, weapon, self.source_outlines(graph, poses, weapon.names, weapon.source))
+                    for index, weapon in weapons.items() if graph in self.first_person_graphs[index]]
+            found = [View(poses, first_person.together(whole, seen), index,
+                          first_person.outlines(poses, weapon.names, weapon.make(0).triangles),
+                          first_person.outlines(poses, weapon.names, weapon.make(weapon.most).triangles))
+                     for index, weapon, seen in held if seen is not None]
+            views += found or [View(poses, whole)]
+        return views
+
+    def source_outlines(self, graph, poses, names, source, k=first_person.OUTLINE_RESOLUTION):
+        """first_person.outlines of a source model, once for all the sets"""
+        known = SOURCE_OUTLINES.setdefault(self.map, {})
+        key = graph.index, tuple(names), repr(source), k
+        if key not in known:
+            known[key] = first_person.outlines(poses, names, source, k)
+        return known[key]
+
+    def simplified_first_person(self, tag, parts, nodes_inverse, u_scale, v_scale, shaders, most):
+        """(a first-person model's geometry's parts, whether each goes into
+        texture windows, and their vertices and triangles simplified whole by
+        what its weapons' animations show of it (first_person.py), to `most`
+        triangles if given; None where the map has no animations of it)"""
+        meshes, names = self.first_person_meshes(tag, parts, nodes_inverse, u_scale, v_scale, shaders)
+        cut = [DETAIL_WINDOWS and texture >= 0 and not repeats(vertices, triangles)
+               for vertices, triangles, texture, _, _ in meshes]
+        spans = [self.window_spans(m[4]) if windows else None for m, windows in zip(meshes, cut)]
+        if most is not None or tag.index in self.hands:
+            limits = [most or self.hands_most(tag)] * 2 + [0]
+        else:
+            limits = list(self.first_person_shape[1:])
+            if not any(spans):
+                # (no windows to share: its triangles alone are what it costs)
+                limits[0] = max(self.first_person_budget * 9 // 8, ONE_TEXTURE_LEAST)
+                limits[1] = min(limits[:2])
+        # (what is held comes on top: the rest keeps its shape)
+        held = self.held.get(tag.index, ())
+        limits[0] += len(held)
+        marks = colour_marks([self.triangle_colours(bitmap, vertices, triangles)
+                              for vertices, triangles, _, _, bitmap in meshes])
+        return meshes, cut, first_person.simplified(
+            self.map, self.defs, self.first_person_graphs[tag.index], names, nodes_inverse,
+            [(vertices, triangles, span, bool(flags & MATERIAL_TWO_SIDED),
+              not flags & (MATERIAL_TRANSPARENT | MATERIAL_ALPHA_TEST), mark)
+             for (vertices, triangles, _, flags, _), span, mark in zip(meshes, spans, marks)], *limits,
+            held)
+
+    def first_person_shown(self, tag, gi, setup, most):
+        """a geometry's triangles as simplified_first_person leaves them,
+        texture_windows splits them (PAINTED_ATLAS) and build_batches packs
+        their places, in made_triangles' form"""
+        meshes, cut, simplified = self.simplified_first_person(tag, self.geometry_parts(tag, gi), *setup, most)
+        out = []
+        for (vertices, triangles), mesh, windows in zip(simplified or (), meshes, cut):
+            plan = self.window_plan(mesh[4]) if windows else None
+            if plan is not None and plan[0].name == PAINTED_ATLAS:
+                vertices = list(vertices)
+                triangles = split_painted_faces(vertices, triangles, self.atlas_size(plan), span=plan[-1] - 2)
+            corners = [(v[0], tuple(c / MODEL_SCALE for c in packed_place(v[1]))) for v in vertices]
+            out += [([corners[i] for i in triangle], *seen_as(mesh[3])) for triangle in triangles]
+        return out
+
+    def convert_first_person(self, tag, parts, nodes_inverse, u_scale, v_scale, shaders, batches, vertex_data,
+                             index_data, most=None):
+        """a first-person model's geometry (simplified_first_person); False
+        where the map has no animations of it to go by"""
+        meshes, cut, simplified = self.simplified_first_person(tag, parts, nodes_inverse, u_scale, v_scale, shaders,
+                                                               most)
+        if simplified is None:
+            return False
+        # (parts of one texture and one way to draw it: their windows shared)
+        merged = []
+        for (vertices, triangles), (_, _, texture, flags, bitmap), windows in zip(simplified, meshes, cut):
+            same = next((m for m in merged if m[2:] == (texture, flags, bitmap, windows)), None) \
+                if not flags & (MATERIAL_TRANSPARENT | DECAL) else None
+            if same is None:
+                merged.append((list(vertices), list(triangles), texture, flags, bitmap, windows))
+            else:
+                base = len(same[0])
+                same[0].extend(vertices)
+                same[1].extend(tuple(i + base for i in t) for t in triangles)
+        for vertices, triangles, texture, flags, bitmap, windows in merged:
+            if not triangles:
+                continue
+            groups = None
+            if windows:
+                groups = self.texture_windows(bitmap, vertices, triangles, cutout=bool(flags & MATERIAL_ALPHA_TEST),
+                                              cover=True)
+            for group_texture, st_of, group_triangles, corners in groups or [(texture, None, triangles, vertices)]:
+                # (the order that makes the fewest batches, then vertices)
+                marks = len(batches), len(vertex_data), len(index_data)
+                made = []
+                for pack in (True, False):
+                    self.build_batches(corners, group_triangles, group_texture, flags, st_of, batches, vertex_data,
+                                       index_data, pack=pack)
+                    made.append((batches[marks[0]:], vertex_data[marks[1]:], index_data[marks[2]:]))
+                    del batches[marks[0]:], vertex_data[marks[1]:], index_data[marks[2]:]
+                best = min(made, key=lambda m: (len(m[0]), len(m[1])))
+                batches.extend(best[0])
+                vertex_data += best[1]
+                index_data += best[2]
+        return True
+
     def convert_far(self, address, gc, gp, nodes_inverse, u_scale, v_scale, shaders, budget, batches, vertex_data,
                     index_data):
         """the model's far version: every region's first permutation at its
@@ -898,6 +1373,10 @@ class ModelConverter:
     def part_mesh(self, part_address, nodes_inverse, u_scale, v_scale, shaders):
         """a part's vertices (node, position in node space, uv, shade,
         normal) and triangles (tiny3d's winding), its texture and flags"""
+        return self.part_mesh_and_map(part_address, nodes_inverse, u_scale, v_scale, shaders)[:4]
+
+    def part_mesh_and_map(self, part_address, nodes_inverse, u_scale, v_scale, shaders):
+        """part_mesh, and the part's base map"""
         pf = self.f("ModelGeometryPart")
         raw = self.map.read(part_address, self.defs.size("ModelGeometryPart"))
         shader_index = struct.unpack_from("<h", raw, pf["shader index"])[0]
@@ -905,9 +1384,9 @@ class ModelConverter:
         triangle_pointer = struct.unpack_from("<I", raw, pf["triangle offset"])[0]
         vertex_count = struct.unpack_from("<I", raw, pf["vertex count"])[0]
         vertex_entry = struct.unpack_from("<I", raw, pf["vertex offset"])[0]
-        texture, flags, _ = shaders[shader_index] if 0 <= shader_index < len(shaders) else (-1, 8, None)
+        texture, flags, bitmap = shaders[shader_index] if 0 <= shader_index < len(shaders) else (-1, 8, None)
         if texture is None or not vertex_count or not triangle_pointer or not vertex_entry:
-            return [], [], texture, flags
+            return [], [], texture, flags, bitmap
         vertex_pointer = struct.unpack("<I", self.map.read(vertex_entry + 4, 4))[0]
         data = self.map.read(vertex_pointer, vertex_count * 32)
         indices = struct.unpack(f"<{triangle_count + 2}H", self.map.read(triangle_pointer, 2 * (triangle_count + 2)))
@@ -924,12 +1403,44 @@ class ModelConverter:
         vertices = weld_nodes(vertices, world, nodes_inverse)
         triangles = [(a, c, b) for a, b, c in strip_triangles(indices)
                      if a < vertex_count and b < vertex_count and c < vertex_count]
-        return vertices, triangles, texture, flags
+        return vertices, triangles, texture, flags, bitmap
 
-    def texture_windows(self, bitmap, vertices, triangles, cutout=False):
-        """a first-person part's triangles grouped by window of its atlas:
-        [(texture, uv -> texels, triangles)], or None to keep the atlas
-        whole (cutout: alpha-tested, the windows' transparent texels kept)"""
+    def triangle_colours(self, bitmap, vertices, triangles):
+        """by triangle, its base map's colours in a grid over it: [(red,
+        green, blue, 255 where the player's colour goes, the change colour's
+        mask, or 0), ...]; None for a map that cannot be read, [] for what
+        glows without one"""
+        tag = self.map.tag(bitmap[0]) if bitmap is not None else None
+        images = bitmap_images(self.map, tag, self.defs) if tag is not None else []
+        if not images:
+            return [[]] * len(triangles)
+        try:
+            image = decode(self.map, images[0], 128).convert("RGB")
+        except ValueError:
+            return [None] * len(triangles)
+        mask = self.change_mask(bitmap[1], image.size, bitmap[2] if len(bitmap) > 2 else "B") \
+            if bitmap[1] is not None else None
+        w, h = image.size
+        pixels, masked = image.load(), mask.load() if mask else None
+        out = []
+        for tri in triangles:
+            (u0, v0), (u1, v1), (u2, v2) = ((vertices[i][2][0] * w, vertices[i][2][1] * h) for i in tri)
+            size = max(max(u0, u1, u2) - min(u0, u1, u2), max(v0, v1, v2) - min(v0, v1, v2))
+            n = max(4, min(MARK_SAMPLES, math.ceil(size)))
+            colours = []
+            for j, k in ((j, k) for j in range(n) for k in range(n - j)):
+                a, b = (j + 1 / 3) / n, (k + 1 / 3) / n
+                at = (int(math.floor(u0 + (u1 - u0) * a + (u2 - u0) * b)) % w,
+                      int(math.floor(v0 + (v1 - v0) * a + (v2 - v0) * b)) % h)
+                colours.append(pixels[at] + (255 if masked and masked[at] >= 128 else 0,))
+            out.append(colours)
+        return out
+
+    def window_plan(self, bitmap):
+        """how a first-person part's atlas is cut into windows: (its bitmap
+        tag, image, multipurpose map, that one's channel, the picker's
+        choice, grey, the atlas's size, the windows' shapes, a window's side),
+        or None to keep the atlas whole"""
         if bitmap is None:
             return None
         bitmap, multipurpose, *channels = bitmap
@@ -943,14 +1454,10 @@ class ModelConverter:
         # (the texture picker's grey for this atlas: twice the texels in
         # windows of 128x64 (4 KB of I4), or the same in windows of 64x64)
         choice = self.object_choice(bitmap, first_person=True)
-        grey = choice is not None and choice[0].startswith("grey")
-        if grey and multipurpose is not None:
-            # (a first-person atlas with a change colour has the player's: it
-            # keeps its 16 colours, the palette's upper half the player's, as
-            # the user asked -- the grey hands lost the team colour)
-            print(f"{self.map.name}: {tag.name} (first person): {choice[0]} chosen, kept in 16 colours "
-                  f"for the player's colour")
-            grey = False
+        # (a first-person atlas with a change colour has the player's: it
+        # keeps its 16 colours, the palette's upper half the player's, as
+        # the user asked -- the grey hands lost the team colour)
+        grey = choice is not None and choice[0].startswith("grey") and multipurpose is None
         wide = grey and choice[0].startswith("grey-128x64")
         # Preserve the PC Flamethrower's painted dragon face. Only this gun's
         # first-person body gets a 256px source atlas; each RDP window still
@@ -961,8 +1468,46 @@ class ModelConverter:
         # (smaller, first_person_texture_scale: the atlas and its windows)
         atlas_limit = int(atlas_limit * self.first_person_texture_scale)
         window = int(WINDOW * self.first_person_texture_scale)
+        shapes = ((2 * window, window), (window, 2 * window)) if wide else ((window, window),)
+        return tag, images[0], multipurpose, channel, choice, grey, atlas_limit, shapes, window
+
+    def window_spans(self, bitmap):
+        """the extents in the atlas (shares of its sides) a triangle may have
+        to fit one of its windows, and, of an atlas that is just two windows,
+        a window's: ([(u, v), ...], (u, v) or None); or None"""
+        plan = self.window_plan(bitmap)
+        if plan is None:
+            return None
+        image, atlas_limit, shapes = plan[1], plan[6], plan[7]
+        scale = min(1.0, atlas_limit / max(image.width, image.height))
+        aw, ah = max(1, int(image.width * scale)), max(1, int(image.height * scale))
+        # (cut in two, an atlas is two textures and what lies across the cut
+        # a third: the simplifier adds no triangle to that)
+        cell = next(((w / aw, h / ah) for w, h in shapes if aw % w == ah % h == 0 and aw * ah == 2 * w * h), None)
+        return [((w - 2) / aw, (h - 2) / ah) for w, h in shapes], cell
+
+    def atlas_size(self, plan):
+        """the size texture_windows gives a window_plan's atlas"""
+        _, image, _, _, _, _, limit, _, _ = plan
+        atlas = decode(self.map, image, limit)
+        scale = min(1.0, limit / max(atlas.size))
+        return tuple(max(1, int(side * scale)) for side in atlas.size)
+
+    def texture_windows(self, bitmap, vertices, triangles, cutout=False, cover=False):
+        """a first-person part's triangles grouped by window of its atlas:
+        [(texture, uv -> texels, triangles)], or None to keep the atlas
+        whole (cutout: alpha-tested, the windows' transparent texels kept;
+        cover: atlas_windows')"""
+        plan = self.window_plan(bitmap)
+        if plan is None:
+            return None
+        tag, image, multipurpose, channel, choice, grey, atlas_limit, shapes, window = plan
+        bitmap = bitmap[0]
+        if choice is not None and choice[0].startswith("grey") and not grey:
+            print(f"{self.map.name}: {tag.name} (first person): {choice[0]} chosen, kept in 16 colours "
+                  f"for the player's colour")
         try:
-            atlas = decode(self.map, images[0], atlas_limit)
+            atlas = decode(self.map, image, atlas_limit)
         except ValueError:
             return None
         scale = min(1.0, atlas_limit / max(atlas.size))
@@ -981,7 +1526,6 @@ class ModelConverter:
             lum = lum.point(lambda v: int(round(round(v / top * levels) * 255 / levels)))
             alpha = atlas.getchannel("A").point(lambda v: 255 if v >= 128 else 0) if cutout else None
             tint = (choice[1] or self.textures.grey_tint(bitmap)) if choice[0].endswith("-tint") else (1.0, 1.0, 1.0)
-            shapes = ((2 * window, window), (window, 2 * window)) if wide else ((window, window),)
             grey_atlas = (lum, alpha, tuple(top / 255.0 * t for t in tint), shapes)
         elif multipurpose is not None:
             whole = self.masked_texture(bitmap, multipurpose, cutout, channel)
@@ -989,18 +1533,24 @@ class ModelConverter:
             whole = self.textures.cutout_texture(bitmap)[0]
         else:
             whole = self.textures.texture(bitmap)
-        if tag.name == "weapons\\flamethrower\\bitmaps\\flamethrower":
+        if tag.name == PAINTED_ATLAS:
             triangles = split_painted_faces(vertices, triangles, (aw, ah), span=window - 2)
-        return self.atlas_windows(atlas, mask, whole, tag.name, vertices, triangles, cutout, grey_atlas, window)
+        return self.atlas_windows(atlas, mask, whole, tag.name, vertices, triangles, cutout, grey_atlas, window, cover)
 
-    def atlas_windows(self, atlas, mask, whole, name, vertices, triangles, cutout=False, grey=None, window=WINDOW):
+    def atlas_windows(self, atlas, mask, whole, name, vertices, triangles, cutout=False, grey=None, window=WINDOW,
+                      cover=False):
         """texture_windows' grouping over an image already at its size: the
         triangles that fit a window's span (window texels a side) get that
         window, the rest the whole texture. grey: (the atlas's greys, its
         cut-out alpha or None, the vertices' multiplier, the windows' shapes)
-        for grey windows"""
+        for grey windows; cover: packed_windows' groups"""
         aw, ah = atlas.size
         shapes = grey[3] if grey else ((window, window),)
+        if cover and any(aw <= w and ah <= h for w, h in shapes):
+            # (the whole atlas is a window)
+            texture = self.grey_window(grey[0], grey[1], f"{name} window", grey[2]) if grey else \
+                self.textures.write_texture(atlas, f"{name} window", mask=mask, cutout=cutout)
+            return [(texture, None, triangles, vertices)]
 
         def fits(w, h):
             return any(w <= a - 2 and h <= b - 2 for a, b in shapes)
@@ -1024,8 +1574,11 @@ class ModelConverter:
         coarse = []
         for tri in sorted(triangles, key=z_order):
             x0, y0, x1, y1 = extent(tri)
-            if not fits(x1 - x0, y1 - y0) or x0 < 0 or y0 < 0 or x1 > aw or y1 > ah:
+            if not fits(x1 - x0, y1 - y0) or not cover and (x0 < 0 or y0 < 0 or x1 > aw or y1 > ah):
                 coarse.append(tri)
+                continue
+            if cover:
+                windows.append([x0, y0, x1, y1, [tri]])
                 continue
             for w in windows:
                 nx0, ny0, nx1, ny1 = min(w[0], x0), min(w[1], y0), max(w[2], x1), max(w[3], y1)
@@ -1035,6 +1588,9 @@ class ModelConverter:
                     break
             else:
                 windows.append([x0, y0, x1, y1, [tri]])
+
+        if cover:
+            return self.packed_windows(atlas, mask, whole, name, vertices, windows, coarse, cutout, grey, shapes)
 
         groups = []
         for x0, y0, x1, y1, tris in windows:
@@ -1056,11 +1612,63 @@ class ModelConverter:
             groups.append((whole, None, coarse))
         return groups
 
-    def build_batches(self, vertices, triangles, texture, flags, st_of, batches, vertex_data, index_data):
+    def packed_windows(self, atlas, mask, whole, name, vertices, windows, coarse, cutout, grey, shapes):
+        """atlas_windows' groups with the pieces of the atlas that triangles
+        use packed into few textures (first_person.py), their texels as they
+        are"""
+        aw, ah = atlas.size
+
+        def piece(image, box):
+            """a box of the image, which repeats"""
+            x0, y0, x1, y1 = box
+            out = Image.new(image.mode, (x1 - x0, y1 - y0))
+            for x in range(x0 // aw * aw, x1, aw):
+                for y in range(y0 // ah * ah, y1, ah):
+                    out.paste(image, (x - x0, y - y0))
+            return out
+
+        groups = []
+        for width, height, pieces in first_person.packed([w[:4] for w in windows], [w[4][0] for w in windows], shapes):
+            def packed(image):
+                left, top = pieces[0][1][:2]
+                out = Image.new(image.mode, (width, height), image.getpixel((left % aw, top % ah)))
+                for _, box, at in pieces:
+                    out.paste(piece(image, box), at)
+                return out
+
+            # (the corners with their texels in this texture)
+            corners, tris, index = [], [], {}
+            for members, box, at in pieces:
+                for i in members:
+                    tri = []
+                    for v in windows[i][4][0]:
+                        if (v, at) not in index:
+                            index[v, at] = len(corners)
+                            node, place, uv, shade, normal = vertices[v]
+                            # (a piece without its margin: no texel past its
+                            # side, where the texture's other pieces are)
+                            texel = [min(max(uv[k] * size - box[k], 0.5), box[k + 2] - box[k] - 1.0) + at[k]
+                                     for k, size in enumerate((aw, ah))]
+                            corners.append((node, place, tuple(texel), shade, normal))
+                        tri.append(index[v, at])
+                    tris.append(tuple(tri))
+            if grey:
+                texture = self.grey_window(packed(grey[0]), packed(grey[1]) if grey[1] else None, f"{name} window", grey[2])
+            else:
+                texture = self.textures.write_texture(packed(atlas), f"{name} window", mask=packed(mask) if mask else None,
+                                                      cutout=cutout, used=first_person.texels_used(
+                                                          [[corners[i][2] for i in tri] for tri in tris], width, height))
+            groups.append((texture, lambda uv: uv, tris, corners))
+        if coarse:
+            groups.append((whole, None, coarse, vertices))
+        return groups
+
+    def build_batches(self, vertices, triangles, texture, flags, st_of, batches, vertex_data, index_data, pack=False):
         """batches of triangles while the per-node groups (padded to pairs)
         fit the vertex cache; st_of maps a texture coordinate to texels of
         the batch's texture (None: the texture's texels from the batch's
-        lowest whole coordinate)"""
+        lowest whole coordinate); pack: each batch filled with the triangles
+        that add the fewest vertices to it"""
         # triangles of the same nodes together: fewer segments per batch
         triangles = sorted(triangles, key=lambda t: tuple(sorted({vertices[i][0] for i in t})))
         tw, th = (self.textures.textures[texture].width, self.textures.textures[texture].height) if texture >= 0 else (32, 32)
@@ -1082,6 +1690,8 @@ class ModelConverter:
             triangles = sorted(triangles, key=lambda t: (tuple(sorted({vertices[i][0] for i in t})),
                                                          min(vertices[i][2][0] for i in t), min(vertices[i][2][1] for i in t)))
         while triangles:
+            if pack and not wide:
+                triangles = first_person.batch_order([v[0] for v in vertices], triangles, MAXIMUM_CACHE)
             groups = {}
             taken = []
             rest = []
@@ -1146,7 +1756,7 @@ class ModelConverter:
         """two vertices (tiny3d's packed pair); colour: what their light is
         multiplied by (a grey texture's: texture_colour)"""
         def pos(v):
-            return [max(-32768, min(32767, int(round(c * MODEL_SCALE)))) for c in v[1]]
+            return packed_place(v[1])
 
         def st(v):
             s_, t_ = st_of(v[2])
@@ -1167,14 +1777,109 @@ class ModelConverter:
         return struct.pack(">3hH3hHII2h2h", *pos(a), pack_normal(a[4]), *pos(b), pack_normal(b[4]),
                            rgba(a), rgba(b), *st(a), *st(b))
 
+    def first_person_setup(self, tag):
+        """readies a trial converter for a first-person model as write does:
+        (its nodes' inverse matrices, the texture coordinates' u and v
+        scales, its shaders' textures)"""
+        self.use_small_textures(True)
+        self.current_scale = self.position_scales.get(tag.index, 1.0)
+        self.current_flags = self.extra_flags.get(tag.index, 0)
+        mf, nf = self.f("Model"), self.f("ModelNode")
+        count, pointer = self.block(tag.address + mf["nodes"])
+        nodes_inverse = []
+        for i in range(count):
+            raw = self.map.read(pointer + i * self.defs.size("ModelNode"), self.defs.size("ModelNode"))
+            nodes_inverse.append(matrix4x3(struct.unpack_from("<f", raw, nf["scale"]) +
+                                           struct.unpack_from("<9f", raw, nf["rotation"]) +
+                                           struct.unpack_from("<3f", raw, nf["translation"])))
+        count, pointer = self.block(tag.address + mf["shaders"])
+        shaders = [self.shader_texture(struct.unpack("<I", self.map.read(pointer + i * 32 + 12, 4))[0])
+                   for i in range(count)]
+        u_scale, v_scale = struct.unpack("<2f", self.map.read(tag.address + mf["base map u scale"], 8))
+        return nodes_inverse, u_scale or 1.0, v_scale or 1.0, shaders
+
+    def geometry_parts(self, tag, gi):
+        """the addresses of a model's geometry's parts"""
+        _, pointer = self.block(tag.address + self.f("Model")["geometries"])
+        count, pointer = self.block(pointer + gi * self.defs.size("ModelGeometry") + self.f("ModelGeometry")["parts"])
+        return [pointer + p * self.defs.size("ModelGeometryPart") for p in range(count)]
+
+    def geometry_sources(self, tag):
+        """by region of a model, the geometry of each of its permutations
+        (-1: none)"""
+        mf, rf, pf = self.f("Model"), self.f("ModelRegion"), self.f("ModelRegionPermutation")
+        rsize, psize = self.defs.size("ModelRegion"), self.defs.size("ModelRegionPermutation")
+        gc, _ = self.block(tag.address + mf["geometries"])
+        rc, rp = self.block(tag.address + mf["regions"])
+        sources = []
+        for r in range(rc):
+            pc, pp = self.block(rp + r * rsize + rf["permutations"])
+            sources.append([])
+            for p in range(max(pc, 0)):
+                raw = self.map.read(pp + p * psize, psize)
+                choices = (struct.unpack_from("<h", raw, pf[lod])[0]
+                           for lod in self.lod_preferences.get(tag.index, LOD_PREFERENCE))
+                sources[-1].append(next((gi for gi in choices if 0 <= gi < gc), -1))
+        return sources
+
+    def convert_geometry(self, tag, gi, setup, most, least, batches, vertex_data, index_data):
+        """converts a geometry of a model (first_person_setup): a first-person one
+        whole, to `most` triangles if given (0: part by part), else each part
+        by the model's budget, but at least the share `least` of it"""
+        parts = self.geometry_parts(tag, gi)
+        if tag.index in self.first_person_graphs and most != 0 and self.convert_first_person(
+                tag, parts, *setup, batches, vertex_data, index_data, most):
+            return
+        total = sum(self.part_triangle_count(part) for part in parts)
+        keep = max(least, min(1.0, self.budgets.get(tag.index, MODEL_BUDGET) / total) if total else 1.0)
+        for part in parts:
+            self.convert_part(part, *setup, batches, vertex_data, index_data, keep,
+                              detail=tag.index in self.first_person, hands=tag.index in self.hands)
+
+    def geometry(self, tag, gi, setup, most, least, batches, vertex_data, index_data, records, known):
+        """the index in `records` [(its first batch, its batches)] of a
+        geometry of a model, converted where it is not `known` yet
+        (convert_geometry)"""
+        if gi in known:
+            return known[gi]
+        first = len(batches)
+        marks = len(vertex_data), len(index_data)
+        self.convert_geometry(tag, gi, setup, most, least, batches, vertex_data, index_data)
+        # a geometry whose converted batches are the same as an earlier
+        # one's of this model (the draw data its batches reference: the
+        # texture's name (a hash of its sprite file) and size, flags,
+        # segments, vertices, indices) is that one:
+        # its batches and data are taken back and its permutations point
+        # to the earlier one (Chronopolis C3's arms and biped: 8 and 9
+        # permutations, each the same geometry, converted 8 and 9 times)
+        textures = self.textures.textures
+        contents = tuple(
+            ((textures[texture].name, textures[texture].width, textures[texture].height) if texture >= 0
+             else texture, flags, tri_count,
+             tuple((node, slot, count, bytes(vertex_data[pair * 32:(pair + count // 2) * 32]))
+                   for node, slot, count, pair in segs),
+             bytes(index_data[index_offset:index_offset + 3 * tri_count]))
+            for texture, flags, segs, tri_count, index_offset in batches[first:])
+        if contents and contents in known:
+            del batches[first:]
+            del vertex_data[marks[0]:]
+            del index_data[marks[1]:]
+            known[gi] = known[contents]
+            return known[gi]
+        known[gi] = len(records)
+        records.append((first, len(batches) - first))
+        known.setdefault(contents, known[gi])
+        return known[gi]
+
     def write(self, path):
-        mf, nf, rf, pf, gf = (self.f(s) for s in ("Model", "ModelNode", "ModelRegion", "ModelRegionPermutation", "ModelGeometry"))
-        nsize, rsize, psize, gsize = (self.defs.size(s) for s in ("ModelNode", "ModelRegion", "ModelRegionPermutation", "ModelGeometry"))
-        lod_fields = {"super low": "super low", "low": "low", "medium": "medium", "high": "high", "super high": "super high"}
+        mf, nf, gf = (self.f(s) for s in ("Model", "ModelNode", "ModelGeometry"))
+        nsize, gsize = (self.defs.size(s) for s in ("ModelNode", "ModelGeometry"))
         model_records, region_records, permutation_records, geometry_records = [], [], [], []
         batches = []
         model_data = []
-        for tag in self.object_models():
+        models = self.object_models()
+        chosen = self.first_person_choices(models) if self.reduce_open_shapes else self.first_person_checked(models)
+        for tag in models:
             self.use_small_textures(tag.index in self.first_person)
             vertex_data, index_data = bytearray(), bytearray()
             first_batch = len(batches)
@@ -1199,8 +1904,6 @@ class ModelConverter:
                 shaders.append(self.shader_texture(datum))
             gc, gp = self.block(a + mf["geometries"])
             geometry_map = {}
-            # this model's geometries by their converted contents (geometry)
-            geometry_by_contents = {}
 
             budget = self.budgets.get(tag.index, MODEL_BUDGET)
             big_static = set()
@@ -1215,69 +1918,19 @@ class ModelConverter:
                     big_static.add(tag.index)
                     self.no_far.add(tag.index)
 
-            def geometry(gi):
-                if gi in geometry_map:
-                    return geometry_map[gi]
-                first = len(batches)
-                marks = len(vertex_data), len(index_data)
-                pc, pp = self.block(gp + gi * gsize + gf["parts"])
-                part_size = self.defs.size("ModelGeometryPart")
-                total = sum(self.part_triangle_count(pp + p * part_size) for p in range(pc))
-                keep = min(1.0, budget / total) if total else 1.0
-                if tag.index in big_static:
-                    keep = max(keep, BIG_STATIC_SHARE)
-                for p in range(pc):
-                    self.convert_part(pp + p * part_size, nodes_inverse, u_scale, v_scale,
-                                      shaders, batches, vertex_data, index_data, keep,
-                                      detail=tag.index in self.first_person, hands=tag.index in self.hands)
-                # a geometry whose converted batches are the same as an earlier
-                # one's of this model (the draw data its batches reference: the
-                # texture's name (a hash of its sprite file) and size, flags,
-                # segments, vertices, indices) is that one:
-                # its batches and data are taken back and its permutations point
-                # to the earlier one (Chronopolis C3's arms and biped: 8 and 9
-                # permutations, each the same geometry, converted 8 and 9 times)
-                textures = self.textures.textures
-                contents = tuple(
-                    ((textures[texture].name, textures[texture].width, textures[texture].height) if texture >= 0
-                     else texture, flags, tri_count,
-                     tuple((node, slot, count, bytes(vertex_data[pair * 32:(pair + count // 2) * 32]))
-                           for node, slot, count, pair in segs),
-                     bytes(index_data[index_offset:index_offset + 3 * tri_count]))
-                    for texture, flags, segs, tri_count, index_offset in batches[first:])
-                if contents and contents in geometry_by_contents:
-                    del batches[first:]
-                    del vertex_data[marks[0]:]
-                    del index_data[marks[1]:]
-                    geometry_map[gi] = geometry_by_contents[contents]
-                    return geometry_map[gi]
-                geometry_map[gi] = len(geometry_records)
-                geometry_records.append((first, len(batches) - first))
-                geometry_by_contents.setdefault(contents, geometry_map[gi])
-                return geometry_map[gi]
-
-            rc, rp = self.block(a + mf["regions"])
+            setup = nodes_inverse, u_scale, v_scale, shaders
+            least = BIG_STATIC_SHARE if tag.index in big_static else 0.0
+            # each region's permutations' source geometries (-1: none), and
+            # the first one's (the far version's test below)
+            sources = self.geometry_sources(tag)
+            first_sources = [region[0] for region in sources if region]
+            rc = len(sources)
             first_region = len(region_records)
-            # each region's first permutation's source geometry (the far
-            # version's test below)
-            first_sources = []
-            for r in range(rc):
-                pc, pp = self.block(rp + r * rsize + rf["permutations"])
-                first_permutation = len(permutation_records)
-                for p in range(max(pc, 0)):
-                    raw = self.map.read(pp + p * psize, psize)
-                    choice = -1
-                    source = -1
-                    for lod in self.lod_preferences.get(tag.index, LOD_PREFERENCE):
-                        gi = struct.unpack_from("<h", raw, pf[lod_fields[lod]])[0]
-                        if 0 <= gi < gc:
-                            choice = geometry(gi)
-                            source = gi
-                            break
-                    if p == 0:
-                        first_sources.append(source)
-                    permutation_records.append(choice)
-                region_records.append((max(pc, 0), first_permutation))
+            for region in sources:
+                region_records.append((len(region), len(permutation_records)))
+                permutation_records += [
+                    self.geometry(tag, gi, setup, chosen.get(tag.index), least, batches, vertex_data, index_data,
+                                  geometry_records, geometry_map) if gi >= 0 else -1 for gi in region]
             near_count = len(batches) - first_batch
             far_first = len(batches)
             if tag.index not in self.first_person and tag.index not in self.units and tag.index not in self.no_far:

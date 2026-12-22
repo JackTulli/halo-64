@@ -657,7 +657,7 @@ def write_campaign_assets(xmap, repacker, filesystem):
     detail; one player's sets only (no lighter set for split screen)"""
     from .effects import EffectParticles
     from .level import LevelBuilder, write_list
-    from .models import ModelConverter
+    from .models import FIRST_PERSON_SHAPES, ModelConverter
     builder = LevelBuilder(xmap, repacker.defs, xmap.name, filesystem, split_depth=0)
     builder.greyscale = builder.terrain_detail = True
     builder.campaign_blue = True
@@ -687,6 +687,7 @@ def write_campaign_assets(xmap, repacker, filesystem):
         models.lod_preferences.update({i: highest for i in insides})
         models.budget_overrides.update({i: INTERIOR_BUDGET for i in insides})
         models.first_person_budget = int(models.first_person_budget * view_scale)
+        models.first_person_shape = FIRST_PERSON_SHAPES[quality]
         stats = models.write(filesystem / "levels" / f"{xmap.name}{suffix}.mdl")
         print(f"{xmap.name}{suffix} models: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
         model_sets.append(models)
@@ -758,7 +759,7 @@ def main():
         low.unlit_chicago = True
         stats = low.write(args.filesystem / "levels" / f"{xmap.name}-low.lvl", xmap.bsps[0][0])
         print(f"{xmap.name} low level: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
-        from .models import ModelConverter
+        from .models import FIRST_PERSON_SHAPES, FIRST_PERSON_SHAPES_SPLIT, ModelConverter
         # Firefight's Covenant (imported: merge.py): always their lowest
         # level of detail, few triangles
         covenant = [t.index for t in xmap.tags if getattr(getattr(t, "source", None), "name", None) == FIREFIGHT_SOURCE
@@ -773,6 +774,7 @@ def main():
             models.lod_preferences = {i: lowest for i in covenant}
             models.budget_overrides = {i: 250 for i in covenant}
             models.first_person_budget = int(models.first_person_budget * view_scale)
+            models.first_person_shape = FIRST_PERSON_SHAPES[quality]
             stats = models.write(args.filesystem / "levels" / f"{xmap.name}{suffix}.mdl")
             print(f"{xmap.name}{suffix} models: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
             # the lighter models of 3-4 player games (the objects at half
@@ -783,6 +785,7 @@ def main():
             low_models.budget_scale = 0.5
             low_models.first_person_budget = int(350 * view_scale)
             low_models.first_person_deviation = 0.06
+            low_models.first_person_shape = FIRST_PERSON_SHAPES_SPLIT[quality]
             low_models.detail_atlas = 64
             if (args.pc_expansion and xmap.name in SMALL_FIRST_PERSON_TEXTURE_MAPS or
                     args.custom and xmap.name in SMALL_FIRST_PERSON_TEXTURE_CUSTOM_MAPS):
