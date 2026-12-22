@@ -109,6 +109,14 @@ struct path_input
 {
 	real pathfinding_radius;
 	boolean ignore_broken_surfaces;
+#ifdef HALO_N64
+	/* the N64's bots' alone (in the padding; path_input_new clears them):
+	the search goes on to its bound, however much dearer its ways are than
+	the one to the closest place so far; and the attractor's distance is
+	the nearest one of each piece of a way that leads towards it */
+	boolean whole_search;
+	boolean attractor_nearest;
+#endif
 	long ignore_source_object_index;
 	long ignore_target_object_index;
 	boolean start_valid;

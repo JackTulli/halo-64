@@ -1333,6 +1333,29 @@ real path_attractor_weight(
 	real weight = 0.0f;
 	real distance = REAL_MAX;
 
+#ifdef HALO_N64
+	/* (the bots' own, path_input: Halo's below takes its offset the wrong
+	way round and gives the far end of a piece that leads past the
+	attractor; one that only leads away from it is free) */
+	if (state->input.attractor_nearest)
+	{
+		real_vector3d piece, offset;
+		real length_squared, t;
+
+		vector_from_points3d(point, previous_point, &piece);
+		vector_from_points3d(point, &state->input.attractor_point, &offset);
+		length_squared = magnitude_squared3d(&piece);
+		t = dot_product3d(&offset, &piece);
+		if (t <= 0.0f)
+		{
+			*distance_reference = distance;
+			return 0.0f;
+		}
+		t = t < length_squared ? t / length_squared : 1.0f;
+		point_from_line3d(point, &piece, t, &closest_point);
+	}
+	else
+#endif
 	closest_point_to_attractor(
 		point,
 		previous_point,
@@ -1525,7 +1548,11 @@ static boolean path_state_traverse(
 				break;
 			}
 
-			if (cheapest_node->total_cost_estimate >
+			if (
+#ifdef HALO_N64
+				!state->input.whole_search &&
+#endif
+				cheapest_node->total_cost_estimate >
 				MAX(5.0f, state->closest_distance) * 10.0f + state->closest_cost_estimate)
 			{
 				if (state->debug &&

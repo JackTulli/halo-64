@@ -94,6 +94,10 @@ given back); the search owner while the look tests one
 #define BOT_GATE_SEARCH (MAXIMUM_BOTS + 1)
 /* a path is found again after this long, or when its target has moved */
 #define PATH_LIFETIME (5 * TICKS_PER_SECOND)
+/* the most places of a way that are kept (bots_cut_way) */
+#define LONGEST_WAY 12
+/* a step of a path this near is reached (follow_path) */
+#define PATH_STEP_REACH 0.6f
 /* a straight walk to the target is tested before a search, at most this
 many a tick among the bots; a bot whose straight walk was blocked searches
 for this long before testing one again */
@@ -338,12 +342,16 @@ struct bot
 	/* a driver: whether it drives to a point (its facing steers), and how
 	long more it waits for a teammate's carrier to board */
 	short drive_point, ferry_ticks;
+	/* the place just ahead where it last got stuck on its way, and how
+	long more its ways go round it (plan_path) */
+	real_point3d avoid;
+	short avoid_ticks;
 };
 
 /* New LOD fields extend the old prefix; read diagnostic stride from DWARF.
 (The vehicles' fields come after the rest: the stride grows, the old offsets
 stay.) */
-typedef char n64_bot_observer_stride[sizeof(struct bot) == 504 ? 1 : -1];
+typedef char n64_bot_observer_stride[sizeof(struct bot) == 520 ? 1 : -1];
 typedef char n64_bot_observer_ghost_offset[offsetof(struct bot, ghost_profile) == 246 ? 1 : -1];
 
 static struct
@@ -1562,6 +1570,96 @@ static boolean teammate_near(
 	return FALSE;
 }
 
+/* whether a straight piece of a bot's way passes within a distance of the
+place it goes round (bot->avoid; on that floor) */
+static boolean bot_passes_avoided(
+	struct bot const *bot,
+	real_point3d const *from,
+	real_point3d const *to,
+	real distance)
+{
+	real i = to->x - from->x, j = to->y - from->y, length_squared = i * i + j * j;
+	real t = 0.f;
+
+	if (bot->avoid_ticks <= 0)
+		return FALSE;
+	if (length_squared > 0.0001f)
+	{
+		t = ((bot->avoid.x - from->x) * i + (bot->avoid.y - from->y) * j) / length_squared;
+		t = PIN(t, 0.f, 1.f);
+	}
+	i = from->x + t * i - bot->avoid.x;
+	j = from->y + t * j - bot->avoid.y;
+	return i * i + j * j < distance * distance && fabsf(from->z + t * (to->z - from->z) - bot->avoid.z) < 1.5f;
+}
+
+/* the last node of the way found by the search, and that way's end, as
+path_state_build_path takes them */
+static struct path_node const *bots_way_end(
+	real_point3d const **place)
+{
+	struct path_state *state = bots_path_state;
+	short node_index = path_node_from_hash_table(state, state->destination.surface_index);
+
+	*place = node_index != NONE ? &state->destination.point : &state->closest_point;
+	return path_get_node(state, node_index != NONE ? node_index : state->closest_node_index);
+}
+
+/* a long way found by the search (each surface's place: where the way
+leaves it) is cut at the LONGEST_WAY'th place from the first the bot is
+not at already (the smoothing tests every place of a way from each of its
+bends, up to 20 ms and more in one tick, and the bot plans again within
+PATH_LIFETIME); that first place's depth */
+static short bots_cut_way(
+	boolean *cut)
+{
+	struct path_state *state = bots_path_state;
+	real_point3d const *place;
+	struct path_node const *end = bots_way_end(&place), *node = end;
+	short first = end->depth;
+
+	while (node->parent_node_index != NONE)
+	{
+		place = &node->entry_point;
+		node = path_get_node(state, node->parent_node_index);
+		if (horizontal_distance(&bots.search_start, place) > PATH_STEP_REACH)
+			first = node->depth;
+	}
+	*cut = end->depth >= first + LONGEST_WAY;
+	for (node = end; node->depth >= first + LONGEST_WAY; )
+	{
+		state->destination.point = node->entry_point;
+		node = path_get_node(state, node->parent_node_index);
+		state->destination.surface_index = node->surface_index;
+	}
+	return first;
+}
+
+/* the way as the search found it, for one the smoothing spoils: from its
+first place the bot is not at already (bots_cut_way), as many as the path
+holds */
+static void bots_unsmoothed_way(
+	struct path_result *path,
+	short first)
+{
+	real_point3d const *place;
+	struct path_node const *node = bots_way_end(&place);
+	struct path_step way[LONGEST_WAY];
+	short count = node->depth - first + 1, i;
+
+	for (i = count - 1; i >= 0; i--)
+	{
+		way[i].point = *place;
+		way[i].surface_index = node->surface_index;
+		place = &node->entry_point;
+		if (i > 0)
+			node = path_get_node(bots_path_state, node->parent_node_index);
+	}
+	path->steps_finish_path = count <= (short)NUMBEROF(path->steps);
+	path->step_count = (char)MIN(count, (short)NUMBEROF(path->steps));
+	csmemcpy(path->steps, way, path->step_count * sizeof(way[0]));
+}
+
 /* the search going on: this tick's part, and once it is over the path to
 its bot (a bot that died or changed bodies since gives it up); the next
 search may begin TICKS_BETWEEN_PATHS after */
@@ -1569,7 +1667,8 @@ static void bots_search_step(
 	void)
 {
 	struct bot *bot;
-	boolean found, complete, built;
+	boolean found, complete, built, cut = FALSE;
+	short first = 0;
 	unsigned long profile_start;
 
 	if (!bots.search_owner || bots.search_owner > MAXIMUM_BOTS || !bots_path_state)
@@ -1588,7 +1687,30 @@ static void bots_search_step(
 	bots.search_owner = 0;
 	bots.path_cooldown = TICKS_BETWEEN_PATHS;
 	profile_start = bot_profile_start();
+	if (!bots.search_backward)
+		first = bots_cut_way(&cut);
 	built = path_state_build_path(bots_path_state, &bot->path);
+	/* (its smoothing cuts back through the place the bot goes round, goes to
+	and fro between the two ends of a wall, its steps used up, or finds the
+	end of a cut way right here: the way as the search found it) */
+	if (built && !bots.search_backward)
+	{
+		struct path_step const *steps = bot->path.steps;
+		real_point3d const *at = &bots.search_start;
+		boolean leads_away = !cut;
+		short k;
+
+		for (k = 0; k < bot->path.step_count && !bot_passes_avoided(bot, at, &steps[k].point, 0.5f) &&
+			!(k > 1 && distance_squared3d(&steps[k].point, &steps[k - 2].point) < 0.5f * 0.5f); k++)
+		{
+			at = &steps[k].point;
+			leads_away |= horizontal_distance(&bots.search_start, at) > PATH_STEP_REACH;
+		}
+		if (k < bot->path.step_count || !leads_away)
+			bots_unsmoothed_way(&bot->path, first);
+	}
+	if (cut)
+		bot->path.steps_finish_path = FALSE;
 	bot_profile_end(3, profile_start);
 	/* (a way across a gate's line is no way: a search that starts on a
 	surface taken out under one -- the search takes its start as it is --
@@ -1712,6 +1834,9 @@ static void plan_path(
 	search's start is not tested -- would find one) */
 	if (direct && bot_gates.count && bot_behind_gate(&start, &goal))
 		direct = FALSE;
+	/* (nor past the place it goes round) */
+	if (direct && bot_passes_avoided(bot, &start, &goal, 0.7f))
+		direct = FALSE;
 	/* a straight walk there first: one test and no search where it's clear
 	(most of the open maps; the search's smoothing would make the same one
 	step of it), not counted against the searches */
@@ -1738,12 +1863,26 @@ static void plan_path(
 	/* (Halo's own bound for its AI's searches: a way much longer than the
 	straight line is not worth the search -- the closest point instead; to
 	a point, an objective, a longer way round is: up a ramp, round a ledge;
-	between a point and one above it, the way may start far off: round a
-	hill) */
-	path_input_set_search_bounds(&input, target_unit != NONE ? 2.5f * distance3d(&start, &goal) + 15.f :
-		4.f * distance3d(&start, &goal) + (fabsf(goal.z - start.z) > 1.f ? 80.f : 30.f));
+	between a place and one above or below it, a unit's too, the way may
+	start far off: round a hill, by the ramp to a base's other floor) */
+	path_input_set_search_bounds(&input, fabsf(goal.z - start.z) > 1.f ? 4.f * distance3d(&start, &goal) + 80.f :
+		target_unit != NONE ? 2.5f * distance3d(&start, &goal) + 15.f : 4.f * distance3d(&start, &goal) + 30.f);
+	/* (where it got stuck lately -- an opening too low for it, a vehicle
+	left in a door: not in the path data -- is dear, as the place of a
+	grenade is for Halo's AI: another way if there is one) */
+	if (bot->avoid_ticks > 0)
+	{
+		path_input_set_attractor(&input, &bot->avoid, 1.f, NONE, 20.f);
+		input.attractor_nearest = TRUE;
+	}
+	/* (Halo's own search ends once its ways cost 50 units more than the one
+	to the closest place so far: with that place right under or over its
+	goal, or before the place to go round, long before it is round) */
+	input.whole_search = bot->avoid_ticks > 0 || fabsf(goal.z - start.z) > 1.f;
 	path_state_new(&input, bots_path_state, NULL);
-	path_state_destination(bots_path_state, &goal, goal_surface, 40.f);
+	/* (any way that leads nearer is kept, however far off it ends: over a
+	large map the search's list of places is full long before the goal) */
+	path_state_destination(bots_path_state, &goal, goal_surface, 1000.f);
 	/* (in parts, bots_search_step; the next search waits for its end) */
 	if (!path_state_find_begin(bots_path_state))
 		return;
@@ -1771,7 +1910,7 @@ static boolean follow_path(
 		real dx = point->x - position->x, dy = point->y - position->y;
 		real length = square_root(dx * dx + dy * dy);
 
-		if (length > 0.6f)
+		if (length > PATH_STEP_REACH)
 		{
 			direction->i = dx / length;
 			direction->j = dy / length;
@@ -4277,8 +4416,9 @@ static short bot_drive_objective(
 /* a driver's stick and facing (the vehicle turns to its driver's facing:
 units.c, vehicles.c). Its goal is its target: a Warthog with no gunner
 drives at it (to run it over), with a gunner circles it some 10 units off; a
-Ghost or a Scorpion turns to its aim (facing, in), closes to its gun's range
-and holds or strafes there. Steering as Halo's AI (actor_moving.c): the way
+Ghost or a Scorpion turns to its aim (facing, in), closes in until it sees
+its target in its gun's range, and there a Ghost strafes and a Scorpion goes
+to and fro. Steering as Halo's AI (actor_moving.c): the way
 to the goal at most three times as far round, at most the tag's
 ai_steering_max_angle off the nose, at the tag's ai_steering_max_throttle.
 Stuck (under a unit in a second, twice running): it backs up 1.5 s, then
@@ -4303,7 +4443,7 @@ static short bot_drive(
 	real throttle = definition->ai_steering_max_throttle > 0.f ? MIN(definition->ai_steering_max_throttle, 1.f) : 1.f;
 	real speed_squared = magnitude_squared3d(&vehicle->object.translational_velocity);
 	boolean target = bot->target_unit != NONE && unit_alive(bot->target_unit);
-	boolean gunner = FALSE, reversing;
+	boolean gunner = FALSE, reversing, dodging = FALSE;
 	real_point3d goal;
 
 	*forward = *strafe = 0.f;
@@ -4434,19 +4574,27 @@ static short bot_drive(
 	else
 	{
 		/* (its aim steers it: closer to its gun's range, back when too close,
-		a Ghost strafing there) */
-		if (distance > weapon->far_range)
+		a Ghost strafing there, a Scorpion going to and fro; to a target out
+		of sight on until it sees it: held at that range behind a hill it
+		would stand there for good) */
+		if (distance > weapon->far_range || !bot->target_visible)
 			*forward = throttle;
 		else if (distance < weapon->near_range)
 			*forward = -0.6f * throttle;
-		else if (kind == _bot_vehicle_scout)
+		else
 		{
 			if ((bot->strafe_timer -= step) <= 0)
 			{
 				bot->strafe_timer = (short)(20 + bot_random() % 45);
 				bot->strafe_direction = (short)(bot_random() & 1 ? 1 : -1);
+				if (kind == _bot_vehicle_tank)
+					bot->strafe_timer *= 2;
 			}
-			*strafe = 0.8f * bot->strafe_direction;
+			dodging = kind == _bot_vehicle_tank;
+			if (dodging)
+				*forward = 0.8f * throttle * bot->strafe_direction;
+			else
+				*strafe = 0.8f * bot->strafe_direction;
 		}
 	}
 	/* stuck: backing up a while (still steering for the goal, which
@@ -4484,6 +4632,7 @@ static short bot_drive(
 		}
 		*forward = throttle;
 		*strafe = 0.f;
+		dodging = FALSE;
 	}
 	bot->drive_path += square_root(vehicle->object.translational_velocity.i * vehicle->object.translational_velocity.i +
 		vehicle->object.translational_velocity.j * vehicle->object.translational_velocity.j) * step;
@@ -4495,8 +4644,8 @@ static short bot_drive(
 		bot->drive_check = TICKS_PER_SECOND;
 		bot->drive_position = *position;
 		bot->drive_path = 0.f;
-		if (!reversing && (fabsf(*forward) > 0.3f || (fabsf(*strafe) > 0.3f && path < DRIVE_STRAFE_BLOCK)) &&
-			moved < 1.f)
+		if (!reversing && moved < 1.f && (dodging || fabsf(*strafe) > 0.3f ? path < DRIVE_STRAFE_BLOCK :
+			fabsf(*forward) > 0.3f))
 		{
 			if (++bot->drive_stuck >= 2)
 			{
@@ -4803,6 +4952,8 @@ static void think(
 	in hand) */
 	if (bot->direct_wait > 0)
 		bot->direct_wait -= step;
+	if (bot->avoid_ticks > 0)
+		bot->avoid_ticks -= step;
 	if (bot->given_up_timer > 0 && (bot->given_up_timer -= step) <= 0)
 	{
 		bot->given_up_timer = 0;
@@ -5082,7 +5233,8 @@ static void think(
 	}
 
 	/* stuck (moving and getting nowhere): around for a while, a jump, and
-	a new path (on foot: a driver has its own, bot_drive) */
+	a new path, round this place for ten seconds (on foot: a driver has its
+	own, bot_drive) */
 	if (vehicle_index == NONE && bot->unstick_timer > 0)
 	{
 		bot->unstick_timer -= step;
@@ -5105,6 +5257,14 @@ static void think(
 				bot->unstick_throttle.j = bot_random() & 1 ? 1.f : -1.f;
 				bot->jump_timer = 1;
 				bot->path_valid = FALSE;
+				/* (move: the way it goes, unit length, none in a fight) */
+				if (move.i != 0.f || move.j != 0.f)
+				{
+					bot->avoid = position;
+					bot->avoid.x += 0.6f * move.i;
+					bot->avoid.y += 0.6f * move.j;
+					bot->avoid_ticks = 10 * TICKS_PER_SECOND;
+				}
 			}
 		}
 		else
