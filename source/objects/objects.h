@@ -469,6 +469,13 @@ void objects_scripting_detach(long parent_object_index, long child_object_index)
 void object_render_debug(long object_index);
 void object_set_position(long object_index, real_point3d const *position, real_vector3d const *forward, real_vector3d const *up);
 void object_translate(long object_index, real_point3d const *new_position, struct location const *new_location);
+#ifdef HALO_N64
+void n64_object_translate_in_place(long object_index);
+void n64_still_objects_forget(void);
+/* counts every connect and disconnect of an object (damage.c: has one been
+made, removed or moved since) */
+extern unsigned long n64_object_map_connections;
+#endif
 long object_new(struct object_placement_data *data);
 void object_attach_to_node(long parent_object_index, long child_object_index, short parent_node_index);
 boolean object_force_inside_bsp(long object_index, real_point3d const *known_good_point);

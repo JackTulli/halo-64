@@ -1104,6 +1104,9 @@ void objects_initialize_for_new_map(
 
 	cluster_partition_make_valid(&collideable_object_cluster_partition);
 	cluster_partition_make_valid(&noncollideable_object_cluster_partition);
+#ifdef HALO_N64
+	n64_still_objects_forget();
+#endif
 	memset(object_globals->last_active_cluster_bits, 0, sizeof(object_globals->last_active_cluster_bits));
 	memset(object_globals->active_cluster_bits, 0, sizeof(object_globals->active_cluster_bits));
 	object_globals->pvs_activation_type = 0;
@@ -1288,6 +1291,85 @@ static boolean n64_object_unpartitioned(
 }
 #endif
 
+#ifdef HALO_N64
+unsigned long n64_object_map_connections;
+
+/* object_translate to the object's own position, which a platform machine does
+every tick (it may have turned or changed size): its bounding sphere, up to
+the whole map wide, was taken from the clusters and put back into the same
+ones. While the sphere is bit for bit the one of the object's last connection
+here, and that connection still stands (object_disconnect_from_map drops the
+entry; a structure BSP switch makes new references), its clusters are the
+same. */
+enum
+{
+	NUMBER_OF_N64_STILL_OBJECTS = 16,
+};
+
+static struct
+{
+	long object_index;
+	long first_cluster_reference_index;
+	real_point3d center;
+	real radius;
+} n64_still_objects[NUMBER_OF_N64_STILL_OBJECTS];
+
+void n64_still_objects_forget(
+	void)
+{
+	csmemset(n64_still_objects, NONE, sizeof(n64_still_objects));
+
+	return;
+}
+
+void n64_object_translate_in_place(
+	long object_index)
+{
+	struct object_header_datum *header = object_header_get(object_index);
+	struct object_datum *object = header->datum;
+	long still_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (NUMBER_OF_N64_STILL_OBJECTS - 1);
+	struct cluster_partition *partition = TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ?
+		&collideable_object_cluster_partition :
+		&noncollideable_object_cluster_partition;
+
+	if (n64_still_objects[still_index].object_index == object_index &&
+		n64_still_objects[still_index].first_cluster_reference_index == object->object.first_cluster_reference_index &&
+		object->object.parent_object_index == NONE &&
+		TEST_FLAG(object->object.flags, _object_connected_to_map_bit) &&
+		!csmemcmp(&n64_still_objects[still_index].center, &object->object.bounding_sphere_center, sizeof(real_point3d)) &&
+		!csmemcmp(&n64_still_objects[still_index].radius, &object->object.bounding_sphere_radius, sizeof(real)))
+	{
+		n64_cluster_partition_refresh(partition, object_index, object->object.first_cluster_reference_index);
+		/* (as object_disconnect_from_map and object_reconnect_to_map) */
+		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
+		{
+			object_deactivate(object_index);
+			if (header->cluster_index != NONE && BIT_VECTOR_TEST_FLAG(players_get_combined_pvs(), header->cluster_index))
+				object_activate(object_index);
+			else if (TEST_FLAG(object->object.flags, _object_deleted_when_deactivated_bit))
+				object_delete(object_index);
+		}
+
+		return;
+	}
+
+	object_translate(object_index, &object->object.position, NULL);
+	/* (a full pool leaves clusters out: not kept) */
+	if (object->object.parent_object_index == NONE &&
+		object->object.first_cluster_reference_index != NONE &&
+		partition->cluster_reference_data->actual_count < partition->cluster_reference_data->maximum_count &&
+		partition->data_reference_data->actual_count < partition->data_reference_data->maximum_count)
+	{
+		n64_still_objects[still_index].object_index = object_index;
+		n64_still_objects[still_index].first_cluster_reference_index = object->object.first_cluster_reference_index;
+		n64_still_objects[still_index].center = object->object.bounding_sphere_center;
+		n64_still_objects[still_index].radius = object->object.bounding_sphere_radius;
+	}
+
+	return;
+}
+#endif
+
 void object_disconnect_from_map(
 	long object_index)
 {
@@ -1296,6 +1378,11 @@ void object_disconnect_from_map(
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 957, DATUM_INDEX_TO_IDENTIFIER(object_index));
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 958, TEST_FLAG(object->object.flags, _object_connected_to_map_bit));
+#ifdef HALO_N64
+	n64_object_map_connections++;
+	if (n64_still_objects[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (NUMBER_OF_N64_STILL_OBJECTS - 1)].object_index == object_index)
+		n64_still_objects[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (NUMBER_OF_N64_STILL_OBJECTS - 1)].object_index = NONE;
+#endif
 
 	if (object->object.parent_object_index!=NONE)
 	{
@@ -1881,6 +1968,9 @@ void object_reconnect_to_map(
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 879, DATUM_INDEX_TO_IDENTIFIER(object_index));
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 880, !TEST_FLAG(object->object.flags, _object_connected_to_map_bit));
+#ifdef HALO_N64
+	n64_object_map_connections++;
+#endif
 
 	if (object->object.parent_object_index!=NONE)
 	{
@@ -2310,6 +2400,9 @@ void objects_reconnect_to_structure_bsp(
 
 	struct object_iterator iterator;
 
+#ifdef HALO_N64
+	n64_still_objects_forget();
+#endif
 	object_iterator_new(&iterator, _object_mask_all, 0);
 	
 	while(object = (struct object_datum *)object_iterator_next(&iterator))
