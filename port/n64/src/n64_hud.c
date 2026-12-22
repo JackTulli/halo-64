@@ -71,11 +71,30 @@ most meter textures the player count's HUDs draw at once (meter_layout) */
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 /* uploads of a sprite's rectangle kept as recordings (below) */
 #define UPLOAD_BLOCKS 48
-/* the heap a view's recording is begun with (n64_render_make_room): its
-commands come in pieces that double in size (rdpq's up to ~16 KB), and the
-sprites and uploads it loads come out of it too */
-#define RECORDING_ROOM_PIECE (18 * 1024)
-#define RECORDING_ROOM_PIECES 3
+/* the heap a view's recording is begun with (n64_render_make_room), in
+pieces to be had at once: the recording and the sprites and uploads it loads
+come out of it. libdragon records into two chains of chunks, the RSP's
+commands and the RDP's, each chunk twice the last from 256 bytes on: a
+view's HUD takes 4 to 8 KB (chunks of up to 2 KB), with the scores of ten
+players shown 16 KB (up to 4 KB), and pieces of 4.5 KB hold both chains that
+far. A longer recording's 8 and 16 KB chunks come out of what larger pieces
+there are or out of the uncached blocks' reserve (n64_main.c), as far as
+n64_hud_recording_limit lets it grow */
+#define RECORDING_ROOM_PIECE 4608
+#define RECORDING_ROOM_PIECES 7
+/* the pieces that hold rdpq's largest chunk (~16 KB) too: where the heap has
+them, nothing else is looked for. On a full map its free room is in many
+pieces and these were often not there, with 100 KB free: each view's HUD was
+then drawn anew every frame (recording_room) */
+#define RECORDING_LARGE_PIECE (18 * 1024)
+#define RECORDING_LARGE_PIECES 3
+/* the free heap under which the models fill it (they stop at 96 KB,
+n64_render.c's MODEL_HEAP_MARGIN) */
+#define RECORDING_FULL_HEAP (192 * 1024)
+/* the most the views' recordings take together of what the uncached blocks'
+reserve lends a full heap; the loan's other 8 KB are for the recordings just
+replaced, whose memory comes back once the RSP is past them */
+#define RECORDINGS_LENT (24 * 1024)
 /* the largest image (the room asset_load takes for it, and 1 KB) that
 decides on the whole heap's room: a 128x128 image at 2 bytes a texel -- its
 texels, its sprite headers and the room left for decompressing it where it
@@ -163,6 +182,14 @@ static struct
 	int mode;
 	surface_t blip;
 	rspq_block_t *recordings[MAXIMUM_VIEWS];
+	/* the heap each view's last recording took (0: not known, asked again);
+	what the uncached blocks had taken when the one under way began, and the
+	bytes at which it is ended (n64_hud_recording_limit; 0: none); whether a
+	full heap's large pieces were once missing on this map (recording_room);
+	and the times a view found no room for a recording without the limit */
+	unsigned long recorded_bytes[MAXIMUM_VIEWS], recorded_from, recorded_limit;
+	int recorded_pieces;
+	unsigned char recorded_refused[MAXIMUM_VIEWS];
 	unsigned long view_frames[MAXIMUM_VIEWS];
 	int view;      /* the view begun */
 	int recording; /* the view being recorded, or -1 */
@@ -590,6 +617,7 @@ static void release_sprites(void)
 #ifdef HALO_N64_CUSTOM_MAPS
 	hud.passed = 0;
 #endif
+	hud.recorded_pieces = 0;
 	push_out_reset(1);
 	hud.marker_sprite = -1;
 	hud.marker_bytes = 0;
@@ -612,6 +640,7 @@ static void drop_made(void)
 		if (hud.recordings[i])
 			rdpq_call_deferred((void (*)(void *))rspq_block_free, hud.recordings[i]);
 		hud.recordings[i] = NULL;
+		hud.recorded_bytes[i] = 0;
 	}
 	for (int i = 0; i < upload_count; i++)
 	{
@@ -1281,6 +1310,7 @@ static void release_sprites(void)
 		hud.missing[i] = 0;
 		hud.sprite_wide[i] = 0;
 	}
+	hud.recorded_pieces = 0;
 	push_out_reset(1);
 	hud.marker_sprite = -1;
 	hud.marker_bytes = 0;
@@ -1292,6 +1322,7 @@ static void release_sprites(void)
 		if (hud.recordings[i])
 			rdpq_call_deferred((void (*)(void *))rspq_block_free, hud.recordings[i]);
 		hud.recordings[i] = NULL;
+		hud.recorded_bytes[i] = 0;
 	}
 	for (int i = 0; i < upload_count; i++)
 	{
@@ -1981,17 +2012,32 @@ void n64_hud_state_lost(void)
 	hud.tmem_pixels = NULL;
 }
 
-/* the views' recordings dropped (the display changed size: high detail), each
-recorded again the next time its view is drawn */
-void n64_hud_forget_recordings(void)
+/* the recordings of the views from first on dropped, each recorded again the
+next time its view is drawn */
+static void forget_recordings(int first)
 {
 	n64_render_park_rdp_output();
-	for (int i = 0; i < MAXIMUM_VIEWS; i++)
+	for (int i = first; i < MAXIMUM_VIEWS; i++)
 	{
 		if (hud.recordings[i])
 			rdpq_call_deferred((void (*)(void *))rspq_block_free, hud.recordings[i]);
 		hud.recordings[i] = NULL;
+		hud.recorded_bytes[i] = 0;
 	}
+}
+
+/* (the display changed size: high detail) */
+void n64_hud_forget_recordings(void)
+{
+	forget_recordings(0);
+}
+
+/* the count of views changed: the views there are no more keep no recording */
+static void view_count_changed(int count)
+{
+	push_out_reset(0);
+	if (count >= 0 && count < hud.view_count)
+		forget_recordings(count);
 }
 
 #if HUD_PACKING
@@ -1999,7 +2045,7 @@ void n64_hud_forget_recordings(void)
 void n64_hud_set_view_count(int count)
 {
 	if (count != hud.view_count)
-		push_out_reset(0);
+		view_count_changed(count);
 	hud.view_count = count;
 	hud_frame++;
 }
@@ -2007,7 +2053,7 @@ void n64_hud_set_view_count(int count)
 void n64_hud_set_view_count(int count)
 {
 	if (count != hud.view_count)
-		push_out_reset(0);
+		view_count_changed(count);
 	hud.view_count = count;
 }
 #endif
@@ -2028,6 +2074,97 @@ int n64_hud_inset(void)
 			hud.inset = 0;
 	}
 	return hud.inset;
+}
+
+/* the heap the views' recordings take, view's as much as its last */
+static unsigned long recordings_bytes(int view)
+{
+	unsigned long bytes = 0;
+
+	for (int i = 0; i < MAXIMUM_VIEWS; i++)
+		bytes += i == view || hud.recordings[i] ? hud.recorded_bytes[i] : 0;
+	return bytes;
+}
+
+/* what the reserve lent the heap that the models do not count as free
+(n64_render.c's load_model), so that they find the room they had before
+there was a loan: all of it while the heap still has large pieces (a
+recording then came out of the models' room), and, once it has not (the HUD
+was then drawn anew each frame), what no recording has */
+unsigned long n64_hud_recordings_room(void)
+{
+	unsigned long lent = N64_UNCACHED_RESERVE - n64_uncached_reserve_bytes(), bytes = hud.recorded_pieces ? recordings_bytes(-1) : 0;
+
+	return lent > bytes ? lent - bytes : 0;
+}
+
+/* room made for the view's recording; 0: there is none. On a heap with much
+free, large pieces. From the first recording on a full heap to the map's end
+the uncached blocks' reserve lends the heap a part, and small pieces will do
+while the views' recordings take no more than RECORDINGS_LENT. Past it (the
+scores of many players shown in several views) large pieces again, one more
+for the lent part, or no recording: a view that finds none is taken for small
+again after HUD_RETRY_VIEWS */
+static int recording_room(int view)
+{
+	hud.recorded_from = n64_uncached_taken();
+	hud.recorded_limit = 0;
+	/* (no loan yet; a heap with RECORDING_FULL_HEAP in one piece has both the
+	pieces and the room, and is not counted: that takes 0.4 ms) */
+	if (n64_uncached_reserve_bytes() == N64_UNCACHED_RESERVE)
+	{
+		if (n64_heap_has(RECORDING_FULL_HEAP))
+		{
+			hud.recorded_pieces = 0;
+			return 1;
+		}
+		hud.recorded_pieces = !n64_heap_has_pieces(RECORDING_LARGE_PIECE, RECORDING_LARGE_PIECES - 1, RECORDING_LARGE_PIECE);
+		if (!hud.recorded_pieces && n64_heap_free() >= RECORDING_FULL_HEAP)
+			return 1;
+	}
+	n64_uncached_reserve_lend();
+	if (!hud.recorded_pieces)
+		hud.recorded_pieces = !n64_heap_has_pieces(RECORDING_LARGE_PIECE, RECORDING_LARGE_PIECES, RECORDING_LARGE_PIECE);
+	if (!n64_uncached_reserve_missing() && recordings_bytes(view) <= RECORDINGS_LENT)
+	{
+		hud.recorded_limit = RECORDINGS_LENT + 1 - recordings_bytes(-1);
+		return n64_render_make_room(RECORDING_ROOM_PIECE, RECORDING_ROOM_PIECES);
+	}
+	if (n64_render_make_room(RECORDING_LARGE_PIECE, RECORDING_LARGE_PIECES + 1))
+		return 1;
+	if (++hud.recorded_refused[view] >= HUD_RETRY_VIEWS)
+		hud.recorded_refused[view] = hud.recorded_bytes[view] = 0;
+	return 0;
+}
+
+static void draw_markers(void);
+
+/* (each quad, text and fill, and each texture of HUD STYLE 64's, before it is
+recorded, and at the view's end) a recording made in small pieces is ended
+once the views' recordings take more than RECORDINGS_LENT, or the reserve is
+spent: shown this once, its memory back when the RSP is past it, the rest of
+the view's HUD drawn as it goes. So such a recording
+cannot run out of memory, which halts the game: with at most 24 KB taken one
+of its two chains at most has its 8 KB chunk and none a larger one, and what
+is recorded between two calls (a quad, a line of text) needs at most a 16 KB
+chunk in the one and an 8 KB chunk in the other: the reserve's 32 KB hold
+both where the heap has no piece for them */
+void n64_hud_recording_limit(void)
+{
+	rspq_block_t *recording;
+
+	if (hud.recording < 0 || !hud.recorded_limit ||
+		(n64_uncached_taken() - hud.recorded_from < hud.recorded_limit && !n64_uncached_reserve_missing()))
+		return;
+	recording = rspq_block_end();
+	hud.recorded_bytes[hud.recording] = RECORDINGS_LENT + 1;
+	hud.recording = -1;
+	hud.live = 1;
+	draw_markers();
+	rspq_block_run(recording);
+	n64_render_park_rdp_output();
+	rdpq_call_deferred((void (*)(void *))rspq_block_free, recording);
+	n64_hud_state_lost();
 }
 
 int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
@@ -2106,7 +2243,7 @@ int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
 	}
 	if (live_next_take(view))
 		hud.live = 1;
-	else if (n64_render_make_room(RECORDING_ROOM_PIECE, RECORDING_ROOM_PIECES))
+	else if (recording_room(view))
 	{
 		hud.recording = view;
 		rspq_block_begin();
@@ -2171,6 +2308,7 @@ static void draw_markers(void)
 void n64_hud_end(void)
 {
 	n64_profile_zone = 0;
+	n64_hud_recording_limit();
 	if (hud.recording >= 0)
 	{
 		rspq_block_t *recording = rspq_block_end();
@@ -2179,6 +2317,7 @@ void n64_hud_end(void)
 		if (hud.recordings[hud.recording])
 			rdpq_call_deferred((void (*)(void *))rspq_block_free, hud.recordings[hud.recording]);
 		hud.recordings[hud.recording] = recording;
+		hud.recorded_bytes[hud.recording] = n64_uncached_taken() - hud.recorded_from;
 		hud.recording = -1;
 		draw_markers();
 		rspq_block_run(recording);
@@ -2595,6 +2734,7 @@ static void draw_rotated(const struct n64_hud_quad *quad, const surface_t *surfa
 
 void n64_hud_quad(const struct n64_hud_quad *in)
 {
+	n64_hud_recording_limit();
 #if HUD_PACKING
 	struct n64_hud_quad cropped;
 	int packed = in->sprite >= 0 && in->sprite < MAXIMUM_SPRITES && hud.has_packed[in->sprite] ?
@@ -2874,6 +3014,7 @@ void n64_hud_text(int x, int y, unsigned long color, const char *text)
 {
 	struct n64_font *font;
 
+	n64_hud_recording_limit();
 	if (hud.dump)
 		debugf("hud text %d,%d: %s\n", x, y, text);
 	hud.mode = _mode_none;
@@ -2930,6 +3071,7 @@ float n64_hud_text_squeezed(int x, int y, unsigned long color, const char *text,
 		n64_hud_text(x, y, color, text);
 		return n64_hud_text_width(text);
 	}
+	n64_hud_recording_limit();
 	hud.mode = _mode_none;
 	hud.tmem_pixels = NULL;
 	n64_text_draw_scaled(hud_font, (float)x, y + n64_font_ascent(hud_font), color, text, n64_render_hud_squeeze() * scale);
@@ -2939,6 +3081,7 @@ float n64_hud_text_squeezed(int x, int y, unsigned long color, const char *text,
 /* a rectangle of one colour, 0xAARRGGBB blended, over the HUD */
 void n64_hud_fill(float x0, float y0, float x1, float y1, unsigned long argb)
 {
+	n64_hud_recording_limit();
 	hud.mode = _mode_none;
 	hud.tmem_pixels = NULL;
 	rdpq_sync_pipe();
@@ -2962,6 +3105,7 @@ void n64_hud_blip(float x, float y, float width, float height, unsigned long col
 		debugf("hud blip %d,%d size %d color %08lx\n", (int)x, (int)y, (int)width, color);
 	if (!(color & 0xF0F0F0) || !hud.blip.buffer)
 		return;
+	n64_hud_recording_limit();
 	set_state(_mode_blip, 0);
 	rdpq_set_prim_color(over_color(color & 0xFFFFFF));
 	/* what rdpq_tex_blit drew (its one strip: the dot's upload, then the

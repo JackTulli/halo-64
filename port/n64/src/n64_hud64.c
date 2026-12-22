@@ -489,6 +489,7 @@ HOT static void rectangle(int x, int y, int s0, int t0, int w, int h, int scale,
 	int sx = scale * draw.m.xs, sy = scale;
 	float x0 = (float)(x * draw.m.xs), y0 = (float)y, x1 = x0 + w * sx, y1 = y0 + h * sy;
 
+	n64_hud_recording_limit();
 	if (sx == 1 && sy == 1)
 	{
 		if (flip_x)
