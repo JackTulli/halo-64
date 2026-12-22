@@ -83,9 +83,15 @@ void n64_display_set_room(void **starts, const unsigned long *sizes, const char 
 void n64_display_lend_room(int on);
 int n64_render_home_in_use(void);
 int n64_render_view_models_hidden(void);
-/* a reserve for libdragon's uncached blocks (n64_main.c) */
+/* a reserve for libdragon's uncached blocks (n64_main.c); the part of it lent
+to a full heap for the HUD's recordings; and the heap's bytes uncached blocks
+took so far */
 #define N64_UNCACHED_RESERVE (64 * 1024)
+#define N64_UNCACHED_RESERVE_LENT (32 * 1024)
 int n64_uncached_reserve_take(void);
+void n64_uncached_reserve_lend(void);
+unsigned long n64_uncached_reserve_bytes(void);
+unsigned long n64_uncached_taken(void);
 void n64_uncached_reserve_release(void);
 void n64_uncached_reserve_settle(void);
 int n64_uncached_reserve_missing(void);
@@ -934,6 +940,10 @@ the half-size set */
 void n64_hud_set_wide(int on, unsigned long room);
 /* the views' HUD recordings dropped (the display changed size) */
 void n64_hud_forget_recordings(void);
+/* the room lent for them that is not the models', and the check that ends a
+recording before it can run out of memory (n64_hud.c) */
+unsigned long n64_hud_recordings_room(void);
+void n64_hud_recording_limit(void);
 /* room on the heap for count blocks of size bytes at once, models dropped
 from the cache for it; 0 if it can't be made (n64_render.c; not while
 recording a block) */

@@ -573,6 +573,9 @@ unsigned long n64_heap_uncached_asked(int align, unsigned long size)
 	return size >= HEAP_UNCACHED_ABUT ? ((size + 8 + (unsigned long)align - 1) & ~((unsigned long)align - 1)) - 8 : size;
 }
 
+/* the bytes heap_uncached has given, never taken off (n64_uncached_taken) */
+static unsigned long uncached_taken;
+
 static void *heap_uncached(int align, size_t size)
 {
 	void *block;
@@ -585,6 +588,7 @@ static void *heap_uncached(int align, size_t size)
 	block = memalign(align, n64_heap_uncached_asked(align, size));
 	if (!block)
 		return NULL;
+	uncached_taken += size;
 	data_cache_hit_invalidate(block, size);
 	return UncachedAddr(block);
 }
@@ -596,9 +600,16 @@ chunks rspq and rdpq record into, up to 32 KB -- and the HUD's recording ran
 out on Blood Gulch in high detail (its sprites, loaded while it recorded,
 took the room it had begun with). A reserve is kept: when the heap has no
 room the reserve is given back and the block tried again, and the renderer
-takes room for it again at its next frame (n64_render_frame_begin). */
+takes room for it again at its next frame (n64_render_frame_begin).
+
+From the first HUD recording on a full heap has N64_UNCACHED_RESERVE_LENT of
+the reserve until the map's end (n64_uncached_reserve_lend): it pays for the
+views' recordings, then made in small pieces (n64_hud.c's recording_room), so
+that the models keep the room they had. The 32 KB left hold the two chunks a
+recording may still ask for when the heap has no piece for them, 16 KB and 8
+KB (n64_hud_recording_limit). */
 static void *uncached_reserve;
-static int uncached_reserve_spent;
+static int uncached_reserve_spent, uncached_reserve_lent;
 
 static void *heap_uncached_or_reserve(int align, size_t size)
 {
@@ -654,12 +665,33 @@ void n64_uncached_block_resize(void *block, unsigned long size, unsigned long ne
 		data_cache_hit_invalidate(resized + size, new_size - size);
 }
 
+unsigned long n64_uncached_reserve_bytes(void)
+{
+	return N64_UNCACHED_RESERVE - (uncached_reserve_lent ? N64_UNCACHED_RESERVE_LENT : 0);
+}
+
+unsigned long n64_uncached_taken(void)
+{
+	return uncached_taken;
+}
+
 /* the reserve taken (again); the number of times it was spent, so far */
 int n64_uncached_reserve_take(void)
 {
 	if (!uncached_reserve)
-		uncached_reserve = malloc(N64_UNCACHED_RESERVE);
+		uncached_reserve = malloc(n64_uncached_reserve_bytes());
 	return uncached_reserve != NULL;
+}
+
+/* (n64_hud.c's recording_room) the reserve's end given to the heap, until the
+reserve is released (a block made smaller stays where it is) */
+void n64_uncached_reserve_lend(void)
+{
+	if (uncached_reserve_lent)
+		return;
+	uncached_reserve_lent = 1;
+	if (uncached_reserve)
+		uncached_reserve = (realloc)(uncached_reserve, n64_uncached_reserve_bytes());
 }
 
 /* the reserve made again where the heap has room now (the end of a game:
@@ -674,6 +706,7 @@ void n64_uncached_reserve_release(void)
 {
 	free(uncached_reserve);
 	uncached_reserve = NULL;
+	uncached_reserve_lent = 0;
 }
 
 int n64_uncached_reserve_missing(void)

@@ -3283,7 +3283,8 @@ static int load_model(int index, int tier, int gun_first)
 			models.missing++;
 			return 0;
 		}
-		unsigned long needed = model_allocation(model, margin + (loading_lowest ? PROJECTILE_MODEL_MARGIN : 0));
+		unsigned long needed = model_allocation(model, margin + (loading_lowest ? PROJECTILE_MODEL_MARGIN : 0) +
+			n64_hud_recordings_room());
 		/* (the total alone passed on a heap cut up by models loaded and
 		dropped: memalign then found no piece the model's size, nothing was
 		dropped for it, and the model was drawn as nothing frame after
@@ -4392,7 +4393,7 @@ void n64_render_frame_begin(void)
 	(the model cache drops what it must) and taken again */
 	if (n64_uncached_reserve_missing() && display_mode != DISPLAY_MENU)
 	{
-		n64_render_make_room(N64_UNCACHED_RESERVE, 1);
+		n64_render_make_room(n64_uncached_reserve_bytes(), 1);
 		if (n64_uncached_reserve_take())
 			debugf("n64: the uncached blocks' reserve was spent (%d so far), taken again\n",
 				n64_uncached_reserve_spent());
