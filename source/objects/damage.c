@@ -403,9 +403,18 @@ void damage_dispose(void)
 	return;
 }
 
+#ifdef HALO_N64
+/* the map has made a scenery object with a shield of its own (a Covenant
+shield stand): objects.c n64_object_idle looks for one that was hit */
+boolean n64_shield_scenery = FALSE;
+#endif
+
 void damage_initialize_for_new_map(void)
 {
 	global_debug_damage_object_index = NONE;
+#ifdef HALO_N64
+	n64_shield_scenery = FALSE;
+#endif
 	return;
 }
 
@@ -451,6 +460,10 @@ void object_initialize_vitality(
 	object->object.maximum_shield_vitality = maximum_shield_vitality;
 	object->object.body_vitality = maximum_body_vitality > 0.f ? 1.f : 0.f;
 	object->object.shield_vitality = maximum_shield_vitality > 0.f ? 1.f : 0.f;
+#ifdef HALO_N64
+	if (maximum_shield_vitality > 0.f && object->object.type == _object_type_scenery)
+		n64_shield_scenery = TRUE;
+#endif
 	return;
 }
 

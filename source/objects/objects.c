@@ -4942,6 +4942,8 @@ void objects_garbage_collection(
 
 
 #ifdef HALO_N64
+extern boolean n64_shield_scenery; /* (damage.c) */
+
 /* an object that waits for something else to change it: an item lying at
 rest (its update only keeps it so -- item physics runs while it is not at
 rest, and whatever moves it clears that first), an empty vehicle at rest
@@ -4962,7 +4964,18 @@ static boolean n64_object_idle(
 	if (TEST_FLAG(_object_mask_item, header->type))
 		return TEST_FLAG(object->object.flags, _object_at_rest_bit) && !n64_object_holstered(header);
 	if (header->type == _object_type_scenery)
+	{
+		/* (a shield stand is not while its hit still shows or its shield is
+		down or fills: both ran at a quarter speed, the red for 8 seconds
+		and the shield down for 28. No other scenery has a shield: one flag
+		tested on a map without a stand) */
+		if (n64_shield_scenery && object->object.maximum_shield_vitality > 0.f &&
+			(object->object.shield_damage_decay_timer != NONE || object->object.shield_vitality < 1.f))
+		{
+			return FALSE;
+		}
 		return object->object.animation.animation_graph_index == NONE;
+	}
 	if (header->type == _object_type_vehicle && TEST_FLAG(object->object.flags, _object_at_rest_bit))
 	{
 		long child_index;
