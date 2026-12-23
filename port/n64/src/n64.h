@@ -422,6 +422,8 @@ void n64_render_keep_model(int model_tag_index);
 an object that is in the view (its n64_object.key) */
 extern int n64_object_poses_wait;
 void n64_object_pose_wanted(long object_index);
+/* whether a model is longer than its vertices' 16 bits reach (n64_render.c, long_objects) */
+int n64_render_model_long(int model_tag_index);
 /* the model tags of the objects in the world, each once (n64_render_game.c) */
 int n64_render_game_world_models(short *tags, int most);
 /* n64_render_object for an object whose node matrices are in another order:
