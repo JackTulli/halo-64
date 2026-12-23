@@ -1216,7 +1216,7 @@ static void space_sky_load(const char *map_name)
 	/* (decoration: only with room to spare) */
 	if (size < 64 || n64_heap_free() < (unsigned long)size + 256 * 1024 ||
 		!(space.data = malloc(size)) || fread(space.data, 1, size, file) != (size_t)size ||
-		memcmp(space.data, "H64K", 4) || space.data[4] || space.data[5] < 2 || space.data[5] > 3)
+		memcmp(space.data, "H64K", 4) || (!space.data[4] && space.data[5] < 2))
 	{
 		fclose(file);
 		free(space.data);
@@ -1225,8 +1225,7 @@ static void space_sky_load(const char *map_name)
 		return;
 	}
 	fclose(file);
-	/* (version 2: a space map's; 3: a painted sky) */
-	if (space.data[5] == 3)
+	if (painted_sky_file(space.data))
 	{
 		if (!painted_sky_load(size))
 		{
@@ -1442,7 +1441,7 @@ static void space_sky_push(void)
 	t3d_matrix_push(matrix);
 }
 
-/* ---------- a planet's sky (levels/<map>.sky, version 3)
+/* ---------- a planet's sky (levels/<map>.sky, n64_painted_sky.h)
 
 Halo's sky model of a clear afternoon: a dome, Threshold, Basis, the ring
 and the clouds, one blended over another. Here nothing is blended: the
@@ -1500,17 +1499,21 @@ static void draw_painted_sky(const struct n64_view *view)
 	rdpq_set_other_modes_raw(PAINTED_SKY_MODE);
 	for (int b = 0; b < count; b++)
 	{
-		float cone[5];
+		float cone[5], sides[4][4];
 		int covered, loaded = -2;
 
 		painted_box_cone(&v, &boxes[b], cone);
+		/* (half a pixel wider: the RSP rounds a corner's place to a quarter) */
+		painted_box_sides(&v, &boxes[b], 0.5f, sides);
 		covered = painted_cone_inside(h->cover, cone);
 		rdpq_set_scissor(boxes[b].x0, boxes[b].y0, boxes[b].x1, boxes[b].y1);
 		for (int i = 0; i < h->piece_count; i++)
 		{
 			const struct painted_piece *piece = &pieces[i];
+			const uint8_t *corners = space.data + h->vertices + piece->vertices;
 
-			if ((covered && piece->is_dome) || !painted_cones_meet(piece->cone, cone))
+			if ((covered && piece->is_dome) || !painted_cones_meet(piece->cone, cone) ||
+				painted_piece_beside((const int16_t *)corners, piece->outline_count, sides))
 				continue;
 			if (piece->texture != loaded)
 			{
@@ -1531,7 +1534,7 @@ static void draw_painted_sky(const struct n64_view *view)
 				pushed = 1;
 				loaded = piece->texture;
 			}
-			t3d_vert_load((T3DVertPacked *)(space.data + h->vertices + piece->vertices), 0, piece->vertex_count);
+			t3d_vert_load((T3DVertPacked *)corners, 0, piece->vertex_count);
 			t3d_tri_draw_strip_and_sync((int16_t *)(space.data + h->indices + piece->indices), piece->index_count);
 		}
 	}

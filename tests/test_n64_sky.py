@@ -92,13 +92,13 @@ def made(p):
 
 
 class File:
-    """levels/<map>.sky, version 3, as the renderer reads it"""
+    """levels/<map>.sky, version 4, as the renderer reads it"""
 
     def __init__(self, data):
         self.data = data
         (magic, version, pieces, textures, windows, *self.at) = struct.unpack_from(">4s4H8I", data, 0)
-        assert (magic, version) == (b"H64K", 3)
-        self.pieces = [struct.unpack_from(">4fhHHHII", data, self.at[0] + i * 32) for i in range(pieces)]
+        assert (magic, version) == (b"H64K", 4)
+        self.pieces = [struct.unpack_from(">4fhBBHHII", data, self.at[0] + i * 32) for i in range(pieces)]
         self.textures = [struct.unpack_from(">I4B4H", data, self.at[1] + i * 16) for i in range(textures)]
         self.windows = [struct.unpack_from(">4f4H", data, self.at[2] + i * 24) for i in range(windows)]
         self.corner_count, self.number_count, self.vertex_bytes, self.index_bytes = struct.unpack_from(">2H2I", data, 44)
@@ -107,14 +107,14 @@ class File:
 
     def triangles(self, piece):
         vertices = []
-        for i in range(piece[6]):
-            pair = self.at[5] + piece[8] + i // 2 * 32
+        for i in range(piece[7]):
+            pair = self.at[5] + piece[9] + i // 2 * 32
             position = struct.unpack_from(">3h", self.data, pair + i % 2 * 8)
             colour = struct.unpack_from(">3B", self.data, pair + 16 + i % 2 * 4)
             texel = struct.unpack_from(">2h", self.data, pair + 24 + i % 2 * 4)
             vertices.append(([c / sky.SKY_FIXED for c in position], [c / 255 for c in colour], [c / 32 for c in texel]))
         out, run = [], []
-        for index in struct.unpack_from(f">{piece[7]}H", self.data, self.at[6] + piece[9]):
+        for index in struct.unpack_from(f">{piece[8]}H", self.data, self.at[6] + piece[10]):
             run = [index & 0x7FFF] if index & 0x8000 else run + [index]
             if len(run) >= 3:
                 a, b, c = (vertices[i] for i in run[-3:])
@@ -228,7 +228,8 @@ class PaintedSkyTests(unittest.TestCase):
         self.assertEqual(f.windows[0][4:], (0, 3, 3, 2))
         self.assertEqual(struct.unpack_from(">5H", self.data, f.at[4]), (0, 1, 2, 2, 5))
         for piece in f.pieces:
-            _, _, _, _, texture, _, vertices, indices, vertex, index = piece
+            _, _, _, _, texture, _, outline, vertices, indices, vertex, index = piece
+            self.assertTrue(3 <= outline <= vertices)
             self.assertLess(texture, len(f.textures))
             # (a load of the vertex cache, the indices beside it)
             self.assertLessEqual(indices * 2 + 8, (sky.VERTEX_CACHE - vertices) * sky.CACHED_CORNER)
@@ -263,6 +264,23 @@ class PaintedSkyTests(unittest.TestCase):
             for _, _, corners in shape:
                 for position, _, _ in corners:
                     self.assertGreaterEqual(sky.dot(piece[:3], sky.unit(position)), piece[3] - 1e-5)
+
+    def test_outlines_hold_their_pieces(self):
+        # (the renderer leaves out a piece whose outline's corners all lie
+        # past one side of a box)
+        for piece in self.file.pieces:
+            places = [struct.unpack_from(">3h", self.data, self.file.at[5] + piece[9] + i // 2 * 32 + i % 2 * 8)
+                      for i in range(piece[7])]
+            around = places[:piece[6]]
+            sides = [sky.cross(a, b) for a, b in zip(around, around[1:] + around[:1])]
+            for i, p in enumerate(places):
+                # (a unit of the file's off a side: the eye's 1 in 16,384)
+                past = min(sky.dot(sky.unit(n), p) for n in sides)
+                self.assertGreater(past, -1.0)
+                if i < piece[6]:
+                    self.assertLess(past, 1e-6)
+        # (no more corners than it takes: four of the dome's ten or fifteen)
+        self.assertEqual({p[6] for p in self.file.pieces if p[5]}, {4})
 
     def test_whole_upper_half_drawn(self):
         rng = random.Random(1)

@@ -1,4 +1,4 @@
-/* A painted sky's file (levels/<map>.sky, version 3: tools/n64/sky.py) and
+/* A painted sky's file (levels/<map>.sky, version 4: tools/n64/sky.py) and
 the boxes of the picture its windows show it in: no drawing here
 (n64_render.c, draw_painted_sky), so that a host test compiles it
 (tests/test_n64_painted_sky.c). */
@@ -29,7 +29,10 @@ struct painted_piece
 	float cone[4];
 	/* its texture (-1: its corners' colours alone) */
 	int16_t texture;
-	uint16_t is_dome, vertex_count, index_count;
+	/* its first corners are its outline: seen from the eye the piece lies
+	inside them */
+	uint8_t is_dome, outline_count;
+	uint16_t vertex_count, index_count;
 	/* bytes from the file's vertices and indices; its indices lie past those
 	of the piece before */
 	uint32_t vertices, indices;
@@ -85,6 +88,13 @@ static int painted_section(uint32_t bytes, uint32_t *end, uint32_t offset, uint3
 	return 1;
 }
 
+/* whether a sky's file is a painted sky's, of any version (painted_sky_check
+knows the one it reads), not a space map's (version 2) */
+static int painted_sky_file(const uint8_t *file)
+{
+	return file[4] || file[5] != 2;
+}
+
 /* the file's header when all of it can be drawn as it is, or NULL (cold: once
 a map, so small before fast) */
 static __attribute__((cold)) const struct painted_header *painted_sky_check(const void *data, uint32_t bytes)
@@ -98,7 +108,7 @@ static __attribute__((cold)) const struct painted_header *painted_sky_check(cons
 	const float *corners;
 	uint32_t end = sizeof(*h), index_end = 0;
 
-	if (bytes < sizeof(*h) || memcmp(h->magic, "H64K", 4) || h->version != 3 || !h->piece_count ||
+	if (bytes < sizeof(*h) || memcmp(h->magic, "H64K", 4) || h->version != 4 || !h->piece_count ||
 		!painted_section(bytes, &end, h->pieces, h->piece_count, sizeof(*piece)) ||
 		!painted_section(bytes, &end, h->textures, h->texture_count, sizeof(*texture)) ||
 		!painted_section(bytes, &end, h->windows, h->window_count, sizeof(*window)) ||
@@ -116,6 +126,7 @@ static __attribute__((cold)) const struct painted_header *painted_sky_check(cons
 
 		if (piece->texture < -1 || piece->texture >= h->texture_count || (piece->vertices & 31) ||
 			(piece->indices & 7) || piece->vertex_count < 3 || piece->vertex_count > PAINTED_CACHE ||
+			piece->outline_count < 3 || piece->outline_count > piece->vertex_count ||
 			piece->index_count * 2 + 8 > (PAINTED_CACHE - piece->vertex_count) * PAINTED_CACHED_CORNER ||
 			piece->vertices > h->vertex_bytes ||
 			(piece->vertex_count + 1) / 2 * 32u > h->vertex_bytes - piece->vertices ||
@@ -495,24 +506,56 @@ static int painted_sky_boxes(const struct painted_header *h, const struct painte
 	return count;
 }
 
+/* a box's four sides as planes through the eye (n: x . n is not under 0 for a
+direction inside; not unit vectors), the box wider by some pixels all round */
+static void painted_box_sides(const struct painted_view *v, const struct painted_box *b, float wider,
+	float sides[4][4])
+{
+	float center_x = (v->x0 + v->x1) * 0.5f, center_y = (v->y0 + v->y1) * 0.5f;
+
+	for (int k = 0; k < 3; k++)
+	{
+		sides[0][k] = v->right[k] * v->scale_x + v->forward[k] * (center_x - b->x0 + wider);
+		sides[1][k] = v->forward[k] * (b->x1 - center_x + wider) - v->right[k] * v->scale_x;
+		sides[2][k] = v->forward[k] * (center_y - b->y0 + wider) - v->up[k] * v->scale_y;
+		sides[3][k] = v->up[k] * v->scale_y + v->forward[k] * (b->y1 - center_y + wider);
+	}
+}
+
+/* whether a piece lies past one side of a box: all its outline's corners do
+(tiny3d's: two in 32 bytes, their places first). The cones leave out most
+pieces for less; of those they let through this leaves out four in ten */
+static int painted_piece_beside(const int16_t *corners, int count, float sides[4][4])
+{
+	for (int i = 0; i < 4; i++)
+	{
+		int k = 0;
+
+		while (k < count)
+		{
+			const int16_t *c = corners + (k >> 1) * 16 + (k & 1) * 4;
+
+			if (c[0] * sides[i][0] + c[1] * sides[i][1] + c[2] * sides[i][2] >= 0.f)
+				break;
+			k++;
+		}
+		if (k == count)
+			return 1;
+	}
+	return 0;
+}
+
 /* four planes about the part of the view that holds all of its boxes (n, w:
 x . n + w is not under 0 inside; not unit vectors), of positions in world
 units x scale */
 static void painted_boxes_planes(const struct painted_view *v, const struct painted_box *b, int count, float scale,
 	float planes[4][4])
 {
-	float center_x = (v->x0 + v->x1) * 0.5f, center_y = (v->y0 + v->y1) * 0.5f;
 	struct painted_box all = b[0];
 
 	for (int i = 1; i < count; i++)
 		all = painted_box_both(&all, &b[i]);
-	for (int k = 0; k < 3; k++)
-	{
-		planes[0][k] = v->right[k] * v->scale_x + v->forward[k] * (center_x - all.x0);
-		planes[1][k] = v->forward[k] * (all.x1 - center_x) - v->right[k] * v->scale_x;
-		planes[2][k] = v->forward[k] * (center_y - all.y0) - v->up[k] * v->scale_y;
-		planes[3][k] = v->up[k] * v->scale_y + v->forward[k] * (all.y1 - center_y);
-	}
+	painted_box_sides(v, &all, 0.f, planes);
 	for (int i = 0; i < 4; i++)
 		planes[i][3] = -painted_dot(planes[i], v->eye) * scale;
 }
@@ -543,12 +586,13 @@ static void painted_box_cone(const struct painted_view *v, const struct painted_
 }
 
 /* whether a piece's cone (axis, cosine) and a box's touch: the angle
-between their axes under their half angles together */
+between their axes under their half angles together, and a little (up to half a
+pixel in a view without a zoom: painted_piece_beside looks closer) */
 static int painted_cones_meet(const float piece[4], const float box[5])
 {
 	float sine = sqrtf(painted_more(0.f, 1.f - piece[3] * piece[3]));
 
-	return painted_dot(piece, box) >= piece[3] * box[3] - sine * box[4] - 1e-4f;
+	return painted_dot(piece, box) >= piece[3] * box[3] - sine * box[4] - 2e-3f;
 }
 
 /* whether a box's cone lies inside another: the angle between their axes

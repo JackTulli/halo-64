@@ -86,8 +86,8 @@ material. Those are the windows: an outline, its plane and the clusters in
 front of it, so that the renderer draws the sky only there. (A map without
 any would draw it over the whole view.)
 
-levels/<map>.sky, version 3 (big-endian; port/n64/src/n64_painted_sky.h has
-the structures): 'H64K', u16 version 3, u16 pieces, textures, windows; u32
+levels/<map>.sky, version 4 (big-endian; port/n64/src/n64_painted_sky.h has
+the structures): 'H64K', u16 version 4, u16 pieces, textures, windows; u32
 offsets of the sections: pieces, textures, windows, the windows' corners
 (float x, y, z), their clusters (u16), vertices (tiny3d's, in pairs: the
 position from the eye x SKY_FIXED, 10.5 texels counted from the picture's
@@ -95,14 +95,15 @@ first column, RGBA), indices (u16 strips, the high bit starts a new one),
 texels (each section from a multiple of 16, in this order: the renderer
 changes the indices in place and refuses sections that overlap); u16 corners, clusters; u32
 bytes of vertices, of indices; float axis[3], cosine: a cone inside
-Threshold's disc. A piece: float axis[3], cosine (the
-cone that holds it), s16 texture (-1 none), u16 1 for the dome, vertices,
-indices, u32 the first vertex's and the first index's place (bytes). A
-texture: u32 its place in the texels, u8 ENV[4], u16 bytes a row, rows,
-first column, columns. A window: float normal[3], distance (its corners lie
-on that plane or up to WINDOW_BENT before it), u16 first corner, corners,
-first cluster, clusters. The sky is held in memory as the
-file is (PAINTED_BYTES at most)."""
+Threshold's disc. A piece: float axis[3], cosine (the cone that holds it),
+s16 texture (-1 none), u8 1 for the dome, u8 the corners of its outline (its
+first ones, in order: seen from the eye the piece lies inside them), u16
+vertices, indices, u32 the first vertex's and the first index's place
+(bytes). A texture: u32 its place in the texels, u8 ENV[4], u16 bytes a row,
+rows, first column, columns. A window: float normal[3], distance (its corners
+lie on that plane or up to WINDOW_BENT before it), u16 first corner, corners,
+first cluster, clusters. The sky is held in memory as the file is
+(PAINTED_BYTES at most)."""
 
 import itertools
 import math
@@ -638,7 +639,7 @@ class SpaceSky:
         return stats
 
 
-# ---------- a planet's sky (levels/<map>.sky, version 3)
+# ---------- a planet's sky (levels/<map>.sky, version 4)
 
 # the maps drawn with one (each looked at before it is added here)
 PAINTED_MAPS = ("beavercreek", "hangemhigh", "wizard")
@@ -1336,13 +1337,20 @@ def pack_painted(pieces, textures, windows, cover):
                     rows.append(key)
                 shape.append(numbers[key])
         shape = [tuple(shape[i:i + 3]) for i in range(0, len(shape), 3)]
+        axis, cosine = piece_cone([unit(r[:3]) for r in rows])
+        # (the corners of its outline first: as the eye sees them, on a plane
+        # across the axis)
+        seen = {tuple(c / dot(r, axis) for c in r[:3]): i for i, r in enumerate(rows)}
+        first = [seen[p] for p in outline(list(seen), axis)]
+        order = first + [i for i in range(len(rows)) if i not in first]
+        rows = [rows[i] for i in order]
         strips = []
         for strip in triangle_strips(shape):
+            strip = [order.index(i) for i in strip]
             strips += [strip[0] | (0x8000 if strips else 0)] + strip[1:]
         if len(strips) * 2 + 8 > (VERTEX_CACHE - len(rows)) * CACHED_CORNER:
             raise ValueError(f"a piece of {len(rows)} corners and {len(strips)} indices")
-        axis, cosine = piece_cone([unit(r[:3]) for r in rows])
-        piece_rows += struct.pack(">4fhHHHII", *axis, cosine, texture, is_dome, len(rows), len(strips),
+        piece_rows += struct.pack(">4fhBBHHII", *axis, cosine, texture, is_dome, len(first), len(rows), len(strips),
                                   len(vertices), len(indices))
         for a, b in zip(rows[::2], (rows + rows[-1:])[1::2]):
             vertices += struct.pack(">3hH3hH4B4B4h", *a[:3], 0, *b[:3], 0, *a[5:], 255, *b[5:], 255, *a[3:5], *b[3:5])
@@ -1367,7 +1375,7 @@ def pack_painted(pieces, textures, windows, cover):
         window_numbers += own
     if len(corners) > WINDOW_CORNERS:
         raise ValueError(f"the windows have {len(corners)} corners, more than the {WINDOW_CORNERS} they may")
-    head = struct.pack(">4s4H", b"H64K", 3, len(pieces), len(textures), len(windows))
+    head = struct.pack(">4s4H", b"H64K", 4, len(pieces), len(textures), len(windows))
     at = PAINTED_HEADER
     body = bytearray()
     places = []

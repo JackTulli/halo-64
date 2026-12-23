@@ -29,7 +29,7 @@ static void make(int windows)
 
 	memset(&sky, 0, sizeof(sky));
 	memcpy(sky.header.magic, "H64K", 4);
-	sky.header.version = 3;
+	sky.header.version = 4;
 	sky.header.piece_count = sky.header.texture_count = 1;
 	sky.header.window_count = windows;
 	sky.header.corner_count = windows * 4;
@@ -47,6 +47,7 @@ static void make(int windows)
 	sky.header.cover[3] = 2.f;
 	sky.piece.cone[0] = sky.piece.cone[3] = 1.f;
 	sky.piece.vertex_count = sky.piece.index_count = 4;
+	sky.piece.outline_count = 4;
 	sky.second = sky.piece;
 	sky.second.indices = sizeof(strip);
 	memcpy(sky.indices, strip, sizeof(strip));
@@ -166,10 +167,18 @@ static void test_check(void)
 	make(1);
 	square(0, 10, 0, 0);
 	assert(painted_sky_check(&sky, sizeof(sky)) == &sky.header);
+	/* (the loader tells it from a space map's by the version's two bytes) */
+	{
+		uint8_t file[6] = {'H', '6', '4', 'K', sky.header.version >> 8, sky.header.version & 0xFF};
+
+		assert(painted_sky_file(file));
+		file[4] = 0, file[5] = 2;
+		assert(!painted_sky_file(file));
+	}
 #define BAD(field, value) do { \
 		make(1); square(0, 10, 0, 0); field = value; assert(!painted_sky_check(&sky, sizeof(sky))); } while (0)
 	BAD(sky.header.magic[0], 'X');
-	BAD(sky.header.version, 2);
+	BAD(sky.header.version, 3);
 	BAD(sky.header.piece_count, 0);
 	BAD(sky.header.piece_count, 0xFFFF);
 	BAD(sky.header.pieces, 8);
@@ -191,6 +200,8 @@ static void test_check(void)
 	BAD(sky.piece.texture, -2);
 	BAD(sky.piece.vertex_count, 71);
 	BAD(sky.piece.vertex_count, 3);
+	BAD(sky.piece.outline_count, 5);
+	BAD(sky.piece.outline_count, 2);
 	BAD(sky.piece.vertices, 16);
 	BAD(sky.piece.vertices, 0xFFFFFFE0u);
 	BAD(sky.piece.indices, 4);
@@ -671,6 +682,119 @@ static void test_cones(void)
 	}
 }
 
+/* a piece's corners as tiny3d packs them */
+static void pack(int16_t *to, int i, const float at[3])
+{
+	for (int k = 0; k < 3; k++)
+		to[i / 2 * 16 + i % 2 * 4 + k] = (int16_t)floorf(at[k] * 16384.f + 0.5f);
+}
+
+/* the pieces left out of a box: past one of its sides, and never one that
+holds a direction through it */
+static void test_sides(void)
+{
+	struct painted_view v = ahead();
+	const struct painted_box middle = {150, 110, 170, 130};
+	int16_t corners[4 * 16];
+	float sides[4][4];
+	int met = 0, beside = 0;
+
+	/* three corners 10 pixels apart, a pixel past each side of the box and a
+	pixel inside it; and behind the eye */
+	painted_box_sides(&v, &middle, 0.f, sides);
+	for (int i = 0; i < 8; i++)
+	{
+		float past = i & 4 ? -1.f : 1.f;
+
+		for (int k = 0; k < 3; k++)
+		{
+			float off = 10.f + past + (k == 1) * 10.f, along = k * 10.f - 10.f;
+			float x = i & 2 ? along : i & 1 ? off : -off, y = i & 2 ? (i & 1 ? off : -off) : along;
+
+			memset(corners + k / 2 * 16 + k % 2 * 4, 0x7F, 8);
+			pack(corners, k, (float[]){0.5f, -x / 320.f, -y / 320.f});
+		}
+		assert(painted_piece_beside(corners, 3, sides) == (past > 0.f));
+		/* (one more corner on the box's other side: across it) */
+		pack(corners, 3, (float[]){0.5f, i & 2 ? 0.f : (i & 1 ? 15.f : -15.f) / 320.f, i & 2 ? (i & 1 ? 15.f : -15.f) / 320.f : 0.f});
+		assert(!painted_piece_beside(corners, 4, sides));
+	}
+	/* (wider by 2 pixels: the ones a pixel past it too) */
+	painted_box_sides(&v, &middle, 2.f, sides);
+	for (int k = 0; k < 3; k++)
+		pack(corners, k, (float[]){0.5f, (11.f + (k == 1) * 10.f) / 320.f, (k * 10.f - 10.f) / 320.f});
+	assert(!painted_piece_beside(corners, 3, sides));
+	/* a direction through the box, and a piece of three to eight corners
+	round it, up to 0.05 to 1.2 off (at a distance of 1) */
+	srand(3);
+	FOR_EACH_SCREEN(view)
+	{
+		for (int i = 0; i < 2000; i++)
+		{
+			struct painted_box b = {rand() % (view.x1 - 1), rand() % (view.y1 - 1), 0, 0};
+			float turn = RANDOM(-3.2f, 3.2f), tilt = RANDOM(-1.55f, 1.55f), c = cosf(turn), s = sinf(turn);
+			float x, y, d[3], across[3], over[3], at[3], n, wide = RANDOM(0.05f, 1.2f), start = RANDOM(0.f, 6.f);
+			int count = 3 + rand() % 6, hidden;
+
+			view.right[0] = s, view.right[1] = -c, view.right[2] = 0.f;
+			view.forward[0] = c * cosf(tilt), view.forward[1] = s * cosf(tilt), view.forward[2] = sinf(tilt);
+			view.up[0] = -c * sinf(tilt), view.up[1] = -s * sinf(tilt), view.up[2] = cosf(tilt);
+			b.x1 = b.x0 + 1 + rand() % (view.x1 - b.x0);
+			b.y1 = b.y0 + 1 + rand() % (view.y1 - b.y0);
+			/* (half of them in the box's corners) */
+			x = i & 1 ? RANDOM(b.x0, b.x1) : i & 2 ? b.x0 : b.x1;
+			y = i & 1 ? RANDOM(b.y0, b.y1) : i & 4 ? b.y0 : b.y1;
+			for (int k = 0; k < 3; k++)
+				d[k] = view.forward[k] + view.right[k] * (x - view.x1 * 0.5f) / view.scale_x +
+					view.up[k] * (view.y1 * 0.5f - y) / view.scale_y;
+			n = 1.f / sqrtf(painted_dot(d, d));
+			for (int k = 0; k < 3; k++)
+				d[k] *= n;
+			n = 1.f / sqrtf(d[0] * d[0] + d[1] * d[1]);
+			across[0] = -d[1] * n, across[1] = d[0] * n, across[2] = 0.f;
+			over[0] = -d[2] * across[1], over[1] = d[2] * across[0], over[2] = d[0] * across[1] - d[1] * across[0];
+			/* (its corners round the direction, under half a turn between
+			two: it lies inside them) */
+			for (int k = 0; k < count; k++)
+			{
+				float angle = start + (k + RANDOM(-0.2f, 0.2f)) * TURN / count, far = wide * RANDOM(0.2f, 1.f);
+
+				for (int j = 0; j < 3; j++)
+					at[j] = d[j] + (across[j] * cosf(angle) + over[j] * sinf(angle)) * far;
+				n = 0.99f / sqrtf(painted_dot(at, at));
+				for (int j = 0; j < 3; j++)
+					at[j] *= n;
+				pack(corners, k, at);
+			}
+			painted_box_sides(&view, &b, 0.5f, sides);
+			assert(!painted_piece_beside(corners, count, sides));
+			met++;
+			/* (the piece turned to where the box is not: the reckoning by
+			hand of each corner's place agrees) */
+			for (int k = 0; k < count; k++)
+			{
+				int16_t *p = corners + k / 2 * 16 + k % 2 * 4;
+
+				p[0] = (int16_t)-p[0], p[1] = (int16_t)-p[1];
+			}
+			hidden = 15;
+			for (int k = 0; k < count; k++)
+			{
+				const int16_t *p = corners + k / 2 * 16 + k % 2 * 4;
+				float q[3] = {p[0], p[1], p[2]}, z = painted_dot(q, view.forward);
+				float px = painted_dot(q, view.right) * view.scale_x + z * view.x1 * 0.5f;
+				float py = z * view.y1 * 0.5f - painted_dot(q, view.up) * view.scale_y;
+
+				hidden &= (px < z * (b.x0 - 0.5f)) | (px > z * (b.x1 + 0.5f)) << 1 | (py < z * (b.y0 - 0.5f)) << 2 |
+					(py > z * (b.y1 + 0.5f)) << 3;
+			}
+			assert(painted_piece_beside(corners, count, sides) == (hidden != 0));
+			beside += hidden != 0;
+		}
+	}
+	assert(met == 704000 && beside > 100000);
+}
+
 /* the planes about a view's boxes: what they hold is what the picture shows
 between the boxes' outer edges (the walls drawn before the sky) */
 static void test_planes(void)
@@ -710,6 +834,7 @@ int main(void)
 	test_join();
 	test_planes();
 	test_cones();
+	test_sides();
 	puts("painted sky: ok");
 	return 0;
 }
