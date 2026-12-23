@@ -245,6 +245,8 @@ struct level_batch
 static struct
 {
 	uint8_t *data;
+	/* (data in the maps' home: n64_map_held_take) */
+	uint8_t data_held;
 	struct level_header *header;
 	struct level_texture *textures;
 	struct level_material *materials;
@@ -3791,7 +3793,8 @@ void n64_render_unload_level(void)
 		free(level.geometry_cache);
 		free(level.geometry_offsets);
 		free(level.index_sizes);
-		free(level.data);
+		if (!level.data_held)
+			free(level.data);
 		memset(&level, 0, sizeof(level));
 		flare_veins_update();
 	}
@@ -4119,8 +4122,15 @@ int n64_render_load_level(const char *map_name, int low)
 	/* Campaign v5 keeps upstream's chunk cache. Multiplayer v4 keeps the
 	   reviewed PC 64KiB DMA cache only when the whole map would crowd heap. */
 	int streamed = disk_header.version == 4 && (n64_heap_free() < 512 * 1024 || (unsigned long)size > n64_heap_free() - 512 * 1024);
+	/* (where it would, the whole level goes in the end of the maps' home
+	that the image leaves, if that has the room: none of the heap's) */
+	uint8_t *held = streamed ? n64_map_held_take((unsigned long)size) : NULL;
+
+	if (held)
+		streamed = 0;
 	unsigned long resident = streamed || disk_header.version == 5 ? disk_header.vertices_offset : (unsigned long)size;
-	level.data = memalign(16, resident);
+	level.data = held ? held : memalign(16, resident);
+	level.data_held = held != NULL;
 	if (!level.data) n64_fatal("no memory for native level tables");
 	if (fseek(file, 0, SEEK_SET) || fread(level.data, 1, resident, file) != resident) n64_fatal("short native level geometry read");
 	/* the RSP reads the vertices by DMA */
@@ -4222,6 +4232,8 @@ int n64_render_load_level(const char *map_name, int low)
 	}
 	else
 	{
+		if (level.data_held)
+			debugf("n64: level geometry whole in the maps' home: %lu KB\n", resident / 1024);
 		level.vertices = (T3DVertPacked *)(level.data + level.header->vertices_offset);
 		level.indices = level.data + level.header->indices_offset;
 	}

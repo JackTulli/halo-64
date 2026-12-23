@@ -1,6 +1,7 @@
 """Synthetic collision graph termination controls, without retail data."""
+import struct
 import unittest
-from tools.n64.collision import CollisionBSP,NONE,SIGN
+from tools.n64.collision import CHILD_BIAS,CollisionBSP,NONE,SIGN,child16,compact_rows
 
 class CollisionBoundsTests(unittest.TestCase):
     def bsp(self):
@@ -50,5 +51,44 @@ class CollisionBoundsTests(unittest.TestCase):
         b=self.bsp();b.leaves=[(0,1,0)];b.references=[(0,0)];b.nodes2d=[(1.,0.,0.,0,0)]
         with self.assertRaisesRegex(ValueError,'BSP2D'):
             b.test_vector((0,0,1),(0,0,-2))
+
+def child_from16(value):
+    """bsp3d.h bsp_child_index_unpack"""
+    value+=CHILD_BIAS
+    return value if value>=0 or value==NONE else SIGN|(-2-value)
+
+class CompactCollisionTests(unittest.TestCase):
+    def test_child_round_trip_at_the_limits(self):
+        for value in (0,1,38961,45055,NONE,SIGN,SIGN|1,SIGN|19410,SIGN|20478):
+            stored=child16(value)
+            with self.subTest(value=value):
+                self.assertTrue(-0x8000<=stored<0x8000)
+                self.assertEqual(child_from16(stored),value)
+
+    def test_every_child_has_its_own_number(self):
+        values=[NONE,*range(45056),*(SIGN|leaf for leaf in range(20479))]
+        self.assertEqual(len({child16(value) for value in values}),len(values))
+        self.assertEqual(len(values),1<<16)
+
+    def test_child_past_16_bits_is_refused(self):
+        for value in (45056,SIGN|20479):
+            with self.subTest(value=value),self.assertRaises(ValueError):child16(value)
+
+    def test_rows_and_their_sizes(self):
+        count,data=compact_rows('nodes',[(3,NONE,SIGN|7),(4,40000,2)])
+        self.assertEqual((count,len(data)),(2,12))
+        plane,back,front=struct.unpack('>3h',data[:6])
+        self.assertEqual((plane,child_from16(back),child_from16(front)),(3,NONE,SIGN|7))
+        count,data=compact_rows('leaves',[(1,2,40000)])
+        self.assertEqual(struct.unpack('>BBH',data),(1,2,40000))
+
+    def test_empty_leaf_names_no_reference(self):
+        for first in (NONE,0,70000):
+            with self.subTest(first=first):
+                self.assertEqual(compact_rows('leaves',[(1,0,first)])[1],struct.pack('>BBH',1,0,0))
+
+    def test_leaf_past_the_layout_is_refused(self):
+        for row in ((0,256,0),(0,1,NONE),(0,1,0x10000),(256,1,0)):
+            with self.subTest(row=row),self.assertRaises(ValueError):compact_rows('leaves',[row])
 
 if __name__=='__main__':unittest.main()

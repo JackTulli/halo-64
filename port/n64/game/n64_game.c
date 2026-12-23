@@ -1105,9 +1105,9 @@ struct n64_map_header
 
 #define N64_MAP_VERSION 2
 #ifdef HALO_N64_CAMPAIGN
-#define N64_MAP_FORMAT_KIND 0x43503136UL /* CP16: campaign compact collision */
+#define N64_MAP_FORMAT_KIND 0x43503137UL /* CP17: campaign, 16-bit collision */
 #else
-#define N64_MAP_FORMAT_KIND 0x4D503332UL /* MP32: multiplayer collision */
+#define N64_MAP_FORMAT_KIND 0x4D503137UL /* MP17: multiplayer, 16-bit collision */
 #endif
 
 typedef char n64_map_header_size_assert[sizeof(struct n64_map_header) == 64 ? 1 : -1];
@@ -1134,6 +1134,9 @@ static struct
 	unsigned long held;
 	/* ... and given to the heap: taken back at the game's end */
 	unsigned long given;
+	/* ... and its start, taken for the level's geometry (n64_map_held_take):
+	level bytes at home_size - held - level, before and after the give-back */
+	unsigned long level;
 } n64_map;
 
 /* The maps' images have a home of their own, made at boot (n64_main.c) from
@@ -1191,9 +1194,9 @@ void *n64_map_home_free_part(
 	if (!n64_map.home)
 		return NULL;
 	used = n64_map.image == n64_map.home ? (n64_map.image_size + 63) & ~63UL : 0;
-	if (used + n64_map.held >= n64_map.home_size)
+	if (used + n64_map.level + n64_map.held >= n64_map.home_size)
 		return NULL;
-	*size = n64_map.home_size - n64_map.held - used;
+	*size = n64_map.home_size - n64_map.held - n64_map.level - used;
 	return n64_map.home + used;
 }
 
@@ -1215,6 +1218,25 @@ void n64_map_give_back(void)
 	n64_map.given += n64_map.held;
 	n64_map.held = 0;
 	n64_display_set_home(home, n64_map.home_size);
+}
+
+/* size bytes of the held end of the home, for the level's geometry where the
+heap has no room to keep it whole (n64_render_load_level): NULL if there are
+not so many. They are the end's first, not the first after the map's image:
+display buffers can lie there already (n64_map_home_free_part). They are the
+level's until the next map's image, and the next load of this map's level
+finds them again; the rest is given to the heap as before */
+void *n64_map_held_take(unsigned long size)
+{
+	size = (size + 63) & ~63UL;
+	if (!n64_map.home || n64_map.image != n64_map.home || size > n64_map.level + n64_map.held)
+		return NULL;
+	if (size > n64_map.level)
+	{
+		n64_map.held -= size - n64_map.level;
+		n64_map.level = size;
+	}
+	return n64_map.home + n64_map.home_size - n64_map.held - n64_map.level;
 }
 
 /* where the bytes given to the heap (n64_map_give_back) lie, and how many
@@ -1388,7 +1410,7 @@ static void *n64_map_load(
 		n64_fatal("map header changed while reopening stream");
 
 	/* in the home (if it is not lent to the display), else from the heap */
-	n64_map.held = 0;
+	n64_map.held = n64_map.level = 0;
 	if (n64_map.home && n64_map.header.image_size <= n64_map.home_size && !n64_render_home_in_use())
 	{
 		n64_map.image = n64_map.home;
@@ -1493,7 +1515,7 @@ void n64_game_free_map(
 	/* (what was given to the heap taken back into the home, the map's
 	level, models and HUD sprites freed: n64_map_take_back; the menu's
 	display tries again) */
-	n64_map.held = 0;
+	n64_map.held = n64_map.level = 0;
 	n64_map_take_back(0);
 	n64_map.name[0] = 0;
 	n64_memory.tag_cache = NULL;

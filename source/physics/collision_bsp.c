@@ -202,8 +202,8 @@ typedef char collision_bsp_test_sphere_context_projection_axis_offset_assert[
 typedef char collision_bsp_test_sphere_context_center2d_offset_assert[
 	offsetof(struct collision_bsp_test_sphere_context, center2d) == 0x220 ? 1 : -1];
 
-#ifdef HALO_N64_CAMPAIGN
-/* (the campaign cartridge's, 4 bytes each: bsp3d.h) */
+#ifdef HALO_N64
+/* (4 bytes each: bsp3d.h) */
 struct collision_leaf
 {
 	byte flags;
@@ -1811,15 +1811,17 @@ static void bsp3d_test_sphere_recursive(
 				&data->bsp->bsp2d_references,
 				reference_index,
 				struct bsp2d_reference);
+			/* (read once: compared with every plane on the way here) */
+			long const plane_designator = BSP_FLAGGED_INDEX(reference->plane_designator);
 			short stack_index;
 
 			for (stack_index = 0; stack_index < data->stack_depth; stack_index++)
 			{
-				if (data->plane_stack[stack_index] == BSP_FLAGGED_INDEX(reference->plane_designator))
+				if (data->plane_stack[stack_index] == plane_designator)
 				{
 					real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(
 						&data->bsp->bsp3d.planes,
-						BSP_FLAGGED_INDEX(reference->plane_designator) & LONG_MAX,
+						plane_designator & LONG_MAX,
 						real_plane3d);
 					real plane_distance = -COLLISION_BSP_PLANE3D_DISTANCE(plane, data->center);
 					real_point3d projected_center;
@@ -1844,7 +1846,7 @@ static void bsp3d_test_sphere_recursive(
 					data->projection_axis = projection;
 					data->projection_sign =
 						projection_sign_from_vector3d(&plane->n, projection) !=
-						(BSP_FLAGGED_INDEX(reference->plane_designator) & LONG_MIN ? TRUE : FALSE);
+						(plane_designator & LONG_MIN ? TRUE : FALSE);
 					project_point3d(
 						&projected_center,
 						data->projection_axis,
@@ -2218,15 +2220,17 @@ static boolean bsp3d_test_pill_recursive(
 				&data->bsp->bsp2d_references,
 				reference_index,
 				struct bsp2d_reference);
+			/* (read once: compared with every plane on the way here) */
+			long const plane_designator = BSP_FLAGGED_INDEX(reference->plane_designator);
 			short stack_index;
 
 			for (stack_index = 0; stack_index < data->stack_depth; stack_index++)
 			{
-				if (data->plane_stack[stack_index] == BSP_FLAGGED_INDEX(reference->plane_designator))
+				if (data->plane_stack[stack_index] == plane_designator)
 				{
 					real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(
 						&data->bsp->bsp3d.planes,
-						BSP_FLAGGED_INDEX(reference->plane_designator) & LONG_MAX,
+						plane_designator & LONG_MAX,
 						real_plane3d);
 					real distance0 = plane3d_distance_to_point(plane, data->point);
 					real dot = dot_product3d(data->vector, &plane->n);
@@ -2262,7 +2266,7 @@ static boolean bsp3d_test_pill_recursive(
 						data->projection_axis = projection;
 						data->projection_sign =
 							projection_sign_from_vector3d(&plane->n, projection) !=
-							(BSP_FLAGGED_INDEX(reference->plane_designator) & LONG_MIN ? TRUE : FALSE);
+							(plane_designator & LONG_MIN ? TRUE : FALSE);
 						pill_point.x = data->vector->i*t + data->point->x;
 						pill_point.y = data->vector->j*t + data->point->y;
 						pill_point.z = data->vector->k*t + data->point->z;
@@ -2294,7 +2298,7 @@ static boolean bsp3d_test_pill_recursive(
 								struct collision_surface);
 
 							data->result->t = t;
-							if (BSP_FLAGGED_INDEX(reference->plane_designator) & LONG_MIN)
+							if (plane_designator & LONG_MIN)
 							{
 								real_plane3d *result_plane = &data->result->plane;
 
