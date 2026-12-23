@@ -209,6 +209,16 @@ class PaintedSkyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, f"have {sky.WINDOW_CORNERS + 2} corners"):
             sky.pack_painted([], [], [window, more], ((0, 0, 1), 2.0))
 
+    def test_too_bent_a_window_is_refused(self):
+        # (the renderer looks for an eye close to a window within PAINTED_BENT)
+        for bent in (0.19, 0.21):
+            window = ((0.0, 0.0, -1.0, -4.0), [(0, 0, 4.0), (1, 0, 4.0), (0, 1, 4.0 - bent)], [2])
+            if bent < sky.WINDOW_BENT:
+                sky.pack_painted([], [], [window], ((0, 0, 1), 2.0))
+                continue
+            with self.assertRaisesRegex(ValueError, "0.21 units before its plane"):
+                sky.pack_painted([], [], [window], ((0, 0, 1), 2.0))
+
     def test_size_and_places(self):
         f = self.file
         self.assertLessEqual(len(self.data) + sky.MATRIX_BYTES, sky.PAINTED_BYTES)

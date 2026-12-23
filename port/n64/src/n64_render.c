@@ -1445,13 +1445,14 @@ static void space_sky_push(void)
 /* ---------- a planet's sky (levels/<map>.sky, version 3)
 
 Halo's sky model of a clear afternoon: a dome, Threshold, Basis, the ring
-and the clouds, one blended over another. Here each direction is painted
-once: the converter works out what Halo's layers come to, and cuts that into
-opaque pieces, each drawn in one RDP cycle, without depth: its corners'
-colours, and a 4-bit texture that takes them toward one colour. It is drawn
-before the level, in the boxes of the view where the map's windows show the
-sky (the level then covers what is not window), so that a view without a
-window in sight costs a few tests. */
+and the clouds, one blended over another. Here nothing is blended: the
+converter works out what Halo's layers come to in each direction, and cuts
+that into opaque pieces (Threshold, Basis and the ring over the dome), each
+drawn in one RDP cycle, without depth: its corners' colours, and a 4-bit
+texture that takes them toward one colour. It is drawn before the level, in
+the boxes of the view where the map's windows show the sky (the level then
+covers what is not window), so that a view without a window in sight costs a
+few tests. */
 
 #define PAINTED_SKY_MODE (SOM_CYCLE_1 | SOM_TEXTURE_PERSP | SOM_SAMPLE_BILINEAR | SOM_TF0_RGB | SOM_TF1_RGB | \
 	SOM_RGBDITHER_SQUARE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP)
@@ -5999,12 +6000,13 @@ static inline int batch_beyond_fog(const int16_t *minimum, const int16_t *maximu
 	return dx * dx + dy * dy + dz * dz > fog_end_squared_units;
 }
 
-/* The level past the fog's end is left out: it would be drawn in the fog's
-colour, which the view was cleared to. Not the walls about a painted sky's
-boxes: the sky would show in their place, and a wall would appear in it as
-the eye came near. Whether such a box (the batches' units) may hold some,
-and whether a batch is one (overlays and glass in the fog's colour add
-nothing) */
+/* The level past the fog's end is left out: the view was cleared to the
+fog's colour. Not the opaque batches that meet the part of the view about a
+painted sky's boxes (one rectangle about them all): the sky would show in
+their place, and a wall would appear in it as the eye came near. They are
+drawn with the level's own fog. Whether such a box (the batches' units) may
+hold some, and whether a batch is one (overlays and glass so far off add
+next to nothing) */
 static int box_before_sky(const T3DVec3 *minimum, const T3DVec3 *maximum)
 {
 	return space.in_view && t3d_frustum_vs_aabb(&space.sight, minimum, maximum);

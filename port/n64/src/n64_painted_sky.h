@@ -13,7 +13,7 @@ struct painted_header
 {
 	char magic[4];
 	uint16_t version, piece_count, texture_count, window_count;
-	/* from the file's start, multiples of 16 */
+	/* from the file's start, multiples of 16, in this order */
 	uint32_t pieces, textures, windows, corners, numbers, vertices, indices, texels;
 	uint16_t corner_count, number_count;
 	uint32_t vertex_bytes, index_bytes;
@@ -30,7 +30,8 @@ struct painted_piece
 	/* its texture (-1: its corners' colours alone) */
 	int16_t texture;
 	uint16_t is_dome, vertex_count, index_count;
-	/* bytes from the file's vertices and indices */
+	/* bytes from the file's vertices and indices; its indices lie past those
+	of the piece before */
 	uint32_t vertices, indices;
 };
 
@@ -44,7 +45,8 @@ struct painted_texture
 	uint16_t stride, height, first, width;
 };
 
-/* an opening that shows the sky: its plane (x . n = d, n into the level),
+/* an opening that shows the sky: its plane (x . n = d, n into the level; an
+opening of surfaces a little bent has corners up to PAINTED_BENT before it),
 its outline, and the clusters in front of it (none: always looked at). Both
 are places in the file's numbers: a corner's number (windows side by side
 share theirs), a cluster's */
@@ -60,18 +62,32 @@ alignment may take) */
 #define PAINTED_CACHE 70
 #define PAINTED_CACHED_CORNER 36
 #define PAINTED_TMEM 4096
+/* the columns of a texture that a tile of the RDP can reach */
+#define PAINTED_TILE 1024
 /* the most corners a file's windows may have together */
 #define PAINTED_CORNERS 64
+/* how far a window's corners may lie before its plane (world units) */
+#define PAINTED_BENT 0.2f
 
-/* a file's section, inside it: count records of size bytes at offset */
-static int painted_span(uint32_t bytes, uint32_t offset, uint32_t count, uint32_t size)
+static float painted_dot(const float *a, const float *b)
 {
-	return !(offset & 15) && offset >= sizeof(struct painted_header) && offset <= bytes &&
-		count <= (bytes - offset) / size;
+	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-/* the file's header when all of it can be drawn as it is, or NULL */
-static const struct painted_header *painted_sky_check(const void *data, uint32_t bytes)
+/* a file's section, inside it and past the one before, which ends at *end:
+count records of size bytes at offset (the renderer changes the indices in
+place: nothing else may lie there) */
+static int painted_section(uint32_t bytes, uint32_t *end, uint32_t offset, uint32_t count, uint32_t size)
+{
+	if ((offset & 15) || offset < *end || offset > bytes || count > (bytes - offset) / size)
+		return 0;
+	*end = offset + count * size;
+	return 1;
+}
+
+/* the file's header when all of it can be drawn as it is, or NULL (cold: once
+a map, so small before fast) */
+static __attribute__((cold)) const struct painted_header *painted_sky_check(const void *data, uint32_t bytes)
 {
 	const uint8_t *file = data;
 	const struct painted_header *h = data;
@@ -79,49 +95,68 @@ static const struct painted_header *painted_sky_check(const void *data, uint32_t
 	const struct painted_texture *texture;
 	const struct painted_window *window;
 	const uint16_t *numbers;
+	const float *corners;
+	uint32_t end = sizeof(*h), index_end = 0;
 
 	if (bytes < sizeof(*h) || memcmp(h->magic, "H64K", 4) || h->version != 3 || !h->piece_count ||
-		!painted_span(bytes, h->pieces, h->piece_count, sizeof(*piece)) ||
-		!painted_span(bytes, h->textures, h->texture_count, sizeof(*texture)) ||
-		!painted_span(bytes, h->windows, h->window_count, sizeof(*window)) ||
-		!painted_span(bytes, h->corners, h->corner_count, 12) || !painted_span(bytes, h->numbers, h->number_count, 2) ||
-		!painted_span(bytes, h->vertices, h->vertex_bytes, 1) || !painted_span(bytes, h->indices, h->index_bytes, 1) ||
-		!painted_span(bytes, h->texels, 0, 1) || h->corner_count > PAINTED_CORNERS)
+		!painted_section(bytes, &end, h->pieces, h->piece_count, sizeof(*piece)) ||
+		!painted_section(bytes, &end, h->textures, h->texture_count, sizeof(*texture)) ||
+		!painted_section(bytes, &end, h->windows, h->window_count, sizeof(*window)) ||
+		!painted_section(bytes, &end, h->corners, h->corner_count, 12) ||
+		!painted_section(bytes, &end, h->numbers, h->number_count, 2) ||
+		!painted_section(bytes, &end, h->vertices, h->vertex_bytes, 1) ||
+		!painted_section(bytes, &end, h->indices, h->index_bytes, 1) ||
+		!painted_section(bytes, &end, h->texels, 0, 1) || h->corner_count > PAINTED_CORNERS)
 		return NULL;
 	piece = (const struct painted_piece *)(file + h->pieces);
 	for (int i = 0; i < h->piece_count; i++, piece++)
 	{
 		const uint16_t *index;
+		int strip = 0;
 
 		if (piece->texture < -1 || piece->texture >= h->texture_count || (piece->vertices & 31) ||
 			(piece->indices & 7) || piece->vertex_count < 3 || piece->vertex_count > PAINTED_CACHE ||
-			piece->index_count < 3 ||
 			piece->index_count * 2 + 8 > (PAINTED_CACHE - piece->vertex_count) * PAINTED_CACHED_CORNER ||
 			piece->vertices > h->vertex_bytes ||
 			(piece->vertex_count + 1) / 2 * 32u > h->vertex_bytes - piece->vertices ||
-			piece->indices > h->index_bytes || piece->index_count * 2u > h->index_bytes - piece->indices)
+			piece->indices < index_end || piece->indices > h->index_bytes ||
+			piece->index_count * 2u > h->index_bytes - piece->indices)
 			return NULL;
 		index = (const uint16_t *)(file + h->indices + piece->indices);
-		for (int k = 0; k < piece->index_count; k++)
+		/* (strips: the top bit starts the next one. Each has a triangle:
+		tiny3d finds the end of its indices from a strip's last two) */
+		for (int k = 0; k < piece->index_count; k++, strip++)
 		{
+			if (index[k] & 0x8000)
+			{
+				if (strip < 3)
+					return NULL;
+				strip = 0;
+			}
 			if ((index[k] & 0x7FFF) >= piece->vertex_count)
 				return NULL;
 		}
+		if (strip < 3)
+			return NULL;
+		index_end = piece->indices + piece->index_count * 2u;
 	}
 	texture = (const struct painted_texture *)(file + h->textures);
 	for (int i = 0; i < h->texture_count; i++, texture++)
 	{
-		/* (whole bytes of a row, whole words of TMEM) */
+		/* (whole bytes of a row, whole words of TMEM: that keeps the rows to
+		512, its columns have the tile's own limit) */
 		uint32_t row = ((texture->width / 2 + 7) & ~7);
 
 		if ((texture->first & 1) || !texture->width || (texture->width & 1) || !texture->height ||
 			(texture->stride & 7) || (texture->first + texture->width) / 2 > texture->stride || texture->stride > 1024 ||
-			row * texture->height > PAINTED_TMEM || (texture->texels & 7) || texture->texels > bytes - h->texels ||
+			texture->first + texture->width > PAINTED_TILE || row * texture->height > PAINTED_TMEM ||
+			(texture->texels & 7) || texture->texels > bytes - h->texels ||
 			(uint32_t)texture->stride * texture->height > bytes - h->texels - texture->texels)
 			return NULL;
 	}
 	window = (const struct painted_window *)(file + h->windows);
 	numbers = (const uint16_t *)(file + h->numbers);
+	corners = (const float *)(file + h->corners);
 	for (int i = 0; i < h->window_count; i++, window++)
 	{
 		if (window->corner_count < 3 || window->corner + window->corner_count > h->number_count ||
@@ -129,7 +164,10 @@ static const struct painted_header *painted_sky_check(const void *data, uint32_t
 			return NULL;
 		for (int k = 0; k < window->corner_count; k++)
 		{
-			if (numbers[window->corner + k] >= h->corner_count)
+			int c = numbers[window->corner + k];
+
+			if (c >= h->corner_count ||
+				!(painted_dot(corners + c * 3, window->plane) - window->plane[3] <= PAINTED_BENT))
 				return NULL;
 		}
 	}
@@ -177,14 +215,9 @@ above the two: about the time of a box's own textures and corners */
 #define PAINTED_JOIN 2048
 /* the plane the windows are cut at in front of the eye (world units) */
 #define PAINTED_NEAR 0.05f
-/* the level's corners are kept to a 64th of a unit: a window's edge in the
-picture may lie that far from its outline here */
-#define PAINTED_GRAIN (1.f / 64.f)
-
-static float painted_dot(const float *a, const float *b)
-{
-	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
+/* the level's corners are rounded to a 64th of a unit: a window's edge in the
+picture may lie half of that an axis from its outline here (sqrt(3) / 128) */
+#define PAINTED_GRAIN 0.013532f
 
 /* (fminf and fmaxf are calls into the C library) */
 static inline float painted_less(float a, float b)
@@ -200,16 +233,21 @@ static inline float painted_more(float a, float b)
 /* a view's axes for the windows' corners: across and up in pixels at a unit
 from the eye, and forward; the last of each brings the eye to 0. Then half
 the view's size and a pixel, and how far past it a corner may lie at the
-eye and still show by its grain */
+eye and still show by its grain; how far the grain moves an edge at the
+view's sides, in pixels at a unit from the eye; and how far from the eye a
+ray of the view may meet a window before the near plane. The last two grow
+with the field of view: a ray in a wide view's corner goes 4 times as far as
+it goes forward (110 degrees, widescreen, the first of three players) */
 struct painted_axes
 {
 	float x[4], y[4], z[4];
-	float half_x, half_y, slack_x, slack_y;
+	float half_x, half_y, slack_x, slack_y, grain_x, grain_y, reach;
 };
 
 static struct painted_axes painted_view_axes(const struct painted_view *v)
 {
 	struct painted_axes a = {.half_x = (v->x1 - v->x0) * 0.5f + 1.f, .half_y = (v->y1 - v->y0) * 0.5f + 1.f};
+	float across = (v->x1 - v->x0) * 0.5f / v->scale_x, upright = (v->y1 - v->y0) * 0.5f / v->scale_y;
 
 	for (int k = 0; k < 3; k++)
 	{
@@ -222,6 +260,11 @@ static struct painted_axes painted_view_axes(const struct painted_view *v)
 	a.z[3] = -painted_dot(a.z, v->eye);
 	a.slack_x = PAINTED_GRAIN * (v->scale_x + a.half_x);
 	a.slack_y = PAINTED_GRAIN * (v->scale_y + a.half_y);
+	across = 1.f + across * across;
+	upright *= upright;
+	a.grain_x = PAINTED_GRAIN * v->scale_x * sqrtf(across);
+	a.grain_y = PAINTED_GRAIN * v->scale_y * sqrtf(1.f + upright);
+	a.reach = PAINTED_NEAR * sqrtf(across + upright) + PAINTED_GRAIN;
 	return a;
 }
 
@@ -259,21 +302,60 @@ static void painted_corner_place(const float *corner, const struct painted_axes 
 	}
 }
 
-/* a window's box in a view, of its outline's places in corners; 0 when it
-shows nothing */
+/* an eye near a window's plane (away from it, and the view's reach): 1 when a
+ray of the view may meet the window before the near plane, 0 when none does.
+Halo's cameras behind a vehicle or a body stop 0.02 units before a surface,
+and an opening is one; a wide view meets one 0.1 units off. (cold: seldom
+asked) */
+static __attribute__((cold, noinline)) int painted_window_close(const struct painted_window *w,
+	const uint16_t *outline, const float *corners, float away, const struct painted_view *v, float reach)
+{
+	const float *n = w->plane;
+	float bent = 0.f, across, upright;
+
+	/* (the eye beside the window: farther from it along an axis than such a
+	ray goes) */
+	for (int k = 0; k < 3; k++)
+	{
+		float low = 1e9f, high = -1e9f;
+
+		for (int i = 0; i < w->corner_count; i++)
+		{
+			low = painted_less(low, corners[outline[i] * 3 + k]);
+			high = painted_more(high, corners[outline[i] * 3 + k]);
+		}
+		if (v->eye[k] < low - reach || v->eye[k] > high + reach)
+			return 0;
+	}
+	for (int i = 0; i < w->corner_count; i++)
+		bent = painted_more(bent, painted_dot(corners + outline[i] * 3, n) - n[3]);
+	/* (how fast the view's steepest ray goes at the plane) */
+	across = fabsf(painted_dot(n, v->right)) * (v->x1 - v->x0) / v->scale_x;
+	upright = fabsf(painted_dot(n, v->up)) * (v->y1 - v->y0) / v->scale_y;
+	return away - bent < PAINTED_NEAR * ((across + upright) * 0.5f - painted_dot(n, v->forward)) + PAINTED_GRAIN;
+}
+
+/* a window's box in a view, of its outline's places in corners (close: the
+whole view, if any of it is there); 0 when it shows nothing */
 static int painted_window_box(const struct painted_window *w, const uint16_t *outline,
-	const struct painted_corner *corners, const struct painted_view *v, struct painted_box *box)
+	const struct painted_corner *corners, const struct painted_view *v, const struct painted_axes *a, int close,
+	struct painted_box *box)
 {
 	float low_x = 1e9f, low_y = 1e9f, high_x = -1e9f, high_y = -1e9f, closest = 0.f, margin;
 	float center_x = (v->x0 + v->x1) * 0.5f, center_y = (v->y0 + v->y1) * 0.5f;
 	const struct painted_corner *last = &corners[outline[w->corner_count - 1]];
-	int x0, y0, x1, y1, outside = 31;
+	int x0, y0, x1, y1, outside = close ? 15 : 31;
 
 	/* all its corners past one side of the view, or behind the near plane */
 	for (int i = 0; i < w->corner_count; i++)
 		outside &= corners[outline[i]].outside;
 	if (outside)
 		return 0;
+	if (close)
+	{
+		*box = (struct painted_box){(short)v->x0, (short)v->y0, (short)v->x1, (short)v->y1};
+		return 1;
+	}
 	/* its corners in front of the near plane, and where its edges cross it */
 	for (int i = 0; i < w->corner_count; i++)
 	{
@@ -302,10 +384,10 @@ static int painted_window_box(const struct painted_window *w, const uint16_t *ou
 		closest = painted_more(closest, c->near);
 	}
 	/* (cut to the view as floats: a near edge is far outside a short) */
-	margin = 1.f + PAINTED_GRAIN * v->scale_x * closest;
+	margin = 1.f + a->grain_x * closest;
 	low_x = painted_more(center_x + low_x - margin, (float)v->x0);
 	high_x = painted_less(center_x + high_x + margin, (float)v->x1);
-	margin = 1.f + PAINTED_GRAIN * v->scale_y * closest;
+	margin = 1.f + a->grain_y * closest;
 	low_y = painted_more(center_y + low_y - margin, (float)v->y0);
 	high_y = painted_less(center_y + high_y + margin, (float)v->y1);
 	if (low_x >= high_x || low_y >= high_y)
@@ -357,8 +439,9 @@ static int painted_sky_boxes(const struct painted_header *h, const struct painte
 	for (int i = 0; i < h->window_count; i++, w++)
 	{
 		const uint16_t *outline = numbers + w->corner;
-		int seen = !v->clusters || !w->owner_count;
+		int seen = !v->clusters || !w->owner_count, close;
 		struct painted_box box;
+		float away;
 
 		for (int k = 0; k < w->owner_count && !seen; k++)
 		{
@@ -366,8 +449,11 @@ static int painted_sky_boxes(const struct painted_header *h, const struct painte
 
 			seen = c >= v->cluster_count || (v->clusters[c >> 5] & (1UL << (c & 31)));
 		}
+		if (!seen)
+			continue;
 		/* (or seen from its back) */
-		if (!seen || painted_dot(v->eye, w->plane) < w->plane[3])
+		away = painted_dot(v->eye, w->plane) - w->plane[3];
+		if (away < 0.f)
 			continue;
 		/* (each corner once, however many windows share it) */
 		for (int k = 0; k < w->corner_count; k++)
@@ -378,7 +464,8 @@ static int painted_sky_boxes(const struct painted_header *h, const struct painte
 				painted_corner_place(corners + c * 3, &axes, &places[c]);
 			placed[c] = 1;
 		}
-		if (!painted_window_box(w, outline, places, v, &box))
+		close = away < axes.reach + PAINTED_BENT && painted_window_close(w, outline, corners, away, v, axes.reach);
+		if (!painted_window_box(w, outline, places, v, &axes, close, &box))
 			continue;
 		/* (joined with one there, the joined box is tried again with the
 		rest) */
@@ -435,8 +522,14 @@ static void painted_box_cone(const struct painted_view *v, const struct painted_
 {
 	float x0 = (b->x0 - (v->x0 + v->x1) * 0.5f) / v->scale_x, x1 = (b->x1 - (v->x0 + v->x1) * 0.5f) / v->scale_x;
 	float y0 = ((v->y0 + v->y1) * 0.5f - b->y0) / v->scale_y, y1 = ((v->y0 + v->y1) * 0.5f - b->y1) / v->scale_y;
-	float x = (x0 + x1) * 0.5f, y = (y0 + y1) * 0.5f, n = 1.f / sqrtf(x * x + y * y + 1.f);
+	float x = (x0 + x1) * 0.5f, y = (y0 + y1) * 0.5f, n;
 
+	/* (in a wide view a box's middle can lie over 90 degrees from its
+	farthest corner, and such a cone does not hold the box: then the cone
+	about the view's middle, which is always under 90) */
+	if (x * x + y * y + 1.f <= (fabsf(x) * (x1 - x0) + fabsf(y) * (y0 - y1)) * 0.5f)
+		x = y = 0.f;
+	n = 1.f / sqrtf(x * x + y * y + 1.f);
 	for (int k = 0; k < 3; k++)
 		cone[k] = (v->right[k] * x + v->up[k] * y + v->forward[k]) * n;
 	cone[3] = 1.f;

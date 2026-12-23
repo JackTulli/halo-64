@@ -60,9 +60,9 @@ sky/<map>-<part>.sprite.
 A planet's sky (PaintedSky; the maps in PAINTED_MAPS). Wizard's, and most of
 the ground maps', is the same model: a dome, Threshold, Basis, the ring and
 the clouds, each blended over the ones before it, with stars added to the
-dome. The N64 paints each direction once instead: what Halo's layers come to
-there is worked out here, and cut into opaque pieces, each drawn over the
-last without blending or depth:
+dome. The N64 blends nothing: what Halo's layers come to in each direction is
+worked out here, and cut into opaque pieces, each drawn over the last without
+depth:
 
 - the dome: 16 sectors, its corners in the sky's colour. Up to 32 degrees
   the clouds are a texture round the horizon (512 x 48 texels, loaded by
@@ -92,14 +92,16 @@ offsets of the sections: pieces, textures, windows, the windows' corners
 (float x, y, z), their clusters (u16), vertices (tiny3d's, in pairs: the
 position from the eye x SKY_FIXED, 10.5 texels counted from the picture's
 first column, RGBA), indices (u16 strips, the high bit starts a new one),
-texels (each section from a multiple of 16); u16 corners, clusters; u32
+texels (each section from a multiple of 16, in this order: the renderer
+changes the indices in place and refuses sections that overlap); u16 corners, clusters; u32
 bytes of vertices, of indices; float axis[3], cosine: a cone inside
 Threshold's disc. A piece: float axis[3], cosine (the
 cone that holds it), s16 texture (-1 none), u16 1 for the dome, vertices,
 indices, u32 the first vertex's and the first index's place (bytes). A
 texture: u32 its place in the texels, u8 ENV[4], u16 bytes a row, rows,
-first column, columns. A window: float normal[3], distance, u16 first
-corner, corners, first cluster, clusters. The sky is held in memory as the
+first column, columns. A window: float normal[3], distance (its corners lie
+on that plane or up to WINDOW_BENT before it), u16 first corner, corners,
+first cluster, clusters. The sky is held in memory as the
 file is (PAINTED_BYTES at most)."""
 
 import itertools
@@ -681,6 +683,9 @@ WINDOW_FLAT = 0.996
 # the most corners a map's windows may have together, a shared one once
 # (n64_painted_sky.h PAINTED_CORNERS)
 WINDOW_CORNERS = 64
+# how far a corner of a window may lie before its plane (world units;
+# n64_painted_sky.h PAINTED_BENT)
+WINDOW_BENT = 0.2
 
 
 def direction(azimuth, height):
@@ -1351,6 +1356,10 @@ def pack_painted(pieces, textures, windows, cover):
         colour = [int(c * 255 + 0.5) for c in clamp(env)]
         texture_rows += struct.pack(">I4B4H", places[rows], *colour, 255, stride, height, first, columns)
     for plane, shape, own in windows:
+        bent = max(dot(plane, p) for p in shape) - plane[3]
+        if bent > WINDOW_BENT:
+            raise ValueError(f"a window has a corner {bent:.2f} units before its plane, "
+                             f"more than the {WINDOW_BENT} it may")
         window_rows += struct.pack(">4f4H", *plane, len(window_numbers), len(shape),
                                    len(window_numbers) + len(shape), len(own))
         # (windows side by side share corners: each is in the file once)
