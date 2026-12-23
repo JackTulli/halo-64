@@ -808,6 +808,12 @@ def main():
         stats = dynamic.write(xmap, repacker.defs, args.filesystem / "fx" / f"{xmap.name}.dyn")
         print(f"{xmap.name} dynamic geometry: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
         write_shield_pop(xmap, repacker.defs, args.filesystem)
+        # a space map's sky (port/n64/src/n64_render.c draw_space_sky): the
+        # original game's maps
+        if not args.custom:
+            from . import sky
+            stats = sky.write(xmap, repacker.defs, args.filesystem, xmap.name)
+            print(f"{xmap.name} sky: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
         # the shared files the map uses (tools/n64/prune.py removes the rest)
         from .level import write_list
         # (the lighter level's own textures too: without them prune.py

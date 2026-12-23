@@ -599,6 +599,13 @@ def is_light_volume(shader_name):
     return any(k in name for k in ("volumelight", "conelight", "light cone", "lightcone", "light volume"))
 
 
+def is_teleporter_field(shader_name):
+    """a teleporter's energy field by its shader's name
+    (scenery\\teleporter_shield\\shaders\\teleporter_shield: the teleporters'
+    models', and level faces' -- Blood Gulch's and Damnation's entrances)"""
+    return shader_name.lower().rsplit("\\", 1)[-1] == "teleporter_shield"
+
+
 class LevelBuilder:
     def __init__(self, xmap, defs, map_name, out_dir, split_depth=None):
         self.map = xmap
@@ -650,7 +657,8 @@ class LevelBuilder:
         self.shader_span = {}
         # materials left out (dropped_shader)
         self.dropped = set()
-        # water materials: their colour (MATERIAL_WATER)
+        # water materials: their colour (MATERIAL_WATER); a teleporter's
+        # field's (MATERIAL_BLEND, field_colour)
         self.water_colour = {}
         # natural materials' detail drawn over them: material -> overlay
         self.overlay_detail = False
@@ -1039,6 +1047,16 @@ class LevelBuilder:
                 # transparent shaders: their first map, blended
                 flags |= MATERIAL_TRANSPARENT
                 if self.dropped_shader(tag):
+                    field = self.field_colour(tag)
+                    if field is not None:
+                        # (a teleporter's field: one colour, translucent, as
+                        # the teleporters' models draw theirs)
+                        colour, two_sided = field
+                        index = self.add_material(-1, flags | MATERIAL_UNTEXTURED | MATERIAL_BLEND |
+                                                  (MATERIAL_TWO_SIDED if two_sided else 0))
+                        self.water_colour[index] = colour
+                        self.material_by_shader[shader_datum] = index
+                        return index
                     index = self.add_material(-1, flags | MATERIAL_UNTEXTURED)
                     self.dropped.add(index)
                     self.material_by_shader[shader_datum] = index
@@ -1174,6 +1192,23 @@ class LevelBuilder:
             blend = struct.unpack("<H", self.map.read(tag.address + 44, 2))[0]
             return blend != 0
         return group != "swat"
+
+    def field_colour(self, tag):
+        """a teleporter's field in the level (is_teleporter_field: Blood
+        Gulch's and Damnation's entrances; Halo adds it, so dropped_shader
+        drops it) as the teleporters' models draw theirs (models.py
+        glow_texture): the colour its shader emits, drawn translucent at the
+        renderer's GLOW_ALPHA (MATERIAL_BLEND). (colour, two sided), or None:
+        not a field, a Custom Edition map's, or one that emits no colour (the
+        PC maps' chicago shader)"""
+        if self.custom or tag.group_name != "sotr" or not is_teleporter_field(tag.name):
+            return None
+        emitted = struct.unpack("<3f", self.map.read(tag.address + self.fields("Shader")["color of emitted light"], 12))
+        if max(emitted) - min(emitted) <= 0.2:
+            return None
+        f = self.fields("ShaderTransparentGeneric")
+        two_sided = bool(self.map.read(tag.address + f["shader transparent generic flags"], 1)[0] & 4)
+        return tuple(max(0.0, min(1.0, c)) for c in emitted), two_sided
 
     def campaign_water(self, tag, colour):
         """a water colour as the level has it: a grey one blue in a

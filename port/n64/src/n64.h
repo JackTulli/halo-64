@@ -442,6 +442,11 @@ int n64_game_debug_line(char *text, int size);
 int n64_game_debug_line_2(char *text, int size);
 /* the views this frame: small views draw objects' far versions sooner */
 void n64_render_set_view_count(int count);
+/* the next frame's views, before it begins: count x (x0, y0, x1, y1) in the
+game's 640x480 layout, as render_frame places them (the frame's colour
+clear is left out where a sky writes every pixel of views that cover the
+picture) */
+void n64_render_set_view_bounds(const short *bounds, int count);
 /* then the first-person weapon: its own near plane, drawn over the world */
 void n64_render_first_person_begin(void);
 void n64_render_frame_end(void);
