@@ -128,9 +128,11 @@ void n64_romfs_start(void);
 /* a DragonFS image's files made "rom:/" files (address 0: no longer): 1 if
 there is one at that address */
 int n64_romfs_mount(int number, unsigned long address);
-/* map packs (n64_pack.c), by the menu's list of maps: the room the image of a
-pack's map needs, 0 if it is not a pack's; a map's files made ready, 1 (at
-once, where the cartridge has them) or 0 */
+/* map packs (n64_pack.c), by the menu's list of maps: whether the cartridge has
+the map's files (0) or a pack has them, and how that is (n64_pack.h); the room
+the image of a pack's map needs, 0 without one; a map's files made ready, 1
+(at once, where the cartridge has them) or 0 */
+int n64_pack_state(int map);
 unsigned long n64_pack_image_bytes(int map);
 int n64_pack_load(int map, void (*progress)(float));
 

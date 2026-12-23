@@ -1343,9 +1343,14 @@ void n64_map_home_reserve(
 		char path[64];
 		long file;
 
-		/* (a map pack's: not read yet, its size is known) */
-		if (n64_pack_image_bytes(i) > largest)
-			largest = n64_pack_image_bytes(i);
+		/* (a map pack's: its file is not there yet, its size is known; 0
+		without its pack) */
+		if (n64_pack_state(i))
+		{
+			if (n64_pack_image_bytes(i) > largest)
+				largest = n64_pack_image_bytes(i);
+			continue;
+		}
 		snprintf(path, sizeof(path), "rom:/maps/%s.map", n64_menu_map_folder(i));
 		file = n64_file_open(path);
 		if (file < 0)
