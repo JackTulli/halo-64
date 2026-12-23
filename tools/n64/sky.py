@@ -71,7 +71,8 @@ last without blending or depth:
   ring is a little outside the outline, in the colours of the sky behind it:
   a soft edge without blending;
 - the ring: its two feet from the horizon to 60 degrees, with a texture up
-  to 33 degrees and the same soft edge.
+  to 33 degrees and the same soft edge, and overhead one flat band between
+  them.
 
 A texture is 4-bit intensity: 0 leaves the corners' colour, 15 is one colour
 of its own (ENV), and a texel lies as far between the two as brings it
@@ -1065,6 +1066,7 @@ class PaintedSky(SpaceSky):
                 groups.append([k])
         if len(groups) > 1 and groups[0][0] + n - groups[-1][-1] <= 3:
             groups[0] = [k - n for k in groups.pop()] + groups[0]
+        ends = []
         for group in groups:
             x = sum(group) / len(group)
             rows = []
@@ -1080,7 +1082,43 @@ class PaintedSky(SpaceSky):
                 if right - left > 2 and e > 20:
                     x = (left + right) / 2
             if len(rows) >= 3:
-                self.ring_foot(rows)
+                line = self.ring_foot(rows)
+                if rows[-1][0] == RING_ROWS[-1]:
+                    ends.append([(direction(azimuth, RING_ROWS[-1]), colour) for azimuth, colour in line])
+        if len(ends) == 2:
+            self.ring_overhead(*ends)
+
+    def ring_overhead(self, near, far):
+        """the ring from the top of one foot to the other's (each its four
+        corners there, across it: position, colour): narrow, and in one
+        colour nearly, so that one more row of corners, half way, does"""
+        # (across it the other way: the feet face each other)
+        far = far[::-1]
+        middle = unit(tuple(a + b for a, b in zip(near[1][0], far[2][0])))
+        side = unit(tuple(near[1][0][k] - near[2][0][k] + far[1][0][k] - far[2][0][k] for k in range(3)))
+
+        def beside(degrees):
+            w = math.radians(degrees)
+            return tuple(middle[k] * math.cos(w) + side[k] * math.sin(w) for k in range(3))
+
+        def on(degrees):
+            c = self.layers["ring"].at(beside(degrees))
+            return c is not None and c[3] > 0.5
+
+        hits = [k * 0.02 for k in range(-100, 101) if on(k * 0.02)]
+        if not hits:
+            return
+        low, high = hits[0], hits[-1]
+        around = [kind for kind in self.WHOLE if kind != "ring"]
+        inner = mean([self.look(beside(low + (high - low) * f), self.WHOLE) for f in (0.2, 0.35, 0.5, 0.65, 0.8)])
+        half = [(beside(high + RING_EDGE), self.look(beside(high + RING_EDGE), around)), (beside(high), inner),
+                (beside(low), inner), (beside(low - RING_EDGE), self.look(beside(low - RING_EDGE), around))]
+        rows = [[(position, 0.0, 0.0, clamp(colour)) for position, colour in line] for line in (near, half, far)]
+        triangles = []
+        for line, after in zip(rows, rows[1:]):
+            for k in range(3):
+                triangles += [(line[k], line[k + 1], after[k]), (line[k + 1], after[k + 1], after[k])]
+        self.pieces.append((triangles, -1, False))
 
     def ring_foot(self, rows):
         size = RING_SIZE
@@ -1161,6 +1199,7 @@ class PaintedSky(SpaceSky):
                 a, b, c, d = (vertex(row + i, column + j, painted) for i, j in ((0, 0), (0, 1), (1, 0), (1, 1)))
                 triangles += [(a, b, c), (b, d, c)]
         self.pieces.append((triangles, texture, False))
+        return lines[-1]
 
     # ---------- the windows
 

@@ -74,6 +74,9 @@ def painted(name="synthetic"):
         for r in range(len(rows) - 1):
             a = first + r * 2
             triangles += [(a, a + 1, a + 2), (a + 1, a + 3, a + 2)]
+    # (overhead: from one foot's last two corners to the other's)
+    a, b, c, d = first - 2, first - 1, len(positions) - 2, len(positions) - 1
+    triangles += [(a, b, d), (b, c, d)]
     p.layers["ring"] = layer(positions, [(0, 0)] * len(positions), triangles,
                              picture(4, 4, lambda x, y: (60, 80, 90, 255)))
     return p
@@ -227,6 +230,20 @@ class PaintedSkyTests(unittest.TestCase):
                                       (50, 10, 1), (-130, 45, 1)):
             piece = f.pieces[f.look(sky.direction(azimuth, height))[1]]
             self.assertEqual(piece[5], dome, (azimuth, height))
+
+    def test_ring_closes_overhead(self):
+        # (from one foot over the eye to the other: its colour all along its
+        # middle, the sky's beside it)
+        f = self.file
+        ring = [c / 255 for c in (60, 80, 90)]
+        for degrees in range(40, 141, 2):
+            d = (math.cos(math.radians(degrees)), 0.0, math.sin(math.radians(degrees)))
+            colour, piece = f.look(d)
+            self.assertEqual(f.pieces[piece][5], 0, degrees)
+            self.assertLess(max(abs(a - b) for a, b in zip(colour, ring)), 0.03, degrees)
+            for side in (-0.08, 0.08):
+                beside = sky.unit((d[0], side, d[2]))
+                self.assertEqual(f.pieces[f.look(beside)[1]][5], 1, (degrees, side))
 
     def test_dome_closes_behind(self):
         # (the clouds' texture and the corners meet where the round begins)
