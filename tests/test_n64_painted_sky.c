@@ -15,8 +15,8 @@ static struct
 	struct painted_piece piece;
 	struct painted_texture texture;
 	struct painted_window windows[12];
-	float corners[12 * 4 * 3];
-	uint16_t owners[16];
+	float corners[16 * 4 * 3];
+	uint16_t numbers[64 + 16];
 	uint8_t vertices[64];
 	uint16_t indices[8];
 	uint8_t texels[4160];
@@ -33,12 +33,12 @@ static void make(int windows)
 	sky.header.piece_count = sky.header.texture_count = 1;
 	sky.header.window_count = windows;
 	sky.header.corner_count = windows * 4;
-	sky.header.owner_count = 16;
+	sky.header.number_count = 64 + 16;
 	sky.header.pieces = (uint8_t *)&sky.piece - start;
 	sky.header.textures = (uint8_t *)&sky.texture - start;
 	sky.header.windows = (uint8_t *)sky.windows - start;
 	sky.header.corners = (uint8_t *)sky.corners - start;
-	sky.header.owners = (uint8_t *)sky.owners - start;
+	sky.header.numbers = (uint8_t *)sky.numbers - start;
 	sky.header.vertices = (uint8_t *)sky.vertices - start;
 	sky.header.indices = (uint8_t *)sky.indices - start;
 	sky.header.texels = (uint8_t *)sky.texels - start;
@@ -51,8 +51,9 @@ static void make(int windows)
 	sky.texture.stride = 8;
 	sky.texture.width = 16;
 	sky.texture.height = 4;
-	for (int i = 0; i < 16; i++)
-		sky.owners[i] = i;
+	/* (the windows' corners, then their clusters) */
+	for (int i = 0; i < 64 + 16; i++)
+		sky.numbers[i] = i < 64 ? i : i - 64;
 }
 
 /* window i: a square 2 a side about (x, y, z), across the x axis, seen from
@@ -66,7 +67,7 @@ static void square(int i, float x, float y, float z)
 	w->plane[3] = -x;
 	w->corner = i * 4;
 	w->corner_count = 4;
-	w->owner = i;
+	w->owner = 64 + i;
 	w->owner_count = 1;
 	for (int k = 0; k < 4; k++)
 	{
@@ -108,7 +109,7 @@ static void test_check(void)
 	BAD(sky.header.window_count, 0xFFFF);
 	BAD(sky.header.corner_count, 0xFFFF);
 	BAD(sky.header.corner_count, 3);
-	BAD(sky.header.owner_count, 0);
+	BAD(sky.header.number_count, 0);
 	BAD(sky.header.texels, sizeof(sky) + 16);
 	BAD(sky.header.vertex_bytes, 0xFFFFFFFFu);
 	BAD(sky.header.vertex_bytes, 32);
@@ -136,11 +137,19 @@ static void test_check(void)
 	BAD(sky.texture.texels, 0xFFFFFFF8u);
 	BAD(sky.windows[0].corner_count, 2);
 	BAD(sky.windows[0].corner, 1);
-	BAD(sky.windows[0].owner, 16);
+	BAD(sky.windows[0].corner, 64 + 16 - 3);
+	BAD(sky.windows[0].owner, 64 + 16);
+	BAD(sky.numbers[1], 4);
 #undef BAD
-	make(1);
-	for (unsigned bytes = 0; bytes < (uint8_t *)sky.texels + 32 - (uint8_t *)&sky; bytes++)
-		assert(!painted_sky_check(&sky, bytes));
+	/* (as many corners as a view's places hold) */
+	make(12);
+	for (int i = 0; i < 12; i++)
+		square(i, 10, 0, 0);
+	sky.header.corner_count = PAINTED_CORNERS;
+	assert(painted_sky_check(&sky, sizeof(sky)) == &sky.header);
+	sky.header.corner_count = PAINTED_CORNERS + 1;
+	sky.header.corners = (uint8_t *)&sky.texels - (uint8_t *)&sky;
+	assert(!painted_sky_check(&sky, sizeof(sky)));
 }
 
 /* a texel as the RDP reads it: the part loaded into TMEM, then the tile's
@@ -207,7 +216,7 @@ static void test_boxes(void)
 	clusters[0] = 0;
 	sky.windows[0].owner_count = 0;
 	assert(boxes_of(&v, b) == 1);
-	sky.windows[0].owner = 9;
+	sky.windows[0].owner = 64 + 9;
 	sky.windows[0].owner_count = 1;
 	assert(boxes_of(&v, b) == 1);
 	v = ahead();
@@ -232,13 +241,97 @@ static void test_boxes(void)
 	sky.corners[2] = -1.f, sky.corners[11] = 1.f;
 	sky.windows[0].plane[0] = 0.f, sky.windows[0].plane[1] = -1.f, sky.windows[0].plane[3] = -5.f;
 	assert(boxes_of(&v, b) == 1 && b[0].x0 == 0 && b[0].x1 > 170 && b[0].y0 == 0 && b[0].y1 == 240);
+	/* (one above the eye does not reach the view's foot, one below it not its
+	top) */
+	for (int k = 0; k < 4; k++)
+		sky.corners[k * 3 + 2] += 3.f;
+	assert(boxes_of(&v, b) == 1 && b[0].y0 == 0 && b[0].y1 < 240);
+	for (int k = 0; k < 4; k++)
+		sky.corners[k * 3 + 2] -= 6.f;
+	assert(boxes_of(&v, b) == 1 && b[0].y0 > 0 && b[0].y1 == 240);
+	/* from behind the eye to before it, but past the view's side (its near
+	edge's grain is not the whole window's) */
+	for (int k = 0; k < 4; k++)
+		sky.corners[k * 3] = k == 0 || k == 3 ? -10.f : 4.f, sky.corners[k * 3 + 1] = 5.f;
+	assert(boxes_of(&v, b) == 0);
+	/* close under the eye, from behind it to before it: the box ends where
+	the near plane cuts it, not at the view's foot */
+	for (int k = 0; k < 4; k++)
+	{
+		sky.corners[k * 3] = k == 0 || k == 3 ? -1.f : 3.f;
+		sky.corners[k * 3 + 1] = k < 2 ? -1.f : 1.f;
+		sky.corners[k * 3 + 2] = -0.01f;
+	}
+	sky.windows[0].plane[1] = 0.f, sky.windows[0].plane[2] = 1.f, sky.windows[0].plane[3] = -0.01f;
+	assert(boxes_of(&v, b) == 1 && b[0].y0 > 60 && b[0].y0 < 120 && b[0].y1 > 150 && b[0].y1 < 230);
 	/* the eye all but in the window's plane */
 	make(1);
 	square(0, 0.01f, 0, 0);
 	assert(boxes_of(&v, b) == 0 || (b[0].x0 == 0 && b[0].x1 == 320));
+	/* the windows' corners in another order: each is placed for the first
+	window that asks (another view between, whose places are not taken) */
+	{
+		struct painted_view other = ahead();
+		struct painted_box first;
+
+		make(12);
+		for (int i = 0; i < 12; i++)
+			square(i, 10, 0, i == 0 ? 3.f : -40.f);
+		assert(boxes_of(&v, b) == 1);
+		first = b[0];
+		for (int i = 0; i < 48; i++)
+			sky.numbers[i] = 47 - i;
+		other.eye[1] = 2.f;
+		assert(boxes_of(&other, b) == 1 && memcmp(&first, b, sizeof(first)));
+		assert(boxes_of(&v, b) == 1 && !memcmp(&first, b, sizeof(first)));
+	}
 	/* no windows: the whole view */
 	make(0);
 	assert(boxes_of(&v, b) == 1 && b[0].x0 == 0 && b[0].y0 == 0 && b[0].x1 == 320 && b[0].y1 == 240);
+}
+
+/* views at random about a window: a ray through it is in a box, and one that
+passes a window outside the view costs none */
+static void test_rays(void)
+{
+	struct painted_box b[PAINTED_BOXES];
+	int hits = 0, none = 0;
+
+	srand(2);
+#define RANDOM(low, high) ((low) + ((high) - (low)) * (rand() / (float)RAND_MAX))
+	for (int i = 0; i < 40000; i++)
+	{
+		struct painted_view v = ahead();
+		float turn = RANDOM(-3.2f, 3.2f), tilt = RANDOM(-1.5f, 1.5f), c = cosf(turn), s = sinf(turn), d[3];
+		int count, held = 0;
+
+		v.eye[0] = RANDOM(-4, 9.99f), v.eye[1] = RANDOM(-4, 4), v.eye[2] = RANDOM(-4, 4);
+		v.right[0] = s, v.right[1] = -c, v.right[2] = 0.f;
+		v.forward[0] = c * cosf(tilt), v.forward[1] = s * cosf(tilt), v.forward[2] = sinf(tilt);
+		v.up[0] = -c * sinf(tilt), v.up[1] = -s * sinf(tilt), v.up[2] = cosf(tilt);
+		if (i & 1)
+			v.scale_x = v.scale_y = 900.f;
+		make(1);
+		square(0, 10, 0, 0);
+		count = boxes_of(&v, b);
+		none += !count;
+		/* a point of the window: where the view shows it */
+		d[0] = 10 - v.eye[0], d[1] = RANDOM(-1, 1) - v.eye[1], d[2] = RANDOM(-1, 1) - v.eye[2];
+		if (painted_dot(d, v.forward) > PAINTED_NEAR)
+		{
+			float x = 160 + painted_dot(d, v.right) / painted_dot(d, v.forward) * v.scale_x;
+			float y = 120 - painted_dot(d, v.up) / painted_dot(d, v.forward) * v.scale_y;
+
+			if (x < 0 || x >= 320 || y < 0 || y >= 240)
+				continue;
+			for (int k = 0; k < count; k++)
+				held |= x >= b[k].x0 && x <= b[k].x1 && y >= b[k].y0 && y <= b[k].y1;
+			assert(held);
+			hits++;
+		}
+	}
+#undef RANDOM
+	assert(hits > 2000 && none > 20000);
 }
 
 static void test_join(void)
@@ -361,6 +454,7 @@ int main(void)
 	test_check();
 	test_tile();
 	test_boxes();
+	test_rays();
 	test_join();
 	test_planes();
 	test_cones();

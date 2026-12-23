@@ -678,6 +678,9 @@ PAINTED_BYTES = 32 * 1024
 MATRIX_BYTES = 3 * 4 * 64
 # windows whose planes differ by less than this (cosine) are drawn as one
 WINDOW_FLAT = 0.996
+# the most corners a map's windows may have together, a shared one once
+# (n64_painted_sky.h PAINTED_CORNERS)
+WINDOW_CORNERS = 64
 
 
 def direction(azimuth, height):
@@ -1313,8 +1316,8 @@ def piece_cone(directions):
 def pack_painted(pieces, textures, windows, cover):
     """the file's bytes (see the module's text)"""
     vertices, indices, texels = bytearray(), bytearray(), bytearray()
-    piece_rows, texture_rows, window_rows, corners, owners = b"", b"", b"", b"", b""
-    corner_count = owner_count = 0
+    piece_rows, texture_rows, window_rows = b"", b"", b""
+    corners, window_numbers = {}, []
     for triangles, texture, is_dome in pieces:
         numbers, rows = {}, []
         shape = []
@@ -1348,20 +1351,24 @@ def pack_painted(pieces, textures, windows, cover):
         colour = [int(c * 255 + 0.5) for c in clamp(env)]
         texture_rows += struct.pack(">I4B4H", places[rows], *colour, 255, stride, height, first, columns)
     for plane, shape, own in windows:
-        window_rows += struct.pack(">4f4H", *plane, corner_count, len(shape), owner_count, len(own))
-        corners += b"".join(struct.pack(">3f", *p) for p in shape)
-        owners += struct.pack(f">{len(own)}H", *own)
-        corner_count, owner_count = corner_count + len(shape), owner_count + len(own)
+        window_rows += struct.pack(">4f4H", *plane, len(window_numbers), len(shape),
+                                   len(window_numbers) + len(shape), len(own))
+        # (windows side by side share corners: each is in the file once)
+        window_numbers += [corners.setdefault(struct.pack(">3f", *p), len(corners)) for p in shape]
+        window_numbers += own
+    if len(corners) > WINDOW_CORNERS:
+        raise ValueError(f"the windows have {len(corners)} corners, more than the {WINDOW_CORNERS} they may")
     head = struct.pack(">4s4H", b"H64K", 3, len(pieces), len(textures), len(windows))
     at = PAINTED_HEADER
     body = bytearray()
     places = []
-    for section in (piece_rows, texture_rows, window_rows, corners, owners, vertices, indices, texels):
+    for section in (piece_rows, texture_rows, window_rows, b"".join(corners),
+                    struct.pack(f">{len(window_numbers)}H", *window_numbers), vertices, indices, texels):
         body += b"\0" * (-len(body) % 16)
         places.append(at + len(body))
         body += section
     body += b"\0" * (-len(body) % 16)
-    head += struct.pack(">8I", *places) + struct.pack(">2H", corner_count, owner_count)
+    head += struct.pack(">8I", *places) + struct.pack(">2H", len(corners), len(window_numbers))
     head += struct.pack(">2I", len(vertices), len(indices)) + struct.pack(">4f", *cover[0], cover[1])
     return bytes(head.ljust(PAINTED_HEADER, b"\0") + body)
 

@@ -101,7 +101,7 @@ class File:
         self.pieces = [struct.unpack_from(">4fhHHHII", data, self.at[0] + i * 32) for i in range(pieces)]
         self.textures = [struct.unpack_from(">I4B4H", data, self.at[1] + i * 16) for i in range(textures)]
         self.windows = [struct.unpack_from(">4f4H", data, self.at[2] + i * 24) for i in range(windows)]
-        self.corner_count, self.owner_count, self.vertex_bytes, self.index_bytes = struct.unpack_from(">2H2I", data, 44)
+        self.corner_count, self.number_count, self.vertex_bytes, self.index_bytes = struct.unpack_from(">2H2I", data, 44)
         self.cover = struct.unpack_from(">4f", data, 56)
         self.shapes = [self.triangles(p) for p in self.pieces]
 
@@ -185,14 +185,38 @@ class PaintedSkyTests(unittest.TestCase):
                 # (an earlier build's file does not stay behind either)
                 self.assertFalse(place.exists())
 
+    def test_windows_share_their_corners(self):
+        a, b, c, d = (0.0, 0.0, 4.0), (1.0, 0.0, 4.0), (1.0, 1.0, 4.0), (0.0, 1.0, 4.0)
+        plane = (0.0, 0.0, -1.0, -4.0)
+        f = File(sky.pack_painted([], [], [(plane, [a, b, c], [2]), (plane, [c, d, a], [7])], ((0, 0, 1), 2.0)))
+        self.assertEqual((f.corner_count, f.number_count), (4, 8))
+        numbers = struct.unpack_from(">8H", f.data, f.at[4])
+        corners = [struct.unpack_from(">3f", f.data, f.at[3] + i * 12) for i in range(4)]
+        for window, shape, own in zip(f.windows, ([a, b, c], [c, d, a]), (2, 7)):
+            corner, count, owner, owners = window[4:]
+            self.assertEqual([corners[n] for n in numbers[corner:corner + count]], shape)
+            self.assertEqual(numbers[owner:owner + owners], (own,))
+
+    def test_too_many_window_corners_are_refused(self):
+        # (the renderer has PAINTED_CORNERS places)
+        def outline(count):
+            angles = [2 * math.pi * k / count for k in range(count)]
+            return [(math.cos(a), math.sin(a), 4.0) for a in angles]
+
+        window = ((0.0, 0.0, -1.0, -4.0), outline(sky.WINDOW_CORNERS), [2])
+        sky.pack_painted([], [], [window, window], ((0, 0, 1), 2.0))
+        more = ((0.0, 0.0, -1.0, -4.0), outline(3), [2])
+        with self.assertRaisesRegex(ValueError, f"have {sky.WINDOW_CORNERS + 2} corners"):
+            sky.pack_painted([], [], [window, more], ((0, 0, 1), 2.0))
+
     def test_size_and_places(self):
         f = self.file
         self.assertLessEqual(len(self.data) + sky.MATRIX_BYTES, sky.PAINTED_BYTES)
         self.assertTrue(all(a % 16 == 0 for a in f.at))
         self.assertEqual(sorted(f.at), f.at)
-        self.assertEqual((f.corner_count, f.owner_count), (3, 2))
-        self.assertEqual(f.windows[0][4:], (0, 3, 0, 2))
-        self.assertEqual(struct.unpack_from(">2H", self.data, f.at[4]), (2, 5))
+        self.assertEqual((f.corner_count, f.number_count), (3, 5))
+        self.assertEqual(f.windows[0][4:], (0, 3, 3, 2))
+        self.assertEqual(struct.unpack_from(">5H", self.data, f.at[4]), (0, 1, 2, 2, 5))
         for piece in f.pieces:
             _, _, _, _, texture, _, vertices, indices, vertex, index = piece
             self.assertLess(texture, len(f.textures))
