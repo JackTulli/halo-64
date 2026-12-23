@@ -2155,7 +2155,7 @@ class LevelBuilder:
             u0 = round((min(v[2][0] * su for v in verts) + max(v[2][0] * su for v in verts)) / 2)
             v0 = round((min(v[2][1] * sv for v in verts) + max(v[2][1] * sv for v in verts)) / 2)
             if tiled:
-                tiles.make(len(batch_records), terrain, verts, su, sv, u0, v0, tw, shade)
+                tiles.make(len(batch_records), terrain, verts, su, sv, u0, v0, tw, th, shade)
             if len(verts) % 2:
                 verts = verts + [verts[-1]]
             pair_offset = len(vertex_data) // 32
