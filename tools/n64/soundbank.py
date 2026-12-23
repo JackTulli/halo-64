@@ -7,7 +7,7 @@ wav64 files in build/n64/sound-cache) packed into one file, each file once,
     snd/sounds.bank     the wav64 files
     snd/<map>.ofs       u32 (big-endian) a list entry: the file's offset
 
-One file keeps DragonFS's lookup table (kept in RAM) small; a sound plays
+One file keeps the cartridge's table of files small; a sound plays
 from its offset (wav64_loadfd).
 
     python3 -m tools.n64.soundbank <build dir> <file tree> <map>...

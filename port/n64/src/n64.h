@@ -119,6 +119,15 @@ extern volatile int n64_profile_zone;
 
 /* ---------- cartridge files (n64_files.c): DragonFS, read-only */
 
+/* "rom:/" (n64_romfs.c), instead of libdragon's dfs_init: its table of files
+is read where it is, not kept in the heap */
+#define N64_ROMFS_CARTRIDGE 0
+#define N64_ROMFS_IMAGES 1
+void n64_romfs_start(void);
+/* a DragonFS image's files made "rom:/" files (address 0: no longer): 1 if
+there is one at that address */
+int n64_romfs_mount(int number, unsigned long address);
+
 /* returns a handle (>= 0) or -1 */
 long n64_file_open(const char *path);
 long n64_file_size(long handle);

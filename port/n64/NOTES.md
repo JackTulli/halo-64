@@ -554,9 +554,10 @@ running notebook. Paths are relative to `source/`.
   on the CPU and reads such files synchronously. With a few voices it was
   a quarter of the CPU in ares: `--wav-compress vadpcm,huffman=false`
   (12% bigger) streams plain frames by DMA for the RSP to decode.
-- DragonFS keeps a lookup table of every file in RAM (16 bytes each): a
-  thousand sound files would cost 16 KB, so they are one bank file read at
-  offsets (libdragon's `wav64_loadfd` takes an open file at its position;
+- libdragon's dfs_init keeps a lookup table of every file in RAM (16 bytes
+  each: 40 KB for the PC cartridge's 2,480 files); n64_romfs.c searches it
+  on the cartridge instead. A thousand sound files more would still make
+  each search longer, so they are one bank file read at offsets (libdragon's `wav64_loadfd` takes an open file at its position;
   declared in wav64_internal.h only).
 - A stereo wav64 takes two mixer channels (the music: 0 and 1).
 - `mixer_ch_alloc` plans a voice: a free one, else the lowest priority,
