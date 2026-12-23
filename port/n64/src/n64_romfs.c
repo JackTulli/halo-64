@@ -30,10 +30,15 @@ listed: nothing here does.
 extern pi_addr_t rompak_search_ext(const char *ext, size_t *size);
 
 /* (libdragon's dfs_internal.h: the image's first bytes, the table's, one
-file's in it, an open file; places relative to the image) */
-struct dfs_root { uint32_t table_bytes, flags, table; };
-struct dfs_table { uint32_t count, names; };
+file's in it, an open file; places relative to the image. The first three
+are read by DMA, so each is a whole cache line: the rest of a line on the
+stack is the compiler's, and a word it keeps there brings the old line back
+into the cache before the DMA has written it) */
+struct dfs_root { uint32_t table_bytes, flags, table, rest; };
+struct dfs_table { uint32_t count, names, rest[2]; };
 struct dfs_file { uint32_t hash, name /* its length << 20, its place */, place, size; };
+_Static_assert(sizeof(struct dfs_root) == 16 && sizeof(struct dfs_table) == 16 && sizeof(struct dfs_file) == 16,
+	"a cache line each");
 struct dfs_open_file { uint32_t size, at, address; };
 #define DFS_ROOT 0xFFFFFFFF
 /* (the longest name of a file's we ask for is 35) */
@@ -65,7 +70,7 @@ int n64_romfs_mount(int number, unsigned long address)
 	if (root.flags != DFS_ROOT)
 		return 0;
 	read_rom(&table, address + root.table, sizeof(table));
-	image->table = address + root.table + sizeof(table);
+	image->table = address + root.table + 8;
 	image->names = address + table.names;
 	image->count = table.count;
 	image->address = address;
