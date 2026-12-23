@@ -153,8 +153,6 @@ struct painted_view
 	/* the clusters in view (a bit each), or NULL: all */
 	const unsigned long *clusters;
 	int cluster_count;
-	/* where the level ends in the fog's colour (0: no fog) */
-	float fog_end;
 };
 
 struct painted_box
@@ -187,27 +185,6 @@ static inline float painted_less(float a, float b)
 static inline float painted_more(float a, float b)
 {
 	return a > b ? a : b;
-}
-
-/* whether a window lies wholly past the fog's end (its box about it: the
-level there is left out by the same test, n64_render.c, beyond_fog) */
-static int painted_past_fog(const struct painted_window *w, const float *corner, const struct painted_view *v)
-{
-	float far = 0.f;
-
-	for (int k = 0; k < 3; k++)
-	{
-		float low = corner[k], high = corner[k], d;
-
-		for (int i = 1; i < w->corner_count; i++)
-		{
-			low = painted_less(low, corner[i * 3 + k]);
-			high = painted_more(high, corner[i * 3 + k]);
-		}
-		d = v->eye[k] < low ? low - v->eye[k] : v->eye[k] > high ? v->eye[k] - high : 0.f;
-		far += d * d;
-	}
-	return far > v->fog_end * v->fog_end;
 }
 
 /* a window's box in a view; 0 when it shows nothing */
@@ -269,7 +246,7 @@ static int painted_window_box(const struct painted_window *w, const float *corne
 	x1 += (float)x1 < high_x;
 	y1 += (float)y1 < high_y;
 	*box = (struct painted_box){(short)x0, (short)y0, (short)x1, (short)y1};
-	return !(v->fog_end > 0.f) || !painted_past_fog(w, corner, v);
+	return 1;
 }
 
 static int painted_box_area(const struct painted_box *b)
@@ -333,6 +310,28 @@ static int painted_sky_boxes(const struct painted_header *h, const struct painte
 		boxes[count++] = box;
 	}
 	return count;
+}
+
+/* four planes about the part of the view that holds all of its boxes (n, w:
+x . n + w is not under 0 inside; not unit vectors), of positions in world
+units x scale */
+static void painted_boxes_planes(const struct painted_view *v, const struct painted_box *b, int count, float scale,
+	float planes[4][4])
+{
+	float center_x = (v->x0 + v->x1) * 0.5f, center_y = (v->y0 + v->y1) * 0.5f;
+	struct painted_box all = b[0];
+
+	for (int i = 1; i < count; i++)
+		all = painted_box_both(&all, &b[i]);
+	for (int k = 0; k < 3; k++)
+	{
+		planes[0][k] = v->right[k] * v->scale_x + v->forward[k] * (center_x - all.x0);
+		planes[1][k] = v->forward[k] * (all.x1 - center_x) - v->right[k] * v->scale_x;
+		planes[2][k] = v->forward[k] * (center_y - all.y0) - v->up[k] * v->scale_y;
+		planes[3][k] = v->up[k] * v->scale_y + v->forward[k] * (all.y1 - center_y);
+	}
+	for (int i = 0; i < 4; i++)
+		planes[i][3] = -painted_dot(planes[i], v->eye) * scale;
 }
 
 /* the cone about the eye that holds a box: axis, cosine, and the sine */

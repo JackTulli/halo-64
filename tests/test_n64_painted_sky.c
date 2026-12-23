@@ -211,12 +211,11 @@ static void test_boxes(void)
 	sky.windows[0].owner_count = 1;
 	assert(boxes_of(&v, b) == 1);
 	v = ahead();
-	/* past the fog, at its back, behind the eye, beside the view */
-	v.fog_end = 9.f;
-	assert(boxes_of(&v, b) == 0);
-	v.fog_end = 11.f;
+	/* far off (past any fog: Halo's sky has none), at its back, behind the
+	eye, beside the view */
+	square(0, 1000, 0, 0);
 	assert(boxes_of(&v, b) == 1);
-	v = ahead();
+	square(0, 10, 0, 0);
 	v.eye[0] = 11.f;
 	assert(boxes_of(&v, b) == 0);
 	square(0, -5, 0, 0);
@@ -327,6 +326,34 @@ static void test_cones(void)
 	}
 }
 
+/* the planes about a view's boxes: what they hold is what the picture shows
+between the boxes' outer edges (the walls drawn before the sky) */
+static void test_planes(void)
+{
+	struct painted_view v = {.eye = {3, -2, 1}, .right = {0.6f, -0.8f, 0}, .up = {0, 0, 1}, .forward = {0.8f, 0.6f, 0},
+		.scale_x = 80.f, .scale_y = 160.f, .x0 = 160, .y0 = 120, .x1 = 320, .y1 = 240};
+	const struct painted_box b[2] = {{200, 130, 230, 150}, {260, 140, 290, 170}};
+	float planes[4][4];
+	int inside = 0;
+
+	painted_boxes_planes(&v, b, 2, 64.f, planes);
+	for (int i = 0; i < 4000; i++)
+	{
+		/* a pixel's middle (a grid over more than the view), at a depth;
+		one behind the eye */
+		float x = 140.5f + (i * 7) % 200, y = 100.5f + (i * 13) % 160, depth = (i % 50 + 1) * (i % 5 ? 1.f : -1.f), at[3];
+		int held = 1, shown = depth > 0.f && x > 200 && x < 290 && y > 130 && y < 170;
+
+		for (int k = 0; k < 3; k++)
+			at[k] = 64.f * (v.eye[k] + depth * (v.forward[k] + v.right[k] * (x - 240.f) / 80.f + v.up[k] * (180.f - y) / 160.f));
+		for (int k = 0; k < 4; k++)
+			held &= painted_dot(planes[k], at) + planes[k][3] > 0.f;
+		assert(held == shown);
+		inside += held;
+	}
+	assert(inside > 100);
+}
+
 int main(void)
 {
 	assert(sizeof(struct painted_header) == 72 && sizeof(struct painted_piece) == 32);
@@ -335,6 +362,7 @@ int main(void)
 	test_tile();
 	test_boxes();
 	test_join();
+	test_planes();
 	test_cones();
 	puts("painted sky: ok");
 	return 0;

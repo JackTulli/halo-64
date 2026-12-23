@@ -997,6 +997,11 @@ static struct
 	uint8_t *data;
 	/* a painted sky's header (the file is drawn from as it is), or NULL */
 	const struct painted_header *painted;
+	/* whether this view shows it, and the planes about its boxes there (the
+	batches' units; the near and the far one hold everything): draw_level's
+	walls past the fog's end */
+	int in_view;
+	T3DFrustum sight;
 	unsigned long bytes;
 	/* each view's matrix, a set a frame in flight (the RSP may still read
 	an earlier frame's while this one is built) */
@@ -1476,7 +1481,6 @@ static void draw_painted_sky(const struct n64_view *view)
 		.scale_x = width * 0.5f / (tanf(renderer.fov * 0.5f) * renderer.aspect), .scale_y = renderer.pixels_per_unit,
 		.x0 = view->x0, .y0 = view->y0, .x1 = view->x0 + width, .y1 = view->y1,
 		.clusters = view->visible_clusters, .cluster_count = view->cluster_count,
-		.fog_end = renderer.fog ? renderer.fog_end : 0.f,
 	};
 	struct painted_box boxes[PAINTED_BOXES];
 	int pushed = 0;
@@ -1488,6 +1492,9 @@ static void draw_painted_sky(const struct n64_view *view)
 	count = painted_sky_boxes(h, &v, boxes);
 	if (!count)
 		return;
+	space.in_view = 1;
+	painted_boxes_planes(&v, boxes, count, WORLD_SCALE, (float (*)[4])space.sight.planes);
+	space.sight.planes[4] = space.sight.planes[5] = (T3DVec4){{0.f, 0.f, 0.f, 1.f}};
 	rdpq_mode_push();
 	rdpq_set_other_modes_raw(PAINTED_SKY_MODE);
 	for (int b = 0; b < count; b++)
@@ -1538,6 +1545,7 @@ static void draw_space_sky(const struct n64_view *view)
 	int width, x0, y0, x1, y1;
 	float fh, fv, th, tv;
 
+	space.in_view = 0;
 	if (!space.data || renderer.pixels_per_unit <= 0.f)
 	{
 		/* (the frame's clear left out for these stars, which cannot be
@@ -5991,6 +5999,23 @@ static inline int batch_beyond_fog(const int16_t *minimum, const int16_t *maximu
 	return dx * dx + dy * dy + dz * dz > fog_end_squared_units;
 }
 
+/* The level past the fog's end is left out: it would be drawn in the fog's
+colour, which the view was cleared to. Not the walls about a painted sky's
+boxes: the sky would show in their place, and a wall would appear in it as
+the eye came near. Whether such a box (the batches' units) may hold some,
+and whether a batch is one (overlays and glass in the fog's colour add
+nothing) */
+static int box_before_sky(const T3DVec3 *minimum, const T3DVec3 *maximum)
+{
+	return space.in_view && t3d_frustum_vs_aabb(&space.sight, minimum, maximum);
+}
+
+static int batch_before_sky(const struct level_batch *batch)
+{
+	return space.in_view && !(level.materials[batch->material].flags & (MATERIAL_TRANSPARENT | MATERIAL_OVERLAY)) &&
+		t3d_frustum_vs_aabb_s16(&space.sight, batch->minimum, batch->maximum);
+}
+
 /* The frustum's planes (a bit each) a box of batches lies wholly inside by
 t3d_frustum_vs_aabb_s16's own sums: all eight of its corners pass that
 test's comparison, in the same float operations (the library is built
@@ -6063,6 +6088,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	int visible_count = 0;
 	int material_count;
 	int tiled;
+	const T3DFrustum *frustum = &viewport->viewFrustum;
+	T3DFrustum past_fog;
 	static int no_level = -1;
 
 	/* (a debug flag looked up once) */
@@ -6074,6 +6101,14 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 		fog_eye[k] = (int)floorf(renderer.eye[k] * WORLD_SCALE + 0.5f);
 	fog_end_squared_units = renderer.fog_end * WORLD_SCALE * renderer.fog_end * WORLD_SCALE;
 	material_count = level.header->material_count;
+	/* (about a painted sky's boxes past the view's far plane, which lies at
+	the fog's end: batch_before_sky) */
+	if (space.in_view)
+	{
+		past_fog = *frustum;
+		past_fog.planes[5] = space.sight.planes[5];
+		frustum = &past_fog;
+	}
 	/* the batches in view (the eye's potentially visible set of clusters,
 	the frustum)... */
 	for (int c = 0; c < level.header->cluster_count; c++)
@@ -6100,9 +6135,9 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 			if (!seen)
 				continue;
 		}
-		if (!t3d_frustum_vs_aabb(&viewport->viewFrustum, &minimum, &maximum) ||
-			beyond_fog(cluster->minimum[0], cluster->minimum[1], cluster->minimum[2],
-				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]))
+		if (!t3d_frustum_vs_aabb(frustum, &minimum, &maximum) ||
+			(beyond_fog(cluster->minimum[0], cluster->minimum[1], cluster->minimum[2],
+				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]) && !box_before_sky(&minimum, &maximum)))
 			continue;
 		renderer.clusters++;
 		/* a streamed level's cluster: its chunks in view (each in memory, or
@@ -6143,7 +6178,7 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 		}
 		/* a cluster wholly in view and in the fog's reach: its batches
 		without a test each (those were 4% of a 4-player frame) */
-		if (frustum_contains(&viewport->viewFrustum, &minimum, &maximum) &&
+		if (frustum_contains(frustum, &minimum, &maximum) &&
 			within_fog(cluster->minimum[0], cluster->minimum[1], cluster->minimum[2],
 				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]))
 		{
@@ -6164,11 +6199,11 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				T3DVec3 group_maximum = {{group->maximum[0] * WORLD_SCALE, group->maximum[1] * WORLD_SCALE, group->maximum[2] * WORLD_SCALE}};
 				uint16_t *list = level.group_batches + group->first;
 
-				if (!t3d_frustum_vs_aabb(&viewport->viewFrustum, &group_minimum, &group_maximum) ||
-					beyond_fog(group->minimum[0], group->minimum[1], group->minimum[2],
-						group->maximum[0], group->maximum[1], group->maximum[2]))
+				if (!t3d_frustum_vs_aabb(frustum, &group_minimum, &group_maximum) ||
+					(beyond_fog(group->minimum[0], group->minimum[1], group->minimum[2],
+						group->maximum[0], group->maximum[1], group->maximum[2]) && !box_before_sky(&group_minimum, &group_maximum)))
 					continue;
-				if (frustum_contains(&viewport->viewFrustum, &group_minimum, &group_maximum) &&
+				if (frustum_contains(frustum, &group_minimum, &group_maximum) &&
 					within_fog(group->minimum[0], group->minimum[1], group->minimum[2],
 						group->maximum[0], group->maximum[1], group->maximum[2]))
 				{
@@ -6178,14 +6213,14 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				}
 				/* (the group's box is its batches' boxes together, exactly:
 				split_level_group's quarters of a 64th) */
-				unsigned inside = frustum_planes_inside(&viewport->viewFrustum, group_minimum.v, group_maximum.v);
+				unsigned inside = frustum_planes_inside(frustum, group_minimum.v, group_maximum.v);
 
 				for (int i = 0; i < group->count; i++)
 				{
 					struct level_batch *batch = &level.batches[list[i]];
 
-					if (batch_in_frustum(&viewport->viewFrustum, batch->minimum, batch->maximum, inside) &&
-						!batch_beyond_fog(batch->minimum, batch->maximum))
+					if (batch_in_frustum(frustum, batch->minimum, batch->maximum, inside) &&
+						(!batch_beyond_fog(batch->minimum, batch->maximum) || batch_before_sky(batch)))
 						level.visible[visible_count++] = list[i];
 				}
 			}
@@ -6198,14 +6233,14 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 			const int16_t *box = level.cluster_boxes[c];
 			float box_minimum[3] = {box[0], box[1], box[2]}, box_maximum[3] = {box[3], box[4], box[5]};
 
-			inside = frustum_planes_inside(&viewport->viewFrustum, box_minimum, box_maximum);
+			inside = frustum_planes_inside(frustum, box_minimum, box_maximum);
 		}
 		for (int b = cluster->first_batch; b < cluster->first_batch + cluster->batch_count; b++)
 		{
 			struct level_batch *batch = &level.batches[b];
 
-			if (batch_in_frustum(&viewport->viewFrustum, batch->minimum, batch->maximum, inside) &&
-				!batch_beyond_fog(batch->minimum, batch->maximum))
+			if (batch_in_frustum(frustum, batch->minimum, batch->maximum, inside) &&
+				(!batch_beyond_fog(batch->minimum, batch->maximum) || batch_before_sky(batch)))
 				level.visible[visible_count++] = (uint16_t)b;
 		}
 	}
