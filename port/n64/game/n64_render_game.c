@@ -548,7 +548,9 @@ static void gather_frame_objects(
 			continue;
 		}
 		n64->node_count = (short)model_definition_get(definition->object.model.index)->nodes.count;
-		n64->node_matrices = (const float *)object_get_node_matrices(iterator.index);
+		/* (not asked for with object_get_node_matrices: a device's pose that
+		waits is made only when a view shows it, n64_object_pose_wanted) */
+		n64->node_matrices = (const float *)((byte *)object + object->object.node_matrices.offset);
 		n64->obstacle_definition = TEST_FLAG(_object_mask_scenery | _object_mask_device, object->object.type) &&
 			definition->object.collision_model.index != NONE ?
 			(unsigned short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(object->definition_index) + 1) : 0;
@@ -607,6 +609,10 @@ static void gather_frame_objects(
 		n64->radius = object->object.bounding_sphere_radius + (n64->head_node >= 0 ? 0.35f : 0.f);
 		n64->tint[0] = n64->tint[1] = n64->tint[2] = n64->tint[3] = 0xFF;
 		n64->flare = 0;
+		/* (a beam emitter's own sphere, 50 units, is its base's: its pulse
+		rises 1,089 units, and Halo culls it by its render sphere) */
+		if (n64_render_model_long(n64->model_tag_index))
+			n64->radius = MAX(n64->radius, definition->object.render_bounding_radius);
 		if (shield_flare && object->object.type == _object_type_biped)
 			n64->flare = shield_flare_of(object, definition);
 		tint_unit = object_tint_unit(object);

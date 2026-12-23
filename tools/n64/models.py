@@ -24,8 +24,9 @@ The output file (big-endian):
     header        'H64O', version, counts, offsets (the tables: everything up to
                   the first model's data, which the N64 keeps in memory)
     textures[]    name[24] (rom:/tex/<map>/<name>.sprite), width, height
-    models[]      tag index, node count, region count, first region, first
-                  batch, batch count, data name[16] (rom:/mdl/<name>.bin,
+    models[]      tag index, node count, region count, first region, scale
+                  (its positions are stored at 1 / 2^scale: scale_shift),
+                  first batch, batch count, data name[16] (rom:/mdl/<name>.bin,
                   shared by content), vertex bytes, index bytes,
                   first far batch, far batch count (the far version: the
                   whole model at a quarter of the triangles, untextured,
@@ -217,6 +218,17 @@ def strip_triangles(indices):
     return out
 
 
+def scale_shift(least, greatest):
+    """the power of two that a model is stored smaller by, so that its least and
+    greatest coordinates (node space) fit the vertices' 16 bits: 0 for all but a
+    few (a beam emitter's beam is 341 units long, and ended at 32)"""
+    shift = 0
+    while (round(least / (1 << shift) * MODEL_SCALE) < -32768 or
+           round(greatest / (1 << shift) * MODEL_SCALE) > 32767):
+        shift += 1
+    return shift
+
+
 def vertex_node(n0, n1, weight, node_count):
     """Dominant bone of a Halo compressed vertex.
 
@@ -261,6 +273,10 @@ class ModelConverter:
         # for its batches, no far version (tools/n64/ui.py's sky)
         self.position_scales = {}
         self.extra_flags = {}
+        # by tag index: the models stored smaller than they are (scale_shift);
+        # storage_scale: the current model's, applied as its vertices are packed
+        self.scale_shifts = {}
+        self.storage_scale = 1.0
         self.no_far = set()
         self.current_scale = 1.0
         self.current_flags = 0
@@ -1133,13 +1149,41 @@ class ModelConverter:
                 for i, a in enumerate(members):
                     slot_of.setdefault(a, slot + i)
                 for a, b in zip(members[0::2], members[1::2]):
-                    vertex_data += self.pack_pair(vertices[a], vertices[b], batch_st, colour)
+                    vertex_data += self.pack_pair(self.stored(vertices[a]), self.stored(vertices[b]), batch_st, colour)
                 segments.append((node, slot, len(members), pair_offset))
                 slot += len(members)
             index_offset = len(index_data)
             for tri in taken:
                 index_data += bytes(slot_of[i] for i in tri)
             batches.append((texture, flags & ~DECAL, segments, len(taken), index_offset))
+
+    def coordinate_range(self, geometries, geometry_count, nodes_inverse):
+        """the least and the greatest coordinate (node space) of a model's vertices"""
+        gf, pf = self.f("ModelGeometry"), self.f("ModelGeometryPart")
+        gsize, psize = self.defs.size("ModelGeometry"), self.defs.size("ModelGeometryPart")
+        least = greatest = 0.0
+        for gi in range(max(geometry_count, 0)):
+            count, parts = self.block(geometries + gi * gsize + gf["parts"])
+            for p in range(max(count, 0)):
+                raw = self.map.read(parts + p * psize, psize)
+                vertex_count = struct.unpack_from("<I", raw, pf["vertex count"])[0]
+                entry = struct.unpack_from("<I", raw, pf["vertex offset"])[0]
+                if not vertex_count or not entry:
+                    continue
+                data = self.map.read(struct.unpack("<I", self.map.read(entry + 4, 4))[0], vertex_count * 32)
+                for v in range(vertex_count):
+                    place = struct.unpack_from("<3f", data, v * 32)
+                    n0, n1, w0 = struct.unpack_from("<bbH", data, v * 32 + 28)
+                    node = vertex_node(n0, n1, w0, len(nodes_inverse))
+                    local = transform_point(nodes_inverse[node], place)
+                    least, greatest = min(least, *local), max(greatest, *local)
+        return least, greatest
+
+    def stored(self, vertex):
+        """a vertex, its place at the scale its model is stored at"""
+        if self.storage_scale == 1.0:
+            return vertex
+        return (vertex[0], tuple(c * self.storage_scale for c in vertex[1]), *vertex[2:])
 
     @staticmethod
     def pack_pair(a, b, st_of, colour=None):
@@ -1203,6 +1247,11 @@ class ModelConverter:
             geometry_by_contents = {}
 
             budget = self.budgets.get(tag.index, MODEL_BUDGET)
+            shift = 0
+            if tag.index not in self.position_scales and tag.index not in self.first_person:
+                shift = scale_shift(*self.coordinate_range(gp, gc, nodes_inverse))
+            self.scale_shifts[tag.index] = shift
+            self.storage_scale = 1.0 / (1 << shift)
             big_static = set()
             if (self.reduce_open_shapes and tag.index in getattr(self, "static", ()) and
                     tag.index not in self.units and tag.index not in self.first_person):
@@ -1345,7 +1394,8 @@ class ModelConverter:
         pad_to(offsets[1])
         for (tag_index, nc, rc, first_region, first_batch, batch_count, far_offset, far_count), (vertex_data, index_data), \
                 data_name in zip(model_records, model_data, data_names):
-            out += struct.pack(">HBBHHHH16sIIHH", tag_index, min(nc, 255), rc, first_region, 0, first_batch, batch_count,
+            out += struct.pack(">HBBHHHH16sIIHH", tag_index, min(nc, 255), rc, first_region,
+                               self.scale_shifts[tag_index], first_batch, batch_count,
                                data_name.encode(), len(vertex_data), len(index_data), far_offset, far_count)
         pad_to(offsets[2])
         for count, first in region_records:
