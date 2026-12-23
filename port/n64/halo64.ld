@@ -11,13 +11,13 @@
  * (newlib's scanning, the menu compiled for size) made the objects pass
  * 0.56 to 0.71 ms slower (by build), all of it placement. So:
  *
- * 1. Cold code goes after the read-only data, in .cold: the menu, its
- *    memory, the module loader and n64_cold.c (the COLD files: the same list
- *    in each EXCLUDE_FILE below), main (with its read-only data) and the
- *    constructors (.text.startup), and newlib's members but those a game's
- *    frame runs (the HOT NEWLIB list, its file reads last in .text). The
- *    code and the read-only data of a game's frames stay in front, in the
- *    link's order, and keep their places when cold code changes.
+ * 1. Cold code goes last, in .cold: the menu, its memory, the module loader
+ *    and n64_cold.c (the COLD files: the same list in each EXCLUDE_FILE
+ *    below), main (with its read-only data) and the constructors
+ *    (.text.startup), and newlib's members but those a game's frame runs
+ *    (the HOT NEWLIB list, its file reads last in .text). The code and the
+ *    read-only data of a game's frames stay in front, in the link's order,
+ *    and keep their places when cold code changes.
  * 2. The members of the HOT NEWLIB and NEWLIB DATA lists go one by one, in
  *    the lists' order (the other newlib members follow the link's order):
  *    the link pulls an archive's members in an order that any call added or
@@ -27,11 +27,18 @@
  *    and the strings (the link merges equal strings across an output
  *    section).
  * 3. The COLD files' data and .bss go to .cold too, after newlib's.
- * 4. The data (.data, small data, .bss, and after them the heap) starts on
- *    an 8 KB boundary: it keeps its place in the data cache, regardless of
- *    the size of the code and of .cold in front of it. The gap costs 0 to
- *    8 KB of heap, by program.
- * 5. The small data and small .bss of newlib (NEWLIB DATA first) and of the
+ * 4. The data (.data, small data, .bss) goes first, at the bottom of RAM,
+ *    and the read-only data after it, both before the code: they keep their
+ *    addresses, and so their places in the data cache, regardless of the
+ *    size of the code. That costs no memory.
+ * 5. The heap starts at HEAP_PLACE, modulo 8 KB, after the code: the first
+ *    blocks (the pools made at start-up, then the maps' home) keep their
+ *    places too. The gap before it costs 0 to 8 KB of heap, by program. The
+ *    stack's place is n64_main.c's GAME_STACK_PLACE. The two places were
+ *    chosen together, out of 256 pairs, by the least cache cost in eight
+ *    scenes of both cartridges: choose them again when .data, the small data
+ *    or .bss change much.
+ * 6. The small data and small .bss of newlib (NEWLIB DATA first) and of the
  *    COLD files close .sdata and .sbss, each in a reserved space of a fixed
  *    size (COLD_SMALL_DATA, COLD_SMALL_BSS): a change of that small data
  *    does not move the rest. A link fails ("cannot move location counter
@@ -52,10 +59,14 @@ ENTRY (_start)
 COLD_SMALL_DATA = 768;
 COLD_SMALL_BSS = 128;
 
+/* the heap's start, modulo 8 KB (5 above) */
+HEAP_PLACE = 0x200;
+
 PHDRS
 {
     irq PT_LOAD AT ( 0x80000000 );
-    main PT_LOAD AT ( 0x80000400 );
+    data PT_LOAD AT ( 0x80000400 );
+    main PT_LOAD;
 }
 
 SECTIONS {
@@ -65,167 +76,7 @@ SECTIONS {
         __intvectors_end = .;
     } :irq
 
-    /* the code of a game's frames: all code but the COLD files, newlib's
-    members but HOT NEWLIB, and .text.startup (the third statement's patterns
-    are every .text.* name but .text.startup and .text.startup.*), left to
-    .cold */
-    .text 0x80000400 : {
-        __text_start = .;
-        *(.boot)
-        . = ALIGN(16);
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.text)
-        /* HOT NEWLIB, in this order */
-        *libc.a:libc_a-memset.o(.text .text.*)
-        *libc.a:libc_a-memcpy.o(.text .text.*)
-        *libc.a:libc_a-memmove.o(.text .text.*)
-        *libc.a:libc_a-memcmp.o(.text .text.*)
-        *libc.a:libc_a-memchr.o(.text .text.*)
-        *libc.a:libc_a-strlen.o(.text .text.*)
-        *libc.a:libc_a-strcmp.o(.text .text.*)
-        *libc.a:libc_a-strncmp.o(.text .text.*)
-        *libc.a:libc_a-strcpy.o(.text .text.*)
-        *libc.a:libc_a-strncpy.o(.text .text.*)
-        *libc.a:libc_a-strchr.o(.text .text.*)
-        *libc.a:libc_a-strrchr.o(.text .text.*)
-        *libc.a:libc_a-strcat.o(.text .text.*)
-        *libc.a:libc_a-strncat.o(.text .text.*)
-        *libc.a:libc_a-strlcpy.o(.text .text.*)
-        *libc.a:libc_a-strstr.o(.text .text.*)
-        *libc.a:libc_a-mallocr.o(.text .text.*)
-        *libc.a:libc_a-freer.o(.text .text.*)
-        *libc.a:libc_a-reallocr.o(.text .text.*)
-        *libc.a:libc_a-callocr.o(.text .text.*)
-        *libc.a:libc_a-malignr.o(.text .text.*)
-        *libc.a:libc_a-msizer.o(.text .text.*)
-        *libc.a:libc_a-malloc.o(.text .text.*)
-        *libc.a:libc_a-realloc.o(.text .text.*)
-        *libc.a:libc_a-calloc.o(.text .text.*)
-        *libc.a:libc_a-malign.o(.text .text.*)
-        *libc.a:libc_a-msize.o(.text .text.*)
-        *libc.a:libc_a-mlock.o(.text .text.*)
-        *libc.a:libc_a-qsort.o(.text .text.*)
-        *libc.a:libc_a-rand.o(.text .text.*)
-        *libc.a:libc_a-snprintf.o(.text .text.*)
-        *libc.a:libc_a-sprintf.o(.text .text.*)
-        *libc.a:libc_a-vsnprintf.o(.text .text.*)
-        *libc.a:libc_a-vasnprintf.o(.text .text.*)
-        *libc.a:libc_a-svfprintf.o(.text .text.*)
-        *libc.a:libc_a-ssputs_r.o(.text .text.*)
-        *libc.a:libc_a-ssprint_r.o(.text .text.*)
-        *libc.a:libc_a-dtoa.o(.text .text.*)
-        *libc.a:libc_a-mprec.o(.text .text.*)
-        *libc.a:libc_a-localeconv.o(.text .text.*)
-        *libc.a:libc_a-errno.o(.text .text.*)
-        /* libdragon's out-of-line copy of an inline function that the COLD
-        files, compiled for size, call where the code of a game's frames
-        inlines it: always kept, here, so that its arrival does not move the
-        code after it */
-        KEEP(*libdragon.a:rdpq_rect.o(.text.__rdpq_fill_rectangle_fx))
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.text.[!s]* .text.s[!t]* .text.st[!a]* .text.sta[!r]* .text.star[!t]* .text.start[!u]* .text.startu[!p]* .text.startup[!.]* .text.s .text.st .text.sta .text.star .text.start .text.startu)
-        /* HOT NEWLIB's file reads (the streams' fseek and fread), in this
-        order, last: a change of them moves no code in front */
-        *libc.a:libc_a-fread.o(.text .text.*)
-        *libc.a:libc_a-fseek.o(.text .text.*)
-        *libc.a:libc_a-fseeko.o(.text .text.*)
-        *libc.a:libc_a-refill.o(.text .text.*)
-        *libc.a:libc_a-stdio.o(.text .text.*)
-        *libc.a:libc_a-readr.o(.text .text.*)
-        *libc.a:libc_a-lseekr.o(.text .text.*)
-        *libc.a:libc_a-fflush.o(.text .text.*)
-        *libc.a:libc_a-makebuf.o(.text .text.*)
-        KEEP(*(keep.text.*))
-        *(.init)
-        *(.fini)
-        *(.gnu.linkonce.t.*)
-        . = ALIGN(16);
-    } :main
-
-   .eh_frame_hdr : { *(.eh_frame_hdr) }
-   .eh_frame : {
-        __EH_FRAME_BEGIN__ = .; /* Define symbol for accessing eh_frame section */
-        KEEP (*(.eh_frame))
-    }
-   .gcc_except_table : { *(.gcc_except_table*) }
-   .jcr : { KEEP (*(.jcr)) }
-
-    /* the read-only data of a game's frames: the same exclusions, and
-    main's own (the third statement's patterns are every .rodata.* name but
-    .rodata.main and .rodata.main.*), left to .cold */
-    .rodata : {
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rdata)
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rodata)
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rodata.[!m]* .rodata.m[!a]* .rodata.ma[!i]* .rodata.mai[!n]* .rodata.main[!.]* .rodata.m .rodata.ma .rodata.mai)
-        KEEP(*(keep.rodata.*))
-        *(.gnu.linkonce.r.*)
-        . = ALIGN(4);
-        __tdata_align = .;
-        LONG (ALIGNOF(.tdata));
-        . = ALIGN(8);
-    }
-
-    /* newlib's read-only data, data and .bss (NEWLIB DATA in this order,
-    then the other members), the COLD files' data and .bss, then the cold
-    code and the read-only data the sections above left out, strings last;
-    in libdragon's code range (__text_end) for its backtraces. (.bss here
-    is zeros in the program's image, loaded with it.) */
-    .cold : {
-        *libc.a:libc_a-impure.o(.rdata .rodata .data .data.* .bss .bss.*)
-        *libc.a:libc_a-mallocr.o(.rdata .rodata .data .data.* .bss .bss.*)
-        *libc.a:libc_a-locale.o(.rdata .rodata .data .data.* .bss .bss.*)
-        *libc.a:libc_a-findfp.o(.rdata .rodata .data .data.* .bss .bss.*)
-        *libc.a:libc_a-reent.o(.rdata .rodata .data .data.* .bss .bss.*)
-        *libc.a:libc_a-__call_atexit.o(.rdata .rodata .data .data.* .bss .bss.*)
-        *libc.a:libc_a-ctype_.o(.rdata .rodata .data .data.* .bss .bss.*)
-        *libc.a:libc_a-mprec.o(.rdata .rodata .data .data.* .bss .bss.*)
-        *libc.a:libc_a-dtoa.o(.rdata .rodata .data .data.* .bss .bss.*)
-        *libc.a:libc_a-svfprintf.o(.rdata .rodata .data .data.* .bss .bss.*)
-        *libc.a:libc_a-strerror.o(.rdata .rodata .data .data.* .bss .bss.*)
-        *libc.a:*(.rdata .rodata .data .data.* .bss .bss.*)
-        *n64_menu.o(.data .data.* .bss .bss.*)
-        *n64_menu_memory.o(.data .data.* .bss .bss.*)
-        *n64_module.o(.data .data.* .bss .bss.*)
-        *n64_cold.o(.data .data.* .bss .bss.*)
-        *(.text .text.*)
-        *(.rdata .rodata .rodata.*)
-        . = ALIGN(16);
-        __text_end  = .;
-    }
-
-    /* This is important to keep __CTOR_END__ consistent */
-    . = ALIGN(4);
-
-    .ctors : {
-        __CTOR_LIST__ = .;
-        /* Actually we should place the count here like;
-
-        LONG((__CTOR_END__ - __CTOR_LIST__) / 4 - 2)
-
-        but g++ seem to already do this (though incorrectly placing an 0xFFFFFFFF)
-        and that breaks things if we also add it. Ideally this should be parsed
-        by the code but we already know the end as well.
-
-        The new build system links everything via g++ by default and should use
-        __wrap___do_global_ctors and enables it via the --wrap linker option.
-        When linking with ld, we should use __do_global_ctors, which is the default
-        if you don't provide the --wrap option. */
-        KEEP(*(EXCLUDE_FILE (*crtend.o) .ctors))
-        KEEP(*(SORT(.ctors.*)))
-        KEEP(*crtend.o(.ctors))
-         /* Similarly we should have a;
-
-        LONG(0)
-
-        here, and g++ seem to insert it at __CTOR_END__ */
-        __CTOR_END__ = .;
-    }
-
-    /* the data on an 8 KB boundary: the same place in the data cache
-    regardless of the size of the code and the read-only data */
-    . = ALIGN(0x2000);
-
-    /* Data section has relocation address at start of RAM in cached,
-    * unmapped memory, but is loaded just at the end of the text segment,
-    * and must be copied to the correct location at startup
+    /* Data section: at the start of RAM, before the code (4 above).
     * Gather all initialised data together.  The memory layout
     * will place the global initialised data at the lowest addrs.
     * The lit8, lit4, sdata and sbss sections have to be placed
@@ -233,14 +84,14 @@ SECTIONS {
     * positioned (aligned) at the start of the sdata section.
     * We then finish off with the standard bss section
     */
-    .data : {
+    .data 0x80000400 : {
         __data_start = .;
-        *(.data)
-        *(.data.*)
+        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.data)
+        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.data.*)
         KEEP(*(keep.data.*))
         *(.gnu.linkonce.d.*)
         . = ALIGN(8);
-    }
+    } :data
 
     .tdata : {
         __tls_base = .;
@@ -337,18 +188,175 @@ SECTIONS {
 
     . = ALIGN(8);
     .bss : {
-        *(.bss)
-        *(.bss*)
+        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.bss)
+        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.bss*)
         *(.gnu.linkonce.b.*)
         *(COMMON)
         . = ALIGN(8);
         __th_tdata_copy = .;
         . = .+(__tdata_end-__tdata_start);
         . = ALIGN(8);
-         __bss_end = .;
     }
 
     . = ALIGN(8);
+
+    /* the read-only data of a game's frames: the same exclusions, and
+    main's own (the third statement's patterns are every .rodata.* name but
+    .rodata.main and .rodata.main.*), left to .cold */
+    .rodata : {
+        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rdata)
+        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rodata)
+        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rodata.[!m]* .rodata.m[!a]* .rodata.ma[!i]* .rodata.mai[!n]* .rodata.main[!.]* .rodata.m .rodata.ma .rodata.mai)
+        KEEP(*(keep.rodata.*))
+        *(.gnu.linkonce.r.*)
+        . = ALIGN(4);
+        __tdata_align = .;
+        LONG (ALIGNOF(.tdata));
+        . = ALIGN(8);
+    } :main
+
+    /* the code of a game's frames: all code but the COLD files, newlib's
+    members but HOT NEWLIB, and .text.startup (the third statement's patterns
+    are every .text.* name but .text.startup and .text.startup.*), left to
+    .cold */
+    .text : {
+        __text_start = .;
+        *(.boot)
+        . = ALIGN(16);
+        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.text)
+        /* HOT NEWLIB, in this order */
+        *libc.a:libc_a-memset.o(.text .text.*)
+        *libc.a:libc_a-memcpy.o(.text .text.*)
+        *libc.a:libc_a-memmove.o(.text .text.*)
+        *libc.a:libc_a-memcmp.o(.text .text.*)
+        *libc.a:libc_a-memchr.o(.text .text.*)
+        *libc.a:libc_a-strlen.o(.text .text.*)
+        *libc.a:libc_a-strcmp.o(.text .text.*)
+        *libc.a:libc_a-strncmp.o(.text .text.*)
+        *libc.a:libc_a-strcpy.o(.text .text.*)
+        *libc.a:libc_a-strncpy.o(.text .text.*)
+        *libc.a:libc_a-strchr.o(.text .text.*)
+        *libc.a:libc_a-strrchr.o(.text .text.*)
+        *libc.a:libc_a-strcat.o(.text .text.*)
+        *libc.a:libc_a-strncat.o(.text .text.*)
+        *libc.a:libc_a-strlcpy.o(.text .text.*)
+        *libc.a:libc_a-strstr.o(.text .text.*)
+        *libc.a:libc_a-mallocr.o(.text .text.*)
+        *libc.a:libc_a-freer.o(.text .text.*)
+        *libc.a:libc_a-reallocr.o(.text .text.*)
+        *libc.a:libc_a-callocr.o(.text .text.*)
+        *libc.a:libc_a-malignr.o(.text .text.*)
+        *libc.a:libc_a-msizer.o(.text .text.*)
+        *libc.a:libc_a-malloc.o(.text .text.*)
+        *libc.a:libc_a-realloc.o(.text .text.*)
+        *libc.a:libc_a-calloc.o(.text .text.*)
+        *libc.a:libc_a-malign.o(.text .text.*)
+        *libc.a:libc_a-msize.o(.text .text.*)
+        *libc.a:libc_a-mlock.o(.text .text.*)
+        *libc.a:libc_a-qsort.o(.text .text.*)
+        *libc.a:libc_a-rand.o(.text .text.*)
+        *libc.a:libc_a-snprintf.o(.text .text.*)
+        *libc.a:libc_a-sprintf.o(.text .text.*)
+        *libc.a:libc_a-vsnprintf.o(.text .text.*)
+        *libc.a:libc_a-vasnprintf.o(.text .text.*)
+        *libc.a:libc_a-svfprintf.o(.text .text.*)
+        *libc.a:libc_a-ssputs_r.o(.text .text.*)
+        *libc.a:libc_a-ssprint_r.o(.text .text.*)
+        *libc.a:libc_a-dtoa.o(.text .text.*)
+        *libc.a:libc_a-mprec.o(.text .text.*)
+        *libc.a:libc_a-localeconv.o(.text .text.*)
+        *libc.a:libc_a-errno.o(.text .text.*)
+        /* libdragon's out-of-line copy of an inline function that the COLD
+        files, compiled for size, call where the code of a game's frames
+        inlines it: always kept, here, so that its arrival does not move the
+        code after it */
+        KEEP(*libdragon.a:rdpq_rect.o(.text.__rdpq_fill_rectangle_fx))
+        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.text.[!s]* .text.s[!t]* .text.st[!a]* .text.sta[!r]* .text.star[!t]* .text.start[!u]* .text.startu[!p]* .text.startup[!.]* .text.s .text.st .text.sta .text.star .text.start .text.startu)
+        /* HOT NEWLIB's file reads (the streams' fseek and fread), in this
+        order, last: a change of them moves no code in front */
+        *libc.a:libc_a-fread.o(.text .text.*)
+        *libc.a:libc_a-fseek.o(.text .text.*)
+        *libc.a:libc_a-fseeko.o(.text .text.*)
+        *libc.a:libc_a-refill.o(.text .text.*)
+        *libc.a:libc_a-stdio.o(.text .text.*)
+        *libc.a:libc_a-readr.o(.text .text.*)
+        *libc.a:libc_a-lseekr.o(.text .text.*)
+        *libc.a:libc_a-fflush.o(.text .text.*)
+        *libc.a:libc_a-makebuf.o(.text .text.*)
+        KEEP(*(keep.text.*))
+        *(.init)
+        *(.fini)
+        *(.gnu.linkonce.t.*)
+        . = ALIGN(16);
+    } :main
+
+   .eh_frame_hdr : { *(.eh_frame_hdr) }
+   .eh_frame : {
+        __EH_FRAME_BEGIN__ = .; /* Define symbol for accessing eh_frame section */
+        KEEP (*(.eh_frame))
+    }
+   .gcc_except_table : { *(.gcc_except_table*) }
+   .jcr : { KEEP (*(.jcr)) }
+
+    /* newlib's read-only data, data and .bss (NEWLIB DATA in this order,
+    then the other members), the COLD files' data and .bss, then the cold
+    code and the read-only data the sections above left out, strings last;
+    in libdragon's code range (__text_end) for its backtraces. (.bss here
+    is zeros in the program's image, loaded with it.) */
+    .cold : {
+        *libc.a:libc_a-impure.o(.rdata .rodata .data .data.* .bss .bss.*)
+        *libc.a:libc_a-mallocr.o(.rdata .rodata .data .data.* .bss .bss.*)
+        *libc.a:libc_a-locale.o(.rdata .rodata .data .data.* .bss .bss.*)
+        *libc.a:libc_a-findfp.o(.rdata .rodata .data .data.* .bss .bss.*)
+        *libc.a:libc_a-reent.o(.rdata .rodata .data .data.* .bss .bss.*)
+        *libc.a:libc_a-__call_atexit.o(.rdata .rodata .data .data.* .bss .bss.*)
+        *libc.a:libc_a-ctype_.o(.rdata .rodata .data .data.* .bss .bss.*)
+        *libc.a:libc_a-mprec.o(.rdata .rodata .data .data.* .bss .bss.*)
+        *libc.a:libc_a-dtoa.o(.rdata .rodata .data .data.* .bss .bss.*)
+        *libc.a:libc_a-svfprintf.o(.rdata .rodata .data .data.* .bss .bss.*)
+        *libc.a:libc_a-strerror.o(.rdata .rodata .data .data.* .bss .bss.*)
+        *libc.a:*(.rdata .rodata .data .data.* .bss .bss.*)
+        *n64_menu.o(.data .data.* .bss .bss.*)
+        *n64_menu_memory.o(.data .data.* .bss .bss.*)
+        *n64_module.o(.data .data.* .bss .bss.*)
+        *n64_cold.o(.data .data.* .bss .bss.*)
+        *(.text .text.*)
+        *(.rdata .rodata .rodata.*)
+        . = ALIGN(16);
+        __text_end  = .;
+    }
+
+    /* This is important to keep __CTOR_END__ consistent */
+    . = ALIGN(4);
+
+    .ctors : {
+        __CTOR_LIST__ = .;
+        /* Actually we should place the count here like;
+
+        LONG((__CTOR_END__ - __CTOR_LIST__) / 4 - 2)
+
+        but g++ seem to already do this (though incorrectly placing an 0xFFFFFFFF)
+        and that breaks things if we also add it. Ideally this should be parsed
+        by the code but we already know the end as well.
+
+        The new build system links everything via g++ by default and should use
+        __wrap___do_global_ctors and enables it via the --wrap linker option.
+        When linking with ld, we should use __do_global_ctors, which is the default
+        if you don't provide the --wrap option. */
+        KEEP(*(EXCLUDE_FILE (*crtend.o) .ctors))
+        KEEP(*(SORT(.ctors.*)))
+        KEEP(*crtend.o(.ctors))
+         /* Similarly we should have a;
+
+        LONG(0)
+
+        here, and g++ seem to insert it at __CTOR_END__ */
+        __CTOR_END__ = .;
+    }
+
+    /* the heap's start (HEAP_START_ADDR is __bss_end) at its place */
+    . = . + ((HEAP_PLACE - .) & 0x1fff);
+    __bss_end = .;
 
     /* Deprecated */
     end = .;
@@ -358,4 +366,4 @@ SECTIONS {
    minus the space for the stack and the initial low memory section.
    Notice the exact size doesn't matter much: we want to detect mistakes that
    would be much harder to find at runtime when no heap is available... */
-ASSERT(end - __text_start <= 8*1024*1024 - 64*1024 - 1024, "ERROR: the generated ELF is too big for N64 memory")
+ASSERT(end - 0x80000400 <= 8*1024*1024 - 64*1024 - 1024, "ERROR: the generated ELF is too big for N64 memory")
