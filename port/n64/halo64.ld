@@ -43,6 +43,10 @@
  *    size (COLD_SMALL_DATA, COLD_SMALL_BSS): a change of that small data
  *    does not move the rest. A link fails ("cannot move location counter
  *    backwards") when it outgrows its space: make the space larger then.
+ * 7. The functions a frame runs come first in .text, each at a place of its
+ *    own in the instruction cache, with others in the room between them
+ *    (port/n64/order/<cartridge>.ld, if the cartridge has one: made by
+ *    tools/n64/function_order.py).
  *
  * Keep a file out of COLD if a game's frame runs it; add a newlib member to
  * HOT NEWLIB if a game's frame runs it, and to NEWLIB DATA if it has data.
@@ -223,6 +227,11 @@ SECTIONS {
         __text_start = .;
         *(.boot)
         . = ALIGN(16);
+        /* the functions a frame runs, each at its place in the instruction
+        cache, and others between them (port/n64/order, made by
+        tools/n64/function_order.py; empty for a cartridge that has none:
+        tools/n64_build.py). The lines below take what it does not name */
+        INCLUDE function_order.ld
         EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.text)
         /* HOT NEWLIB, in this order */
         *libc.a:libc_a-memset.o(.text .text.*)

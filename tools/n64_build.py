@@ -47,7 +47,7 @@ NON_CONVERTER_TOOLS = frozenset({"package_rombuilder.py", "pc_input.py", "pc_pre
 
 
 def converter_source(path):
-    return path.name not in NON_CONVERTER_TOOLS and not path.name.startswith(("rombuilder", "test_"))
+    return path.name not in NON_CONVERTER_TOOLS and not path.name.startswith(("rombuilder", "test_", "function_order"))
 
 
 # The MSVC/Xbox environment of the game (see tools/linux_build.py for the
@@ -191,7 +191,7 @@ def main(argv=None):
            description="N64 MSVC SEMANTICS $out", restat=True)
     n.rule("link",
            command=("cd $root && export N64_INST=$n64inst && $cc -march=vr4300 -mtune=vr4300 -mabi=o64 -g -o $out @$out.rsp "
-                    "-L$libdir $ldlibs -lc -Wl,-L$libdir -Wl,-T$ldscript -Wl,--gc-sections "
+                    "-L$libdir $ldlibs -lc -Wl,-L$libdir -Wl,-L$orderdir -Wl,-T$ldscript -Wl,--gc-sections "
                     "-Wl,--wrap,__do_global_ctors -Wl,-Map=$out.map $ldflags "
                     "&& $python tools/n64_link_check.py $objlist --check"),
            description="N64 LINK $out", rspfile="$out.rsp", rspfile_content="$in_newline")
@@ -444,19 +444,32 @@ def main(argv=None):
         objlist.write_text("\n".join(objects) + "\n", encoding="utf-8")
         elf = variant_dir / "halo.elf"
         libdir = N64_INST / "mips64-elf" / "lib"
+        # (the places of the functions a frame runs, for the instruction cache: port/n64/order/<cartridge>.ld, made by
+        # tools/n64/function_order.py; halo64.ld includes it from the cartridge's folder, there empty for a cartridge
+        # that has none)
+        order = PORT_DIR / "order" / f"{'multiplayer' if variant_dir == BUILD_DIR else variant_dir.name}.ld"
+        order_copy = variant_dir / "function_order.ld"
+        if order.is_file():
+            n.build(posix(order_copy), "copy", posix(order))
+        elif not order_copy.is_file() or order_copy.read_bytes():
+            order_copy.write_bytes(b"")
         # (the linker script: the port's, port.json "linker_script", which lays the program out for the caches, or
         # libdragon's n64.ld)
         script = port.get("linker_script")
         link_dependencies = [posix(libdir / name) for name in ("libdragon.a", "libm.a", "libdragonsys.a", "libc.a", "crt0.o")]
-        link_dependencies += [script or posix(libdir / "n64.ld"), posix(TINY3D / "build/libt3d.a"), "tools/n64_link_check.py"]
+        link_dependencies += [script or posix(libdir / "n64.ld"), posix(TINY3D / "build/libt3d.a"), "tools/n64_link_check.py",
+                              posix(order_copy)]
         n.build(posix(elf), "link", objects, implicit=link_dependencies + [posix(externs)], variables={
             "libdir": q(libdir),
+            "orderdir": q(variant_dir),
             "ldscript": q(script) if script else "n64.ld",
             "objlist": q(objlist),
             "ldlibs": " ".join(port.get("libraries", [])) + f" {q(TINY3D / 'build/libt3d.a')} -ldragon -lm -ldragonsys",
             # (four link-time jobs: each lto1 takes hundreds of MB, and sixteen
             # of them beside the map conversions froze a 15 GB machine)
-            "ldflags": " ".join(port.get("ldflags", []) + (["-flto=4", game_opt, small, *CODE_FLAGS] if lto else [])
+            # (a section for each function: the order file places them one by one, and --gc-sections drops the unused ones)
+            "ldflags": " ".join(port.get("ldflags", [])
+                                + (["-flto=4", game_opt, small, "-ffunction-sections", *CODE_FLAGS] if lto else [])
                                 + [f"-Wl,-T{q(externs)}"]),
         })
         n.build(posix(msym), "msym", posix(elf), implicit=[posix(externs)], variables={"externs": q(externs)})
