@@ -97,6 +97,7 @@ symbols in this file:
 #include "cseries.h"
 #include "physics.h"
 
+#include "collision_bsp.h"
 #include "collision_features.h"
 #include "collision_models.h"
 #include "collisions.h"
@@ -1185,6 +1186,11 @@ static boolean physics_compute_vehicle_collision(
 	return collision;
 }
 
+#ifdef HALO_N64
+/* (its lists are not in the frame of physics_update, which the ground planes'
+own large lists stand on) */
+__attribute__((noinline))
+#endif
 static void physics_compute_unit_collisions(
 	long vehicle_index)
 {
@@ -2220,6 +2226,9 @@ void physics_update(
 	real_vector3d total_force;
 	real_vector3d total_torque;
 	short powered_mass_point_index;
+#ifdef HALO_N64
+	struct n64_sphere_batch batch;
+#endif
 
 	if (physics->radius > 0.0f)
 	{
@@ -2233,6 +2242,32 @@ void physics_update(
 	}
 
 	physics_instance_new(&instance, object_index);
+#ifdef HALO_N64
+	/* (the spheres compute_ground_plane asks the level for:
+	collision_bsp.c, n64_sphere_batch) */
+	if (physics->mass_points.count <= MAXIMUM_N64_BATCH_SPHERES)
+	{
+		short mass_point_index;
+
+		for (mass_point_index = 0;
+			mass_point_index < physics->mass_points.count;
+			mass_point_index++)
+		{
+			struct mass_point_definition const *mass_point = TAG_BLOCK_GET_ELEMENT(
+				&physics->mass_points,
+				mass_point_index,
+				struct mass_point_definition);
+			struct n64_batch_sphere *sphere = &batch.spheres[mass_point_index];
+
+			matrix4x3_transform_point(
+				&instance.world_matrix,
+				&mass_point->position,
+				&sphere->center);
+			sphere->radius = mass_point->radius + 0.0625f;
+		}
+		n64_sphere_batch_begin(&batch, physics->mass_points.count);
+	}
+#endif
 	if (powered_mass_points)
 	{
 		for (powered_mass_point_index = 0;
@@ -2316,6 +2351,9 @@ void physics_update(
 		mass_points,
 		&total_force,
 		&total_torque);
+#ifdef HALO_N64
+	n64_sphere_batch_end();
+#endif
 	physics_compute_unit_collisions(object_index);
 
 	return;

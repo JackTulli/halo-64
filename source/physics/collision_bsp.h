@@ -85,6 +85,52 @@ struct collision_bsp_test_sphere_result
 	long leaf_indices[256];
 };
 
+#ifdef HALO_N64
+/* The spheres around a vehicle's mass points, tested against the level's BSP in
+one walk (collision_bsp.c, n64_sphere_batch_begin). The vehicle's physics step
+keeps it on its stack. */
+enum
+{
+	MAXIMUM_N64_BATCH_SPHERES = 32, /* a bit each */
+	MAXIMUM_N64_BATCH_LEAVES = 96,
+	MAXIMUM_N64_BATCH_SURFACES = 96,
+};
+
+struct n64_batch_sphere
+{
+	real_point3d center;
+	real radius;
+	long leaf_index; /* the center's */
+	real clearance; /* from the center to the nearest plane on the way to its leaf */
+};
+
+struct n64_batch_leaf
+{
+	unsigned long spheres;
+	long leaf_index;
+};
+
+struct n64_batch_surface
+{
+	unsigned long asked; /* the spheres tested against it */
+	unsigned long spheres; /* those that may hit it */
+	long plane_designator;
+	long root_index;
+};
+
+struct n64_sphere_batch
+{
+	short sphere_count;
+	short current; /* the sphere asked for last */
+	short leaf_count;
+	short surface_count;
+	boolean full;
+	struct n64_batch_sphere spheres[MAXIMUM_N64_BATCH_SPHERES];
+	struct n64_batch_leaf leaves[MAXIMUM_N64_BATCH_LEAVES];
+	struct n64_batch_surface surfaces[MAXIMUM_N64_BATCH_SURFACES];
+};
+#endif
+
 /* ---------- prototypes/COLLISION_BSP.C */
 
 short collision_surface_edge_count(
@@ -163,6 +209,15 @@ boolean collision_bsp_test_vector(
 	real_vector3d const *vector,
 	real maximum_t,
 	struct collision_bsp_test_vector_result *result);
+#ifdef HALO_N64
+void n64_sphere_batch_begin(
+	struct n64_sphere_batch *batch,
+	short sphere_count);
+void n64_sphere_batch_end(
+	void);
+long n64_level_test_point(
+	real_point3d const *point);
+#endif
 
 void render_debug_collision_surface(
 	struct collision_bsp *bsp,

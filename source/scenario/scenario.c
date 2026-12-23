@@ -177,6 +177,7 @@ symbols in this file:
 #include "main/main.h"
 #include "objects/objects.h"
 #include "physics/bsp3d.h"
+#include "physics/collision_bsp.h"
 #include "physics/collision_usage.h"
 #include "physics/collision_bsp_definitions.h"
 #include "saved games/game_state.h"
@@ -838,10 +839,14 @@ void scenario_location_from_point(
 {
 	long cluster_index;
 
+#ifdef HALO_N64
+	location->leaf_index = n64_level_test_point(point);
+#else
 	location->leaf_index = bsp3d_test_point(
 		global_bsp3d_get(),
 		0,
 		point);
+#endif
 
 	if (location->leaf_index == NONE)
 	{
