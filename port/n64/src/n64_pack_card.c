@@ -40,6 +40,7 @@ library's) */
 /* a pack's data is read in pieces of this many blocks: the cart's bus is
 held for a piece (about 12 ms), the sound is fed between two */
 #define PIECE_BLOCKS 4
+#define NONE 0xFFFFFFFFu
 #define MAXIMUM_PARTS 256
 /* the front's bytes with something in them: the header and the CRC-32s, in
 whole sectors */
@@ -463,56 +464,70 @@ static const char *load_checked(int map, uint8_t *memory, void (*progress)(float
 	feed();
 	samples = pack->good == part_mark;
 	pack->good = 0;
-sum_all:
-	for (uint32_t at = 0; at < header->blocks; at += PIECE_BLOCKS)
+	/* Each block goes into the cart's memory, a piece at a time, and those due
+	are summed there. One (coming) comes in while the one before it (there) is
+	summed, from a piece to the next too */
+	for (uint32_t at = 0, copied = 0, there = NONE, redone = NONE, buffer = 0; at <= header->blocks;)
 	{
-		uint32_t count = header->blocks - at < PIECE_BLOCKS ? header->blocks - at : PIECE_BLOCKS;
-		uint32_t cart = data + at * N64_PACK_BLOCK, sum[PIECE_BLOCKS], sums = 0;
+		uint32_t coming = at++, sum = there;
 		uint64_t check;
-		int twice = 0, bad;
 
-		for (uint32_t i = 0; i < count; i++)
-			if (due(header, at + i, samples))
-				sum[sums++] = i;
-	piece:
-		bad = 0;
-		if (!rom && !card_to_cart(N64_PACK_FRONT + at * N64_PACK_BLOCK, count * N64_PACK_BLOCK, cart))
-			return "THE SD CARD CANNOT BE READ";
-		feed();
-		/* (the next block comes in while this one is summed) */
-		check = get_ticks();
-		for (uint32_t i = 0; i <= sums && sums; i++)
+		if (coming == header->blocks)
+			coming = NONE;
+		else
 		{
-			dma_wait();
-			if (i < sums)
+			if (coming == copied)
 			{
-				data_cache_hit_writeback_invalidate(block[i & 1], N64_PACK_BLOCK);
-				dma_read_raw_async(block[i & 1], cart + sum[i] * N64_PACK_BLOCK, N64_PACK_BLOCK);
+				uint32_t count = header->blocks - copied < PIECE_BLOCKS ? header->blocks - copied : PIECE_BLOCKS;
+
+				if (progress)
+					progress((float)copied / header->blocks);
+				if (!rom && !card_to_cart(N64_PACK_FRONT + copied * N64_PACK_BLOCK, count * N64_PACK_BLOCK,
+					data + copied * N64_PACK_BLOCK))
+					return "THE SD CARD CANNOT BE READ";
+				copied += count;
+				feed();
 			}
-			if (!i)
+			if (!due(header, coming, samples))
 				continue;
-			if (crc_of(block[(i - 1) & 1], N64_PACK_BLOCK) != crcs[at + sum[i - 1]])
-				bad = 1;
-			summed++;
-			feed();
+		}
+		check = get_ticks();
+		dma_wait();
+		if (coming != NONE)
+		{
+			data_cache_hit_writeback_invalidate(block[buffer], N64_PACK_BLOCK);
+			dma_read_raw_async(block[buffer], data + coming * N64_PACK_BLOCK, N64_PACK_BLOCK);
+		}
+		there = coming;
+		buffer ^= 1;
+		if (sum == NONE)
+			continue;
+		summed++;
+		if (crc_of(block[buffer], N64_PACK_BLOCK) != crcs[sum])
+		{
+			again++;
+			there = NONE;
+			/* (a sample wrong: nothing about this pack is known any more) */
+			if (samples)
+				samples = at = copied = 0;
+			/* (wrong once: its piece read again, in case the card or the bus
+			slipped; wrong twice: the file is) */
+			else if (redone == sum / PIECE_BLOCKS)
+			{
+				dma_wait();
+				return states[N64_PACK_BAD];
+			}
+			else
+			{
+				redone = sum / PIECE_BLOCKS;
+				at = copied = redone * PIECE_BLOCKS;
+			}
 		}
 		check_us += TICKS_TO_US(get_ticks() - check);
-		again += bad;
-		/* (a sample wrong: nothing about this pack is known any more) */
-		if (bad && samples)
-		{
-			samples = 0;
-			goto sum_all;
-		}
-		/* (wrong once: read again, in case the card or the bus slipped; wrong
-		twice: the file is) */
-		if (bad && !twice++)
-			goto piece;
-		if (bad)
-			return states[N64_PACK_BAD];
-		if (progress)
-			progress((float)(at + count) / header->blocks);
+		feed();
 	}
+	if (progress)
+		progress(1);
 	pack->good = part_mark;
 	packs->data = data;
 	return NULL;
