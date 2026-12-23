@@ -185,7 +185,8 @@ in more (the N64's particle pool is 128) */
 
 /* set around the making of an effect to be shown whole (damage.c: a
 shield's depletion with SHIELD FLARE on -- Halo's pop, its 6 glows and 10
-sparks, the sparks' life cut to the world's 0.35 s as every particle's) */
+sparks, the sparks' life cut to the world's 0.35 s as every particle's; a
+Jackal's or a shield stand's with it off too, fewer of them) */
 int n64_effect_whole;
 /* (the game's views: with three or four, a pop has fewer particles) */
 extern int n64_view_total;
@@ -2927,13 +2928,14 @@ static void effect_update(
 						or four views a third of the short-lived ones and a
 						quarter of the others, rounded up -- at most 3 + 5,
 						so four pops at once fit the particles' burst there,
-						n64_particles.c's SPAWN_BURST) */
+						n64_particles.c's SPAWN_BURST. As few with SHIELD
+						FLARE off: damage.c object_deplete_shield) */
 						if (emitter->location < definition->locations.count)
 						{
 							long count = (long)real_seed_random_range(get_global_local_random_seed_address(),
 								emitter->count_min, emitter->count_max);
 
-							if (n64_view_total > 2)
+							if (n64_view_total > 2 || !n64_render_shield_flare())
 								count = emitter->life_min > N64_LONGEST_PARTICLE_MS ? (count + 3) / 4 : (count + 2) / 3;
 							effect->particle_counts[particle_index] = (byte)count;
 						}
