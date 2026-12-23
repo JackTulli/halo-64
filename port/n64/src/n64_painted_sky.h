@@ -126,6 +126,22 @@ static const struct painted_header *painted_sky_check(const void *data, uint32_t
 	return h;
 }
 
+/* a texture's place in TMEM: the bytes a row there, the columns to load
+(8-bit texels, two of its own each: the RDP loads no 4-bit ones), and the
+columns the tile then shows. The corners' texels count from the picture's
+first column, not from the loaded part's */
+struct painted_tile
+{
+	uint16_t pitch, load_first, load_end, first, end;
+};
+
+static struct painted_tile painted_texture_tile(const struct painted_texture *t)
+{
+	uint16_t end = (uint16_t)(t->first + t->width);
+
+	return (struct painted_tile){(uint16_t)((t->width / 2 + 7) & ~7), t->first / 2, end / 2, t->first, end};
+}
+
 struct painted_view
 {
 	/* (world units; three unit vectors at right angles) */

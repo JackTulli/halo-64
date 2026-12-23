@@ -121,11 +121,12 @@ class File:
         return out
 
     def texel(self, texture, s, t):
-        """bilinear, the coordinates from the load's first column"""
+        """bilinear, the coordinates from the picture's first column (not
+        the loaded part's): n64_painted_sky.h, painted_texture_tile"""
         place, _, _, _, _, stride, rows, first, columns = texture
 
         def at(x, y):
-            x, y = min(max(x, 0), columns - 1) + first, min(max(y, 0), rows - 1)
+            x, y = min(max(x, first), first + columns - 1), min(max(y, 0), rows - 1)
             byte = self.data[self.at[7] + place + y * stride + x // 2]
             return (byte & 15 if x & 1 else byte >> 4) / 15
 
@@ -182,6 +183,16 @@ class PaintedSkyTests(unittest.TestCase):
             self.assertLessEqual((first + columns) // 2, stride)
             self.assertLessEqual((columns // 2 + 7) // 8 * 8 * rows, 4096)
             self.assertLessEqual(f.at[7] + place + stride * rows, len(self.data))
+
+    def test_corners_read_the_part_loaded(self):
+        for piece, shape in zip(self.file.pieces, self.file.shapes):
+            if piece[4] < 0:
+                continue
+            _, _, _, _, _, _, rows, first, columns = self.file.textures[piece[4]]
+            for _, _, corners in shape:
+                for _, _, (s, t) in corners:
+                    # (the filter reads the texel after s too)
+                    self.assertTrue(first <= s <= first + columns - 1 and -0.5 <= t <= rows - 0.5, (piece[4], s, t))
 
     def test_strips_keep_every_triangle(self):
         for (triangles, _, _), shape in zip(self.sky.pieces, self.file.shapes):

@@ -88,10 +88,11 @@ levels/<map>.sky, version 3 (big-endian; port/n64/src/n64_painted_sky.h has
 the structures): 'H64K', u16 version 3, u16 pieces, textures, windows; u32
 offsets of the sections: pieces, textures, windows, the windows' corners
 (float x, y, z), their clusters (u16), vertices (tiny3d's, in pairs: the
-position from the eye x SKY_FIXED, 10.5 texels, RGBA), indices (u16 strips,
-the high bit starts a new one), texels (each section from a multiple of 16);
-u16 corners, clusters; u32 bytes of vertices, of indices; float axis[3],
-cosine: a cone inside Threshold's disc. A piece: float axis[3], cosine (the
+position from the eye x SKY_FIXED, 10.5 texels counted from the picture's
+first column, RGBA), indices (u16 strips, the high bit starts a new one),
+texels (each section from a multiple of 16); u16 corners, clusters; u32
+bytes of vertices, of indices; float axis[3], cosine: a cone inside
+Threshold's disc. A piece: float axis[3], cosine (the
 cone that holds it), s16 texture (-1 none), u16 1 for the dome, vertices,
 indices, u32 the first vertex's and the first index's place (bytes). A
 texture: u32 its place in the texels, u8 ENV[4], u16 bytes a row, rows,

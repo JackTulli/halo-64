@@ -1451,18 +1451,18 @@ window in sight costs a few tests. */
 #define PAINTED_SKY_MODE (SOM_CYCLE_1 | SOM_TEXTURE_PERSP | SOM_SAMPLE_BILINEAR | SOM_TF0_RGB | SOM_TF1_RGB | \
 	SOM_RGBDITHER_SQUARE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP)
 
-/* a painted sky's texture, or its part, into TMEM (as 8-bit texels: the RDP
-loads no 4-bit ones), and its full texels' colour */
+/* a painted sky's texture, or its part, into TMEM, and its full texels'
+colour */
 static void painted_sky_texture(const struct painted_texture *texture)
 {
 	uint8_t *texels = space.data + space.painted->texels + texture->texels;
-	int pitch = (texture->width / 2 + 7) & ~7;
+	struct painted_tile tile = painted_texture_tile(texture);
 
 	rdpq_set_texture_image_raw(0, PhysicalAddr(texels), FMT_I8, texture->stride, texture->height);
-	rdpq_set_tile(TILE1, FMT_I8, 0, pitch, NULL);
-	rdpq_load_tile(TILE1, texture->first / 2, 0, (texture->first + texture->width) / 2, texture->height);
-	rdpq_set_tile(TILE0, FMT_I4, 0, pitch, NULL);
-	rdpq_set_tile_size(TILE0, 0, 0, texture->width, texture->height);
+	rdpq_set_tile(TILE1, FMT_I8, 0, tile.pitch, NULL);
+	rdpq_load_tile(TILE1, tile.load_first, 0, tile.load_end, texture->height);
+	rdpq_set_tile(TILE0, FMT_I4, 0, tile.pitch, NULL);
+	rdpq_set_tile_size(TILE0, tile.first, 0, tile.end, texture->height);
 	rdpq_set_env_color(RGBA32(texture->red, texture->green, texture->blue, 0xFF));
 }
 

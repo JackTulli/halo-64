@@ -143,6 +143,39 @@ static void test_check(void)
 		assert(!painted_sky_check(&sky, bytes));
 }
 
+/* a texel as the RDP reads it: the part loaded into TMEM, then the tile's
+column of a corner's texel number */
+static void test_tile(void)
+{
+	static const uint16_t parts[][2] = {{0, 136}, {128, 136}, {256, 136}, {384, 136}, {0, 64}, {2, 30}};
+	uint8_t texels[48 * 264], tmem[PAINTED_TMEM];
+
+	for (unsigned i = 0; i < sizeof(texels); i++)
+		texels[i] = (uint8_t)(i * 167 + (i >> 8) * 59);
+	for (unsigned p = 0; p < sizeof(parts) / sizeof(parts[0]); p++)
+	{
+		struct painted_texture t = {.stride = 264, .height = 48, .first = parts[p][0], .width = parts[p][1]};
+		struct painted_tile tile = painted_texture_tile(&t);
+
+		assert(!(tile.pitch & 7) && tile.pitch * t.height <= PAINTED_TMEM);
+		assert(tile.load_end - tile.load_first <= tile.pitch && tile.load_end <= t.stride);
+		memset(tmem, 0, sizeof(tmem));
+		for (int y = 0; y < t.height; y++)
+			memcpy(tmem + y * tile.pitch, texels + y * t.stride + tile.load_first, tile.load_end - tile.load_first);
+		for (int y = 0; y < t.height; y++)
+		{
+			for (int s = t.first; s < t.first + t.width; s++)
+			{
+				/* (a tile holds its columns between its ends) */
+				int column = (s < tile.first ? tile.first : s >= tile.end ? tile.end - 1 : s) - tile.first;
+				uint8_t drawn = tmem[y * tile.pitch + column / 2], file = texels[y * t.stride + s / 2];
+
+				assert((column & 1 ? drawn & 15 : drawn >> 4) == (s & 1 ? file & 15 : file >> 4));
+			}
+		}
+	}
+}
+
 static void test_boxes(void)
 {
 	struct painted_view v = ahead();
@@ -299,6 +332,7 @@ int main(void)
 	assert(sizeof(struct painted_header) == 72 && sizeof(struct painted_piece) == 32);
 	assert(sizeof(struct painted_texture) == 16 && sizeof(struct painted_window) == 24);
 	test_check();
+	test_tile();
 	test_boxes();
 	test_join();
 	test_cones();
