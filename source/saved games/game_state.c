@@ -201,6 +201,9 @@ static game_state_after_load_proc after_load_procs[] =
 	recorded_animations_clear_debug_storage,
 	ai_debug_initialize_for_new_map,
 	structure_detail_objects_flush,
+#ifdef HALO_N64
+	n64_object_poses_forget,
+#endif
 	game_state_set_revert_time,
 	player_control_fix_for_loaded_game_state,
 	director_initialize_for_saved_game,

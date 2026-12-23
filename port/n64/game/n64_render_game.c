@@ -548,7 +548,9 @@ static void gather_frame_objects(
 			continue;
 		}
 		n64->node_count = (short)model_definition_get(definition->object.model.index)->nodes.count;
-		n64->node_matrices = (const float *)object_get_node_matrices(iterator.index);
+		/* (not asked for with object_get_node_matrices: a device's pose that
+		waits is made only when a view shows it, n64_object_pose_wanted) */
+		n64->node_matrices = (const float *)((byte *)object + object->object.node_matrices.offset);
 		n64->obstacle_definition = TEST_FLAG(_object_mask_scenery | _object_mask_device, object->object.type) &&
 			definition->object.collision_model.index != NONE ?
 			(unsigned short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(object->definition_index) + 1) : 0;

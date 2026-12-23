@@ -7048,6 +7048,9 @@ static void render_object(const struct n64_object *object)
 	if (!t3d_frustum_vs_sphere(&renderer.viewport->viewFrustum, &center, object->radius * WORLD_SCALE + 8.0f))
 		return;
 	object_in_view = 1;
+	/* (a lamp or a door that moved while nothing showed it) */
+	if (n64_object_poses_wait && object->key)
+		n64_object_pose_wanted((long)object->key);
 	node_count = object->node_count < model->node_count ? object->node_count : model->node_count;
 	standin_queueing = NULL;
 	if (node_count <= 0 || !MATRICES_FIT(model->node_count, 1))

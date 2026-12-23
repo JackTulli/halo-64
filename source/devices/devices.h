@@ -130,6 +130,11 @@ void device_effect_new(
 void device_preprocess_node_orientations(
 	long device_index,
 	struct real_orientation *node_orientations);
+#ifdef HALO_N64
+boolean n64_device_animations_move(
+	long animation_graph_index,
+	boolean *root_moved);
+#endif
 boolean device_update(
 	long device_index);
 
