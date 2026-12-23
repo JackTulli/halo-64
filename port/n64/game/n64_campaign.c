@@ -606,7 +606,11 @@ static short spawn_actor(
 }
 
 /* the nearest living player to a point (its horizontal distance and height
-difference), or NONE */
+difference), or NONE. A unit in a seat keeps its position in its vehicle's
+own space (object_attach_to_node), near 0,0,0: object_get_origin gives its
+place in the level, here and wherever a player's or a target's is asked for.
+With the stored one, the enemies and the scenery near a player who got into
+a Warthog were put away as too far */
 static long nearest_player(
 	real_point3d const *point,
 	real *distance,
@@ -623,13 +627,13 @@ static long nearest_player(
 	{
 		if (unit_alive(player->unit_index))
 		{
-			real_point3d const *p = &object_get(player->unit_index)->object.position;
-			real d = horizontal_distance(point, p);
+			real_point3d p;
+			real d = horizontal_distance(point, object_get_origin(player->unit_index, &p));
 
 			if (d < *distance)
 			{
 				*distance = d;
-				*height = fabsf(point->z - p->z);
+				*height = fabsf(point->z - p.z);
 				best = player->unit_index;
 			}
 		}
@@ -747,7 +751,8 @@ static long nearest_enemy(
 		{
 			if (unit_alive(player->unit_index))
 			{
-				real d = horizontal_distance(position, &object_get(player->unit_index)->object.position);
+				real_point3d p;
+				real d = horizontal_distance(position, object_get_origin(player->unit_index, &p));
 
 				if (d < best_distance)
 				{
@@ -838,7 +843,7 @@ static void plan_path(
 	long target_unit)
 {
 	struct path_input input;
-	real_point3d start, goal;
+	real_point3d start, goal, target;
 	long start_surface, goal_surface;
 	boolean search = !campaign.paths_this_tick && campaign.path_cooldown <= 0 && !campaign.searching;
 	boolean direct = game_time_get() >= actor->direct_after && campaign.direct_tests_this_tick < 2;
@@ -850,7 +855,7 @@ static void plan_path(
 	}
 	/* (a target past PATH_SEARCH_RANGE: no search, straight for it) */
 	if (search && horizontal_distance(&object_get(actor->unit_index)->object.position,
-			&object_get(target_unit)->object.position) > PATH_SEARCH_RANGE)
+			object_get_origin(target_unit, &target)) > PATH_SEARCH_RANGE)
 	{
 		search = FALSE;
 		if (!direct)
@@ -987,16 +992,20 @@ static void think(
 	if (target_unit != NONE)
 	{
 		unit_get_camera_position(target_unit, &target_eye);
-		target_position = object_get(target_unit)->object.position;
+		object_get_origin(target_unit, &target_position);
 		distance = horizontal_distance(&unit->object.position, &target_position);
 		/* can it see the enemy? (a few times a second) */
 		actor->sight_timer -= interval;
 		if (actor->sight_timer <= 0 || actor->target_unit != target_unit)
 		{
+			/* (one in a vehicle is seen past it, as the bots see them) */
+			long ignore = object_get(target_unit)->object.parent_object_index == NONE ? actor->unit_index :
+				object_get_ultimate_parent(target_unit);
+
 			actor->sight_timer = 12;
 			actor->target_visible = (actor->alert ? distance < TARGET_DISTANCE : distance < ALERT_DISTANCE) &&
 				n64_ai_clusters_may_see(actor->unit_index, target_unit) &&
-				line_of_sight(&eye, &target_eye, actor->unit_index);
+				line_of_sight(&eye, &target_eye, ignore);
 		}
 		actor->target_unit = target_unit;
 		if (actor->target_visible && !actor->alert)
@@ -1019,7 +1028,7 @@ static void think(
 		if (player_unit != NONE && player_distance > FOLLOW_DISTANCE && player_distance < FOLLOW_RANGE)
 		{
 			target_unit = player_unit;
-			target_position = object_get(player_unit)->object.position;
+			object_get_origin(player_unit, &target_position);
 			unit_get_camera_position(player_unit, &target_eye);
 			distance = player_distance;
 			following = TRUE;
@@ -1454,7 +1463,7 @@ static void stream_scenery(
 	while ((player = data_iterator_next(&iterator)) != NULL && player_count < 4)
 	{
 		if (unit_alive(player->unit_index))
-			players[player_count++] = object_get(player->unit_index)->object.position;
+			object_get_origin(player->unit_index, &players[player_count++]);
 	}
 	if (!player_count)
 		return;
