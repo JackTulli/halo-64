@@ -495,16 +495,20 @@ class ModelConverter:
             texture = self.stages_texture(tag)
             if texture >= 0:
                 return texture, flags | MATERIAL_BLEND, None
-        # a teleporter's field, a Covenant shield stand's or a Jackal's
-        # shield: its noise in its colour, sliding, translucent (Halo adds
-        # them to the frame: noise maps sliding over a mask) -- level.py
-        # energy_texture
-        if not self.custom and tag.group_name in ("sotr", "schi") and \
-                (is_teleporter_field(tag.name) or is_energy_shield(tag.name)):
+        # a Covenant shield stand's or a Jackal's shield: its shape and its
+        # pale rim, translucent; its colour the game's (level.py
+        # shield_texture)
+        if not self.custom and tag.group_name in ("sotr", "schi") and is_energy_shield(tag.name):
+            texture = self.textures.shield_texture(tag)
+            if texture >= 0:
+                return texture, flags | MATERIAL_BLEND | MATERIAL_SHIELD, None
+        # a teleporter's field: its noise in its colour, sliding, translucent
+        # (Halo adds it to the frame: noise maps sliding over a mask) --
+        # level.py energy_texture
+        if not self.custom and tag.group_name in ("sotr", "schi") and is_teleporter_field(tag.name):
             texture = self.textures.energy_texture(tag, self.textures.energy_colour(tag))
             if texture >= 0:
-                return texture, flags | MATERIAL_BLEND | (MATERIAL_SLIDE if texture in self.textures.slides else 0) | \
-                    (MATERIAL_SHIELD if is_energy_shield(tag.name) else 0), None
+                return texture, flags | MATERIAL_BLEND | (MATERIAL_SLIDE if texture in self.textures.slides else 0), None
         texture = self.glow_texture(tag)
         # a glow of one emitted colour (a teleporter's energy) is drawn
         # translucent: solid, Sidewinder's teleporters were opaque green slabs

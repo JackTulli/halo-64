@@ -697,6 +697,9 @@ int n64_render_shield_flare(void);
 /* the colour (0xRRGGBB) of the next object's flare, before
 n64_render_object */
 void n64_render_set_flare_color(unsigned long rgb);
+/* (the game's: a Covenant shield's colour now, 0xRRGGBB, asked for where a
+view draws one; object_index: n64_object.key) */
+unsigned long n64_shield_color(unsigned long object_index);
 /* SCREEN CHEAT: a hidden body's flare alone, no body drawn
 (n64_render_object's result) */
 int n64_render_object_flare_only(const struct n64_object *object);

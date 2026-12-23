@@ -120,30 +120,37 @@ MATERIAL_FALLS = 8192
 # table (Halo's map animation "slide": a teleporter's field, the shields'
 # noise, the falls' streaks; slide_rates)
 MATERIAL_SLIDE = 16384
-# a shield's energy (a model batch: is_energy_shield): drawn more opaque than
-# the other glows (the renderer's SHIELD_ALPHA)
+# a shield's energy (a model batch: is_energy_shield): drawn in the object's
+# own shield colour, which the renderer asks the game for
 MATERIAL_SHIELD = 32768
 # Halo's map animation function "slide": the map's offset moves a whole
 # repeat (its animation scale) in its period
 ANIMATION_SLIDE = 6
 # a slide table's rates: 1/32 texel a second
 SLIDE_RATE_UNITS = 32
-# the energy fields and shields drawn as their noise in one colour, sliding
-# (energy_texture): the teleporters' green (the original game's shader's
-# emitted light; the PC version's chicago shader emits none, its green is in
-# its mask map), the Covenant shield stands' blue-white (the stand's picture
-# in Halo; the original shader's colour runs from cyan to white with the
-# stand's damage), the Jackals' shields' cyan (the original shader's colour,
-# undamaged: the Minor Jackals', the only ones a30 places)
+# the teleporters' energy fields drawn as their noise in one colour, sliding
+# (energy_texture): green (the original game's shader's emitted light; the PC
+# version's chicago shader emits none, its green is in its mask map)
 TELEPORTER_GREEN = (0.0627, 0.8196, 0.0196)
-ENERGY_COLOURS = {
-    "generator shield": (0.85, 0.92, 1.0),
-    "jackal shield": (0.5, 1.0, 1.0),
+# the Covenant shields (shield_texture): the least opacity inside their shape.
+# The stand is an obstacle: with 0.55 its middle is as easy to see as the even
+# sheet it was, at its places on The Silent Cartographer and Rat Race, over
+# their dark rock, their ground and their sky or lights (the median and the
+# lowest tenth of the colour differences, CIEDE2000). The Jackal's, on an arm
+# that shows where it is, keeps Halo's own
+SHIELD_LEAST = {
+    "generator shield": 0.55,
+    "jackal shield": 0.0,
 }
-# a shield's energy texture's opacity: its noise stretched over this range
-# (Halo's light glow over the noise, which from 0.2 read as smoky grey over
-# dark walls)
-SHIELD_ALPHA_FLOOR = 0.4
+# how much paler than the light over a dark wall their pale parts are: the
+# Xbox's shader's, and the PC maps' one's, whose mask has a white rim
+SHIELD_PALE = {"sotr": 1.5, "schi": 1.0}
+# the moment of the shields' two sliding noises that their picture shows; how
+# bright a frame behind them it is made for (Halo adds their light, the N64
+# blends it); the opacity in Halo's picture under which it is their soft edge
+SHIELD_SECONDS = 0.7
+SHIELD_BEHIND = 0.12
+SHIELD_EDGE = 0.12
 # a teleporter's field (energy_texture): Halo adds it to the frame, which the
 # RDP's blender cannot do without wrapping where it passes 255. Blended
 # instead, its noise over 0 to 1 as the opacity (drawn at full PRIM / ENV
@@ -668,8 +675,8 @@ def map_slide(xmap, defs, tag, index):
 
 def is_energy_shield(shader_name):
     """a Covenant shield stand's or a Jackal's shield by its shader's name
-    (ENERGY_COLOURS)"""
-    return shader_name.lower().rsplit("\\", 1)[-1] in ENERGY_COLOURS
+    (SHIELD_LEAST)"""
+    return shader_name.lower().rsplit("\\", 1)[-1] in SHIELD_LEAST
 
 
 def is_teleporter_field(shader_name):
@@ -1296,11 +1303,7 @@ class LevelBuilder:
 
     def energy_colour(self, tag):
         """a teleporter's field's colour (the colour its shader emits; the PC
-        maps' chicago shader emits none: TELEPORTER_GREEN) or a shield's
-        (ENERGY_COLOURS)"""
-        name = tag.name.lower().rsplit("\\", 1)[-1]
-        if name in ENERGY_COLOURS:
-            return ENERGY_COLOURS[name]
+        maps' chicago shader emits none: TELEPORTER_GREEN)"""
         emitted = struct.unpack("<3f", self.map.read(tag.address + self.fields("Shader")["color of emitted light"], 12))
         if max(emitted) - min(emitted) <= 0.2:
             return TELEPORTER_GREEN
@@ -1313,14 +1316,12 @@ class LevelBuilder:
         return bool(self.map.read(tag.address + self.fields(struct_name)[field], 1)[0] & 4)
 
     def energy_texture(self, tag, colour, white=False):
-        """a teleporter's field or a shield (models.py, field_colour) as its
-        first map's noise (the map's alpha where it varies, else its
-        brightness), stretched over 0 to 1, sliding: RGBA32 32x32. A shield:
-        its colour everywhere, the noise over SHIELD_ALPHA_FLOOR to 1 in the
-        alpha (drawn at the renderer's SHIELD_ALPHA). A field: the noise in
-        the alpha, the colour from the field's toward white by FIELD_PALE x
-        the noise (drawn at full alpha, ENERGY_ALPHA). Halo adds both to the
-        frame; the N64 blends them. Its slide is the map's (slide_rates).
+        """a teleporter's field (models.py, field_colour) as its first map's
+        noise (the map's alpha where it varies, else its brightness),
+        stretched over 0 to 1, sliding: RGBA32 32x32, the noise in the alpha,
+        the colour from the field's toward white by FIELD_PALE x the noise
+        (drawn at full alpha, ENERGY_ALPHA). Halo adds it to the frame; the
+        N64 blends it. Its slide is the map's (slide_rates).
         White (the level's fields, their colour on their vertices): IA16,
         the alpha the same, the intensity FIELD_PALE x the noise (the
         renderer's combiner takes the colour from the vertices' toward ENV,
@@ -1354,11 +1355,7 @@ class LevelBuilder:
             out = Image.new("RGBA", (32, 32))
             noise = [max(0.0, min(1.0, (n - lo) / span)) for n in noise]
             base = [max(0.0, min(1.0, c)) for c in colour]
-            if is_energy_shield(tag.name):
-                rgb = tuple(int(round(c * 255)) for c in base)
-                out.putdata([rgb + (int(round(255 * (SHIELD_ALPHA_FLOOR + (1.0 - SHIELD_ALPHA_FLOOR) * v))),)
-                             for v in noise])
-            elif white:
+            if white:
                 out.putdata([(int(round(255 * FIELD_PALE * v)),) * 3 + (int(round(255 * v)),) for v in noise])
             else:
                 pale = [c + (1.0 - c) * FIELD_PALE for c in base]
@@ -1370,6 +1367,69 @@ class LevelBuilder:
             finally:
                 self.texture_brightness = brightness
             self.slide_rates(index, map_slide(self.map, self.defs, tag, 0), scaled=False)
+        self.texture_by_bitmap[key] = index
+        return index
+
+    def mask_light(self, tag):
+        """a PC map's shield's light as shield_texture takes it, the white part
+        in red and green, all of it in blue. Its shader (chicago) adds the
+        mask, its last map, and two dust maps' sum times the mask: the mask
+        alone here. 64x64, or None"""
+        fields = self.fields("ShaderTransparentChicago")
+        count, pointer = struct.unpack("<iI", self.map.read(tag.address + fields["maps"], 8))
+        if not 1 <= count <= 4:
+            return None
+        last = pointer + (count - 1) * self.defs.size("ShaderTransparentChicagoMap")
+        reference = self.map.read(last + self.fields("ShaderTransparentChicagoMap")["map"] + 12, 4)
+        bitmap = self.map.tag(struct.unpack("<I", reference)[0])
+        images = bitmap_images(self.map, bitmap, self.defs) if bitmap is not None else []
+        try:
+            mask = decode(self.map, images[0], 64).convert("RGB").resize((64, 64), Image.BILINEAR) if images else None
+        except ValueError:
+            mask = None
+        if mask is None:
+            return None
+        out = Image.new("RGB", mask.size)
+        out.putdata([(min(c), min(c), max(c)) for c in mask.getdata()])
+        return out
+
+    def shield_texture(self, tag):
+        """a Covenant shield's picture (a stand's, a Jackal's), without its
+        colour, which is the object's and changes (n64_shield_color): IA16
+        32x32, its alpha the opacity, its intensity the way from that colour
+        to white. Halo's shader (its stages evaluated: stages.py) adds, texel
+        by texel, a white part and a part in the shield's colour: with that
+        colour blue, red and green hold the first, blue both. Blended over a
+        frame of brightness SHIELD_BEHIND the same light needs the opacity
+        and the paleness below. Still: Halo slides two noises over the shape,
+        the N64 would need two textures. (The PC maps' shader has the shape
+        and its pale rim in its mask: mask_light.) The texture, or -1"""
+        key = ("shield", tag.index)
+        if key in self.texture_by_bitmap:
+            return self.texture_by_bitmap[key]
+        if tag.group_name == "sotr":
+            from .stages import evaluate
+            img = evaluate(self.map, self.defs, tag, 64, change_color=(0.0, 0.0, 1.0), seconds=SHIELD_SECONDS)
+        else:
+            img = self.mask_light(tag)
+        index = -1
+        if img is not None:
+            least, pale = SHIELD_LEAST[tag.name.lower().rsplit("\\", 1)[-1]], SHIELD_PALE[tag.group_name]
+            texels = []
+            # (without its alpha, which says nothing here: Pillow would weigh
+            # the colours with it)
+            for r, g, b in img.convert("RGB").resize((32, 32), Image.BOX).getdata():
+                opacity = min(1.0, b / 255.0 / (1.0 - SHIELD_BEHIND))
+                white = min(1.0, pale * (min(r, g) / 255.0 / max(opacity, 0.001) + SHIELD_BEHIND))
+                opacity = min(1.0, opacity / SHIELD_EDGE) * (least + (1.0 - least) * opacity)
+                texels.append((int(round(255 * white)),) * 3 + (int(round(255 * opacity)),))
+            out = Image.new("RGBA", (32, 32))
+            out.putdata(texels)
+            brightness, self.texture_brightness = self.texture_brightness, 1.0
+            try:
+                index = self.write_texture(out, tag.name, fmt="IA16")
+            finally:
+                self.texture_brightness = brightness
         self.texture_by_bitmap[key] = index
         return index
 

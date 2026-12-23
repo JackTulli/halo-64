@@ -156,8 +156,10 @@ enum
 	map animation "slide": a teleporter's field, a shield's noise, the falls'
 	streaks; slide_tile) */
 	MATERIAL_SLIDE = 16384,
-	/* a model glow that is a shield's energy (a stand's, a Jackal's): drawn at
-	SHIELD_ALPHA, not GLOW_ALPHA (tools/n64/level.py is_energy_shield) */
+	/* a model glow that is a shield's energy (a stand's, a Jackal's): drawn in
+	the object's shield colour (n64_shield_color), its texture's alpha its
+	opacity, its intensity the way from that colour to white
+	(tools/n64/level.py shield_texture) */
 	MATERIAL_SHIELD = 32768,
 };
 
@@ -177,9 +179,6 @@ shader's data); at WATER_ALPHA they were a thin veil */
 #define FALLS_ALPHA 179
 /* a translucent glow's (MATERIAL_BLEND) */
 #define GLOW_ALPHA 112
-/* a shield's (MATERIAL_SHIELD): Halo adds its light, brightest where its
-noise is; blended, at GLOW_ALPHA it read as smoke over dark walls */
-#define SHIELD_ALPHA 160
 /* a teleporter's field's (a sliding MATERIAL_BLEND that is not a shield): its
 texture's alpha is the noise over 0 to 1, its colour paler where the noise is
 strong (tools/n64/level.py FIELD_PALE): Halo adds it, which the blender cannot
@@ -5821,8 +5820,11 @@ leaves it as it is) */
 static int current_model_mode = -1;
 static int current_model_opacity = -1;
 /* (the translucent glows' PRIM alpha in force: GLOW_ALPHA as their mode's
-block sets it, SHIELD_ALPHA for a shield's) */
+block sets it) */
 static int current_glow_alpha = GLOW_ALPHA;
+/* (the shield's colour in PRIM, with the shields' combiner in force over the
+translucent glows' mode; -1: that mode's own) */
+static long current_shield_color = -1;
 
 static void use_setup(struct loaded_model *loaded, int b, struct model_batch *batch, unsigned long color)
 {
@@ -5831,6 +5833,7 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	sprite_t *sprite = debug_untextured || batch->texture < 0 ? NULL : models.sprites[batch->texture];
 	unsigned char opacity = (unsigned char)(color >> 24);
 	int mode = model_mode(batch->texture >= 0 ? sprite : NULL, batch->flags, opacity);
+	long shield_color = batch->flags & MATERIAL_SHIELD ? (long)(color & 0xFFFFFF) : -1;
 	color &= 0xFFFFFF;
 
 	if (!(batch->flags & MATERIAL_CHANGE_COLOR))
@@ -5849,9 +5852,11 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	}
 	if (renderer.current_texture == -2)
 		current_model_mode = -1;
-	if (mode != current_model_mode)
+	/* (after a shield another glow takes its mode's combiner back) */
+	if (mode != current_model_mode || (current_shield_color >= 0 && shield_color < 0))
 	{
 		rspq_block_run(model_modes[mode]);
+		current_shield_color = -1;
 		current_model_mode = mode;
 		current_model_opacity = -1;
 		current_glow_alpha = GLOW_ALPHA;
@@ -5865,12 +5870,22 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 			current_model_opacity = alpha;
 		}
 	}
+	else if (mode % MODEL_MODES_WITH_DEPTH == MODEL_MODE_BLEND && shield_color >= 0)
+	{
+		/* The glows' mode with a shield's combiner: from its colour (PRIM) to
+		white by the texel's intensity, as Halo's added light is palest at the
+		rim, at the texel's alpha. Set here and not recorded: a mode of its own
+		would keep room on every map, where few draw a shield */
+		if (current_shield_color < 0)
+			rdpq_mode_combiner(RDPQ_COMBINER1((ONE, PRIM, TEX0, PRIM), (0, 0, 0, TEX0)));
+		if (shield_color != current_shield_color)
+			rdpq_set_prim_color(RGBA32((shield_color >> 16) & 0xFF, (shield_color >> 8) & 0xFF, shield_color & 0xFF, 255));
+		current_shield_color = shield_color;
+	}
 	else if (mode % MODEL_MODES_WITH_DEPTH == MODEL_MODE_BLEND)
 	{
-		/* (a shield's energy more opaque than the other glows; a teleporter's
-		field at full alpha: its texture holds its opacity) */
-		int alpha = batch->flags & MATERIAL_SHIELD ? SHIELD_ALPHA :
-			batch->flags & MATERIAL_SLIDE ? ENERGY_ALPHA : GLOW_ALPHA;
+		/* (a teleporter's field at full alpha: its texture holds its opacity) */
+		int alpha = batch->flags & MATERIAL_SLIDE ? ENERGY_ALPHA : GLOW_ALPHA;
 
 		if (alpha != current_glow_alpha)
 		{
@@ -6144,6 +6159,9 @@ static inline int batch_run_length(int b)
 	return length ? length : 1;
 }
 
+/* (the object being queued, n64_object.key: a shield's batch asks its colour) */
+static unsigned long queueing_key;
+
 static void queue_draw(int model_index, int b, unsigned long color, T3DMat4FP *matrices)
 {
 	struct model_record *model = &models.models[model_index];
@@ -6165,7 +6183,8 @@ static void queue_draw(int model_index, int b, unsigned long color, T3DMat4FP *m
 		((uint32_t)(batch->texture & 0xFFFF) << 10) | (batch->flags & 0x3FF);
 	/* Alpha lives in the previously unused byte: no larger resident queue. */
 	draw->color = (color & 0xFF000000u) |
-		(batch->flags & MATERIAL_CHANGE_COLOR ? color & 0xFFFFFF : 0xFFFFFF);
+		(batch->flags & MATERIAL_CHANGE_COLOR ? color & 0xFFFFFF :
+		batch->flags & MATERIAL_SHIELD ? n64_shield_color(queueing_key) : 0xFFFFFF);
 	draw->matrices = matrices;
 	draw->model = (uint16_t)model_index;
 	draw->batch = (uint16_t)b;
@@ -7296,6 +7315,7 @@ converted_already:
 		((unsigned long)object->tint[1] << 8) | object->tint[2];
 	struct flare_draw flare = {0};
 
+	queueing_key = object->key;
 	if (object->flare && shield_flare && !renderer.first_person)
 		flare_prepare(object, model, node_count, matrices, flare_distance_squared, &flare);
 	/* (SCREEN CHEAT: no body; its veins with a plain depth test, or where the
