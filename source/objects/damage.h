@@ -118,6 +118,12 @@ void object_deplete_body(
 void area_of_effect_cause_damage(
 	struct damage_data *damage,
 	long unused_object_index);
+#ifdef HALO_N64
+/* effects_update's: while on, an area damage that reached no object is not
+scanned for again (damage.c) */
+void n64_area_damage_repeats(
+	boolean enable);
+#endif
 
 void object_cause_damage(
 	struct damage_data *damage,

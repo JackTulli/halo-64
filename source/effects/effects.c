@@ -1190,6 +1190,9 @@ void effects_update(
 	long effect_index;
 
 	profile_enter(effects_update_section);
+#ifdef HALO_N64
+	n64_area_damage_repeats(TRUE);
+#endif
 
 	for (effect_index = data_next_index(effect_data, NONE);
 		effect_index != NONE;
@@ -1198,6 +1201,9 @@ void effects_update(
 		effect_update(effect_index, dt);
 	}
 
+#ifdef HALO_N64
+	n64_area_damage_repeats(FALSE);
+#endif
 	profile_exit(effects_update_section);
 
 	return;

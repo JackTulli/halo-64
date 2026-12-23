@@ -204,6 +204,9 @@ static game_state_after_load_proc after_load_procs[] =
 	game_state_set_revert_time,
 	player_control_fix_for_loaded_game_state,
 	director_initialize_for_saved_game,
+#ifdef HALO_N64
+	n64_still_objects_forget,
+#endif
 	scripted_hud_messages_clear
 };
 

@@ -352,7 +352,11 @@ boolean machine_update(
 
 	if (TEST_FLAG(machine->device.flags, _device_position_changed_bit))
 	{
+#ifdef HALO_N64
+		n64_object_translate_in_place(machine_index);
+#else
 		object_translate(machine_index, &machine->object.position, NULL);
+#endif
 		machine->device.flags &= ~FLAG(_device_position_changed_bit);
 	}
 
