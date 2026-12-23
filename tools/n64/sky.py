@@ -66,7 +66,8 @@ last without blending or depth:
 
 - the dome: 16 sectors, its corners in the sky's colour. Up to 32 degrees
   the clouds are a texture round the horizon (512 x 48 texels, loaded by
-  quarters);
+  quarters), and under the horizon, where Halo's model ends, its last row
+  goes on down to 30 degrees;
 - Threshold and Basis: a disc of rings of corners, with a texture. The last
   ring is a little outside the outline, in the colours of the sky behind it:
   a soft edge without blending;
@@ -640,9 +641,11 @@ class SpaceSky:
 # the maps drawn with one (each looked at before it is added here)
 PAINTED_MAPS = ("wizard",)
 # the dome: its sectors about the eye, its rows (degrees above the horizon):
-# those under the clouds' picture, and those above it
+# those under the clouds' picture, and those above it. The lowest lies under
+# the horizon: a view from above a window's foot sees there too, in the
+# horizon's colours (the picture's last row, repeated)
 SECTORS = 16
-CLOUD_ROWS = (0, 6, 12, 20, 32)
+CLOUD_ROWS = (-30, 6, 12, 20, 32)
 UPPER_ROWS = (32, 50, 70, 90)
 # the clouds' picture over the lower rows (texels), the columns repeated on
 # each side of it (the filter reads past a load's last column) and the

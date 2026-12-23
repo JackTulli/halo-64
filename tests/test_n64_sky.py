@@ -195,7 +195,10 @@ class PaintedSkyTests(unittest.TestCase):
             for _, _, corners in shape:
                 for _, _, (s, t) in corners:
                     # (the filter reads the texel after s too)
-                    self.assertTrue(first <= s <= first + columns - 1 and -0.5 <= t <= rows - 0.5, (piece[4], s, t))
+                    self.assertTrue(first <= s <= first + columns - 1, (piece[4], s))
+                    # (under the picture's last row, the horizon: that row
+                    # repeated, in the dome alone)
+                    self.assertTrue(-0.5 <= t and (piece[5] or t <= rows - 0.5), (piece[4], t))
 
     def test_strips_keep_every_triangle(self):
         for (triangles, _, _), shape in zip(self.sky.pieces, self.file.shapes):
@@ -212,6 +215,16 @@ class PaintedSkyTests(unittest.TestCase):
         for _ in range(3000):
             d = sky.unit((rng.gauss(0, 1), rng.gauss(0, 1), abs(rng.gauss(0, 1)) + 0.002))
             self.assertIsNotNone(self.file.look(d)[0], d)
+
+    def test_drawn_under_the_horizon(self):
+        # (from above a window's foot: the horizon's colours go on there)
+        for azimuth in range(3, 360, 7):
+            horizon = self.file.look(sky.direction(azimuth, 0.0))[0]
+            for height in (-5, -15, -28):
+                colour, piece = self.file.look(sky.direction(azimuth, height))
+                self.assertIsNotNone(colour, (azimuth, height))
+                if self.file.pieces[piece][5] and self.file.pieces[self.file.look(sky.direction(azimuth, 0.0))[1]][5]:
+                    self.assertLess(max(abs(a - b) for a, b in zip(colour, horizon)), 0.08, (azimuth, height))
 
     def test_picture_near_the_model(self):
         rng = random.Random(2)
