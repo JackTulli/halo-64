@@ -292,6 +292,9 @@ void n64_game_setup(
 	n64_choice.map = n64_menu_map_from_folder(name[0] ? name : "wizard");
 	if (n64_choice.map < 0)
 		n64_choice.map = n64_menu_map_from_folder("wizard");
+	/* (a map pack's, without the menu that loads it) */
+	if (!n64_pack_load(n64_choice.map, NULL))
+		return;
 	n64_choice.game_type = 0;
 	n64_choice.score = 0;
 	/* (port.json flag "debug_firefight=<difficulty>": a Firefight game) */
@@ -1340,6 +1343,9 @@ void n64_map_home_reserve(
 		char path[64];
 		long file;
 
+		/* (a map pack's: not read yet, its size is known) */
+		if (n64_pack_image_bytes(i) > largest)
+			largest = n64_pack_image_bytes(i);
 		snprintf(path, sizeof(path), "rom:/maps/%s.map", n64_menu_map_folder(i));
 		file = n64_file_open(path);
 		if (file < 0)

@@ -554,6 +554,13 @@ running notebook. Paths are relative to `source/`.
   on the CPU and reads such files synchronously. With a few voices it was
   a quarter of the CPU in ares: `--wav-compress vadpcm,huffman=false`
   (12% bigger) streams plain frames by DMA for the RSP to decode.
+- Map packs (n64_pack.h): a cartridge can hold more maps than its 64 MB, as
+  files in the folder HALO64 of the flash cart's SD card. tools/n64/
+  map_pack.py takes the maps out of a finished file tree; a tree with the
+  file maps/pack.base is a cartridge that takes packs, any other has none of
+  it in memory but n64_pack.c's few hundred bytes. A pack goes with the tree
+  it was made with. The menu lists a map without its pack and does not start
+  it.
 - libdragon's dfs_init keeps a lookup table of every file in RAM (16 bytes
   each: 40 KB for the PC cartridge's 2,480 files); n64_romfs.c searches it
   on the cartridge instead. A thousand sound files more would still make

@@ -186,8 +186,9 @@ MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "
 # (and the displays' on the player's own weapons)
 MODULES += ("weapons.dso",)
 
-# (and HUD STYLE ORIGINAL's zoomed views')
-MODULES += ("hudzoom.dso",)
+# (and HUD STYLE ORIGINAL's zoomed views', and the map packs' reader of the SD
+# card)
+MODULES += ("hudzoom.dso", "pack.dso")
 
 # (and the postgame carnage report's)
 MODULES += ("report.dso",)

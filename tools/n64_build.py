@@ -321,13 +321,15 @@ def main(argv=None):
                       "port/n64/game/n64_bots_objectives.c": "bots_objectives",
                        "port/n64/game/n64_screen_cheat.c": "screencheat", "port/n64/src/n64_screen_cheat_draw.c": "screencheat",
                        "port/n64/src/n64_menu_pages.c": "menupages", "port/n64/src/n64_title_stars.c": "titlestars",
-                       "port/n64/src/n64_loading_draw.c": "loading", "port/n64/src/n64_weapon_details.c": "weapons"}
+                       "port/n64/src/n64_loading_draw.c": "loading", "port/n64/src/n64_weapon_details.c": "weapons",
+                       "port/n64/src/n64_pack_card.c": "pack"}
     module_exports = {"hud64": "n64_hud64_entries", "projectiles": "n64_projectiles_entries",
                       "projectiles_full": "n64_projectiles_full_entries", "bots": "n64_bots_entries",
                       "bots_objectives": "n64_bots_entries",
                        "screencheat": "n64_screen_cheat_entries", "menupages": "n64_menu_pages_entries",
                        "titlestars": "n64_title_stars_entries", "loading": "n64_loading_entries",
-                       "weapons": "n64_weapon_details_entries"}
+                       "weapons": "n64_weapon_details_entries",
+                       "pack": "n64_pack_entries"}
 
     # (and HUD STYLE ORIGINAL's zoomed views, rom:/hudzoom.dso: the program
     # keeps a stub, port/n64/game/n64_hud_zoom_stub.c)

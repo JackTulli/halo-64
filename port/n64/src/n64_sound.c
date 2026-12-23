@@ -34,6 +34,7 @@ output ends on silence before it and starts again from silence after it
 #include <unistd.h>
 
 #include "n64.h"
+#include "n64_pack.h"
 
 #define SOUND_RATE 22050
 /* SOUND QUALITY CRUNCHY's (n64_sound_set_crunchy) */
@@ -72,6 +73,9 @@ static struct
 	/* the map's sounds: the bank (a file descriptor, or -1), each list
 	file's offset in it */
 	int bank;
+	/* the loaded map pack's own bank (snd/pack.bank, n64_pack.h), or -1: a
+	file with the top bit in its offset is in that one */
+	int pack_bank;
 	unsigned long *offsets;
 	int file_count;
 	/* its voices silent: bit 0 the game paused (n64_sound_pause), bit 1 a
@@ -126,7 +130,7 @@ void n64_sound_initialize(void)
 		for (int i = 0; i < FIRST_VOICE; i++)
 			mixer_ch_set_limits(MUSIC_CHANNEL + i, 16, SOUND_RATE, 0);
 	sound.random = TICKS_READ();
-	sound.bank = -1;
+	sound.bank = sound.pack_bank = -1;
 	sound.ready = 1;
 }
 
@@ -391,6 +395,8 @@ int n64_sound_load_map(const char *map_name)
 		sound.file_count = 0;
 		return 0;
 	}
+	if (n64_packs)
+		sound.pack_bank = open("rom:/snd/pack.bank", O_RDONLY);
 	debugf("n64: %d sounds for %s\n", sound.file_count, map_name);
 	return 1;
 }
@@ -409,6 +415,36 @@ void n64_sound_unload_map(void)
 	free(sound.offsets);
 	sound.offsets = NULL;
 	sound.file_count = 0;
+	if (sound.pack_bank >= 0)
+		close(sound.pack_bank);
+	sound.pack_bank = -1;
+}
+
+/* a map pack's sound: its head as it was made (n64_pack.h: the pack's sounds
+are not summed at its load, and the player stops the program at a bad head) */
+static int pack_sound_good(unsigned long offset)
+{
+	unsigned char data[N64_PACK_SOUND_GUARD + N64_PACK_SOUND_HEAD] __attribute__((aligned(16)));
+	unsigned long crc = 0xFFFFFFFF;
+
+	lseek(sound.pack_bank, (off_t)(offset - N64_PACK_SOUND_GUARD), SEEK_SET);
+	if (read(sound.pack_bank, data, sizeof(data)) != (int)sizeof(data))
+		return 0;
+	/* (a CRC-32, four bits at a time: 16 words of table) */
+	for (int i = N64_PACK_SOUND_GUARD; i < (int)sizeof(data); i++)
+	{
+		static const unsigned long nibble[16] = {
+			0x00000000, 0x1DB71064, 0x3B6E20C8, 0x26D930AC, 0x76DC4190, 0x6B6B51F4, 0x4DB26158, 0x5005713C,
+			0xEDB88320, 0xF00F9344, 0xD6D6A3E8, 0xCB61B38C, 0x9B64C2B0, 0x86D3D2D4, 0xA00AE278, 0xBDBDF21C};
+
+		crc ^= data[i];
+		crc = crc >> 4 ^ nibble[crc & 15];
+		crc = crc >> 4 ^ nibble[crc & 15];
+	}
+	if (~crc == *(unsigned long *)data)
+		return 1;
+	debugf("n64: a sound of the map pack is damaged (at %lu)\n", offset);
+	return 0;
 }
 
 static int voice_slot(long voice)
@@ -509,8 +545,12 @@ long n64_voice_play(int file, float volume, float pan, float pitch, int priority
 	sound.close_ticks += opened - start;
 	if (!sound.voices[slot].wav)
 	{
-		lseek(sound.bank, (off_t)sound.offsets[file], SEEK_SET);
-		sound.voices[slot].wav = wav64_loadfd(sound.bank, "sfx",
+		int in_pack = sound.offsets[file] >> 31, bank = in_pack ? sound.pack_bank : sound.bank;
+
+		if (in_pack && (bank < 0 || !pack_sound_good(sound.offsets[file] & 0x7FFFFFFF)))
+			return -1;
+		lseek(bank, (off_t)(sound.offsets[file] & 0x7FFFFFFF), SEEK_SET);
+		sound.voices[slot].wav = wav64_loadfd(bank, "sfx",
 			&(wav64_loadparms_t){ .streaming_mode = WAV64_STREAMING_FULL });
 		if (!sound.voices[slot].wav)
 			return -1;

@@ -39,6 +39,7 @@ game side (port/n64/game/n64_game.c) makes the game.
 #include <string.h>
 
 #include "n64.h"
+#include "n64_pack.h"
 #include "n64_menu_pages.h"
 #ifdef HALO_N64_ONLINE
 #include "n64_link.h"
@@ -300,6 +301,10 @@ static int no_play; /* the setup's chosen game cannot be started: hints() */
 /* (an unsupported game type is gray, and lighter on the chosen row's bright
 bar) */
 #define TEXT_DIM_CHOSEN 0xFFA0ACBCu
+
+/* (a map whose pack is not there, n64_pack.h, is in the list and cannot be
+started) */
+static int map_playable(int map) { return n64_pack_state(map) <= N64_PACK_FOUND; }
 
 /* ---------- the menu's things */
 
@@ -2028,6 +2033,8 @@ static void draw_title(int item)
 #else
 		static const char *const cartridge[2] = {"", ""};
 #endif
+		/* (with map packs: which of its maps were found on the card) */
+		const char *const notes[2] = {cartridge[n64_packs != NULL], n64_packs ? n64_packs->status : cartridge[1]};
 		float key = line(menu.small, 0.f, HINT_Y, 0, N64_TEXT_A, 1.f, HINT_BUTTON(menu.small), 0);
 		float x = floorf((SCREEN_W - key - 8 - n64_text_width(menu.small, "SELECT")) * 0.5f);
 		/* (the list's last band's foot) */
@@ -2038,12 +2045,12 @@ static void draw_title(int item)
 		menu_text(menu.small, (int)(x + key + 8), HINT_Y, TEXT_COLOR, "SELECT");
 		for (int i = 0; i < 2; i++)
 		{
-			int y = HINT_Y - 46 + i * 16, width = n64_text_width(menu.small, cartridge[i]);
+			int y = HINT_Y - 46 + i * 16, width = n64_text_width(menu.small, notes[i]);
 			int room = y - n64_font_cap_height(menu.small) - 4 < bands ? SAFE_RIGHT - 8 - (SCREEN_W / 2 + 280 / 2 + 8) :
 				SAFE_RIGHT - SAFE_LEFT - 16;
 
-			if (cartridge[i][0])
-				text_fit(menu.small, SAFE_RIGHT - 8 - (width < room ? width : room), y, TEXT_DIM, cartridge[i], room);
+			if (notes[i][0])
+				text_fit(menu.small, SAFE_RIGHT - 8 - (width < room ? width : room), y, TEXT_DIM, notes[i], room);
 		}
 #ifdef HALO64_VERSION
 		/* (the release this program is from: tools/n64/version.py) */
@@ -2833,6 +2840,23 @@ static __attribute__((cold, noinline)) void setup_hints(const struct n64_menu_ch
 	hints(foot);
 }
 
+/* over a map's picture: why it cannot be played, and the file it needs */
+static void draw_missing(int map, int x0, int y0, int x1)
+{
+	static const char *const reasons[] = { [N64_PACK_MISSING] = "NOT ON THE SD CARD",
+		[N64_PACK_OTHER] = "FOR ANOTHER VERSION", [N64_PACK_BAD] = "DAMAGED: COPY IT AGAIN",
+		[N64_PACK_LARGE] = "TOO LARGE FOR THIS CART" };
+	char file[48];
+
+	snprintf(file, sizeof(file), "HALO64/%s.H64", maps[map].folder);
+	for (char *c = file; *c; c++)
+		*c -= *c >= 'a' && *c <= 'z' ? 32 : 0;
+	panel(x0, y0, x1, y0 + 62, 0xE0000818);
+	text_centered_fit(menu.small, (x0 + x1) / 2, y0 + 26, TEXT_BRIGHT,
+		n64_packs->card ? reasons[n64_pack_state(map)] : n64_packs->status, x1 - x0 - 16);
+	text_centered_fit(menu.small, (x0 + x1) / 2, y0 + 48, TEXT_COLOR, file, x1 - x0 - 16);
+}
+
 static void draw_setup(const struct n64_menu_choice *c, int row, int score_index)
 {
 	/* (BOTS with the button that steps their skill) */
@@ -2862,8 +2886,9 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 		if (r == ROW_START || r == ROW_OPTIONS)
 		{
 			text_centered(menu.large, (x0 + x1) / 2, y + 25,
-				c->player_count && (r != ROW_START || type_supported(c)) ? (selected ? pulsing() : TEXT_COLOR) :
-				selected && !type_supported(c) ? TEXT_DIM_CHOSEN : TEXT_DIM, labels[r]);
+				c->player_count && (r != ROW_START || (type_supported(c) && map_playable(c->map))) ?
+					(selected ? pulsing() : TEXT_COLOR) :
+				selected && !(type_supported(c) && map_playable(c->map)) ? TEXT_DIM_CHOSEN : TEXT_DIM, labels[r]);
 			continue;
 		}
 		line(menu.small, x0 + 14, y + 13, selected ? TEXT_COLOR : TEXT_DIM,
@@ -2884,8 +2909,9 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 		else
 			snprintf(value, sizeof(value), "%d %s", game_types[c->game_type].scores[score_index],
 				game_types[c->game_type].unit);
-		text_centered(menu.large, (x0 + x1) / 2, y + 32, r == ROW_GAME_TYPE && !type_supported(c) ?
-			(selected ? TEXT_DIM_CHOSEN : TEXT_DIM) : selected ? TEXT_BRIGHT : TEXT_COLOR, value);
+		text_centered(menu.large, (x0 + x1) / 2, y + 32, (r == ROW_GAME_TYPE && !type_supported(c)) ||
+			(r == ROW_MAP && !map_playable(c->map)) ? (selected ? TEXT_DIM_CHOSEN : TEXT_DIM) :
+			selected ? TEXT_BRIGHT : TEXT_COLOR, value);
 		if (selected)
 		{
 			menu_text(menu.large, x0 + 14, y + 32, pulsing(), "<");
@@ -2937,6 +2963,8 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 				frame_line(bx - 4, by - 4, bx + type->width + 4, by + type->height + 4, FRAME_COLOR);
 			}
 		}
+		if (!map_playable(c->map))
+			draw_missing(c->map, x0, y0 + 40, x1);
 		frame_line(x0 - 2, y0 - 2, x1 + 2, y1 + 2, FRAME_COLOR);
 		box(x0 - 2, 296, x1 + 2, 324);
 		if (DIFFICULTY_GAME(c))
@@ -3068,6 +3096,48 @@ static void draw_loading(const struct n64_menu_choice *c)
 	text_centered(menu.small, width / 2, middle + (high ? 24 : 16), TEXT_COLOR, text);
 }
 
+/* a map pack read from the SD card, under Halo's loading screen (without it
+the menu's stays); a pack that cannot be read: why, until a button, and back
+to the setup */
+static void draw_pack_error(void)
+{
+	int middle = SCREEN_H / 2;
+
+	menu.frame += 1.f;
+	n64_render_frame_begin();
+	n64_render_set_anamorphic(menu.widescreen);
+	draw_scene();
+	panel(0, middle - 60, SCREEN_W, middle + 60, 0xE0000818);
+	text_centered(menu.large, SCREEN_W / 2, middle - 24, TEXT_BRIGHT, "THIS MAP CANNOT BE PLAYED NOW");
+	text_centered(menu.small, SCREEN_W / 2, middle + 8, TEXT_COLOR, n64_packs->error);
+	text_centered(menu.small, SCREEN_W / 2, middle + 40, TEXT_DIM, "PRESS A");
+	n64_render_frame_end();
+}
+
+/* (the game's display is up, the menu's loading picture on it) */
+static int load_pack(int map, int automatic)
+{
+	/* (the map's load after it takes about 2 seconds) */
+	if (n64_pack_state(map) == N64_PACK_FOUND && n64_packs->loaded != map)
+		n64_loading_pack(n64_packs->map[map].wait / (n64_packs->map[map].wait + 20.f));
+	if (n64_pack_load(map, n64_loading_pack_step))
+		return 1;
+	n64_loading_end();
+	n64_render_set_menu_display(1);
+	for (int frame = 0; !automatic || frame < 120; frame++)
+	{
+		int pressed = 0;
+
+		draw_pack_error();
+		read_pads();
+		for (int i = 0; i < 4; i++)
+			pressed |= pads[i].pressed.a || pads[i].pressed.b || pads[i].pressed.start;
+		if (pressed && frame > 15)
+			break;
+	}
+	return 0;
+}
+
 /* ---------- the menu */
 
 /* the CONTROLS and CONTROL STYLE pages: their module (n64_menu_pages.h),
@@ -3104,6 +3174,20 @@ static void draw_pages(int layout)
 		pages->layout(menu.small, menu.large, menu.layout_pad);
 	else
 		pages->controls(menu.small, menu.large, menu.control_pad, menu.control_row);
+}
+
+/* (testing, "debug_cycle") */
+static int next_map(const struct n64_menu_choice *c)
+{
+	int count = c->firefight ? FIREFIGHT_MAP_COUNT : MAP_COUNT, map = c->map;
+
+	for (int i = 0; i < count; i++)
+	{
+		map = (map + 1) % count;
+		if (map_playable(map))
+			break;
+	}
+	return map;
 }
 
 int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int result_count)
@@ -3154,6 +3238,8 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		c->map = n64_menu_map_from_folder("wizard");
 	if (c->map < 0)
 		c->map = 0;
+	for (int i = 0; i < MAP_COUNT && !map_playable(c->map); i++)
+		c->map = map_playable(i) ? i : c->map;
 	if (c->weapon_set < 0 || c->weapon_set >= WEAPON_SET_COUNT)
 		c->weapon_set = 0;
 	c->vehicle_set = vehicle_choices[vehicle_choice(c->vehicle_set)];
@@ -3184,7 +3270,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 
 	if (cycle)
 	{
-		c->map = (c->map + 1) % (c->firefight ? FIREFIGHT_MAP_COUNT : MAP_COUNT);
+		c->map = next_map(c);
 		menu.chunky = n64_debug_flag("debug_ultra_detail") ? RESOLUTION_ULTRA :
 			n64_debug_flag("debug_high_detail") ? RESOLUTION_HIGH : 0;
 		menu.hud_standard = !n64_debug_flag("debug_hud_detail");
@@ -3689,6 +3775,13 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		}
 		if (cycle && menu.frame >= cycle_frame + 30.f)
 			start = 1;
+		/* (the setup says why) */
+		if (start && !map_playable(c->map))
+		{
+			start = 0;
+			screen = SCREEN_SETUP;
+			row = ROW_MAP;
+		}
 		n64_render_frame_begin();
 		n64_render_set_anamorphic(menu.widescreen);
 		draw_scene();
@@ -3731,6 +3824,16 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			draw_loading(c);
 			n64_render_frame_end();
 			n64_loading_begin(menu.widescreen);
+			/* a map pack's map: from the SD card into the cart's memory while
+			the menu is still there; not to be had: the setup again */
+			if (!load_pack(c->map, automated_roster))
+			{
+				start = 0;
+				cycle_frame = menu.frame;
+				if (cycle)
+					c->map = next_map(c);
+				continue;
+			}
 			/* the game in chunky mode or not from its first frame */
 			n64_render_set_chunky(menu.chunky >= RESOLUTION_HIGH ? 0 : menu.chunky);
 			n64_particles_set_enabled(!menu.no_particles);

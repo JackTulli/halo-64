@@ -122,11 +122,17 @@ extern volatile int n64_profile_zone;
 /* "rom:/" (n64_romfs.c), instead of libdragon's dfs_init: its table of files
 is read where it is, not kept in the heap */
 #define N64_ROMFS_CARTRIDGE 0
-#define N64_ROMFS_IMAGES 1
+#define N64_ROMFS_PACK 1 /* a map pack's (n64_pack.h), in the cart's memory */
+#define N64_ROMFS_IMAGES 2
 void n64_romfs_start(void);
 /* a DragonFS image's files made "rom:/" files (address 0: no longer): 1 if
 there is one at that address */
 int n64_romfs_mount(int number, unsigned long address);
+/* map packs (n64_pack.c), by the menu's list of maps: the room the image of a
+pack's map needs, 0 if it is not a pack's; a map's files made ready, 1 (at
+once, where the cartridge has them) or 0 */
+unsigned long n64_pack_image_bytes(int map);
+int n64_pack_load(int map, void (*progress)(float));
 
 /* returns a handle (>= 0) or -1 */
 long n64_file_open(const char *path);
@@ -1345,6 +1351,11 @@ void n64_loading_map_close(void);
 void n64_loading_read_begin(void);
 void n64_loading_read_end(void);
 void n64_loading_map_open(void);
+/* a map pack's read (n64_pack.h), between n64_loading_begin and the map's
+load: the screen up for it, 1 where it shows; it moves through part of the
+progress (0 to 1), the map's load through the rest */
+int n64_loading_pack(float part);
+void n64_loading_pack_step(float progress);
 /* whether it shows now (the loader then reads in steps) */
 int n64_loading_shown(void);
 /* the load's progress (0 to 1): a drawing at most every 50 ms; in the
