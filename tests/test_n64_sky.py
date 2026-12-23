@@ -6,6 +6,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image, ImageDraw
 
@@ -92,15 +93,15 @@ def made(p):
 
 
 class File:
-    """levels/<map>.sky, version 4, as the renderer reads it"""
+    """levels/<map>.sky, version 5, as the renderer reads it"""
 
     def __init__(self, data):
         self.data = data
         (magic, version, pieces, textures, windows, *self.at) = struct.unpack_from(">4s4H8I", data, 0)
-        assert (magic, version) == (b"H64K", 4)
+        assert (magic, version) == (b"H64K", 5)
         self.pieces = [struct.unpack_from(">4fhBBHHII", data, self.at[0] + i * 32) for i in range(pieces)]
         self.textures = [struct.unpack_from(">I4B4H", data, self.at[1] + i * 16) for i in range(textures)]
-        self.windows = [struct.unpack_from(">4f4H", data, self.at[2] + i * 24) for i in range(windows)]
+        self.windows = [struct.unpack_from(">5f4H", data, self.at[2] + i * 28) for i in range(windows)]
         self.corner_count, self.number_count, self.vertex_bytes, self.index_bytes = struct.unpack_from(">2H2I", data, 44)
         self.cover = struct.unpack_from(">4f", data, 56)
         self.shapes = [self.triangles(p) for p in self.pieces]
@@ -178,7 +179,7 @@ class PaintedSkyTests(unittest.TestCase):
                 if count == 1:
                     self.assertEqual(p.write()["file"], place.stat().st_size)
                     continue
-                with self.assertRaises(ValueError) as error:
+                with self.assertRaises(ValueError) as error, mock.patch.object(sky, "gather", lambda windows: windows):
                     p.write()
                 self.assertRegex(str(error.exception), "somewhere: its painted sky takes [0-9]+ bytes of memory .*600 windows"
                                  f".* more than the {sky.PAINTED_BYTES} it may")
@@ -193,7 +194,7 @@ class PaintedSkyTests(unittest.TestCase):
         numbers = struct.unpack_from(">8H", f.data, f.at[4])
         corners = [struct.unpack_from(">3f", f.data, f.at[3] + i * 12) for i in range(4)]
         for window, shape, own in zip(f.windows, ([a, b, c], [c, d, a]), (2, 7)):
-            corner, count, owner, owners = window[4:]
+            corner, count, owner, owners = window[5:]
             self.assertEqual([corners[n] for n in numbers[corner:corner + count]], shape)
             self.assertEqual(numbers[owner:owner + owners], (own,))
 
@@ -209,15 +210,12 @@ class PaintedSkyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, f"have {sky.WINDOW_CORNERS + 2} corners"):
             sky.pack_painted([], [], [window, more], ((0, 0, 1), 2.0))
 
-    def test_too_bent_a_window_is_refused(self):
-        # (the renderer looks for an eye close to a window within PAINTED_BENT)
-        for bent in (0.19, 0.21):
+    def test_how_bent_a_window_is(self):
+        # (in floats as the renderer reckons: no corner farther than it says)
+        for bent in (0.0, 0.19, 0.7):
             window = ((0.0, 0.0, -1.0, -4.0), [(0, 0, 4.0), (1, 0, 4.0), (0, 1, 4.0 - bent)], [2])
-            if bent < sky.WINDOW_BENT:
-                sky.pack_painted([], [], [window], ((0, 0, 1), 2.0))
-                continue
-            with self.assertRaisesRegex(ValueError, "0.21 units before its plane"):
-                sky.pack_painted([], [], [window], ((0, 0, 1), 2.0))
+            f = File(sky.pack_painted([], [], [window], ((0, 0, 1), 2.0)))
+            self.assertTrue(bent < f.windows[0][4] < bent + 0.002)
 
     def test_size_and_places(self):
         f = self.file
@@ -225,7 +223,7 @@ class PaintedSkyTests(unittest.TestCase):
         self.assertTrue(all(a % 16 == 0 for a in f.at))
         self.assertEqual(sorted(f.at), f.at)
         self.assertEqual((f.corner_count, f.number_count), (3, 5))
-        self.assertEqual(f.windows[0][4:], (0, 3, 3, 2))
+        self.assertEqual(f.windows[0][5:], (0, 3, 3, 2))
         self.assertEqual(struct.unpack_from(">5H", self.data, f.at[4]), (0, 1, 2, 2, 5))
         for piece in f.pieces:
             _, _, _, _, texture, _, outline, vertices, indices, vertex, index = piece
@@ -419,6 +417,40 @@ class WindowTests(unittest.TestCase):
         flat = ([(0.0, 0.0, 4.0), (1.0, 0.0, 4.0), (1.0, 1.0, 4.0), (0.0, 1.0, 4.0)], (0.0, 0.0, -1.0), -1)
         bent = ([(1.0, 0.0, 4.0), (2.0, 0.0, 3.0), (2.0, 1.0, 3.0), (1.0, 1.0, 4.0)], (-s, 0.0, -s), -1)
         self.assertEqual(len(sky.find_windows(Opening([flat, bent], lambda p: 0), [0])), 2)
+
+    def test_gathered(self):
+        # a strip of openings, each turned 10 degrees from the one before:
+        # as many in one as go no farther than GATHER_BENT before its plane
+        rows = [(0.0, 0.0)]
+        for i in range(8):
+            turn = math.radians(10 * i)
+            rows.append((rows[-1][0] + 2 * math.cos(turn), rows[-1][1] - 2 * math.sin(turn)))
+        strip = []
+        for i, ((x0, z0), (x1, z1)) in enumerate(zip(rows, rows[1:])):
+            normal = (-math.sin(math.radians(10 * i)), 0.0, -math.cos(math.radians(10 * i)))
+            shape = [(x0, 0.0, z0), (x1, 0.0, z1), (x1, 3.0, z1), (x0, 3.0, z0)]
+            strip.append((normal + (sky.dot(normal, shape[0]),), shape, [i, 40]))
+        apart = ((0.0, 0.0, -1.0, 0.0), [(0.0, 5.0, 0.0), (1.0, 5.0, 0.0), (1.0, 6.0, 0.0)], [3])
+        # (it touches the strip's first in one corner)
+        corner = ((0.0, 0.0, -1.0, 0.0), [(0.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0)], [3])
+        windows = sky.gather(strip + [apart, corner])
+        self.assertIn(apart, windows)
+        self.assertIn(corner, windows)
+        gathered = [w for w in windows if w not in (apart, corner)]
+        self.assertTrue(1 < len(gathered) < 5)
+        for plane, corners, clusters in gathered:
+            far = [sky.dot(plane, p) - plane[3] for p in corners]
+            self.assertAlmostEqual(min(far), 0.0)
+            self.assertLessEqual(max(far), sky.GATHER_BENT)
+            self.assertEqual(len(set(corners)), len(corners))
+            # (all of each of its openings, and their clusters)
+            own = [w for w in strip if set(w[1]) <= set(corners)]
+            self.assertEqual(clusters, sorted({c for w in own for c in w[2]}))
+            self.assertEqual(set(corners), {p for w in own for p in w[1]})
+        self.assertEqual(sum(len(c) // 2 - 1 for _, c, _ in gathered), len(strip))
+        # (no clusters: always looked at, and so is what it is gathered into)
+        lone = sky.gather([strip[0], strip[1][:2] + ([],)])
+        self.assertEqual([w[2] for w in lone], [[]])
 
     def test_outline(self):
         points = [(x, y, 2.0) for x in (0.0, 1.0, 2.0) for y in (0.0, 1.0, 2.0)]

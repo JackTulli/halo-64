@@ -86,8 +86,8 @@ material. Those are the windows: an outline, its plane and the clusters in
 front of it, so that the renderer draws the sky only there. (A map without
 any would draw it over the whole view.)
 
-levels/<map>.sky, version 4 (big-endian; port/n64/src/n64_painted_sky.h has
-the structures): 'H64K', u16 version 4, u16 pieces, textures, windows; u32
+levels/<map>.sky, version 5 (big-endian; port/n64/src/n64_painted_sky.h has
+the structures): 'H64K', u16 version 5, u16 pieces, textures, windows; u32
 offsets of the sections: pieces, textures, windows, the windows' corners
 (float x, y, z), their clusters (u16), vertices (tiny3d's, in pairs: the
 position from the eye x SKY_FIXED, 10.5 texels counted from the picture's
@@ -100,10 +100,10 @@ s16 texture (-1 none), u8 1 for the dome, u8 the corners of its outline (its
 first ones, in order: seen from the eye the piece lies inside them), u16
 vertices, indices, u32 the first vertex's and the first index's place
 (bytes). A texture: u32 its place in the texels, u8 ENV[4], u16 bytes a row,
-rows, first column, columns. A window: float normal[3], distance (its corners
-lie on that plane or up to WINDOW_BENT before it), u16 first corner, corners,
-first cluster, clusters. The sky is held in memory as the file is
-(PAINTED_BYTES at most)."""
+rows, first column, columns. A window, or several gathered: float normal[3],
+distance, bent (its corners lie on that plane or before it, no farther than
+this), u16 first corner, corners, first cluster, clusters. The sky is held in
+memory as the file is (PAINTED_BYTES at most)."""
 
 import itertools
 import math
@@ -639,7 +639,7 @@ class SpaceSky:
         return stats
 
 
-# ---------- a planet's sky (levels/<map>.sky, version 4)
+# ---------- a planet's sky (levels/<map>.sky, version 5)
 
 # the maps drawn with one (each looked at before it is added here)
 PAINTED_MAPS = ("beavercreek", "hangemhigh", "wizard")
@@ -684,9 +684,11 @@ WINDOW_FLAT = 0.996
 # the most corners a map's windows may have together, a shared one once
 # (n64_painted_sky.h PAINTED_CORNERS)
 WINDOW_CORNERS = 64
-# how far a corner of a window may lie before its plane (world units;
-# n64_painted_sky.h PAINTED_BENT)
-WINDOW_BENT = 0.2
+# windows side by side are gathered into one while their corners go no farther
+# before one plane than this (world units): each costs the renderer its own
+# tests in every view. More bent, and the box of one grows past theirs (all
+# between its corners counts as window)
+GATHER_BENT = 1.1
 
 
 def direction(azimuth, height):
@@ -1244,7 +1246,7 @@ class PaintedSky(SpaceSky):
         for part in ("threshold", "basis"):
             self.planet_disc(part)
         self.ring_feet()
-        windows = self.windows()
+        windows = gather(self.windows())
         data = pack_painted(self.pieces, self.textures, windows, self.cover)
         if len(data) + MATRIX_BYTES > PAINTED_BYTES:
             raise ValueError(
@@ -1290,6 +1292,34 @@ def find_windows(bsp, clusters):
                             owners.add(clusters[leaf])
         out.append((plane, corners, sorted(owners)))
     return out
+
+
+def gather(windows):
+    """windows side by side (two corners shared) that are nearly in one plane
+    (GATHER_BENT) as one: (plane, corners, clusters); the least bent first"""
+    def one(group):
+        # (their normals by their areas)
+        total = [0.0, 0.0, 0.0]
+        for plane, shape, _ in group:
+            for a, b in zip(shape[1:], shape[2:]):
+                sides = [tuple(p[k] - shape[0][k] for k in range(3)) for p in (a, b)]
+                size = math.sqrt(dot(cross(*sides), cross(*sides)))
+                total = [total[k] + plane[k] * size for k in range(3)]
+        normal = unit(tuple(total))
+        corners = list(dict.fromkeys(p for _, shape, _ in group for p in shape))
+        far = [dot(normal, p) for p in corners]
+        # (one without clusters is always looked at)
+        own = sorted({c for w in group for c in w[2]}) if all(w[2] for w in group) else []
+        return max(far) - min(far), (normal + (min(far),), corners, own)
+
+    groups = [[w] for w in windows]
+    while True:
+        pairs = [(one(a + b)[0], i, j) for i, a in enumerate(groups) for j, b in enumerate(groups[:i])
+                 if len({p for w in a for p in w[1]} & {p for w in b for p in w[1]}) >= 2]
+        bent, i, j = min(pairs, default=(math.inf, 0, 0))
+        if bent > GATHER_BENT:
+            return [g[0] if len(g) == 1 else one(g)[1] for g in groups]
+        groups[j] += groups.pop(i)
 
 
 def outline(points, normal):
@@ -1364,18 +1394,16 @@ def pack_painted(pieces, textures, windows, cover):
         colour = [int(c * 255 + 0.5) for c in clamp(env)]
         texture_rows += struct.pack(">I4B4H", places[rows], *colour, 255, stride, height, first, columns)
     for plane, shape, own in windows:
-        bent = max(dot(plane, p) for p in shape) - plane[3]
-        if bent > WINDOW_BENT:
-            raise ValueError(f"a window has a corner {bent:.2f} units before its plane, "
-                             f"more than the {WINDOW_BENT} it may")
-        window_rows += struct.pack(">4f4H", *plane, len(window_numbers), len(shape),
+        # (and a little: the renderer reckons in floats)
+        bent = max(dot(plane, p) for p in shape) - plane[3] + 0.001
+        window_rows += struct.pack(">5f4H", *plane, bent, len(window_numbers), len(shape),
                                    len(window_numbers) + len(shape), len(own))
         # (windows side by side share corners: each is in the file once)
         window_numbers += [corners.setdefault(struct.pack(">3f", *p), len(corners)) for p in shape]
         window_numbers += own
     if len(corners) > WINDOW_CORNERS:
         raise ValueError(f"the windows have {len(corners)} corners, more than the {WINDOW_CORNERS} they may")
-    head = struct.pack(">4s4H", b"H64K", 4, len(pieces), len(textures), len(windows))
+    head = struct.pack(">4s4H", b"H64K", 5, len(pieces), len(textures), len(windows))
     at = PAINTED_HEADER
     body = bytearray()
     places = []

@@ -1,4 +1,4 @@
-/* A painted sky's file (levels/<map>.sky, version 4: tools/n64/sky.py) and
+/* A painted sky's file (levels/<map>.sky, version 5: tools/n64/sky.py) and
 the boxes of the picture its windows show it in: no drawing here
 (n64_render.c, draw_painted_sky), so that a host test compiles it
 (tests/test_n64_painted_sky.c). */
@@ -48,14 +48,14 @@ struct painted_texture
 	uint16_t stride, height, first, width;
 };
 
-/* an opening that shows the sky: its plane (x . n = d, n into the level; an
-opening of surfaces a little bent has corners up to PAINTED_BENT before it),
-its outline, and the clusters in front of it (none: always looked at). Both
-are places in the file's numbers: a corner's number (windows side by side
-share theirs), a cluster's */
+/* an opening that shows the sky, or several side by side: a plane with all its
+corners on it or before it (x . n = d, n into the level), how far before it
+they go, these corners (in no order), and the clusters in front of it (none:
+always looked at). Both are places in the file's numbers: a corner's number
+(windows side by side share theirs), a cluster's */
 struct painted_window
 {
-	float plane[4];
+	float plane[4], bent;
 	uint16_t corner, corner_count, owner, owner_count;
 };
 
@@ -69,7 +69,8 @@ alignment may take) */
 #define PAINTED_TILE 1024
 /* the most corners a file's windows may have together */
 #define PAINTED_CORNERS 64
-/* how far a window's corners may lie before its plane (world units) */
+/* a window whose corners go no farther before its plane is flat: an eye
+behind the plane sees none of it (world units) */
 #define PAINTED_BENT 0.2f
 
 static float painted_dot(const float *a, const float *b)
@@ -108,7 +109,7 @@ static __attribute__((cold)) const struct painted_header *painted_sky_check(cons
 	const float *corners;
 	uint32_t end = sizeof(*h), index_end = 0;
 
-	if (bytes < sizeof(*h) || memcmp(h->magic, "H64K", 4) || h->version != 4 || !h->piece_count ||
+	if (bytes < sizeof(*h) || memcmp(h->magic, "H64K", 4) || h->version != 5 || !h->piece_count ||
 		!painted_section(bytes, &end, h->pieces, h->piece_count, sizeof(*piece)) ||
 		!painted_section(bytes, &end, h->textures, h->texture_count, sizeof(*texture)) ||
 		!painted_section(bytes, &end, h->windows, h->window_count, sizeof(*window)) ||
@@ -178,7 +179,7 @@ static __attribute__((cold)) const struct painted_header *painted_sky_check(cons
 			int c = numbers[window->corner + k];
 
 			if (c >= h->corner_count ||
-				!(painted_dot(corners + c * 3, window->plane) - window->plane[3] <= PAINTED_BENT))
+				!(painted_dot(corners + c * 3, window->plane) - window->plane[3] <= window->bent))
 				return NULL;
 		}
 	}
@@ -319,10 +320,10 @@ Halo's cameras behind a vehicle or a body stop 0.02 units before a surface,
 and an opening is one; a wide view meets one 0.1 units off. (cold: seldom
 asked) */
 static __attribute__((cold, noinline)) int painted_window_close(const struct painted_window *w,
-	const uint16_t *outline, const float *corners, float away, const struct painted_view *v, float reach)
+	const uint16_t *numbers, const float *corners, float away, const struct painted_view *v, float reach)
 {
 	const float *n = w->plane;
-	float bent = 0.f, across, upright;
+	float across, upright;
 
 	/* (the eye beside the window: farther from it along an axis than such a
 	ray goes) */
@@ -332,60 +333,46 @@ static __attribute__((cold, noinline)) int painted_window_close(const struct pai
 
 		for (int i = 0; i < w->corner_count; i++)
 		{
-			low = painted_less(low, corners[outline[i] * 3 + k]);
-			high = painted_more(high, corners[outline[i] * 3 + k]);
+			low = painted_less(low, corners[numbers[i] * 3 + k]);
+			high = painted_more(high, corners[numbers[i] * 3 + k]);
 		}
 		if (v->eye[k] < low - reach || v->eye[k] > high + reach)
 			return 0;
 	}
-	for (int i = 0; i < w->corner_count; i++)
-		bent = painted_more(bent, painted_dot(corners + outline[i] * 3, n) - n[3]);
 	/* (how fast the view's steepest ray goes at the plane) */
 	across = fabsf(painted_dot(n, v->right)) * (v->x1 - v->x0) / v->scale_x;
 	upright = fabsf(painted_dot(n, v->up)) * (v->y1 - v->y0) / v->scale_y;
-	return away - bent < PAINTED_NEAR * ((across + upright) * 0.5f - painted_dot(n, v->forward)) + PAINTED_GRAIN;
+	return away - w->bent < PAINTED_NEAR * ((across + upright) * 0.5f - painted_dot(n, v->forward)) + PAINTED_GRAIN;
 }
 
-/* a window's box in a view, of its outline's places in corners (close: the
-whole view, if any of it is there); 0 when it shows nothing */
-static int painted_window_box(const struct painted_window *w, const uint16_t *outline,
+/* a window's box in a view, of its corners' places (close: the whole view, if
+any of it is there); 0 when it shows nothing */
+static int painted_window_box(const struct painted_window *w, const uint16_t *numbers,
 	const struct painted_corner *corners, const struct painted_view *v, const struct painted_axes *a, int close,
 	struct painted_box *box)
 {
 	float low_x = 1e9f, low_y = 1e9f, high_x = -1e9f, high_y = -1e9f, closest = 0.f, margin;
 	float center_x = (v->x0 + v->x1) * 0.5f, center_y = (v->y0 + v->y1) * 0.5f;
-	const struct painted_corner *last = &corners[outline[w->corner_count - 1]];
-	int x0, y0, x1, y1, outside = close ? 15 : 31;
+	int x0, y0, x1, y1, outside = 31, behind = 0;
 
 	/* all its corners past one side of the view, or behind the near plane */
 	for (int i = 0; i < w->corner_count; i++)
-		outside &= corners[outline[i]].outside;
-	if (outside)
+	{
+		outside &= corners[numbers[i]].outside;
+		behind |= corners[numbers[i]].outside;
+	}
+	if (outside & (close ? 15 : 31))
 		return 0;
 	if (close)
 	{
 		*box = (struct painted_box){(short)v->x0, (short)v->y0, (short)v->x1, (short)v->y1};
 		return 1;
 	}
-	/* its corners in front of the near plane, and where its edges cross it */
+	/* its corners in front of the near plane */
 	for (int i = 0; i < w->corner_count; i++)
 	{
-		const struct painted_corner *c = &corners[outline[i]];
+		const struct painted_corner *c = &corners[numbers[i]];
 
-		if ((c->outside ^ last->outside) & PAINTED_BEHIND)
-		{
-			const struct painted_corner *behind = c->outside & PAINTED_BEHIND ? c : last, *front = behind == c ? last : c;
-			float z = 1.f / front->near, near = 1.f / PAINTED_NEAR, f = (z - PAINTED_NEAR) / (z - behind->near);
-			float right = (front->right * z + (behind->right - front->right * z) * f) * near;
-			float down = (front->down * z + (behind->down - front->down * z) * f) * near;
-
-			low_x = painted_less(low_x, right);
-			high_x = painted_more(high_x, right);
-			low_y = painted_less(low_y, down);
-			high_y = painted_more(high_y, down);
-			closest = near;
-		}
-		last = c;
 		if (c->outside & PAINTED_BEHIND)
 			continue;
 		low_x = painted_less(low_x, c->right);
@@ -393,6 +380,38 @@ static int painted_window_box(const struct painted_window *w, const uint16_t *ou
 		low_y = painted_less(low_y, c->down);
 		high_y = painted_more(high_y, c->down);
 		closest = painted_more(closest, c->near);
+	}
+	/* and where the lines from these to the ones behind it cross it (its
+	edges are among them) */
+	if (behind & PAINTED_BEHIND)
+		closest = 1.f / PAINTED_NEAR;
+	for (int i = 0; i < w->corner_count && (behind & PAINTED_BEHIND); i++)
+	{
+		const struct painted_corner *b = &corners[numbers[i]];
+		float side_x = b->near * a->half_x, side_y = b->near * a->half_y;
+
+		/* (one behind the eye takes the box only toward the sides of the
+		view that it lies past: often it is there already) */
+		if (!(b->outside & PAINTED_BEHIND) || (b->near <= 0.f &&
+			(b->right <= side_x || high_x >= a->half_x) && (-b->right <= side_x || low_x <= -a->half_x) &&
+			(b->down <= side_y || high_y >= a->half_y) && (-b->down <= side_y || low_y <= -a->half_y)))
+			continue;
+		for (int k = 0; k < w->corner_count; k++)
+		{
+			const struct painted_corner *c = &corners[numbers[k]];
+			float z, f, right, down;
+
+			if (c->outside & PAINTED_BEHIND)
+				continue;
+			z = 1.f / c->near;
+			f = (z - PAINTED_NEAR) / (z - b->near);
+			right = (c->right * z + (b->right - c->right * z) * f) * closest;
+			down = (c->down * z + (b->down - c->down * z) * f) * closest;
+			low_x = painted_less(low_x, right);
+			high_x = painted_more(high_x, right);
+			low_y = painted_less(low_y, down);
+			high_y = painted_more(high_y, down);
+		}
 	}
 	/* (cut to the view as floats: a near edge is far outside a short) */
 	margin = 1.f + a->grain_x * closest;
@@ -464,7 +483,7 @@ static int painted_sky_boxes(const struct painted_header *h, const struct painte
 			continue;
 		/* (or seen from its back) */
 		away = painted_dot(v->eye, w->plane) - w->plane[3];
-		if (away < 0.f)
+		if (away < 0.f && w->bent <= PAINTED_BENT)
 			continue;
 		/* (each corner once, however many windows share it) */
 		for (int k = 0; k < w->corner_count; k++)
@@ -475,7 +494,7 @@ static int painted_sky_boxes(const struct painted_header *h, const struct painte
 				painted_corner_place(corners + c * 3, &axes, &places[c]);
 			placed[c] = 1;
 		}
-		close = away < axes.reach + PAINTED_BENT && painted_window_close(w, outline, corners, away, v, axes.reach);
+		close = away < axes.reach + w->bent && painted_window_close(w, outline, corners, away, v, axes.reach);
 		if (!painted_window_box(w, outline, places, v, &axes, close, &box))
 			continue;
 		/* (joined with one there, the joined box is tried again with the

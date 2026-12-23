@@ -1478,7 +1478,8 @@ static void draw_painted_sky(const struct n64_view *view)
 	const struct painted_texture *textures = (const struct painted_texture *)(space.data + h->textures);
 	int width = chunky_width(view->x1 - view->x0), count;
 	struct painted_view v = {
-		.scale_x = width * 0.5f / (tanf(renderer.fov * 0.5f) * renderer.aspect), .scale_y = renderer.pixels_per_unit,
+		.scale_x = renderer.pixels_per_unit * width / ((view->y1 - view->y0) * renderer.aspect),
+		.scale_y = renderer.pixels_per_unit,
 		.x0 = view->x0, .y0 = view->y0, .x1 = view->x0 + width, .y1 = view->y1,
 		.clusters = view->visible_clusters, .cluster_count = view->cluster_count,
 	};

@@ -29,7 +29,7 @@ static void make(int windows)
 
 	memset(&sky, 0, sizeof(sky));
 	memcpy(sky.header.magic, "H64K", 4);
-	sky.header.version = 4;
+	sky.header.version = 5;
 	sky.header.piece_count = sky.header.texture_count = 1;
 	sky.header.window_count = windows;
 	sky.header.corner_count = windows * 4;
@@ -69,6 +69,7 @@ static void square(int i, float x, float y, float z)
 
 	w->plane[0] = -1.f;
 	w->plane[3] = -x;
+	w->bent = 0.001f;
 	w->corner = i * 4;
 	w->corner_count = 4;
 	w->owner = 64 + i;
@@ -178,7 +179,7 @@ static void test_check(void)
 #define BAD(field, value) do { \
 		make(1); square(0, 10, 0, 0); field = value; assert(!painted_sky_check(&sky, sizeof(sky))); } while (0)
 	BAD(sky.header.magic[0], 'X');
-	BAD(sky.header.version, 3);
+	BAD(sky.header.version, 4);
 	BAD(sky.header.piece_count, 0);
 	BAD(sky.header.piece_count, 0xFFFF);
 	BAD(sky.header.pieces, 8);
@@ -229,9 +230,11 @@ static void test_check(void)
 	BAD(sky.windows[0].corner, 64 + 16 - 3);
 	BAD(sky.windows[0].owner, 64 + 16);
 	BAD(sky.numbers[1], 4);
-	/* (a corner before its window's plane: 9.75 of 10) */
+	/* (a corner farther before its window's plane than it says) */
 	BAD(sky.corners[0], 9.75f);
 	BAD(sky.corners[0], NAN);
+	BAD(sky.windows[0].bent, -0.001f);
+	BAD(sky.windows[0].bent, NAN);
 #undef BAD
 	/* (a good piece, but on the header's last bytes) */
 	make(1);
@@ -394,7 +397,7 @@ static void test_boxes(void)
 	before the near plane (at 0.0375 under the eye, and the grain) */
 	for (int near = 0; near < 2; near++)
 	{
-		float z = near ? -0.05f : -0.052f;
+		float z = near ? -0.05f : -0.053f;
 
 		for (int k = 0; k < 4; k++)
 		{
@@ -431,6 +434,7 @@ static void test_boxes(void)
 	the others: the eye 0.01 before them */
 	v = ahead();
 	square(0, 10, 0, 0);
+	sky.windows[0].bent = 0.151f;
 	sky.corners[3] = sky.corners[6] = 9.85f;
 	v.eye[0] = 9.84f, v.eye[1] = 0.9f;
 	assert(boxes_of(&v, b) == 1 && b[0].x0 == 0 && b[0].y0 == 0 && b[0].x1 == 320 && b[0].y1 == 240);
@@ -502,6 +506,7 @@ static void test_rays(void)
 			{
 				float side = i & 32 ? 0.004f : 1.f;
 
+				sky.windows[0].bent = i & 4 ? PAINTED_BENT : 0.001f;
 				sky.corners[k * 3] = i & 4 && (k == 1 || k == 2) ? 10.f - PAINTED_BENT * 0.99f : 10.f;
 				sky.corners[k * 3 + 1] = k == 1 || k == 2 ? side : -side;
 				sky.corners[k * 3 + 2] = k > 1 ? side : -side;
@@ -570,6 +575,105 @@ static void test_rays(void)
 		struct painted_view v = screen(3, 110, 1, 70);
 
 		assert(fabsf(corner_ray(&v) - 4.0806f) < 1e-3f && widest > 5.7f);
+	}
+}
+
+/* windows gathered as one, up to 1.1 before their plane: five to eight
+corners at random; a ray to any point of any triangle of three of them is in a
+box, from before the plane and from behind it, in every view */
+static void test_gathered(void)
+{
+	struct painted_box b[PAINTED_BOXES];
+	int hits = 0, early = 0, none = 0, across = 0, back = 0;
+
+	srand(4);
+	make(2);
+	square(0, 10, 0, 0);
+	sky.header.window_count = 1;
+	sky.windows[0].bent = 1.101f;
+	FOR_EACH_SCREEN(v)
+	{
+		for (int i = 0; i < 2000; i++)
+		{
+			int count = 5 + rand() % 4, behind = 0, boxes;
+			float turn = RANDOM(-3.2f, 3.2f), tilt = RANDOM(-1.55f, 1.55f), c = cosf(turn), s = sinf(turn);
+			float size = i & 1 ? 1.5f : 12.f;
+
+			sky.windows[0].corner_count = count;
+			for (int k = 0; k < count; k++)
+			{
+				sky.corners[k * 3] = k ? 10.f - RANDOM(0.f, 1.1f) : 10.f;
+				sky.corners[k * 3 + 1] = RANDOM(-size, size);
+				sky.corners[k * 3 + 2] = RANDOM(-size, size);
+			}
+			v.eye[0] = i & 2 ? RANDOM(8.8f, 10.5f) : RANDOM(-5.f, 10.f);
+			v.eye[1] = RANDOM(-size, size), v.eye[2] = RANDOM(-size, size);
+			/* (or close to a point between two corners) */
+			for (int k = 0; k < 3 && i & 4; k++)
+				v.eye[k] = (sky.corners[k] + sky.corners[3 + k]) * 0.5f + RANDOM(-0.15f, 0.15f);
+			v.right[0] = s, v.right[1] = -c, v.right[2] = 0.f;
+			v.forward[0] = c * cosf(tilt), v.forward[1] = s * cosf(tilt), v.forward[2] = sinf(tilt);
+			v.up[0] = -c * sinf(tilt), v.up[1] = -s * sinf(tilt), v.up[2] = cosf(tilt);
+			boxes = painted_sky_boxes(&sky.header, &v, b);
+			none += !boxes;
+			for (int point = 0; point < 8; point++)
+			{
+				float part[3] = {RANDOM(0, 1), RANDOM(0, 1), RANDOM(0, 1)}, all, d[3] = {0}, depth, x, y;
+				int held = 0;
+
+				/* (half on the line of two; the first two's middle, or
+				about there) */
+				if (point & 1)
+					part[2] = 0.f;
+				if (point > 5)
+					part[0] = part[1] = 1.f, part[2] = 0.f;
+				all = part[0] + part[1] + part[2];
+				for (int j = 0; j < 3; j++)
+				{
+					const float *corner = &sky.corners[(point > 5 ? j : rand() % count) * 3];
+					float ahead = 0.f;
+
+					for (int k = 0; k < 3; k++)
+					{
+						d[k] += (corner[k] - v.eye[k]) * part[j] / all;
+						ahead += (corner[k] - v.eye[k]) * v.forward[k];
+					}
+					behind |= ahead < 0.f;
+				}
+				depth = painted_dot(d, v.forward);
+				if (depth < 1e-4f)
+					continue;
+				x = v.x1 * 0.5f + painted_dot(d, v.right) / depth * v.scale_x;
+				y = v.y1 * 0.5f - painted_dot(d, v.up) / depth * v.scale_y;
+				if (x < 0 || x >= v.x1 || y < 0 || y >= v.y1)
+					continue;
+				for (int k = 0; k < boxes; k++)
+					held |= x >= b[k].x0 && x <= b[k].x1 && y >= b[k].y0 && y <= b[k].y1;
+				assert(held);
+				hits++;
+				early += depth < PAINTED_NEAR;
+				across += behind;
+				back += v.eye[0] > 10.f;
+			}
+		}
+	}
+	assert(hits > 500000 && early > 1000 && none > 50000 && across > 50000 && back > 10000);
+	/* (its box is no wider than its corners and the near plane ask: five
+	corners ahead and above, one more behind the eye and to its left) */
+	{
+		static const float at[6][3] = {{10, 1, 5}, {10, -1, 5}, {9.5f, 0, 4}, {10, -1, 3}, {10, 1, 3}, {-10, 9, 4}};
+		struct painted_view v = ahead();
+
+		memcpy(sky.corners, at, sizeof(at));
+		sky.windows[0].corner_count = 5;
+		sky.windows[0].bent = 0.501f;
+		assert(boxes_of(&v, b) == 1 && b[0].x0 == 142 && b[0].x1 == 178 && b[0].y0 == 38 && b[0].y1 == 74);
+		sky.windows[0].corner_count = 6;
+		sky.windows[0].bent = 20.001f;
+		sky.windows[0].plane[3] = -10.f;
+		assert(painted_sky_boxes(&sky.header, &v, b) == 1);
+		/* (the grain of its nearest edge, at the near plane: 62 pixels) */
+		assert(b[0].x0 == 0 && b[0].x1 > 230 && b[0].x1 < 245 && b[0].y0 == 0 && b[0].y1 > 125 && b[0].y1 < 140);
 	}
 }
 
@@ -826,11 +930,12 @@ static void test_planes(void)
 int main(void)
 {
 	assert(sizeof(struct painted_header) == 72 && sizeof(struct painted_piece) == 32);
-	assert(sizeof(struct painted_texture) == 16 && sizeof(struct painted_window) == 24);
+	assert(sizeof(struct painted_texture) == 16 && sizeof(struct painted_window) == 28);
 	test_check();
 	test_tile();
 	test_boxes();
 	test_rays();
+	test_gathered();
 	test_join();
 	test_planes();
 	test_cones();
