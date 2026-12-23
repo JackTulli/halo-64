@@ -165,6 +165,26 @@ class PaintedSkyTests(unittest.TestCase):
     def test_same_bytes_each_time(self):
         self.assertEqual(self.data, made(painted()))
 
+    def test_too_big_a_file_stops_the_conversion(self):
+        # (a map's own part of the file is its windows: too many)
+        window = ((0.0, 0.0, -1.0, -4.0), [(0, 0, 4), (1, 0, 4), (0, 1, 4)], [2, 5])
+        with tempfile.TemporaryDirectory() as folder:
+            place = Path(folder) / "levels" / "somewhere.sky"
+            for count in (1, 600):
+                p = painted("somewhere")
+                p.root = Path(folder)
+                p.sky_model, p.model_parts, p.read = lambda: 1, lambda model: None, lambda parts: True
+                p.windows = lambda: [window] * count
+                if count == 1:
+                    self.assertEqual(p.write()["file"], place.stat().st_size)
+                    continue
+                with self.assertRaises(ValueError) as error:
+                    p.write()
+                self.assertRegex(str(error.exception), "somewhere: its painted sky takes [0-9]+ bytes of memory .*600 windows"
+                                 f".* more than the {sky.PAINTED_BYTES} it may")
+                # (an earlier build's file does not stay behind either)
+                self.assertFalse(place.exists())
+
     def test_size_and_places(self):
         f = self.file
         self.assertLessEqual(len(self.data) + sky.MATRIX_BYTES, sky.PAINTED_BYTES)

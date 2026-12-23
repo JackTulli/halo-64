@@ -639,7 +639,7 @@ class SpaceSky:
 # ---------- a planet's sky (levels/<map>.sky, version 3)
 
 # the maps drawn with one (each looked at before it is added here)
-PAINTED_MAPS = ("wizard",)
+PAINTED_MAPS = ("beavercreek", "hangemhigh", "wizard")
 # the dome: its sectors about the eye, its rows (degrees above the horizon):
 # those under the clouds' picture, and those above it. The lowest lies under
 # the horizon: a view from above a window's foot sees there too, in the
@@ -669,7 +669,11 @@ LOWEST = 0.375
 # a corner's bytes in tiny3d's vertex cache: a strip's indices are read into
 # the places its corners leave there
 CACHED_CORNER = 36
-# the most memory a painted sky may take (its file, and its views' matrices)
+# the most memory a painted sky may take (its file, held as it is, and its
+# views' matrices). The renderer needs no such limit: it is what a map's games
+# are asked to give up for a sky, and only on the maps that have one. Most of
+# a file is the same on every map (the pictures and the pieces); a map's own
+# part is its windows
 PAINTED_BYTES = 32 * 1024
 MATRIX_BYTES = 3 * 4 * 64
 # windows whose planes differ by less than this (cosine) are drawn as one
@@ -1234,7 +1238,10 @@ class PaintedSky(SpaceSky):
         windows = self.windows()
         data = pack_painted(self.pieces, self.textures, windows, self.cover)
         if len(data) + MATRIX_BYTES > PAINTED_BYTES:
-            raise ValueError(f"{self.name}: a painted sky of {len(data)} bytes, more than {PAINTED_BYTES}")
+            raise ValueError(
+                f"{self.name}: its painted sky takes {len(data) + MATRIX_BYTES} bytes of memory (a file of {len(data)}, "
+                f"{len(windows)} windows in it, and {MATRIX_BYTES} of matrices), more than the {PAINTED_BYTES} it may: "
+                "nothing was written (tools/n64/sky.py, PAINTED_BYTES)")
         sky_file.parent.mkdir(parents=True, exist_ok=True)
         sky_file.write_bytes(data)
         return {"painted sky": f"{len(self.pieces)} pieces", "file": len(data),
