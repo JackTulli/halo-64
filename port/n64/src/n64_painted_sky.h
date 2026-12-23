@@ -224,7 +224,7 @@ struct painted_box
 #define PAINTED_BOXES 8
 /* two boxes are drawn as one when that writes no more pixels than this
 above the two: about the time of a box's own textures and corners */
-#define PAINTED_JOIN 2048
+#define PAINTED_JOIN 8192
 /* the plane the windows are cut at in front of the eye (world units) */
 #define PAINTED_NEAR 0.05f
 /* the level's corners are rounded to a 64th of a unit: a window's edge in the

@@ -690,14 +690,18 @@ static void test_join(void)
 	assert(boxes_of(&v, b) == 1 && b[0].x0 == 126 && b[0].x1 == 197);
 	square(1, 10, -8, 5);
 	assert(boxes_of(&v, b) == 2);
+	/* on one row, 36 pixels each: 7,920 pixels between them, and 8,604 */
+	square(0, 10, 8, 0);
+	square(1, 10, -8, 0);
+	assert(boxes_of(&v, b) == 1 && b[0].x0 == 14 && b[0].x1 == 306);
 	/* a third that joins with one, and the two with the other */
 	make(3);
-	square(0, 10, 6, 0);
-	square(1, 10, -2.5f, 0);
+	square(0, 10, 8.6f, 0);
+	square(1, 10, -8.6f, 0);
 	assert(sky.header.window_count == 3 && (sky.header.window_count = 2, boxes_of(&v, b)) == 2);
 	sky.header.window_count = 3;
 	square(2, 10, 3, 0);
-	assert(boxes_of(&v, b) == 1 && b[0].x0 == 46 && b[0].x1 == 218);
+	assert(boxes_of(&v, b) == 1 && b[0].x0 == 5 && b[0].x1 == 315);
 	/* more windows than boxes: each still inside one */
 	v.scale_x = v.scale_y = 2000.f;
 	v.x1 = v.y1 = 4000;
