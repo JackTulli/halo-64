@@ -934,6 +934,12 @@ be reported (n64_stack_used). */
 #define GAME_STACK_SIZE (192 * 1024)
 #define GAME_STACK_EXTRA (GAME_STACK_SIZE - 64 * 1024)
 #define GAME_STACK_FILL 0xA5A5A5A5u
+/* The stack's start, modulo 8 KB: the data cache is direct-mapped and holds 8
+KB, so this decides which data the frames of a game's calls push out. Fixed
+here, it no longer follows from the size of main's frame. Chosen together
+with the heap's start (halo64.ld, HEAP_PLACE). Up to 8 KB of the stack's 192
+KB stay unused above it. */
+#define GAME_STACK_PLACE 0x1320
 
 void *sbrk_top(int incr);
 
@@ -1016,7 +1022,15 @@ int main(void)
 	(a "debug_heap_dump" cycle found them between games) */
 	{
 		char text[96];
+		/* (parsing, strtod, only in the test programs: their flags read
+		numbers with sscanf. A release program parses no float, and its
+		strtod would keep newlib's float parsing, about 11 KB, in memory: it
+		prints one of the floats above again) */
+#ifdef N64_STRIP_TEST_FLAGS
+		volatile double parsed = 1234567.875;
+#else
 		volatile double parsed = strtod("12345.678901", NULL) + strtod("0.000012345", NULL);
+#endif
 
 		snprintf(text, sizeof(text), "%f %e %g %f %.3f", 1.5, 1234567.875, 0.000125, 3.0e15, (double)parsed);
 		debugf("halo-n64: floats %s\n", text);
@@ -1060,7 +1074,9 @@ int main(void)
 			for (unsigned long i = 0; i < game_stack_size / 4; i++)
 				game_stack[i] = GAME_STACK_FILL;
 			debugf("halo-n64: the game's stack is main's, %lu KB deep\n", (unsigned long)(here - extra) / 1024);
-			game_main();
+			/* (from its place under the pattern's end) */
+			n64_call_on_stack(game_main,
+				(uint8_t *)((((unsigned long)here - 1024 - GAME_STACK_PLACE) & ~0x1FFFUL) + GAME_STACK_PLACE));
 			return 0;
 		}
 		if (extra != (uint8_t *)-1)

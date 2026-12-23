@@ -629,6 +629,14 @@ FPS COUNTER setting shows it.
   rest still calls (`port/n64/game/n64_stubs_generated.c`, regenerate with
   `devtools/restub.sh`); `tools/n64_link_check.py` fails a link where a
   call to a missing inline body would go to address 0.
+- `port/n64/order/<cartridge>.ld`: a place in the instruction cache (16 KB,
+  direct mapped) for each function a frame runs, included by
+  `port/n64/halo64.ld`. `tools/n64/function_order.py` makes the file from a
+  few snapshots of games on the built ROM, in about five minutes; its text
+  says how. Names the program no longer has are passed over, and a cartridge
+  without the file builds as well, in the linker's own order. After adding
+  or removing one, run `tools/n64_build.py` again, as for a source file.
+  Make it again when a release's code is final.
 - `port/include/`, `port/linux/` (two files and their headers) and
   `port/third_party/musl-math`: what the N64 build shares with the decomp
   project's PC ports (the Xbox SDK's headers, the MSVC string functions,
