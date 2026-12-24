@@ -1601,10 +1601,12 @@ it cost no model draws on the eight maps tried (the room left from 13 KB
 short to 378 KB past it, the set's list 361 to 912 KB), at 640x480
 interlaced it cost some on both (Beaver Creek, 36 KB short; Hang 'Em High,
 129 KB past it). The set's listed size told nothing: its images load as they
-are drawn, each with its own room test. 0 where it may not */
-static unsigned long hud_sprite_room(int lines)
+are drawn, each with its own room test. 0 where it may not. held: bytes that the
+heap gets once the display is made, where its choice counted them
+(try_hud_detail) */
+static unsigned long hud_sprite_room(int lines, unsigned long held)
 {
-	unsigned long free_bytes = n64_heap_free() + display_own_blocks(), need = hud_detail_models_room();
+	unsigned long free_bytes = n64_heap_free() + display_own_blocks() + held, need = hud_detail_models_room();
 
 	return lines <= 240 && free_bytes >= need ? free_bytes - need + 1 : 0;
 }
@@ -1666,55 +1668,99 @@ static unsigned long hud_detail_models_room(void)
 	return room;
 }
 
-/* HUD RESOLUTION HIGH DETAIL: the display's two 640x240 buffers (300 KB
-each), then the 3D's 320x240 picture and its z-buffer (150 KB each): in the
-maps' home past the map's image, each that still fits there
-(n64_display_lend), the others from the heap, where the heap's free total
-less those leaves the models their room (hud_detail_models_room); the
-surfaces are then looked for in the pieces there are. 1 if made. */
+/* the surfaces of the HUD at 640x240: the display's two buffers (300 KB
+each), then the 3D's 320x240 picture and its z-buffer (150 KB each) */
+static const unsigned long hud_surfaces[4] = {640 * 240 * 2 + 256, 640 * 240 * 2 + 256, 320 * 240 * 2 + 256,
+	320 * 240 * 2 + 256};
+
+/* what they take from the heap, malloc's 8 bytes each too: each that still
+fits in *room bytes of the maps' home goes there. *room: the bytes left */
+static unsigned long hud_surfaces_on_heap(unsigned long *room)
+{
+	unsigned long on_heap = 0;
+
+	for (int i = 0; i < 4; i++)
+	{
+		if (hud_surfaces[i] <= *room)
+			*room -= hud_surfaces[i];
+		else
+			on_heap += hud_surfaces[i] + 8;
+	}
+	return on_heap;
+}
+
+/* Where the HUD at 640x240 leaves the models too little: the same with the
+bytes the converter left out of the map's image, held until the display is
+made (n64_map_give_back) and so not counted at first. On Sidewinder those are
+80 KB, and the models got them all after a choice that had refused the HUD for
+66. Counted, they take the surfaces that fit in them, and the heap gets the
+rest; the models' room (hud_detail_models_room) is the same. The bytes the
+surfaces take of them, or -1 where the models have too little then, too. Only
+this choice counts them: the other display modes have more pixels to draw */
+static __attribute__((cold)) long hud_detail_held(unsigned long free_bytes, unsigned long need)
+{
+	unsigned long held = n64_map_held(), room, rest, on_heap;
+
+	if (!held)
+		return -1;
+	n64_map_home_free_part(&room);
+	rest = room + held;
+	on_heap = hud_surfaces_on_heap(&rest);
+	rest = rest < held ? rest : held;
+	return free_bytes + rest >= on_heap + need ? (long)(held - rest) : -1;
+}
+
+/* HUD RESOLUTION HIGH DETAIL: its surfaces in the maps' home past the map's
+image, each that still fits there (n64_display_lend), the others from the
+heap, where the heap's free total less those leaves the models their room
+(hud_detail_models_room); the surfaces are then looked for in the pieces
+there are. 1 if made. */
 static int try_hud_detail(void)
 {
 	int width = 320, height = 240;
-	unsigned long sizes[4] = {640 * 240 * 2 + 256, 640 * 240 * 2 + 256,
-		(unsigned long)width * height * 2 + 256, (unsigned long)width * height * 2 + 256};
-	void *blocks[5] = {NULL, NULL, NULL, NULL, NULL};
-	unsigned long home_size, room;
+	void *blocks[4] = {NULL, NULL, NULL, NULL};
+	unsigned long home_size, room, held = 0;
 	void *home = n64_map_home_free_part(&home_size);
+	long lent = 0;
 	int fits = 1, in_home = 0;
 	heap_stats_t heap;
 
-	room = home ? home_size : 0;
 	{
 		/* (the models' room first, on the totals: what the surfaces that
-		the home cannot hold take from the heap, and malloc's 8 bytes each) */
-		unsigned long on_heap = 0, left = room, free_bytes = n64_heap_free() + display_own_blocks(),
-			need = hud_detail_models_room();
+		the home cannot hold take from the heap) */
+		unsigned long free_bytes = n64_heap_free() + display_own_blocks(), need = hud_detail_models_room(), on_heap;
 
-		for (int i = 0; i < 4; i++)
-		{
-			if (sizes[i] <= left)
-				left -= sizes[i];
-			else
-				on_heap += sizes[i] + 8;
-		}
+		room = home_size;
+		on_heap = hud_surfaces_on_heap(&room);
 		if (free_bytes < on_heap + need)
 		{
-			debugf("n64: no room for the HUD at 640x240 on this map: it would leave the models %lu KB, they need %lu KB\n",
-				free_bytes > on_heap ? (free_bytes - on_heap) / 1024 : 0, need / 1024);
-			return 0;
+			lent = hud_detail_held(free_bytes, need);
+			if (lent < 0)
+			{
+				debugf("n64: no room for the HUD at 640x240 on this map: it would leave the models %lu KB, they need %lu KB\n",
+					free_bytes > on_heap ? (free_bytes - on_heap) / 1024 : 0, need / 1024);
+				return 0;
+			}
+			n64_map_held_lend(lent);
+			held = n64_map_held();
+			home = n64_map_home_free_part(&home_size);
 		}
 	}
+	room = home_size;
 	for (int i = 0; i < 4 && fits; i++)
 	{
-		if (sizes[i] <= room)
-			room -= sizes[i], in_home++;
+		if (hud_surfaces[i] <= room)
+			room -= hud_surfaces[i], in_home++;
 		else
-			fits = (blocks[i] = malloc(sizes[i])) != NULL;
+			fits = (blocks[i] = malloc(hud_surfaces[i])) != NULL;
 	}
 	for (int i = 0; i < 4; i++)
 		free(blocks[i]);
 	if (!fits)
+	{
+		n64_map_held_lend(-lent);
 		return 0;
+	}
 	if (in_home)
 	{
 		n64_display_lend(home, home_size);
@@ -1731,6 +1777,7 @@ static int try_hud_detail(void)
 	{
 		game_display_close();
 		home_in_use = 0;
+		n64_map_held_lend(-lent);
 		return 0;
 	}
 	screen_width = width;
@@ -1741,7 +1788,7 @@ static int try_hud_detail(void)
 	display_mode = DISPLAY_GAME_HIGH;
 	n64_hud_forget_recordings();
 	/* (the HUD 640 across: its full-width sprites, where there is room) */
-	n64_hud_set_wide(1, hud_sprite_room(240));
+	n64_hud_set_wide(1, hud_sprite_room(240, held));
 	sys_get_heap_stats(&heap);
 	debugf("n64: HUD 640x240 over 3D %dx%d, %d of 4 surfaces in the maps' home, heap %d KB free\n", width, height,
 		in_home, heap.free / 1024);
@@ -1751,18 +1798,20 @@ static int try_hud_detail(void)
 /* HUD RESOLUTION HIGH DETAIL asked for (over a 320x240 3D): whether the
 memory it needs is there at all, the game's display (if on the heap) and the
 models' cache counted as freed (try_hud_detail then says whether it fits in
-the pieces there are). Without it nothing is touched, the game as without
-the setting (the display closed and made again on a map that left little
-room found no z-buffer: "no memory for the z-buffer", the PC cartridge's
-Infinity) */
+the pieces there are); or with the bytes held for the map's image, and the
+display counted as it is, two buffers or three and the z-buffer. Without it
+nothing is touched, the game as without the setting (the display closed and made
+again on a map that left little room found no z-buffer: "no memory for the
+z-buffer", the PC cartridge's Infinity) */
 static int hud_detail_may_fit(void)
 {
-	unsigned long home_size;
-	unsigned long needed = 2 * (640UL * 240 * 2 + 256) + 2 * (320UL * 240 * 2 + 256) + hud_detail_models_room();
+	unsigned long home_size, need = hud_detail_models_room();
+	unsigned long needed = 2 * (640UL * 240 * 2 + 256) + 2 * (320UL * 240 * 2 + 256) + need;
+	unsigned long free_bytes = n64_heap_free() + display_own_blocks() + models.loaded_bytes + models.texture_bytes;
 
 	n64_map_home_free_part(&home_size);
-	return n64_heap_free() + display_own_blocks() + models.loaded_bytes + models.texture_bytes + (home_in_use ? 0 : GAME_DISPLAY_BYTES) +
-		home_size >= needed;
+	return free_bytes + (home_in_use ? 0 : GAME_DISPLAY_BYTES) + home_size >= needed ||
+		hud_detail_held(free_bytes + (home_in_use ? 0 : (home_size ? 4 : 3) * (320UL * 240 * 2)), need) >= 0;
 }
 
 /* The game's display in more detail, the first of these the map leaves
@@ -1843,7 +1892,7 @@ static void try_high_detail(void)
 				sprites, where there is room once the z-buffer is made too:
 				asked before it, the room counted the z-buffer's 300 or 600
 				KB as free) */
-				n64_hud_set_wide(modes[i].width == 640, hud_sprite_room(modes[i].height));
+				n64_hud_set_wide(modes[i].width == 640, hud_sprite_room(modes[i].height, 0));
 				sys_get_heap_stats(&heap);
 				debugf("n64: %s detail %dx%d%s, %d buffers (%d in the maps' home), heap %d KB free\n",
 					want_high_detail == N64_DETAIL_ULTRA ? "ultra" : "high", screen_width, screen_height,

@@ -75,6 +75,10 @@ void n64_heap_dump(const char *tag, const void *start);
 void n64_map_home_reserve(void);
 void *n64_map_home_free_part(unsigned long *size);
 void n64_map_give_back(void);
+/* the bytes of the maps' home that the map's image left out, for the display's
+buffers: how many there are, and taken from or given back to them (n64_game.c) */
+unsigned long n64_map_held(void);
+void n64_map_held_lend(long size);
 void n64_map_take_back(int last);
 void *n64_map_given(unsigned long *size);
 void n64_display_set_home(void *start, unsigned long size);
