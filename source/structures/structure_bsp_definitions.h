@@ -151,11 +151,16 @@ typedef char structure_sound_environment_palette_entry_size_assert[
 struct structure_runtime_decal
 {
 	real_point3d position;
-	byte palette_index;
-	byte unused;
+	/* the tag's int16. Read as one byte it was the low byte in the original's
+	little-endian maps, but the high byte here, where the converter stores it
+	big-endian: 0, the palette's first entry, for every permanent decal */
+	short palette_index;
 	char yaw;
 	char pitch;
 };
+
+typedef char structure_runtime_decal_size_assert[
+	sizeof(struct structure_runtime_decal) == 0x10 ? 1 : -1];
 
 struct structure_fog_region
 {
