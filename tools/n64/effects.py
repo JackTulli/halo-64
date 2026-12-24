@@ -12,7 +12,7 @@ N64's own, kept on the cartridge and read when an effect plays:
             (sorted by tag index)
         atlas: 128x64 I4, 32 cells of 16x16 (the particles' bitmaps'
             first sprites, cell 0 a soft round blob), then each cell's
-            colour (RGBA, the bitmap's own hue at full brightness)
+            colour (RGBA, white: the tints hold the pictures' own hues)
         records: u16 event count, u16 emitter count, u16 first emitter of
             each event and one past the last, then 80-byte emitters:
             u8 location, flags (camera mode 0-1, attached 2, additive 3),
@@ -89,13 +89,45 @@ class EffectParticles:
         self.spf = _fields(defs, "BitmapGroupSprite")
         self.phf = _fields(defs, "PointPhysics")
         self.sprites = {}   # bitmap tag index -> 16x16 L image (or None)
-        self.colours = {}   # bitmap tag index -> (r, g, b)
+        self.colours = {}   # particle tag index -> its picture's (r, g, b)
 
     def _dep(self, address):
         return self.map.tag(struct.unpack("<I", self.map.read(address + 12, 4))[0])
 
     def _block(self, address):
         return struct.unpack("<iI", self.map.read(address, 8))
+
+    def first_sprite(self, bitmap, first):
+        """a bitmap's sequence's first sprite, 16x16 RGBA (None: it has none)"""
+        images = bitmap_images(self.map, bitmap, self.defs)
+        count, pointer = self._block(bitmap.address + self.bf["bitmap group sequence"])
+        index, box = 0, (0.0, 0.0, 1.0, 1.0)
+        sequence = max(0, min(first, count - 1))
+        if count > 0:
+            sc, sp = self._block(pointer + sequence * self.defs.size("BitmapGroupSequence") + self.sf["sprites"])
+            if sc > 0:
+                raw = self.map.read(sp, self.defs.size("BitmapGroupSprite"))
+                index = struct.unpack_from("<h", raw, self.spf["bitmap index"])[0]
+                left, right, top, bottom = (struct.unpack_from("<f", raw, self.spf[k])[0]
+                                            for k in ("left", "right", "top", "bottom"))
+                box = (left, top, right, bottom)
+            else:
+                index = struct.unpack("<h", self.map.read(
+                    pointer + sequence * self.defs.size("BitmapGroupSequence") + self.sf["first bitmap index"], 2))[0]
+        if not 0 <= index < len(images):
+            return None
+        full = decode(self.map, images[index], 128)
+        w, h = full.size
+        x0, y0 = int(box[0] * w), int(box[1] * h)
+        x1, y1 = max(x0 + 1, int(math.ceil(box[2] * w))), max(y0 + 1, int(math.ceil(box[3] * h)))
+        return full.crop((x0, y0, x1, y1)).resize((CELL, CELL), Image.LANCZOS)
+
+    def start_sequences(self, part):
+        """the bitmap's sequences the particle can start with, one of them by
+        chance: its initial ones, else its looping, else its final ones
+        (source/effects/particles.c particle_next_sequence)"""
+        first, *counts = struct.unpack("<4h", self.map.read(part.address + self.pf["first sequence index"], 8))
+        return range(first, first + next((n for n in counts if n > 0), 1))
 
     def sprite(self, part):
         """the particle's bitmap's first sprite, 16x16 greyscale (its
@@ -107,28 +139,8 @@ class EffectParticles:
             return bitmap.index, self.sprites[bitmap.index]
         image = None
         try:
-            images = bitmap_images(self.map, bitmap, self.defs)
-            first = 0 if part.group_name == "bitm" else struct.unpack("<h", self.map.read(part.address + self.pf["first sequence index"], 2))[0]
-            count, pointer = self._block(bitmap.address + self.bf["bitmap group sequence"])
-            index, box = 0, (0.0, 0.0, 1.0, 1.0)
-            sequence = first if 0 <= first < count else 0
-            if count > 0:
-                sc, sp = self._block(pointer + sequence * self.defs.size("BitmapGroupSequence") + self.sf["sprites"])
-                if sc > 0:
-                    raw = self.map.read(sp, self.defs.size("BitmapGroupSprite"))
-                    index = struct.unpack_from("<h", raw, self.spf["bitmap index"])[0]
-                    left, right, top, bottom = (struct.unpack_from("<f", raw, self.spf[k])[0]
-                                                for k in ("left", "right", "top", "bottom"))
-                    box = (left, top, right, bottom)
-                else:
-                    index = struct.unpack("<h", self.map.read(
-                        pointer + sequence * self.defs.size("BitmapGroupSequence") + self.sf["first bitmap index"], 2))[0]
-            if 0 <= index < len(images):
-                full = decode(self.map, images[index], 128)
-                w, h = full.size
-                x0, y0 = int(box[0] * w), int(box[1] * h)
-                x1, y1 = max(x0 + 1, int(math.ceil(box[2] * w))), max(y0 + 1, int(math.ceil(box[3] * h)))
-                crop = full.crop((x0, y0, x1, y1)).resize((CELL, CELL), Image.LANCZOS)
+            crop = self.first_sprite(bitmap, 0 if part.group_name == "bitm" else self.start_sequences(part)[0])
+            if crop is not None:
                 r, g, b, a = crop.split()
                 luma = Image.merge("RGB", (r, g, b)).convert("L")
                 # brightness times coverage
@@ -136,18 +148,38 @@ class EffectParticles:
                 peak = max(pixels) or 1
                 image = Image.new("L", (CELL, CELL))
                 image.putdata([min(255, p * 255 // peak) for p in pixels])
-                # its colour (the tint multiplies it: a muzzle flash's orange
-                # is its bitmap's), weighted by coverage, brightest channel 255
-                weights = [av for av in a.getdata()]
-                total = sum(weights) or 1
-                colour = [sum(c * w for c, w in zip(band.getdata(), weights)) / total for band in (r, g, b)]
-                top = max(colour)
-                self.colours[bitmap.index] = tuple(int(round(c * 255 / top)) for c in colour) \
-                    if top >= 8 else (255, 255, 255)
         except (ValueError, KeyError, IndexError, OSError):
             image = None
         self.sprites[bitmap.index] = image
         return bitmap.index, image
+
+    def colour(self, part):
+        """the colour of the particle's picture (the tint multiplies it: a
+        muzzle flash's orange is its bitmap's): the first sprites of the
+        sequences it can start with together, weighted by coverage, brightest
+        channel 255. By particle, not by bitmap: a bitmap's sequences differ
+        (a covenant flash is a pale green in one and cyan in another)"""
+        if part.index in self.colours:
+            return self.colours[part.index]
+        made = (255, 255, 255)
+        try:
+            bitmap = self._dep(part.address + self.pf["bitmap"])
+            crops = [self.first_sprite(bitmap, sequence) for sequence in self.start_sequences(part)] \
+                if bitmap is not None and bitmap.group_name == "bitm" else []
+            sums, total = [0, 0, 0], 0
+            for crop in crops:
+                if crop is not None:
+                    *bands, a = crop.split()
+                    weights = list(a.getdata())
+                    total += sum(weights)
+                    sums = [v + sum(c * w for c, w in zip(band.getdata(), weights)) for v, band in zip(sums, bands)]
+            top = max(sums)
+            if top >= 8 * max(total, 1):
+                made = tuple(int(round(v * 255 / top)) for v in sums)
+        except (ValueError, KeyError, IndexError, OSError):
+            pass
+        self.colours[part.index] = made
+        return made
 
     def physics(self, part):
         """gravity (wu/s^2, + falls) and drag (1/s) from the particle's point
@@ -218,7 +250,8 @@ class EffectParticles:
         records = {}
         for index, events in emitters_by_effect.items():
             records[index] = self.record(events, cell_of)
-        colours = [(255, 255, 255)] + [self.colours.get(b, (255, 255, 255)) for b in ranked[:CELLS - 1]]
+        # (white: each emitter's tint holds its picture's colour, record)
+        colours = [(255, 255, 255)] * len(cells)
         return records, cells, colours
 
     def record(self, events, cell_of):
@@ -248,9 +281,14 @@ class EffectParticles:
                 lower = struct.unpack_from("<4f", raw, ep["tint lower bound"])
                 upper = struct.unpack_from("<4f", raw, ep["tint upper bound"])
 
+                # (times its picture's own colour: the renderer draws nearly
+                # every particle as one round glow in its cell's colour, and
+                # half of a map's 58-63 bitmaps have no cell of their own)
+                own = self.colour(part)
+
                 def rgba(c):
                     a, r, g, b = (max(0, min(255, int(round(v * 255)))) for v in c)
-                    return r, g, b, a
+                    return tuple(int(round(v * o / 255)) for v, o in zip((r, g, b), own)) + (a,)
 
                 flags = create | ((pflags & 1) << 2) | ((1 if blend in (3, 7) else 0) << 3)
                 end_scale = animation[1] if animation[1] > 0 else 1.0
