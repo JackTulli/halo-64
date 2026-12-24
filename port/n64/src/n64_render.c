@@ -153,8 +153,8 @@ enum
 	MATERIAL_WATER drawn at FALLS_ALPHA (tools/n64/level.py) */
 	MATERIAL_FALLS = 8192,
 	/* a texture that slides, at its rate in the file's slide table (Halo's
-	map animation "slide": a teleporter's field, a shield's noise, the falls'
-	streaks; slide_tile) */
+	map animation "slide": a teleporter's field, the falls' streaks;
+	slide_tile) */
 	MATERIAL_SLIDE = 16384,
 	/* a model glow that is a shield's energy (a stand's, a Jackal's): drawn in
 	the object's shield colour (n64_shield_color), its texture's alpha its

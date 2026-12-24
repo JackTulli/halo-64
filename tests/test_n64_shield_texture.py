@@ -1,5 +1,5 @@
 """A Covenant shield's picture (tools/n64/level.py shield_texture): its texels
-from the shader's light, and no colour of its own."""
+from the shader's light (tools/n64/stages.py), and no colour of its own."""
 
 import struct
 import unittest
@@ -15,9 +15,14 @@ class ShieldTexture(unittest.TestCase):
     def picture(self, name, light):
         """the picture written for a shield whose shader adds this light (r, g, b, a) everywhere, its shape's
         colour blue"""
-        written = []
         builder = object.__new__(level.LevelBuilder)
         builder.map = builder.defs = None
+        with mock.patch.object(stages, "evaluate", return_value=Image.new("RGBA", (64, 64), light)):
+            return self.written(builder, SimpleNamespace(name=name, index=9, group_name="sotr"))
+
+    def written(self, builder, tag):
+        """the shield's picture, one colour all over: its intensity and its opacity"""
+        written = []
         builder.texture_by_bitmap, builder.texture_brightness = {}, 0.5
 
         def write_texture(img, tag_name, fmt):
@@ -25,10 +30,8 @@ class ShieldTexture(unittest.TestCase):
             return 3
 
         builder.write_texture = write_texture
-        tag = SimpleNamespace(name=name, index=9, group_name="sotr")
-        with mock.patch.object(stages, "evaluate", return_value=Image.new("RGBA", (64, 64), light)):
-            self.assertEqual(builder.shield_texture(tag), 3)
-            self.assertEqual(builder.shield_texture(tag), 3)
+        self.assertEqual(builder.shield_texture(tag), 3)
+        self.assertEqual(builder.shield_texture(tag), 3)
         self.assertEqual(len(written), 1)
         img, fmt, brightness = written[0]
         self.assertEqual((img.size, fmt, brightness), ((32, 32), "IA16", 1.0))
@@ -61,6 +64,15 @@ class ShieldTexture(unittest.TestCase):
             light = builder.mask_light(SimpleNamespace(address=0x500))
         self.assertEqual(builder.map.read.call_args_list[1], mock.call(0x1000 + 3 * 100 + 8 + 12, 4))
         self.assertEqual(light.getcolors(), [(64 * 64, (20, 20, 100))])
+        # (a stand's picture of it: the opacity 100's, the paleness 20's)
+        builder.map.read.side_effect = [struct.pack("<iI", 4, 0x1000), struct.pack("<I", 7)]
+        with mock.patch.object(level, "bitmap_images", return_value=["mask"]), \
+                mock.patch.object(level, "decode", return_value=mask):
+            white, opacity = self.written(builder, SimpleNamespace(name="generator shield", index=9, address=0x500,
+                                                                   group_name="schi"))
+        light, least = 100 / 255 / (1 - level.SHIELD_BEHIND), level.SHIELD_LEAST["generator shield"]
+        self.assertAlmostEqual(white, 20 / 255 / light + level.SHIELD_BEHIND, delta=0.01)
+        self.assertAlmostEqual(opacity, least + (1 - least) * light, delta=0.01)
 
     def test_the_shaders_alpha_leaves_no_holes(self):
         opaque = self.picture("jackal shield", (20, 20, 120, 255))
@@ -72,6 +84,53 @@ class ShieldTexture(unittest.TestCase):
         least = level.SHIELD_LEAST["generator shield"]
         self.assertGreaterEqual(self.picture("generator shield", (10, 10, 40, 255))[1], least)
         self.assertEqual(self.picture("generator shield", (0, 0, 0, 255))[1], 0.0)
+
+
+class Stages(unittest.TestCase):
+    """a shader of one map and two stages, made here: the first writes the map times its constant colour, the
+    object's third change colour, to vertex colour 1; the second reads that"""
+
+    def light(self, image, slide=(0, 0.0), **options):
+        def stage(source, a, b, output):
+            raw = bytearray(112)
+            struct.pack_into("<h", raw, 4, source)
+            struct.pack_into("<4f", raw, 0x0C, 1.0, 1.0, 1.0, 1.0)
+            struct.pack_into("<4H", raw, 0x3C, a, 0, b, 0)
+            struct.pack_into("<H", raw, 0x4C, output)
+            return bytes(raw)
+
+        MAPS, STAGES = 0x1000, 0x2000
+        fields = {"ShaderTransparentGeneric": ("maps", "stages"),
+                  "ShaderTransparentGenericMap": ("map", "u animation function", "u animation period",
+                                                  "u animation scale", "v animation function", "v animation period",
+                                                  "v animation scale")}
+        memory = {0x500: struct.pack("<iI", 1, MAPS), 0x510: struct.pack("<iI", 2, STAGES),
+                  MAPS + 12: struct.pack("<I", 7), MAPS + 0x10: struct.pack("<h", slide[0]),
+                  MAPS + 0x20: struct.pack("<f", slide[1]), MAPS + 0x30: struct.pack("<f", 1.0),
+                  MAPS + 0x40: struct.pack("<h", 0), MAPS + 0x50: struct.pack("<f", 0.0),
+                  MAPS + 0x60: struct.pack("<f", 0.0),
+                  # (a tag's numbers: change colour C, constant colour 0, map 0, vertex colour 1; vertex colour 1,
+                  # one, scratch 0)
+                  STAGES: stage(3, 13, 5, 4), STAGES + 112: stage(0, 10, 1, 1)}
+        defs = SimpleNamespace(size=lambda name: 112 if name.endswith("Stage") else 100, fields=lambda name: [
+            (16 * i, SimpleNamespace(name=field)) for i, field in enumerate(fields[name])])
+        xmap = SimpleNamespace(read=lambda address, size: memory[address], tag=lambda datum: "bitmap")
+        with mock.patch.object(stages, "bitmap_images", return_value=["image"]), \
+                mock.patch.object(stages, "decode", return_value=image):
+            return stages.evaluate(xmap, defs, SimpleNamespace(address=0x500), image.width, **options)
+
+    def test_the_change_colour_goes_from_stage_to_stage(self):
+        image = Image.new("RGBA", (4, 4), (51, 102, 204, 255))
+        self.assertEqual(self.light(image, change_color=(0.5, 0.0, 1.0)).getpixel((1, 2))[:3], (25, 0, 204))
+        self.assertEqual(self.light(image).getpixel((1, 2))[:3], (51, 102, 204))
+
+    def test_a_map_slides_to_its_moment(self):
+        """half a second of a slide of a whole image in two: a quarter"""
+        image = Image.new("RGBA", (8, 8), (0, 0, 0, 255))
+        image.paste((255, 255, 255, 255), (4, 0, 5, 8))
+        for seconds, column in ((0.0, 4), (0.5, 2)):
+            light = self.light(image, slide=(6, 2.0), seconds=seconds)
+            self.assertEqual([x for x in range(8) if light.getpixel((x, 3))[0]], [column])
 
 
 if __name__ == "__main__":

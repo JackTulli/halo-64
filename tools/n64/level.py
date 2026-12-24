@@ -117,8 +117,8 @@ MATERIAL_TILED = 4096
 # place of WATER_ALPHA
 MATERIAL_FALLS = 8192
 # a texture the renderer slides each frame, at its rate in the file's slide
-# table (Halo's map animation "slide": a teleporter's field, the shields'
-# noise, the falls' streaks; slide_rates)
+# table (Halo's map animation "slide": a teleporter's field, the falls'
+# streaks; slide_rates)
 MATERIAL_SLIDE = 16384
 # a shield's energy (a model batch: is_energy_shield): drawn in the object's
 # own shield colour, which the renderer asks the game for
