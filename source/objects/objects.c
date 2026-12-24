@@ -2514,6 +2514,94 @@ if (!valid_real_matrix4x3(matrix)) \
 }
 #endif
 
+#ifdef HALO_N64
+/* The pose of a projectile whose model is one node with no animation
+(needles, rockets, grenades): object_compute_node_matrices makes it from a
+translation, a rotation, the origin's offset and the node's rest pose, four
+matrix products with a parent and three without, and most of them are products
+with 1 and 0. Here is what is left of them, in the same order: the same
+numbers. FALSE: not such a one, the pose is not made. */
+static boolean n64_one_node_pose(
+	struct object_datum const *object,
+	struct object_definition const *object_definition,
+	real_matrix4x3 *result)
+{
+	struct model const *model;
+	struct model_node const *node;
+	real_matrix4x3 pose;
+	real const *element;
+	short element_index;
+
+	if (object_definition->object.origin_offset.x != 0.f ||
+		object_definition->object.origin_offset.y != 0.f ||
+		object_definition->object.origin_offset.z != 0.f ||
+		object_definition->object.animation_graph.index != NONE ||
+		object_definition->object.physics.index != NONE ||
+		object->object.animation.animation_graph_index != NONE ||
+		object->object.animation.interpolation_frame_count > 0 ||
+		object->object.scale > 0.f ||
+		TEST_FLAG(object->object.flags, _object_mirrored_bit))
+	{
+		return FALSE;
+	}
+	model = model_definition_get(object_definition->object.model.index);
+	if (model->nodes.count != 1)
+		return FALSE;
+
+	pose.scale = 1.f;
+	pose.forward = object->object.forward;
+	cross_product3d(&object->object.up, &object->object.forward, &pose.left);
+	pose.up = object->object.up;
+	pose.position = object->object.position;
+	if (object->object.parent_object_index == NONE)
+	{
+		*result = pose;
+	}
+	else
+	{
+		real_matrix4x3 const *parent_node_matrix =
+			object_get_node_matrix(object->object.parent_object_index, object->object.parent_node_index);
+
+		if (parent_node_matrix->scale != 1.f ||
+			TEST_FLAG(object_get(object->object.parent_object_index)->object.flags, _object_mirrored_bit))
+		{
+			return FALSE;
+		}
+		matrix4x3_multiply(parent_node_matrix, &pose, result);
+		result->scale = 1.f;
+	}
+
+	/* (the products with 0 make a -0 a 0, and can turn the sign of any zero of
+	one with a parent: those in full) */
+	element = &result->forward.i;
+	for (element_index = 0; element_index < 12; element_index++)
+	{
+		if (element[element_index] == 0.f &&
+			(object->object.parent_object_index != NONE ||
+			*(long const *)&element[element_index] != 0))
+		{
+			return FALSE;
+		}
+	}
+
+	node = TAG_BLOCK_GET_ELEMENT(&model->nodes, 0, struct model_node);
+	if (node->default_rotation.v.i != 0.f || node->default_rotation.v.j != 0.f ||
+		node->default_rotation.v.k != 0.f || node->default_rotation.w != 1.f ||
+		node->default_translation.x != 0.f || node->default_translation.y != 0.f ||
+		node->default_translation.z != 0.f)
+	{
+		real_orientation orientation;
+		real_matrix4x3 node_matrix;
+
+		model_get_node_orientations(model, &orientation);
+		matrix4x3_from_orientation(&node_matrix, &orientation);
+		matrix4x3_multiply(result, &node_matrix, result);
+	}
+
+	return TRUE;
+}
+#endif
+
 void object_compute_node_matrices(
 	long object_index)
 {
@@ -2546,6 +2634,15 @@ void object_compute_node_matrices(
 		(real_orientation *)object_header_block_get(object_index, &object->object.node_orientations);
 #endif
 
+#ifdef HALO_N64
+	if (object->object.type == _object_type_projectile &&
+		object_definition->object.model.index != NONE &&
+		n64_one_node_pose(object, object_definition, object_nodes))
+	{
+		/* (the bounding sphere below) */
+	}
+	else
+#endif
 	if (object_definition->object.model.index!=NONE)
 	{
 		real_matrix4x3 *object_node_matrix;
