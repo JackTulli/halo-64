@@ -8756,6 +8756,9 @@ boolean game_engine_should_spawn_player(
 
 		if (should_spawn &&
 			game_time_get() > 3 &&
+#ifdef HALO_N64_CUSTOM_MAPS
+			!player_scout_start_spot(player_index) &&
+#endif
 			game_time_get() % 32 !=
 				DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index) % 32)
 		{

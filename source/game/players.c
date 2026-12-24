@@ -486,6 +486,32 @@ static real over_shield_screen_flash_green = 0.f;
 static short active_camo_screen_flash_fade_function = 0;
 static real active_camo_screen_flash_alpha = 0.f;
 static real active_camo_screen_flash_blue = 0.f;
+#ifdef HALO_N64_CUSTOM_MAPS
+/* (player_scout_start_spot) */
+struct start_scout
+{
+	real_point3d position; /* a body's that stands there */
+	real angle;
+	long time;
+	short step_count;
+	short turn; /* since the last step */
+	boolean standing;
+};
+
+struct start_scout_globals
+{
+	struct start_scout scouts[2]; /* (one for each team, where a place is a team's) */
+	struct
+	{
+		long since, last;
+	} waits[NETWORK_GAME_MAXIMUM_PLAYER_COUNT];
+	struct player_starting_location spot;
+	long spot_player_index;
+	long spot_time;
+};
+
+static struct start_scout_globals start_scouts;
+#endif
 boolean debug_render_player_teleport = FALSE;
 static struct players_static_data players_static_data =
 {
@@ -577,6 +603,9 @@ void players_initialize_for_new_map(
 	players_globals->respawn_failure = 0;
 	data_make_valid(player_data);
 	data_make_valid(team_data);
+#ifdef HALO_N64_CUSTOM_MAPS
+	csmemset(&start_scouts, 0, sizeof(start_scouts));
+#endif
 	csmemset(
 		machine_to_player_table,
 		NONE,
@@ -1263,6 +1292,220 @@ long find_best_starting_location_index(
 	return best_starting_location_index;
 }
 
+#ifdef HALO_N64_CUSTOM_MAPS
+/* (the custom cartridge: a few maps were made with one start place, or with
+two side by side, and one body beside it kept every other player waiting for
+as long as it stood there. On such a map a player who has waited 3 seconds
+starts on open ground near the place instead: a scout, a point that takes one
+step a tick, walks about the place as a body could, and the player starts
+where it stands as soon as that is far enough from every enemy) */
+enum
+{
+	START_SCOUT_WAIT_TICKS = 3 * TICKS_PER_SECOND,
+	START_SCOUT_LOCATION_COUNT = 4, /* (a map with as many places for the game is left as it is) */
+	START_SCOUT_STEP_COUNT = 256, /* (then again from the next place) */
+	START_SCOUT_STRAIGHT_COUNT = 64, /* (then a big turn, so that no walk goes round and round) */
+	_collision_test_for_start_ground_flags =
+		FLAG(_collision_test_structure_bit) |
+		FLAG(_collision_test_objects_bit) |
+		FLAG(_collision_test_objects_scenery_bit),
+};
+
+static struct biped_definition const *start_scout_body(
+	void)
+{
+	return biped_definition_get(
+		TAG_BLOCK_GET_ELEMENT(
+			&scenario_get_game_globals()->multiplayer_information,
+			0,
+			struct game_globals_multiplayer_information)->unit.index);
+}
+
+/* Whether a body stands at the position in the level, foot and head, without
+touching anything the flags name: collision_fix_pill with no distance to search
+in, and a ray from foot to head, as that test misses a thin beam that goes
+right through the body. */
+static boolean start_scout_has_room(
+	struct start_scout const *scout,
+	unsigned long flags)
+{
+	struct biped_definition const *definition = start_scout_body();
+	real radius = definition->biped.collision_radius;
+	real height = definition->biped.collision_height_standing;
+	real_point3d point = scout->position;
+	real_point3d head = scout->position;
+	real_vector3d up = { { 0.f, 0.f, height } };
+	struct collision_result collision;
+
+	head.z += height;
+	if (scenario_leaf_index_from_point(&point) == NONE ||
+		scenario_leaf_index_from_point(&head) == NONE ||
+		collision_test_vector(flags, &point, &up, NONE, &collision))
+		return FALSE;
+
+	point.z += radius;
+
+	return collision_fix_pill(
+		flags,
+		&point,
+		0.f,
+		height - 2.f * radius,
+		radius,
+		NONE,
+		&point);
+}
+
+/* A step: half a unit on where the way is clear, the ground is at most half a
+unit higher or lower and no steeper than a body can stand on, and a body has
+room between the walls: straight on if it can, else with the smallest turn
+that will do, to the left or to the right. It keeps within 10 units of the
+place, where its first step puts it. */
+static void start_scout_step(
+	struct start_scout *scout,
+	real_point3d const *place)
+{
+	real radius = start_scout_body()->biped.collision_radius;
+	real length = 0.5f;
+	boolean asked = FALSE; /* (a body's room, once a tick: it takes the longest) */
+	short tries;
+
+	if (scout->step_count % START_SCOUT_STEP_COUNT == 0)
+	{
+		scout->position = *place;
+		scout->standing = FALSE;
+		length = 0.f;
+	}
+	else if (scout->step_count % START_SCOUT_STRAIGHT_COUNT == 0)
+	{
+		scout->angle += 2.3999632f; /* (the golden angle: no direction comes twice) */
+	}
+	scout->step_count = (scout->step_count + 1) & SHORT_MAX;
+
+	for (tries = 0; tries < 8 && !asked; tries++)
+	{
+		struct start_scout next = *scout;
+		struct collision_result collision;
+		real_vector3d step;
+
+		next.angle += (scout->turn & 1 ? 0.7f : -0.7f) * (real)((scout->turn + 1) / 2);
+		next.turn = 0;
+		scout->turn++;
+
+		step.i = (length + radius) * (real)cos(next.angle);
+		step.j = (length + radius) * (real)sin(next.angle);
+		step.k = 0.f;
+		next.position.z += 0.5f;
+		if (length > 0.f &&
+			collision_test_vector(
+				_collision_test_for_bipeds_dead_flags,
+				&next.position,
+				&step,
+				NONE,
+				&collision))
+			continue;
+
+		next.position.x += length * (real)cos(next.angle);
+		next.position.y += length * (real)sin(next.angle);
+		if (distance3d(&next.position, place) < 10.f &&
+			collision_test_vector(
+				_collision_test_for_start_ground_flags,
+				&next.position,
+				global_down3d,
+				NONE,
+				&collision) &&
+			collision.plane.n.k > 0.76604444f)
+		{
+			next.position = collision.point;
+			next.position.z += 0.1f;
+			next.standing = TRUE;
+			asked = TRUE;
+			if (start_scout_has_room(&next, _collision_test_for_bipeds_dead_flags))
+				*scout = next;
+		}
+	}
+}
+
+/* The scout's tick for a player who may start (game_engine_should_spawn_player
+asks, every tick): TRUE, he starts at the spot now if no place is free. An
+enemy may be as close as the game lets one be to a start place
+(game_engine_get_distance_rating_for_spawn: 0 is too close, 1 far), but only
+the longer he waits, over a second. */
+boolean player_scout_start_spot(
+	long player_index)
+{
+	struct player_starting_location *places[START_SCOUT_LOCATION_COUNT];
+	struct start_scout *scout = &start_scouts.scouts[0];
+	long wait_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
+	short team_index = (short)player_get(player_index)->team_index;
+	short place_count = 0;
+	short own_place_count = 0;
+	short index;
+	long time = game_time_get();
+	long wait;
+	real rating;
+
+	if (start_scouts.waits[wait_index].last != time - 1)
+		start_scouts.waits[wait_index].since = time;
+	start_scouts.waits[wait_index].last = time;
+	wait = time - start_scouts.waits[wait_index].since;
+	if (wait < START_SCOUT_WAIT_TICKS)
+		return FALSE;
+
+	for (index = 0; index < player_get_starting_location_count(); index++)
+	{
+		struct player_starting_location *place = player_get_starting_location(index);
+
+		if (match_game_type(game_engine->type, 4, place->game_types))
+		{
+			if (++place_count == START_SCOUT_LOCATION_COUNT)
+				return FALSE;
+			if (!game_engine_test_flag(0) || team_index == place->team_index)
+				places[own_place_count++] = place;
+		}
+	}
+	if (own_place_count == 0)
+		return FALSE;
+	if (game_engine_test_flag(0))
+		scout = &start_scouts.scouts[team_index & 1];
+
+	index = scout->step_count / START_SCOUT_STEP_COUNT % own_place_count;
+	if (scout->time != time)
+	{
+		start_scout_step(scout, &places[index]->position);
+		scout->time = time;
+	}
+
+	/* (not beside a flag, a ball, a teleporter or another mark of the games) */
+	if (!scout->standing ||
+		find_netgame_flag(&scout->position, 3.f, 0.f, NONE, NONE) != NONE)
+		return FALSE;
+	rating = game_engine_get_distance_rating_for_spawn(player_index, &scout->position);
+	if (rating <= 0.f ||
+		rating < 1.f - (real)(wait - START_SCOUT_WAIT_TICKS) / TICKS_PER_SECOND ||
+		!start_scout_has_room(scout, _collision_test_for_bipeds_living_flags))
+		return FALSE;
+
+	start_scouts.spot = *places[index];
+	start_scouts.spot.position = scout->position;
+	start_scouts.spot_player_index = player_index;
+	start_scouts.spot_time = time;
+	/* (if the object memory has no room for his unit, he waits again) */
+	start_scouts.waits[wait_index].since = time;
+
+	return TRUE;
+}
+
+/* The spot found this tick for a player whom every place refuses; NULL: none. */
+static struct player_starting_location *player_get_start_spot(
+	long player_index)
+{
+	if (start_scouts.spot_player_index != player_index || start_scouts.spot_time != game_time_get())
+		return NULL;
+
+	return &start_scouts.spot;
+}
+#endif
+
 static void player_spawn(
 	long player_index)
 {
@@ -1283,6 +1526,9 @@ static void player_spawn(
 	long unit_index;
 	long starting_equipment_count;
 	short starting_location_index;
+#ifdef HALO_N64_CUSTOM_MAPS
+	struct player_starting_location *start_spot = NULL;
+#endif
 
 	player = player_get(player_index);
 	saved_unit_index = NONE;
@@ -1333,6 +1579,14 @@ static void player_spawn(
 
 		starting_location_index =
 			(short)find_best_starting_location_index(player_index);
+#ifdef HALO_N64_CUSTOM_MAPS
+		if (starting_location_index == NONE)
+		{
+			start_spot = player_get_start_spot(player_index);
+			if (start_spot)
+				starting_location_index = 0;
+		}
+#endif
 		if (starting_location_index != NONE)
 		{
 			game_globals = scenario_get_game_globals();
@@ -1344,6 +1598,10 @@ static void player_spawn(
 			{
 				starting_location =
 					player_get_starting_location(starting_location_index);
+#ifdef HALO_N64_CUSTOM_MAPS
+				if (start_spot)
+					starting_location = start_spot;
+#endif
 				if (game_engine_running())
 				{
 					multiplayer_information = TAG_BLOCK_GET_ELEMENT(

@@ -249,6 +249,13 @@ void player_add_equipment(
 	short starting_profile_index,
 	boolean reset_equipment);
 
+#ifdef HALO_N64_CUSTOM_MAPS
+/* (the custom cartridge: a spot near the map's few start places, for a player
+who has waited 3 seconds) */
+boolean player_scout_start_spot(
+	long player_index);
+#endif
+
 void players_update_before_game(
 	void);
 void players_update_after_game(
