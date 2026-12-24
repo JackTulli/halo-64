@@ -959,17 +959,24 @@ boolean projectile_update(
 
 			unit_get_center_of_mass(projectile->projectile.target_object_index, &target_point);
 
-			set_real_euler_angles2d(
-				&wander_angles,
-				_pi - periodic_function_evaluate(
-					_periodic_function_wander,
-					((game_time_get() + 3 * DATUM_INDEX_TO_IDENTIFIER(projectile_index)) & UNSIGNED_SHORT_MAX) * (1.0f / 90.0f)) * (_pi / 2.f),
-				periodic_function_evaluate(
-					_periodic_function_wander,
-					((game_time_get() + 7 * DATUM_INDEX_TO_IDENTIFIER(projectile_index)) & UNSIGNED_SHORT_MAX) * (1.0f / 90.0f)) * (_pi * 2.f));
-			vector3d_from_euler_angles2d(&wander_direction, &wander_angles);
+#ifdef HALO_N64
+			/* (near its target it wanders by 0: four sines and two functions
+			for nothing) */
+			if (wander_scale != 0.0f)
+#endif
+			{
+				set_real_euler_angles2d(
+					&wander_angles,
+					_pi - periodic_function_evaluate(
+						_periodic_function_wander,
+						((game_time_get() + 3 * DATUM_INDEX_TO_IDENTIFIER(projectile_index)) & UNSIGNED_SHORT_MAX) * (1.0f / 90.0f)) * (_pi / 2.f),
+					periodic_function_evaluate(
+						_periodic_function_wander,
+						((game_time_get() + 7 * DATUM_INDEX_TO_IDENTIFIER(projectile_index)) & UNSIGNED_SHORT_MAX) * (1.0f / 90.0f)) * (_pi * 2.f));
+				vector3d_from_euler_angles2d(&wander_direction, &wander_angles);
 
-			point_from_line3d(&target_point, &wander_direction, wander_scale, &target_point);
+				point_from_line3d(&target_point, &wander_direction, wander_scale, &target_point);
+			}
 
 			vector_from_points3d(&projectile->object.position, &target_point, &target_vector);
 			cross_product3d(&projectile->object.translational_velocity, &target_vector, &rotation_axis);
