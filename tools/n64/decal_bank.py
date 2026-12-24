@@ -182,7 +182,7 @@ def build(paths, *, definitions=None, campaign=False, pc_expansion=False, pc_map
                             blend=material['blend'], transparent_texels=material['transparent_texels'], offset=offset,
                             sha256=hashlib.sha256(material['payload']).hexdigest()))
     bank = header + index + data
-    return bank, records, dict(maps=maps, materials=entries, cache_bytes=8 * PAYLOAD,
+    return bank, records, dict(maps=maps, materials=entries, cache_bytes=9 * PAYLOAD,
         shared_marks=32, cell=CELL, format='IA8 + tint (r, g, b, darkens)',
         approximation='Source ink alpha-over; multiply neutral white/double-multiply gray removed; first sprite only',
         bank_bytes=len(bank), sha256=hashlib.sha256(bank).hexdigest())
