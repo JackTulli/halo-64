@@ -1,6 +1,7 @@
 """Source-only normalization tests. No Invader, ffmpeg or ROM tools execute."""
 
 import hashlib
+import io
 import json
 from pathlib import Path
 import struct
@@ -249,10 +250,53 @@ class PrepareTests(unittest.TestCase):
             with self.subTest(folder=folder), self.assertRaisesRegex(ValueError, "outside"):
                 prepare.prepare_pc_maps(self.maps, folder, self.tools)
 
+    def xbox_maps(self):
+        folder = self.root / "xbox maps"
+        folder.mkdir()
+        (folder / (prepare.XBOX_HUD_SOURCE + ".map")).write_bytes(xbox_map(prepare.XBOX_HUD_SOURCE))
+        return folder
+
+    def test_cli_stops_without_the_xbox_maps(self):
+        """no Xbox map, given or where the build reads them: nothing runs, the message names the option"""
+        arguments = [str(self.maps), "--work", str(self.work), "--tools", str(self.tools)]
+        for extra in ([], ["--xbox-maps", str(self.root)]):
+            with self.subTest(extra=extra), patch.object(prepare, "XBOX_MAPS", self.root / "none"), \
+                    patch.object(prepare.subprocess, "run") as run, patch("sys.stderr", io.StringIO()) as said:
+                with self.assertRaises(SystemExit):
+                    prepare.main(arguments + extra)
+                run.assert_not_called()
+                self.assertIn("--xbox-maps", said.getvalue())
+        self.assertFalse(self.work.exists())
+
+    def test_cli_finds_the_xbox_maps_where_the_build_reads_them(self):
+        self.assertEqual(prepare.XBOX_MAPS, Path(prepare.__file__).resolve().parents[2] / "build/xbox/disc/maps")
+        folder = self.xbox_maps()
+        for given in (False, True):
+            with self.subTest(given=given), patch.object(prepare, "XBOX_MAPS", self.root / "none" if given else folder), \
+                    patch.object(prepare, "prepare_pc_maps", return_value=self.root / "made/maps") as made, patch("builtins.print"):
+                self.work.mkdir(exist_ok=True)
+                prepare.main([str(self.maps), "--work", str(self.work), "--tools", str(self.tools)] +
+                             (["--xbox-maps", str(folder)] if given else []))
+            self.assertEqual(made.call_args.kwargs["xbox_maps"], folder)
+
+    def test_an_earlier_recipes_folder_is_refused(self):
+        maps = self.root / "pc-prepare-old" / "maps"
+        maps.mkdir(parents=True)
+        prepare.check_recipe(maps)   # (no manifest: not this module's folder)
+        manifest = maps.parent / "manifest.json"
+        for text in ("", "[]", "{}", json.dumps({"recipe": prepare.RECIPE})):
+            manifest.write_text(text)
+            prepare.check_recipe(maps)
+        manifest.write_text(json.dumps({"recipe": {"id": "halo-retail-pc-to-xbox-intermediate-v2"}}))
+        with self.assertRaisesRegex(ValueError, "earlier version of pc_prepare.*intermediate-v2"):
+            prepare.check_recipe(maps)
+
     def test_cli_writes_explicit_worker_result(self):
         fake = FakeTools()
-        with patch.object(prepare.subprocess, "run", fake), patch("tools.n64.tagdefs.TagDefinitions", FakeDefinitions), patch("builtins.print"):
-            prepare.main([str(self.maps), "--work", str(self.work), "--tools", str(self.tools)])
+        with patch.object(prepare.subprocess, "run", fake), patch("tools.n64.tagdefs.TagDefinitions", FakeDefinitions), \
+                patch.object(prepare, "_xbox_hud_images", return_value=frozenset()), patch("builtins.print"):
+            prepare.main([str(self.maps), "--work", str(self.work), "--tools", str(self.tools),
+                          "--xbox-maps", str(self.xbox_maps())])
         result = json.loads((self.work / "result.json").read_text())
         for value in result.values():
             self.assertTrue(Path(value).is_absolute())

@@ -33,6 +33,9 @@ UI_BITMAP = Path("ui/shell/bitmaps/mp_map_grafix.bitmap")
 XBOX_HUD_IMAGES = tuple("ui\\hud\\bitmaps\\combined\\" + name for name in
                         ("hud_unit_meters", "hud_ammo_meters", "hud_ammo_alphas", "hud_unit_backgrounds"))
 XBOX_HUD_SOURCE = "bloodgulch"
+# where the build reads the Xbox maps (n64_build.py): the command line's
+# --xbox-maps, when it is not given
+XBOX_MAPS = Path(__file__).resolve().parents[2] / "build" / "xbox" / "disc" / "maps"
 RECIPE = {
     "id": "halo-retail-pc-to-xbox-intermediate-v3",
     "input_version": 7, "output_version": 5, "maps": EXTRAS,
@@ -65,6 +68,21 @@ def validate_tools(tools):
     if missing:
         raise PCPrepareError("Missing PC conversion tools in the selected trusted tools directory: " + ", ".join(missing))
     return folder
+
+
+def check_recipe(maps):
+    """Refuse the ``maps`` folder of a workspace that an earlier recipe made.
+
+    A folder with no manifest beside it was not made here: it is taken as it is.
+    """
+    try:
+        manifest = json.loads((Path(maps).resolve().parent / "manifest.json").read_text(encoding="utf-8"))
+        made = manifest["recipe"]["id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if made != RECIPE["id"]:
+        raise PCPrepareError(f"{maps}: made by an earlier version of pc_prepare ({made}; this one is {RECIPE['id']}). "
+                             "Run tools.n64.pc_prepare again and give the build the new folder.")
 
 
 def _digest(path):
@@ -503,9 +521,13 @@ def main(argv=None):
     parser.add_argument("maps", type=Path, help="staged retail PC Maps directory")
     parser.add_argument("--work", required=True, type=Path, help="directory for fresh derived workspaces")
     parser.add_argument("--tools", required=True, type=Path, help="explicit trusted Invader/ffmpeg directory")
-    parser.add_argument("--xbox-maps", type=Path,
-                        help=f"the Xbox maps ({XBOX_HUD_SOURCE}.map): its HUD images in place of Halo PC's 2x ones")
+    parser.add_argument("--xbox-maps", type=Path, default=XBOX_MAPS,
+                        help=f"the Xbox maps' folder: {XBOX_HUD_SOURCE}.map's HUD images take the place of Halo PC's, "
+                             "drawn at twice the size (default: build/xbox/disc/maps of this repository)")
     options = parser.parse_args(argv)
+    if not (options.xbox_maps / f"{XBOX_HUD_SOURCE}.map").is_file():
+        parser.error(f"no {XBOX_HUD_SOURCE}.map in {options.xbox_maps}: name the folder of your Xbox maps with "
+                     "--xbox-maps (the HUD's images come from them)")
     output = prepare_pc_maps(options.maps, options.work, options.tools, xbox_maps=options.xbox_maps)
     result = {"maps": str(output.resolve()), "ui_bitmap": str((output.parent / "ui-tags" / UI_BITMAP).resolve())}
     with tempfile.NamedTemporaryFile(mode="w", dir=options.work, prefix=".pc-result-", suffix=".json", encoding="utf-8", delete=False) as stream:
