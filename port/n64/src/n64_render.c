@@ -110,7 +110,7 @@ static filter_options_t wide_display_filters(int width, interlace_mode_t interla
 /* an object smaller than this on screen is drawn in its far version */
 #define FAR_PIXELS 24.0f
 #ifndef GUARD_BAND_SCALE
-#define GUARD_BAND_SCALE 4
+#define GUARD_BAND_SCALE 2
 #endif
 
 enum
@@ -2100,9 +2100,13 @@ void n64_render_initialize(void)
 		ahead of the RSP the world's later batches and objects were drawn
 		with the weapon's 16-unit far plane: distant terrain came and went */
 		renderer.viewports[i] = t3d_viewport_create_buffered(2 * (FRAMES_IN_FLIGHT + 1));
-		/* triangles reaching past four times the view are clipped (the
-		RDP's scissor trims the rest): Halo's big floors and walls near the
-		eye made the RSP clip a lot with tiny3d's default of two */
+		/* triangles reaching past twice the view are clipped (the RDP's
+		scissor trims the rest), tiny3d's default. At four times (fewer
+		clipped on the RSP) a big floor or wall near the eye kept its parts
+		far off the screen's sides, close to the eye: the triangle setup
+		scales 1/w by each triangle's nearest corner, so the texture's
+		1/32-texel step was magnified over the whole triangle and its
+		texture swam as the eye moved */
 		renderer.viewports[i].guardBandScale = GUARD_BAND_SCALE;
 	}
 	{
