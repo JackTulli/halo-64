@@ -14,6 +14,10 @@ one reads its name.
 An open file is libdragon's own (dfs_open_file_t), made here and used by its
 dfs_read, dfs_seek, dfs_tell, dfs_size and dfs_close. Directories are not
 listed: nothing here does.
+
+A map's image is read ahead. libdragon's asset loader unpacks it from reads
+of 128 bytes, some 15,000 for the largest map, and each was a DMA of its own
+that the loader waited for.
 */
 
 #include <libdragon.h>
@@ -40,6 +44,21 @@ struct dfs_file { uint32_t hash, name /* its length << 20, its place */, place, 
 _Static_assert(sizeof(struct dfs_root) == 16 && sizeof(struct dfs_table) == 16 && sizeof(struct dfs_file) == 16,
 	"a cache line each");
 struct dfs_open_file { uint32_t size, at, address; };
+struct open_file
+{
+	struct dfs_open_file file; /* (first: a handle is its address) */
+	int ahead; /* a struct ahead_file */
+};
+/* two blocks of the file in memory, the even ones and the odd ones: one is
+read from while the next comes in */
+#define AHEAD_BLOCK 1024
+struct ahead_file
+{
+	struct open_file open;
+	uint32_t number[2]; /* the block's in the file, from 1; 0: none yet */
+	uint64_t ticket[2]; /* its DMA */
+	uint8_t block[2][AHEAD_BLOCK] __attribute__((aligned(16)));
+};
 #define DFS_ROOT 0xFFFFFFFF
 /* (the longest name of a file's we ask for is 35) */
 #define NAME_BYTES 96
@@ -170,8 +189,9 @@ pi_addr_t __wrap_dfs_rom_addr(const char *path)
 
 static void *file_open(char *name, int flags)
 {
-	struct dfs_open_file *file;
-	uint32_t size, address;
+	struct ahead_file *file;
+	uint32_t size, address, length = strlen(name);
+	int ahead = length > 4 && !strcmp(name + length - 4, ".map");
 
 	if ((flags & O_ACCMODE) != O_RDONLY)
 	{
@@ -179,12 +199,15 @@ static void *file_open(char *name, int flags)
 		return NULL;
 	}
 	address = find_file(name, &size);
-	if (!address || !(file = malloc(sizeof(*file))))
+	ahead = ahead && !(address & 1);
+	if (!address || !(file = memalign(16, ahead ? sizeof(struct ahead_file) : sizeof(struct open_file))))
 	{
 		errno = address ? ENOMEM : ENOENT;
 		return NULL;
 	}
-	*file = (struct dfs_open_file){ size, 0, address };
+	file->open = (struct open_file){ { size, 0, address }, ahead };
+	if (ahead)
+		file->number[0] = file->number[1] = 0;
 	/* (a handle is the physical address: dfs_open's) */
 	return (void *)PhysicalAddr(file);
 }
@@ -206,10 +229,53 @@ static int file_seek(void *file, int at, int from)
 	return -1;
 }
 
+static void fetch(struct ahead_file *file, uint32_t number)
+{
+	int slot = number & 1;
+	uint32_t from = (number - 1) * AHEAD_BLOCK, left = file->open.file.size - from;
+
+	data_cache_hit_invalidate(file->block[slot], AHEAD_BLOCK);
+	file->ticket[slot] = dma_read_raw_async(file->block[slot], file->open.file.address + from,
+		left < AHEAD_BLOCK ? (left + 1) & ~1 : AHEAD_BLOCK);
+	file->number[slot] = number;
+}
+
+static int read_ahead(struct ahead_file *file, uint8_t *to, int size)
+{
+	struct dfs_open_file *f = &file->open.file;
+	uint32_t left = f->size - f->at;
+	int got = 0;
+
+	if (size > 0 && (uint32_t)size < left)
+		left = size;
+	while (left && size > 0)
+	{
+		uint32_t number = f->at / AHEAD_BLOCK + 1, in = f->at % AHEAD_BLOCK, count = AHEAD_BLOCK - in;
+		int slot = number & 1;
+
+		if (count > left)
+			count = left;
+		if (file->number[slot] != number)
+			fetch(file, number);
+		if (file->number[!slot] != number + 1 && number * AHEAD_BLOCK < f->size)
+			fetch(file, number + 1);
+		dma_wait_finished(file->ticket[slot]);
+		memcpy(to + got, file->block[slot] + in, count);
+		f->at += count;
+		got += count;
+		left -= count;
+	}
+	return got;
+}
+
 static int file_read(void *file, uint8_t *to, int size)
 {
-	int got = dfs_read(to, 1, size, (uint32_t)file);
+	struct open_file *open = VirtualCachedAddr(file);
+	int got;
 
+	if (open->ahead)
+		return read_ahead((struct ahead_file *)open, to, size);
+	got = dfs_read(to, 1, size, (uint32_t)file);
 	if (got >= 0)
 		return got;
 	errno = EINVAL;
@@ -218,6 +284,9 @@ static int file_read(void *file, uint8_t *to, int size)
 
 static int file_close(void *file)
 {
+	/* (none comes in any more, where the next block of the heap will be) */
+	if (((struct open_file *)VirtualCachedAddr(file))->ahead)
+		dma_wait();
 	return dfs_close((uint32_t)file) == DFS_ESUCCESS ? 0 : -1;
 }
 

@@ -29,10 +29,14 @@ typedef uint32_t pi_addr_t;
 #define PhysicalAddr(p) ((uintptr_t)(p))
 #define VirtualCachedAddr(p) (p)
 #define data_cache_hit_writeback_invalidate(p, n) assert(!((uintptr_t)(p) & 15))
+#define data_cache_hit_invalidate(p, n) assert(!(((uintptr_t)(p) | (n)) & 15))
 void dma_read(void *to, uint32_t from, unsigned long bytes);
+uint64_t dma_read_raw_async(void *to, uint32_t from, unsigned long bytes);
+void dma_wait_finished(uint64_t ticket), dma_wait(void);
 uint32_t io_read(uint32_t from);
-int dfs_seek(uint32_t, int, int), dfs_tell(uint32_t), dfs_size(uint32_t), dfs_close(uint32_t);
-int dfs_read(void *, int, int, uint32_t);
+/* (a handle is an address, and this computer's has 64 bits: run()) */
+int dfs_seek(uintptr_t, int, int), dfs_tell(uintptr_t), dfs_size(uintptr_t), dfs_close(uintptr_t);
+int dfs_read(void *, int, int, uintptr_t);
 """
 
 SYSTEM = """
@@ -58,17 +62,109 @@ void dma_read(void *to, uint32_t from, unsigned long bytes)
     memcpy(to, rom + from, (long)(from + bytes) <= rom_bytes ? bytes : rom_bytes - from);
     reads++;
 }
+/* (a DMA that writes nothing before somebody waits for it, one after the
+other; until then its block holds other bytes) */
+static struct { void *to; uint32_t from; unsigned long bytes; } queue[8];
+static uint64_t asked, done, waits;
+uint64_t dma_read_raw_async(void *to, uint32_t from, unsigned long bytes)
+{
+    assert(!((uintptr_t)to & 7) && !(from & 1) && !(bytes & 1) && bytes && asked - done < 8);
+    queue[asked % 8].to = to; queue[asked % 8].from = from; queue[asked % 8].bytes = bytes;
+    memset(to, 0xA5, bytes);
+    return ++asked;
+}
+void dma_wait_finished(uint64_t ticket)
+{
+    assert(ticket && ticket <= asked);
+    for (; done < ticket; done++, waits++)
+        dma_read(queue[done % 8].to, queue[done % 8].from, queue[done % 8].bytes);
+}
+void dma_wait(void) { if (asked) dma_wait_finished(asked); }
 uint32_t io_read(uint32_t from) { return 0; }
 pi_addr_t rompak_search_ext(const char *ext, size_t *size) { return 0; }
 int attach_filesystem(const char *prefix, filesystem_t *files) { return 0; }
-int dfs_seek(uint32_t f, int a, int b) { return 0; }
-int dfs_tell(uint32_t f) { return 0; }
-int dfs_size(uint32_t f) { return 0; }
-int dfs_close(uint32_t f) { return 0; }
-int dfs_read(void *to, int a, int b, uint32_t f) { return 0; }
+/* (libdragon's: a place before the file is its start, one behind it its end) */
+int dfs_seek(uintptr_t f, int to, int from)
+{
+    struct dfs_open_file *file = (void *)f;
+    long at = (from == SEEK_CUR ? (long)file->at : from == SEEK_END ? (long)file->size : 0) + to;
+    file->at = at < 0 ? 0 : at < (long)file->size ? at : file->size;
+    return DFS_ESUCCESS;
+}
+int dfs_tell(uintptr_t f) { return ((struct dfs_open_file *)f)->at; }
+int dfs_size(uintptr_t f) { return ((struct dfs_open_file *)f)->size; }
+/* a closed file's memory is another's: no DMA may still be on its way there */
+int dfs_close(uintptr_t f)
+{
+    for (uint64_t i = done; i < asked; i++)
+    {
+        uintptr_t to = (uintptr_t)queue[i % 8].to;
+        if (to >= f && to < f + sizeof(struct ahead_file)) { fprintf(stderr, "a file closed while its DMA runs\\n"); exit(3); }
+    }
+    free((void *)f);
+    return DFS_ESUCCESS;
+}
+static struct ahead_file *ahead_file(uint32_t size)
+{
+    struct ahead_file *file;
+    assert(!posix_memalign((void **)&file, 16, sizeof(*file)));
+    memset(file, 0xEE, sizeof(*file));
+    file->open.file = (struct dfs_open_file){ size, 0, 0x10000000 };
+    file->open.ahead = 1;
+    file->number[0] = file->number[1] = 0;
+    return file;
+}
+/* a map's file read in pieces of all sizes, with jumps, against its bytes,
+and closed at any moment, as the C library does it */
+static int read_test(void)
+{
+    static uint8_t bytes[70001], to[5000];
+    for (int size = 0; size <= 70001; size = size < 4200 ? size + 131 : size + 21987)
+    {
+        struct ahead_file *file;
+        srand(size);
+        rom = bytes; rom_bytes = sizeof(bytes);
+        for (int i = 0; i < size; i++) bytes[i] = rand() >> 7;
+        file = ahead_file(size);
+        for (int i = 0; i < 3000; i++)
+        {
+            int kind = rand() % 40, want = kind ? 128 : rand() % 5000, at = file->open.file.at;
+            int got = file_read(file, to, want);
+            assert(got == (want < size - at ? want : size - at) && !memcmp(to, bytes + at, got));
+            assert(file->open.file.at == at + got);
+            if (got < want || !(rand() % 60))
+            {
+                int next = rand() % (size + 1), from = rand() % 3;
+                at = file->open.file.at;
+                assert(file_seek(file, next - (from == SEEK_CUR ? at : from == SEEK_END ? size : 0), from) == next);
+            }
+            if (!(rand() % 200))
+            {
+                assert(!file_close(file));
+                file = ahead_file(size);
+            }
+        }
+        assert(!file_read(file, to, 0));
+        assert(!file_close(file));
+    }
+    /* closed after its first read: the next block is on its way */
+    struct ahead_file *file = ahead_file(65536);
+    assert(file_read(file, to, 128) == 128 && asked > done);
+    assert(!file_close(file));
+    /* once through a file of 64 KB: a DMA for each KB */
+    reads = 0;
+    file = ahead_file(65536);
+    while (file_read(file, to, 128)) ;
+    assert(!file_close(file));
+    printf("%ld\\n", reads);
+    return 0;
+}
+int dfs_read(void *to, int a, int b, uintptr_t f) { return 0; }
 /* the image's file, a file with a path a line: the place and size of each */
+void *memalign(size_t to, size_t bytes) { void *p; return posix_memalign(&p, to, bytes) ? 0 : p; }
 int main(int count, char **arguments)
 {
+    if (count == 1) return read_test();
     FILE *f = fopen(arguments[1], "rb"); char path[256];
     fseek(f, 0, SEEK_END); rom_bytes = ftell(f); rewind(f);
     rom = malloc(rom_bytes); fread(rom, 1, rom_bytes, f);
@@ -128,27 +224,35 @@ def real_image(path):
     return files, bytes(out)
 
 
-def search(data, names):
+def run(data=None, names=()):
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         (work / "libdragon.h").write_text(LIBDRAGON)
         (work / "system.h").write_text(SYSTEM)
-        (work / "malloc.h").write_text("#include <stdlib.h>\n")
+        (work / "malloc.h").write_text("#include <stdlib.h>\nvoid *memalign(size_t, size_t);\n")
         # (of n64.h only what this file declares)
         header = (ROOT / "port/n64/src/n64.h").read_text()
         (work / "n64.h").write_text("\n".join(line for line in header.splitlines() if "romfs" in line.lower()
                                               and line.startswith(("#define", "int ", "void "))) + "\n")
-        (work / "n64_romfs.c").write_text((ROOT / "port/n64/src/n64_romfs.c").read_text())
+        # (the C library's functions take a handle of 32 bits)
+        source = (ROOT / "port/n64/src/n64_romfs.c").read_text()
+        (work / "n64_romfs.c").write_text(source.replace("(uint32_t)file", "(uintptr_t)file"))
         (work / "harness.c").write_text(HARNESS)
-        (work / "image").write_bytes(data)
-        (work / "names").write_text("".join(name + "\n" for name in names))
+        command = [str(work / "harness")]
+        if data is not None:
+            (work / "image").write_bytes(data)
+            (work / "names").write_text("".join(name + "\n" for name in names))
+            command += [str(work / "image"), str(work / "names")]
         subprocess.run([COMPILER, "-O1", "-w", "-I", str(work), str(work / "harness.c"),
                         "-o", str(work / "harness")], check=True)
-        run = subprocess.run([str(work / "harness"), str(work / "image"), str(work / "names")],
-                             capture_output=True, text=True)
-        if run.returncode:
-            raise RuntimeError(run.stderr[-2000:])
-        return [tuple(map(int, line.split())) for line in run.stdout.splitlines()]
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError(result.stderr[-2000:])
+        return [tuple(map(int, line.split())) for line in result.stdout.splitlines()]
+
+
+def search(data, names):
+    return run(data, names)
 
 
 def check(test, files, data):
@@ -174,6 +278,9 @@ class RomFiles(unittest.TestCase):
     def test_few_files(self):
         for names in ([], ["one"], ["one", "two"], ["one", "two", "three/four"]):
             check(self, *image(names))
+
+    def test_read_ahead(self):
+        self.assertEqual(run(), [(64,)])
 
     def test_names_with_one_hash(self):
         # ("Aa" and "BB" have one hash, so have all their pairs)

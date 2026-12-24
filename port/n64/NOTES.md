@@ -559,6 +559,11 @@ running notebook. Paths are relative to `source/`.
   on the cartridge instead. A thousand sound files more would still make
   each search longer, so they are one bank file read at offsets (libdragon's `wav64_loadfd` takes an open file at its position;
   declared in wav64_internal.h only).
+- The asset loader unpacks a map's image from reads of 128 bytes, each a DMA
+  that it waited for (15,000 for Infinity). n64_romfs.c reads the maps' files
+  ahead, 1 KB at a time in two blocks: Infinity's image in 1.73 s instead of
+  2.06 to 2.25 in the emulator (ares), for 2 KB of heap while the file is
+  open.
 - A stereo wav64 takes two mixer channels (the music: 0 and 1).
 - `mixer_ch_alloc` plans a voice: a free one, else the lowest priority,
   quietest, oldest; `mixer_ch_play` resets the priority, so set it after.
