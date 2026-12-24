@@ -345,6 +345,9 @@ void render_debug_collision_edge(
 /* ---------- globals */
 
 static struct collision_bsp_usage_times collision_bsp_usage_times = { 0 };
+#ifdef HALO_N64
+void (*n64_sphere_test_more_leaves)(long leaf_index);
+#endif
 
 /* ---------- public code */
 
@@ -1800,6 +1803,12 @@ static void bsp3d_test_sphere_recursive(
 			data->result->leaf_indices[data->result->leaf_count] = leaf_index;
 			data->result->leaf_count++;
 		}
+#ifdef HALO_N64
+		else if (n64_sphere_test_more_leaves)
+		{
+			n64_sphere_test_more_leaves(leaf_index);
+		}
+#endif
 
 		for (
 			reference_index = leaf->first_bsp2d_reference_index;
