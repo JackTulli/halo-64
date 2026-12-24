@@ -129,12 +129,17 @@ enum
 	MAXIMUM_NETWORK_MACHINE_COUNT = 4,
 #endif
 
+#if defined(HALO_N64) && !defined(HALO_N64_ONLINE)
+	/* a local game asks only for the update that it has just built, and its
+	client holds one frame's ticks: at most seven (game_time_update), and the
+	number of updates is a power of two */
+	MAXIMUM_SERVER_UPDATES = 1,
+	MAXIMUM_CLIENT_UPDATES = 8,
+#elif defined(HALO_N64)
 	MAXIMUM_SERVER_UPDATES = 32,
-#ifdef HALO_N64
-	/* a local game holds an update or two (the N64 plays no networked games):
-	50 KB of the N64's memory */
 	MAXIMUM_CLIENT_UPDATES = 32,
 #else
+	MAXIMUM_SERVER_UPDATES = 32,
 	MAXIMUM_CLIENT_UPDATES = 128,
 #endif
 
@@ -910,6 +915,15 @@ void update_client_handle_server_update(
 			error(_error_silent, "failed to get an update (#%d); sp scenario= '%s'", update_number, main_get_map_name());
 			error(_error_silent, "if you're in a multiplayer game, you might be out of sync now");
 			error(_error_silent, "if you're playing single player/coop, you can probably ignore this");
+#if defined(HALO_N64) && !defined(HALO_N64_ONLINE) && !defined(N64_STRIP_TEST_FLAGS)
+			{
+				/* (a local game's updates are as many as it needs, no more: a
+				developer's program stops where one is lost) */
+				extern void n64_fatal(const char *text);
+
+				n64_fatal("an update of the local game was lost (MAXIMUM_CLIENT_UPDATES)");
+			}
+#endif
 		}
 	}
 
