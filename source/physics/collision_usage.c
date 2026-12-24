@@ -217,11 +217,15 @@ short global_current_collision_user_depth = 0;
 
 short global_current_collision_users[MAXIMUM_COLLISION_USER_STACK_DEPTH];
 
+/* the log feeds only a debug display: neither kept nor drawn on the N64 */
+#ifndef HALO_N64
 struct collision_period collision_usage_buffer[NUMBER_OF_COLLISION_TIME_PERIODS];
 struct collision_period collision_usage_current;
+#endif
 
 /* ---------- public code */
 
+#ifndef HALO_N64
 static int collision_log_compare_overall_usage(
 	void const *left_pointer,
 	void const *right_pointer)
@@ -238,11 +242,14 @@ static int collision_log_compare_overall_usage(
 
 	return left_calls < right_calls;
 }
+#endif
 
 void collision_log_initialize(
 	void)
 {
+#ifndef HALO_N64
 	memset(&collision_usage_buffer, 0, sizeof(collision_usage_buffer));
+#endif
 
 	match_assert("c:\\halo\\SOURCE\\physics\\collision_usage.c", 150, global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH);
 
@@ -264,15 +271,13 @@ static void collision_log_store_period(
 	short time_period,
 	boolean unused)
 {
-#ifdef HALO_N64
-	/* the collision log feeds only a debug display: off on the N64 */
-	return;
-#endif
+#ifndef HALO_N64
 	match_assert("c:\\halo\\SOURCE\\physics\\collision_usage.c", 167, collision_usage_current_period == NONE);
 	match_assert("c:\\halo\\SOURCE\\physics\\collision_usage.c", 168, (time_period >= 0) && (time_period < NUMBER_OF_COLLISION_TIME_PERIODS));
 
 	memset(&collision_usage_current, 0, sizeof(collision_usage_current));
 	collision_usage_current_period = time_period;
+#endif
 
 	return;
 }
@@ -296,9 +301,7 @@ void collision_log_continue_period(
 void collision_log_end_period(
 	void)
 {
-#ifdef HALO_N64
-	return;
-#endif
+#ifndef HALO_N64
 	match_assert("c:\\halo\\SOURCE\\physics\\collision_usage.c", 198,
 		(collision_usage_current_period >= 0) && (collision_usage_current_period < NUMBER_OF_COLLISION_TIME_PERIODS));
 
@@ -306,10 +309,12 @@ void collision_log_end_period(
 
 	collision_usage_buffer[collision_usage_current_period] = collision_usage_current;
 	collision_usage_current_period = NONE;
+#endif
 
 	return;
 }
 
+#ifndef HALO_N64
 static void collision_log_format_usage(
 	char *buffer,
 	struct collision_log const *usage)
@@ -332,10 +337,12 @@ static void collision_log_format_usage(
 
 	return;
 }
+#endif
 
 void collision_log_render(
 	void)
 {
+#ifndef HALO_N64
 	if (collision_log_render_enable)
 	{
 		char line_buffer[2048];
@@ -533,10 +540,12 @@ void collision_log_render(
 			}
 		}
 	}
+#endif
 
 	return;
 }
 
+#ifndef HALO_N64
 static short collision_log_get_current_user(
 	short collision_function)
 {
@@ -577,6 +586,7 @@ static short collision_log_get_current_user(
 
 	return user;
 }
+#endif
 
 void collision_log_start_time(
 	LARGE_INTEGER *start_time)
@@ -599,10 +609,11 @@ void collision_log_end_time(
 	short collision_function,
 	__int64 start_time)
 {
+#ifndef HALO_N64
 	LARGE_INTEGER end_time;
 	short user;
 
-#if defined(HALO_XBOX) || defined(HALO_N64)
+#ifdef HALO_XBOX
 	if (!collision_log_render_enable)
 		return;
 #endif
@@ -617,6 +628,7 @@ void collision_log_end_time(
 		collision_usage_current.function[collision_function]
 			.usage_by_user[user].elapsed_time += elapsed_time;
 	}
+#endif
 
 	return;
 }
@@ -624,9 +636,7 @@ void collision_log_end_time(
 void collision_log_usage(
 	short collision_function)
 {
-#ifdef HALO_N64
-	return;
-#endif
+#ifndef HALO_N64
 	short user;
 
 #ifdef HALO_XBOX
@@ -641,6 +651,7 @@ void collision_log_usage(
 		collision_usage_current.function[collision_function]
 			.usage_by_user[user].calls++;
 	}
+#endif
 
 	return;
 }
@@ -648,6 +659,7 @@ void collision_log_usage(
 void collision_log_display(
 	char *buffer)
 {
+#ifndef HALO_N64
 	if (collision_usage_buffer[0].reset_upon_next_use)
 	{
 		sprintf(
@@ -675,6 +687,7 @@ void collision_log_display(
 				.function[_collision_function_vector_intersect_bsp_object]
 				.total_all_users.calls);
 	}
+#endif
 
 	return;
 }
