@@ -55,6 +55,10 @@ static inline unsigned n64_div255(unsigned x)
 unsigned long n64_heap_describe(char *text, unsigned long size);
 int n64_heap_pieces(unsigned long *sizes, int max, unsigned long least);
 unsigned long n64_heap_top(char **start);
+unsigned long n64_heap_if_freed(void *block, unsigned long *largest);
+unsigned n64_rdram_banks(const void *start, unsigned long size);
+extern unsigned n64_surface_banks;
+int n64_display_home_has(const void *block);
 void *n64_uncached_block(int align, unsigned long size, int reserve);
 /* such a block from the heap (malloc_uncached's too) resized where it is:
 whether it can grow to size bytes there, and the resize (n64_main.c) */

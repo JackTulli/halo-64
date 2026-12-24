@@ -1228,7 +1228,7 @@ them. What is taken is kept even if it is less than count: display_init
 takes its buffers from it first, and a z-buffer still missing has
 game_display_init's other routes (the maps' home). Nothing is taken when
 the heap's chunks do not add up (n64_heap_pieces -1) */
-static void game_room_take(int count)
+static __attribute__((cold, noinline)) void game_room_take(int count)
 {
 	unsigned long sizes[16];
 	void *spare[GAME_ROOM_SPARES];
@@ -1294,6 +1294,109 @@ static void game_room_take(int count)
 		free(spare[--spares]);
 }
 
+/* The z-buffer in other 1 MB RDRAM banks than the colour buffers the RDP
+draws the 3D into. The RDP reads and writes the z-buffer between its reads
+and writes of the colour buffer, pixel by pixel. RDRAM keeps one row open in
+each bank. With both buffers in one bank, each switch between them opens a
+row again; in two banks each keeps its row.
+
+The z-buffer is first made where it always was. If it shares no bank with
+the colour buffers, it stays there. Else it is moved only where the heap
+loses no free byte by it:
+- It may have been made in the maps' home. The home is the block reserved
+  at boot for a map's image (n64_game.c); the display may borrow its free
+  part. Such a z-buffer moves to the first 1 MB bank start above its own
+  bank that the colour buffers do not touch. It moves only if it fits there
+  before the end of the home's free part. The home is not heap, and nothing
+  else uses its free part while the display is there.
+- If it was made on the heap, it moves to a block taken from the top of the
+  heap's room with sbrk_top, under the game's stack (libdragon's display
+  takes its own z-buffer from there too). The move is kept only if the heap,
+  with the old z-buffer freed, has as many free bytes as before, and a block
+  for malloc to give either as large as before or of ZBUF_KEEP_LARGEST (1
+  MB) at least (n64_heap_if_freed counts newlib's page and trim rules). The
+  condition that preserves the largest block holds when the old z-buffer
+  lay next to malloc's top chunk and its pages go back to the room. The 1
+  MB condition accepts a smaller largest block, still of 1 MB or more: the
+  old z-buffer's hole may stay apart from it.
+  The free total does not shrink, but the heap's layout changes, and as
+  with any layout change a later request is not proved to fit where it
+  fitted before. This trade was chosen from measurements in the emulator
+  (ares): on the maps where the 1 MB condition moves the z-buffer, the
+  largest block left is over 1.1 MB larger than what the game took from
+  the heap later in a short scene, and the lowest free heap matched the one
+  without the move within the 3-6 KB that two runs differ by where nothing
+  moves. On a map whose largest block is under 1 MB the 1 MB condition does
+  not apply.
+- Otherwise it stays: no room, a smaller heap, a smaller largest block
+  under 1 MB, or the display made in the room's blocks (game_room: heap
+  blocks the renderer holds for the display when the heap is tight, also
+  when a try at more detail found no room and the display is made again). So
+  it stays on the PC Expansion's Infinity and Custom Edition's Yoyorast
+  Island.
+The RDP does the same work; only the z-buffer's address changes.
+
+A z-buffer taken from the heap's top lies at or above libdragon's __heap_top
+(the heap's chunks and the maps' home lie below it). zbuf_free gives it back
+to the top when the display has no room blocks; it must then be the last
+block taken from the top. A z-buffer in the room's blocks stays with them,
+even if they came from the top, and goes back with them */
+extern char *__heap_top;
+#define ZBUF_KEEP_LARGEST (1024UL * 1024)
+#define ZBUF_BYTES (320UL * 240 * 2)
+
+static __attribute__((cold, noinline)) void zbuf_free(void)
+{
+	uint8_t *zbuf = game_zbuf.buffer ? CachedAddr(game_zbuf.buffer) : NULL;
+
+	if (zbuf && zbuf >= (uint8_t *)__heap_top && !game_room_count)
+	{
+		if (zbuf != (uint8_t *)__heap_top)
+			n64_fatal("z-buffer not at the heap's top");
+		sbrk_top(-(int)ZBUF_BYTES);
+	}
+	else if (zbuf)
+		surface_free(&game_zbuf);
+	game_zbuf = (surface_t){0};
+}
+
+static __attribute__((cold, noinline)) void zbuf_apart(unsigned colour, int heap_too)
+{
+	unsigned long home_size, total, largest, total_after, largest_after;
+	uint8_t *zbuf = game_zbuf.buffer ? CachedAddr(game_zbuf.buffer) : NULL, *home, *at;
+
+	if (!zbuf || !(n64_rdram_banks(zbuf, ZBUF_BYTES) & colour))
+		return;
+	if (n64_display_home_has(zbuf))
+	{
+		/* (the bank starts above its own) */
+		home = n64_map_home_free_part(&home_size);
+		at = (uint8_t *)(((uintptr_t)zbuf | 0xFFFFF) + 1);
+		while (home && at + ZBUF_BYTES <= home + home_size && n64_rdram_banks(at, ZBUF_BYTES) & colour)
+			at += 1 << 20;
+		if (!home || at + ZBUF_BYTES > home + home_size)
+			return;
+	}
+	else
+	{
+		if (!heap_too || !(total = n64_heap_if_freed(NULL, &largest)) || (at = sbrk_top((int)ZBUF_BYTES)) == (void *)-1)
+			return;
+		total_after = n64_heap_if_freed(zbuf, &largest_after);
+		/* (at a 64-byte place, as surface_alloc's: the top is, its blocks
+		being whole surfaces and the game's stack; if not, kept where it is) */
+		if ((uintptr_t)at & 63 || n64_rdram_banks(at, ZBUF_BYTES) & colour || total_after < total ||
+			(largest_after < largest && largest_after < ZBUF_KEEP_LARGEST))
+		{
+			sbrk_top(-(int)ZBUF_BYTES);
+			return;
+		}
+	}
+	/* (freeing a surface in the home is nothing) */
+	surface_free(&game_zbuf);
+	data_cache_hit_invalidate(at, ZBUF_BYTES);
+	game_zbuf = surface_make_linear(UncachedAddr(at), FMT_RGBA16, 320, 240);
+}
+
 /* The game's display, and its z-buffer made right after its three buffers,
 in the same place (the menu keeps that place for them: GAME_DISPLAY_BYTES).
 libdragon's display_get_zbuf took it from the heap's top or, failing that,
@@ -1302,12 +1405,13 @@ the loading frame after the menu, drawn while the menu's things (its logo,
 its scene) were still in memory, cleared and drew its depth over the first
 150 KB of RAM, the game's code (every map then crashed in the first
 function it ran from there, bipeds_dispose_from_old_map) */
-static void game_display_init(void)
+static __attribute__((cold, noinline)) void game_display_init(void)
 {
 	static int first = 1;
 	unsigned long available;
 	void *home = n64_map_home_free_part(&available);
 	int buffers = available == 0 ? 2 : 3;
+	unsigned colour;
 	if (game_room_count)
 	{
 		n64_display_set_room(game_room, game_room_sizes, game_room_whole, game_room_count);
@@ -1318,14 +1422,17 @@ static void game_display_init(void)
 		n64_display_lend(home, available);
 		home_in_use = 1;
 	}
+	n64_surface_banks = 0;
 	display_init(RESOLUTION_320x240, DEPTH_16_BPP, buffers, GAMMA_NONE, display_filters());
-	if (game_zbuf.buffer)
-		surface_free(&game_zbuf);
+	colour = n64_surface_banks;
+	zbuf_free();
 	game_zbuf = surface_alloc(FMT_RGBA16, 320, 240);
 	n64_display_lend(NULL, 0);
 	n64_display_lend_room(0);
 	if (!game_zbuf.buffer)
 		game_zbuf = game_zbuf_made_room();
+	/* (not out of the room's blocks: those are lent and given back as one) */
+	zbuf_apart(colour, !game_room_count);
 	first = 0;
 	screen_width = 320;
 	screen_height = 240;
@@ -1334,7 +1441,7 @@ static void game_display_init(void)
 }
 
 /* the display closed, the game's z-buffer with it */
-static void game_display_close(void)
+static __attribute__((cold, noinline)) void game_display_close(void)
 {
 	/* (display_close with the CPU's interrupts off: libdragon's
 	vi_wait_vblank, with which display_close waits for the blanked picture
@@ -1351,9 +1458,7 @@ static void game_display_close(void)
 	disable_interrupts();
 	display_close();
 	enable_interrupts();
-	if (game_zbuf.buffer)
-		surface_free(&game_zbuf);
-	game_zbuf = (surface_t){0};
+	zbuf_free();
 	if (hud3d.buffer)
 		surface_free(&hud3d);
 	hud3d = (surface_t){0};
@@ -1636,7 +1741,7 @@ static unsigned long model_texture_allocation(int texture);
 
 /* the room the models of the world's objects take (above) and the headroom:
 what a 640 HUD must leave free */
-static unsigned long hud_detail_models_room(void)
+static __attribute__((cold, noinline)) unsigned long hud_detail_models_room(void)
 {
 	short *tags = malloc(HUD_DETAIL_MODELS * sizeof(short));
 	unsigned char *counted = models.header ? calloc(models.header->texture_count + 1, 1) : NULL;
@@ -1733,6 +1838,9 @@ static int try_hud_detail(void)
 		home_in_use = 0;
 		return 0;
 	}
+	/* (the 3D's colour is hud3d's: the display's buffers get the HUD and
+	the views' copies, which use no z) */
+	zbuf_apart(n64_rdram_banks(hud3d.buffer, (unsigned long)hud3d.stride * hud3d.height), 1);
 	screen_width = width;
 	screen_height = height;
 	hud_scale_x = 640 / width;
@@ -1774,7 +1882,7 @@ resolution, 640x240 at 240p: twice the pixels across, the same lines (300
 KB each, three buffers or two), else 520x240, else 480x240. Neither
 fitting: 320x240 as it was and a word on the screen. */
 #define FIRST_HIGH_DETAIL_MODE 2
-static void try_high_detail(void)
+static __attribute__((cold, noinline)) void try_high_detail(void)
 {
 	static const struct
 	{

@@ -117,7 +117,7 @@ extern char *__heap_end, *__heap_top;
 
 #define HEAP_PIECE (64 * 1024)
 
-unsigned long n64_heap_describe(char *text, unsigned long size)
+__attribute__((cold)) unsigned long n64_heap_describe(char *text, unsigned long size)
 {
 	char *base = __malloc_sbrk_base, *top = __malloc_av_[2], *chunk;
 	unsigned long largest = 0, length = 0, between = 0, between_bytes = 0, first_used = 0;
@@ -183,7 +183,7 @@ max of them, the smallest first: a request of a chunk's size less malloc's
 when the walk does not add up to malloc's own count of free memory
 (mallinfo, the top chunk included): the chunks are then not laid out as
 this expects. */
-int n64_heap_pieces(unsigned long *sizes, int max, unsigned long least)
+__attribute__((cold)) int n64_heap_pieces(unsigned long *sizes, int max, unsigned long least)
 {
 	char *base = __malloc_sbrk_base, *top = __malloc_av_[2], *chunk;
 	unsigned long total = 0;
@@ -212,6 +212,80 @@ int n64_heap_pieces(unsigned long *sizes, int max, unsigned long least)
 	}
 	total += *(unsigned long *)(top + 4) & ~3UL;
 	return chunk == top && total == (unsigned long)mallinfo().fordblks ? count : -1;
+}
+
+/* newlib's malloc (dlmalloc 2.6.4): a chunk is 16 bytes at least (MINSIZE);
+the top chunk grows by an sbrk of whole 4,096-byte pages for the WHOLE
+request (nb + __malloc_top_pad + MINSIZE, not only what the top lacks); a
+free that leaves the top chunk at __malloc_trim_threshold or more gives the
+whole pages above __malloc_top_pad + MINSIZE back to sbrk (the trim) */
+extern unsigned long __malloc_trim_threshold, __malloc_top_pad;
+#define MALLOC_PAGE 4096UL
+#define MALLOC_MINSIZE 16UL
+
+/* The heap as it would be with block (a pointer malloc gave) freed, or as it
+is (block NULL). Returns the free total, which n64_heap_free would then
+give. *largest is the largest chunk malloc could then give in one piece: a
+free chunk (the freed one merged with its free neighbours), the top chunk
+less MINSIZE, or what an sbrk of whole pages into the room above the top
+gives. A freed block next to the top joins it and is trimmed as free trims
+it. Returns 0 when the chunks do not add up or block is not one in use */
+__attribute__((cold)) unsigned long n64_heap_if_freed(void *block, unsigned long *largest)
+{
+	char *base = __malloc_sbrk_base, *top = __malloc_av_[2], *chunk, *own = block ? (char *)block - 8 : NULL;
+	unsigned long total = 0, run = 0, best = 0, top_size, room;
+	int found = !block;
+
+	*largest = 0;
+	if (base == (char *)-1 || !top)
+		return 0;
+	chunk = base + ((8 - ((unsigned long)base & 7)) & 7);
+	while (chunk < top)
+	{
+		unsigned long chunk_size = *(unsigned long *)(chunk + 4) & ~3UL;
+		int used;
+
+		if (chunk_size < 16 || chunk + chunk_size > top)
+			return 0;
+		used = *(unsigned long *)(chunk + chunk_size + 4) & 1;
+		if (chunk == own && used)
+			used = 0, found = 1;
+		if (used)
+		{
+			if (run > best)
+				best = run;
+			run = 0;
+		}
+		else
+			run += chunk_size, total += chunk_size;
+		chunk += chunk_size;
+	}
+	if (chunk != top || !found)
+		return 0;
+	top_size = *(unsigned long *)(top + 4) & ~3UL;
+	room = (unsigned long)(__heap_top - __heap_end);
+	total += top_size + room;
+	/* (free chunks before the top: only the freed block's run -- malloc
+	merges any other into the top), then the trim */
+	if (run)
+	{
+		top_size += run;
+		if (top_size >= __malloc_trim_threshold)
+		{
+			unsigned long extra = ((top_size - __malloc_top_pad - MALLOC_MINSIZE + MALLOC_PAGE - 1) / MALLOC_PAGE - 1) *
+				MALLOC_PAGE;
+
+			if ((long)extra >= (long)MALLOC_PAGE)
+				top_size -= extra, room += extra;
+		}
+	}
+	if (top_size > MALLOC_MINSIZE && top_size - MALLOC_MINSIZE > best)
+		best = top_size - MALLOC_MINSIZE;
+	room &= ~(MALLOC_PAGE - 1);
+	if (room > __malloc_top_pad + MALLOC_MINSIZE && room - __malloc_top_pad - MALLOC_MINSIZE > best)
+		best = room - __malloc_top_pad - MALLOC_MINSIZE;
+	*largest = best;
+	return total;
 }
 
 /* malloc's top chunk: where it starts (NULL if malloc has none yet) and its
@@ -709,6 +783,28 @@ void n64_display_set_home(void *start, unsigned long size)
 	home_end = home_start + size;
 }
 
+/* the 1 MB RDRAM banks size bytes (one at least) from start lie in, a bit
+each: the bits from the first bank's to the last one's */
+__attribute__((cold, noinline)) unsigned n64_rdram_banks(const void *start, unsigned long size)
+{
+	uint32_t first = PhysicalAddr(start);
+
+	return (2u << ((first + size - 1) >> 20)) - (1u << (first >> 20));
+}
+
+/* the banks of the surfaces made since it was last set to 0 (each one
+libdragon makes -- a display's buffers -- by malloc_uncached_aligned,
+wrapped below, whatever room it came from) */
+unsigned n64_surface_banks;
+
+/* whether a block lies in the maps' home */
+__attribute__((cold)) int n64_display_home_has(const void *block)
+{
+	const uint8_t *cached = CachedAddr(block);
+
+	return home_start && cached >= home_start && cached < home_end;
+}
+
 void n64_display_lend(void *start, unsigned long size)
 {
 	lent = size ? start : NULL;
@@ -764,7 +860,14 @@ static void *lent_surface(uint8_t **next, uint8_t *end, int align, size_t size)
 	return UncachedAddr(block);
 }
 
-void *__wrap_malloc_uncached_aligned(int align, size_t size)
+static __attribute__((cold, noinline)) void *surface_made(void *surface, size_t size)
+{
+	if (surface)
+		n64_surface_banks |= n64_rdram_banks(surface, size);
+	return surface;
+}
+
+static __attribute__((cold, noinline)) void *surface_block(int align, size_t size)
 {
 	void *surface;
 
@@ -778,6 +881,11 @@ void *__wrap_malloc_uncached_aligned(int align, size_t size)
 			room_next = room_starts[room_lent];
 	}
 	return heap_uncached_or_reserve(align, size);
+}
+
+void *__wrap_malloc_uncached_aligned(int align, size_t size)
+{
+	return surface_made(surface_block(align, size), size);
 }
 
 /* (HUD STYLE 64: between n64_uncached_arena_begin and _end -- only around the
