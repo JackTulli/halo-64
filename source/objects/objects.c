@@ -57,6 +57,9 @@ OBJECTS.C
 #include "sound/sound_definitions.h"
 #include "sound/game_sound.h"
 #include "structures/structure_bsp_definitions.h"
+#ifdef HALO_N64
+#include "structures/structures.h"
+#endif
 #include "units/units.h"
 #ifdef HALO_N64
 #include "units/vehicle_datum.h"
@@ -1091,6 +1094,11 @@ void objects_initialize(
 	return;
 }
 
+#ifdef HALO_N64
+static void n64_clustered_projectiles_forget(
+	void);
+#endif
+
 void objects_initialize_for_new_map(
 	void)
 {
@@ -1112,6 +1120,9 @@ void objects_initialize_for_new_map(
 	object_globals->first_garbage_object_index = NONE;
 	object_globals->active_garbage_object_count = 0;
 	object_globals->last_garbage_warn_time = 0;
+#ifdef HALO_N64
+	n64_clustered_projectiles_forget();
+#endif
 
 	return;
 }
@@ -1715,6 +1726,9 @@ void objects_disconnect_from_structure_bsp(
 	struct object_datum *object;
 	struct object_iterator iterator;
 
+#ifdef HALO_N64
+	n64_clustered_projectiles_forget();
+#endif
 	object_iterator_new(&iterator, _object_mask_all, 0);
 	while (object = (struct object_datum *)object_iterator_next(&iterator))
 	{
@@ -2514,6 +2528,94 @@ if (!valid_real_matrix4x3(matrix)) \
 }
 #endif
 
+#ifdef HALO_N64
+/* The pose of a projectile whose model is one node with no animation
+(needles, rockets, grenades): object_compute_node_matrices makes it from a
+translation, a rotation, the origin's offset and the node's rest pose, four
+matrix products with a parent and three without, and most of them are products
+with 1 and 0. Here is what is left of them, in the same order: the same
+numbers. FALSE: not such a one, the pose is not made. */
+static boolean n64_one_node_pose(
+	struct object_datum const *object,
+	struct object_definition const *object_definition,
+	real_matrix4x3 *result)
+{
+	struct model const *model;
+	struct model_node const *node;
+	real_matrix4x3 pose;
+	real const *element;
+	short element_index;
+
+	if (object_definition->object.origin_offset.x != 0.f ||
+		object_definition->object.origin_offset.y != 0.f ||
+		object_definition->object.origin_offset.z != 0.f ||
+		object_definition->object.animation_graph.index != NONE ||
+		object_definition->object.physics.index != NONE ||
+		object->object.animation.animation_graph_index != NONE ||
+		object->object.animation.interpolation_frame_count > 0 ||
+		object->object.scale > 0.f ||
+		TEST_FLAG(object->object.flags, _object_mirrored_bit))
+	{
+		return FALSE;
+	}
+	model = model_definition_get(object_definition->object.model.index);
+	if (model->nodes.count != 1)
+		return FALSE;
+
+	pose.scale = 1.f;
+	pose.forward = object->object.forward;
+	cross_product3d(&object->object.up, &object->object.forward, &pose.left);
+	pose.up = object->object.up;
+	pose.position = object->object.position;
+	if (object->object.parent_object_index == NONE)
+	{
+		*result = pose;
+	}
+	else
+	{
+		real_matrix4x3 const *parent_node_matrix =
+			object_get_node_matrix(object->object.parent_object_index, object->object.parent_node_index);
+
+		if (parent_node_matrix->scale != 1.f ||
+			TEST_FLAG(object_get(object->object.parent_object_index)->object.flags, _object_mirrored_bit))
+		{
+			return FALSE;
+		}
+		matrix4x3_multiply(parent_node_matrix, &pose, result);
+		result->scale = 1.f;
+	}
+
+	/* (the products with 0 make a -0 a 0, and can turn the sign of any zero of
+	one with a parent: those in full) */
+	element = &result->forward.i;
+	for (element_index = 0; element_index < 12; element_index++)
+	{
+		if (element[element_index] == 0.f &&
+			(object->object.parent_object_index != NONE ||
+			*(long const *)&element[element_index] != 0))
+		{
+			return FALSE;
+		}
+	}
+
+	node = TAG_BLOCK_GET_ELEMENT(&model->nodes, 0, struct model_node);
+	if (node->default_rotation.v.i != 0.f || node->default_rotation.v.j != 0.f ||
+		node->default_rotation.v.k != 0.f || node->default_rotation.w != 1.f ||
+		node->default_translation.x != 0.f || node->default_translation.y != 0.f ||
+		node->default_translation.z != 0.f)
+	{
+		real_orientation orientation;
+		real_matrix4x3 node_matrix;
+
+		model_get_node_orientations(model, &orientation);
+		matrix4x3_from_orientation(&node_matrix, &orientation);
+		matrix4x3_multiply(result, &node_matrix, result);
+	}
+
+	return TRUE;
+}
+#endif
+
 void object_compute_node_matrices(
 	long object_index)
 {
@@ -2546,6 +2648,15 @@ void object_compute_node_matrices(
 		(real_orientation *)object_header_block_get(object_index, &object->object.node_orientations);
 #endif
 
+#ifdef HALO_N64
+	if (object->object.type == _object_type_projectile &&
+		object_definition->object.model.index != NONE &&
+		n64_one_node_pose(object, object_definition, object_nodes))
+	{
+		/* (the bounding sphere below) */
+	}
+	else
+#endif
 	if (object_definition->object.model.index!=NONE)
 	{
 		real_matrix4x3 *object_node_matrix;
@@ -3440,6 +3551,116 @@ void object_set_position(
 	return;
 }
 
+#ifdef HALO_N64
+/* Projectiles that lie in one cluster, away from its portals: where they
+were (object_reconnect_to_map's sphere) when the distance to the portals was
+measured. */
+static struct n64_clustered_projectile
+{
+	long object_index;
+	long cluster_index;
+	real_point3d center;
+	real portal_distance;
+} n64_clustered_projectiles[32];
+
+static void n64_clustered_projectiles_forget(
+	void)
+{
+	csmemset(n64_clustered_projectiles, NONE, sizeof(n64_clustered_projectiles));
+
+	return;
+}
+
+/* object_translate for a projectile whose clusters stay the same:
+object_disconnect_from_map and object_reconnect_to_map without the portal
+walk (while it is away from the portals) and without new references. A
+needle did both on every tick of its flight. FALSE, and nothing changed:
+translate it as before. */
+static boolean n64_projectile_translate_in_clusters(
+	long object_index,
+	real_point3d const *new_position,
+	struct location const *new_location)
+{
+	struct object_header_datum *header = object_header_get(object_index);
+	struct object_datum *object = header->datum;
+	struct n64_clustered_projectile *clustered = &n64_clustered_projectiles[
+		DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) % NUMBEROF(n64_clustered_projectiles)];
+	real_point3d const *center = &object->object.bounding_sphere_center;
+	real const radius = object->object.bounding_sphere_radius;
+	short cluster_indices[8];
+	short cluster_count = 1;
+	boolean away_from_portals = FALSE;
+
+	/* (a bullet or a plasma bolt is in no cluster's list:
+	n64_object_unpartitioned) */
+	if (object->object.first_cluster_reference_index == NONE ||
+		!new_location ||
+		new_location->cluster_index == NONE ||
+		object->object.parent_object_index != NONE ||
+		!TEST_FLAG(object->object.flags, _object_connected_to_map_bit))
+	{
+		return FALSE;
+	}
+
+	cluster_indices[0] = new_location->cluster_index;
+	if (clustered->object_index == object_index &&
+		clustered->cluster_index == new_location->cluster_index)
+	{
+		real const reach = clustered->portal_distance - radius;
+
+		away_from_portals = reach > 0.f && distance_squared3d(center, &clustered->center) < reach*reach;
+	}
+	if (!away_from_portals)
+	{
+		if (TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ||
+			!(radius > 0.f))
+		{
+			return FALSE;
+		}
+		clustered->object_index = object_index;
+		clustered->cluster_index = new_location->cluster_index;
+		clustered->center = *center;
+		/* (less a margin for the rounding of the distances) */
+		clustered->portal_distance = n64_cluster_portal_distance(new_location->cluster_index, center, radius) - 0.0078125f;
+		if (clustered->portal_distance <= radius)
+		{
+			cluster_count = structure_clusters_in_sphere(
+				new_location->cluster_index,
+				center,
+				radius,
+				NUMBEROF(cluster_indices),
+				cluster_indices);
+			if (cluster_count > NUMBEROF(cluster_indices))
+				return FALSE;
+		}
+	}
+	if (!n64_cluster_partition_reconnect_in_place(
+		&noncollideable_object_cluster_partition,
+		object_index,
+		object->object.first_cluster_reference_index,
+		cluster_indices,
+		cluster_count))
+	{
+		return FALSE;
+	}
+
+	object->object.position = *new_position;
+	object->object.location = *new_location;
+	header->cluster_index = object->object.location.cluster_index;
+	SET_FLAG(object->object.flags, _object_outside_of_map_bit, FALSE);
+	if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
+	{
+		object_deactivate(object_index);
+		if (BIT_VECTOR_TEST_FLAG(players_get_combined_pvs(), header->cluster_index))
+			object_activate(object_index);
+		else if (TEST_FLAG(object->object.flags, _object_deleted_when_deactivated_bit))
+			object_delete(object_index);
+	}
+
+	return TRUE;
+}
+#endif
+
 void object_translate(
 	long object_index,
 	real_point3d const *new_position,
@@ -3452,6 +3673,13 @@ void object_translate(
 		562, 
 		new_position);
 
+#ifdef HALO_N64
+	if (object->object.type == _object_type_projectile &&
+		n64_projectile_translate_in_clusters(object_index, new_position, new_location))
+	{
+		return;
+	}
+#endif
 	object_disconnect_from_map(object_index);
 	object->object.position = *new_position;
 	object_reconnect_to_map(object_index, new_location);

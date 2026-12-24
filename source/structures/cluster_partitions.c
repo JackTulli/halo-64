@@ -286,6 +286,64 @@ long cluster_partition_get_next_cluster(
 	return reference_list_get_next_datum_index(partition->cluster_reference_data, reference_index);
 }
 
+#ifdef HALO_N64
+/* A disconnect and reconnect of a datum whose clusters stay the same: its
+reference goes to the head of each cluster's list, where the reconnect would
+have put a new one. cluster_indices: as structure_clusters_in_sphere lists
+them. FALSE, and nothing changed: the datum is in other clusters. */
+boolean n64_cluster_partition_reconnect_in_place(
+	struct cluster_partition *partition,
+	long datum_index,
+	long first_cluster_reference,
+	short const *cluster_indices,
+	short cluster_count)
+{
+	struct data_array *references = partition->data_reference_data;
+	long cluster_reference_index;
+	long cluster_index;
+
+	/* (the references of a connection: its last cluster first) */
+	for (cluster_index = cluster_partition_get_first_cluster(partition, &cluster_reference_index, first_cluster_reference);
+		cluster_index != NONE;
+		cluster_index = cluster_partition_get_next_cluster(partition, &cluster_reference_index))
+	{
+		if (cluster_count == 0 || cluster_indices[--cluster_count] != cluster_index)
+			return FALSE;
+	}
+	if (cluster_count != 0)
+		return FALSE;
+
+	for (cluster_index = cluster_partition_get_first_cluster(partition, &cluster_reference_index, first_cluster_reference);
+		cluster_index != NONE;
+		cluster_index = cluster_partition_get_next_cluster(partition, &cluster_reference_index))
+	{
+		long *first_reference_index = code_00180fa0(partition, (short)cluster_index);
+		long *reference_index = first_reference_index;
+
+		while (*reference_index != NONE)
+		{
+			struct data_reference *reference = (struct data_reference *)datum_get(references, *reference_index);
+
+			if (reference->datum_index == datum_index)
+			{
+				if (reference_index != first_reference_index)
+				{
+					long const moved_index = *reference_index;
+
+					*reference_index = reference->next_reference_index;
+					reference->next_reference_index = *first_reference_index;
+					*first_reference_index = moved_index;
+				}
+				break;
+			}
+			reference_index = &reference->next_reference_index;
+		}
+	}
+
+	return TRUE;
+}
+#endif
+
 void cluster_partition_reconnect(
 	struct cluster_partition *partition,
 	long datum_index,
