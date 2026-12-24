@@ -632,7 +632,7 @@ def main(argv=None):
         rom, _, _ = variant(BUILD_DIR / "pc-expansion", pc.get("defines", []), pc.get("maps", []),
                             pc.get("flags", []), pc.get("rom", "halo-pc-expansion.z64"),
                             pc.get("title", "HALO 64 PC EXPANSION"), False, True,
-                            pc.get("rom_elf_compression", 0))
+                            pc.get("rom_elf_compression", 1))
         targets.append(rom)
         n.build("pc-expansion", "phony", posix(rom))
     n.default([escape_path(posix(t)) for t in targets])
