@@ -2555,26 +2555,43 @@ static surface_t *meter_surface(const struct n64_hud_quad *quad, sprite_t *sprit
 }
 
 /* a rotated quad: textured triangles, the bitmap loaded into TMEM in strips
-of rows (with one row more for the filtering), each strip drawn as the part
-of the quad its rows cover (the quad maps the bitmap affinely) */
+of rows (with a row more on both sides for the filtering), each strip drawn
+as the part of the quad its rows cover (the quad maps the bitmap affinely).
+Only the quad's own texels are loaded, and the filter repeats their edge: the
+texels past it can be another sprite's (the split screen's damage arrow, a row
+below the full screen's, left two loose dots beside that). The RDP takes a
+triangle's texture coordinates at a pixel's top left corner and its filter
+counts from a texel's: both moved to the centres, or a quad turned about lies
+a texel off, one edge lost and the other repeated */
 static void draw_rotated(const struct n64_hud_quad *quad, const surface_t *surface)
 {
 	tex_format_t format = surface_get_format(surface);
-	int row_bytes = (TEX_FORMAT_PIX2BYTES(format, surface->width) + 7) & ~7;
-	int strip = 4096 / row_bytes - 1;
 	float ds = quad->s[1] - quad->s[0], dt = quad->t[3] - quad->t[0];
 	float t_low = min_f(quad->t[0], quad->t[3]), t_high = max_f(quad->t[0], quad->t[3]);
+	/* (an edge a rounding error past a texel's is that texel's) */
+	int s0 = floor_int(max_f(min_f(quad->s[0], quad->s[1]) + 0.02f, 0));
+	int s1 = ceil_int(min_f(max_f(quad->s[0], quad->s[1]) - 0.02f, surface->width));
+	int top = floor_int(max_f(t_low + 0.02f, 0)), bottom = ceil_int(min_f(t_high - 0.02f, surface->height));
+	float across_x = quad->x[1] - quad->x[0], across_y = quad->y[1] - quad->y[0];
+	float down_x = quad->x[3] - quad->x[0], down_y = quad->y[3] - quad->y[0];
+	float area = across_x * down_y - across_y * down_x, shift_s, shift_t;
+	int strip;
 
-	if (strip < 1 || fabsf(dt) < 1e-3f || fabsf(ds) < 1e-3f)
+	if (s1 <= s0 || fabsf(dt) < 1e-3f || fabsf(ds) < 1e-3f || fabsf(area) < 1e-3f)
 		return;
-	for (int t0 = floor_int(max_f(t_low, 0)); t0 < ceil_int(min_f(t_high, surface->height)); t0 += strip)
+	strip = 4096 / ((TEX_FORMAT_PIX2BYTES(format, s1 - s0) + 7) & ~7) - 2;
+	if (strip < 1)
+		return;
+	shift_s = 0.5f * ds * (down_y - down_x) / area - 0.5f;
+	shift_t = 0.5f * dt * (across_x - across_y) / area - 0.5f;
+	for (int t0 = top; t0 < bottom; t0 += strip)
 	{
-		int t1 = MIN(t0 + strip, surface->height);
+		int t1 = MIN(t0 + strip, bottom);
 		/* the strip's rows as fractions along the quad's left edge (v0 to v3) */
 		float a = (max_f(t0, t_low) - quad->t[0]) / dt, b = (min_f(t1, t_high) - quad->t[0]) / dt;
 		float v[4][5];
 
-		rdpq_tex_upload_sub(TILE0, surface, NULL, 0, t0, surface->width, MIN(t1 + 1, surface->height));
+		rdpq_tex_upload_sub(TILE0, surface, NULL, s0, MAX(t0 - 1, top), s1, MIN(t1 + 1, bottom));
 		for (int i = 0; i < 4; i++)
 		{
 			/* corners 0 and 3 on the left edge (v0 to v3), 1 and 2 on the
@@ -2584,8 +2601,8 @@ static void draw_rotated(const struct n64_hud_quad *quad, const surface_t *surfa
 
 			v[i][0] = quad->x[from] + (quad->x[to] - quad->x[from]) * f;
 			v[i][1] = quad->y[from] + (quad->y[to] - quad->y[from]) * f;
-			v[i][2] = quad->s[from] + (quad->s[to] - quad->s[from]) * f;
-			v[i][3] = quad->t[from] + (quad->t[to] - quad->t[from]) * f;
+			v[i][2] = quad->s[from] + (quad->s[to] - quad->s[from]) * f + shift_s;
+			v[i][3] = quad->t[from] + (quad->t[to] - quad->t[from]) * f + shift_t;
 			v[i][4] = 1.0f;
 		}
 		rdpq_triangle(&TRIFMT_TEX, v[0], v[1], v[2]);
