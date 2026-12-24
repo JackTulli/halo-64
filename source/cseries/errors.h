@@ -33,7 +33,9 @@ struct error_global_data
 	boolean overflow_suppression;
 	boolean suppress_all;
 	short message_buffer_size;
+#ifndef HALO_N64 /* the text of halt_and_catch_fire's page, not drawn there */
 	char message_buffer[ERROR_MESSAGE_BUFFER_MAXIMUM_SIZE];
+#endif
 };
 
 /* ---------- prototypes/ERRORS.C */

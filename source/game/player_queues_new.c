@@ -931,7 +931,9 @@ void update_queues_reset_and_fill_with_lies(
 {
 #ifdef HALO_LINUX
 	csmemset(update_server_pending_control_flags, 0, sizeof(update_server_pending_control_flags));
+#ifndef HALO_N64 /* (never read there: network_game_distributed is FALSE) */
 	csmemset(update_client_relayed_actions, 0, sizeof(update_client_relayed_actions));
+#endif
 #endif
 	if (update_server_globals.initialized)
 	{

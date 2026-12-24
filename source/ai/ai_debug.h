@@ -22,17 +22,9 @@ enum
 	MAXIMUM_AI_DEBUG_IDLE_LOOK_PROPS = 32,
 	NUMBER_OF_AI_DEBUG_COMMUNICATION_TYPES = 57,
 	NUMBER_OF_AI_DEBUG_VOCALIZATION_TYPES = 209,
-#ifdef HALO_N64
-	/* no AI on the N64 build: its debug record keeps its fields, not its
-	525 KB of history */
-	MAXIMUM_AI_DEBUG_LINEOFSIGHT_POINTS = 4,
-	MAXIMUM_AI_DEBUG_LINEOFSIGHT_PAIRS = 4,
-	NUMBER_OF_AI_DEBUG_ACTOR_RECORDS = 4,
-#else
 	MAXIMUM_AI_DEBUG_LINEOFSIGHT_POINTS = 16384,
 	MAXIMUM_AI_DEBUG_LINEOFSIGHT_PAIRS = 8192,
 	NUMBER_OF_AI_DEBUG_ACTOR_RECORDS = 512,
-#endif
 	MAXIMUM_AI_DEBUG_PATH_STORAGE = 32,
 };
 
@@ -289,6 +281,8 @@ struct ai_debug_state
 	boolean render_vector_avoidance_intermediate;
 	boolean render_postcombat;
 	long last_render_id;
+#ifndef HALO_N64 /* what the AI and its debug display note down: the N64 build
+	leaves both out (of source/ai it has the pathfinder only) */
 	boolean lineoffire_valid;
 	boolean lineoffire_success;
 	char __unknownFA[2];
@@ -333,20 +327,13 @@ struct ai_debug_state
 	real field_4C814;
 	boolean field_4C818;
 	char __unknown4C819[3];
-#ifndef HALO_N64 /* the AI's path and firing position records (200 KB): the
-	N64 build has none of the AI that fills them */
 	struct path_state path_state;
-#endif
 	boolean field_608A8;
 	char __unknown608A9[91];
-#ifndef HALO_N64
 	struct path_debug_storage path_storage;
-#endif
 	boolean evaluation_context_valid;
 	char __unknown7D381[3];
-#ifndef HALO_N64
 	struct firing_position_evaluation_context evaluation_context;
-#endif
 	struct ai_debug_actor_record actor_record[NUMBER_OF_AI_DEBUG_ACTOR_RECORDS];
 	long field_859F4;
 	boolean field_859F8;
@@ -368,6 +355,7 @@ struct ai_debug_state
 	long speak_unit_index;
 	short field_85B28;
 	short speak_vocalization_type;
+#endif
 };
 
 typedef char ai_debug_state_path_offset_assert[
@@ -381,36 +369,20 @@ typedef char ai_debug_state_last_render_id_offset_assert[
 #ifndef HALO_N64 /* the N64's record is shorter (above) */
 typedef char ai_debug_state_ballistic_lineoffire_valid_offset_assert[
 	offsetof(struct ai_debug_state, ballistic_lineoffire_valid) == 0x4C2F4 ? 1 : -1];
-#endif
-#ifndef HALO_N64 /* the N64's record is shorter (above) */
 typedef char ai_debug_state_ballistic_lineoffire_point_count_offset_assert[
 	offsetof(struct ai_debug_state, ballistic_lineoffire_point_count) == 0x4C4D4 ? 1 : -1];
-#endif
-#ifndef HALO_N64 /* the N64's record is shorter (above) */
 typedef char ai_debug_state_field_859F4_offset_assert[
 	offsetof(struct ai_debug_state, field_859F4) == 0x859F4 ? 1 : -1];
-#endif
-#ifndef HALO_N64 /* the N64's record is shorter (above) */
 typedef char ai_debug_state_path_state_offset_assert[
 	offsetof(struct ai_debug_state, path_state) == 0x4C81C ? 1 : -1];
-#endif
-#ifndef HALO_N64 /* the N64's record is shorter (above) */
 typedef char ai_debug_state_path_storage_offset_assert[
 	offsetof(struct ai_debug_state, path_storage) == 0x60904 ? 1 : -1];
-#endif
-#ifndef HALO_N64 /* the N64's record is shorter (above) */
 typedef char ai_debug_state_field_7D3C7_offset_assert[
 	offsetof(struct ai_debug_state, evaluation_context.find_path_direction_from_target) == 0x7D3C7 ? 1 : -1];
-#endif
-#ifndef HALO_N64 /* the N64's record is shorter (above) */
 typedef char ai_debug_state_field_7D980_offset_assert[
 	offsetof(struct ai_debug_state, evaluation_context.has_target) == 0x7D980 ? 1 : -1];
-#endif
-#ifndef HALO_N64 /* the N64's record is shorter (above) */
 typedef char ai_debug_state_field_7D988_offset_assert[
 	offsetof(struct ai_debug_state, evaluation_context.target_point) == 0x7D988 ? 1 : -1];
-#endif
-#ifndef HALO_N64 /* the N64's record is shorter (above) */
 typedef char ai_debug_state_actor_record_offset_assert[
 	offsetof(struct ai_debug_state, actor_record) == 0x7D9F4 ? 1 : -1];
 #endif

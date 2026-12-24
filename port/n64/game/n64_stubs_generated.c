@@ -12,15 +12,20 @@
 #include "bitmaps/tiff_file.h"
 #include "bungie_net/network/transport.h"
 #include "cache/sound_cache.h"
+#include "cseries/profile.h"
 #include "cutscene/cinematics.h"
 #include "cutscene/recorded_animations.h"
 #include "editor/editor_stubs.h"
+#include "game/cheats.h"
 #include "hs/hs.h"
 #include "interface/marketing_and_strategic_business_development.h"
 #include "interface/progress_bar.h"
+#include "interface/terminal.h"
 #include "interface/ui_widget.h"
 #include "interface/virtual_keyboard.h"
+#include "main/console.h"
 #include "main/d3d_intimacy.h"
+#include "main/debug_keys.h"
 #include "networking/network_game_globals.h"
 #include "networking/network_messages.h"
 #include "networking/network_server_manager.h"
@@ -49,6 +54,7 @@ struct data_array * actor_data; /* source/ai/actors.h */
 struct ai_debug_state ai_debug; /* source/ai/ai_debug.h */
 struct cinematic_global_data * cinematic_globals; /* source/cutscene/cinematics.h */
 struct sound_environment_definition const default_sound_environment; /* source/sound/sound_environment_definitions.h */
+boolean profile_global_enable; /* source/cseries/profile.h */
 
 long actor_aim_grenade(long actor_index, real_point3d const *origin, real_vector3d *vector) { return 0; } /* source/ai/actors.h */
 boolean actor_aim_jump(long actor_index, long unit_index, boolean leap, real jump_magnitude, real_vector3d *jump_velocity) { return 0; } /* source/ai/actors.h */
@@ -105,13 +111,30 @@ void bink_playback_update(void) {  } /* source/bink/bink_playback.h */
 void build_sprite(struct build_sprite_data *data, short mode, short sequence_index, short sprite_index, real_point3d const *untransformed_origin, real_vector3d const *untransformed_direction, real rotation, real scale, real_argb_color const *color, real fade, unsigned long flags) {  } /* source/render/render_sprite.h */
 void build_sprites_begin(struct build_sprite_data *data, short maximum_sprite_count, long bitmap_group_index, struct shader_effect_definition const *shader, unsigned long flags) {  } /* source/render/render_sprite.h */
 void build_sprites_end(struct build_sprite_data *data) {  } /* source/render/render_sprite.h */
+void cheats_dispose(void) {  } /* source/game/cheats.h */
+void cheats_dispose_from_old_map(void) {  } /* source/game/cheats.h */
+void cheats_initialize(void) {  } /* source/game/cheats.h */
+void cheats_initialize_for_new_map(void) {  } /* source/game/cheats.h */
+void cheats_update(void) {  } /* source/game/cheats.h */
 boolean cinematic_can_be_skipped(void) { return 0; } /* source/cutscene/cinematics.h */
 void cinematic_dispose(void) {  } /* source/cutscene/cinematics.h */
 void cinematic_dispose_from_old_map(void) {  } /* source/cutscene/cinematics.h */
 void cinematic_initialize(void) {  } /* source/cutscene/cinematics.h */
 void cinematic_initialize_for_new_map(void) {  } /* source/cutscene/cinematics.h */
 boolean cinematic_in_progress(void) { return 0; } /* source/cutscene/cinematics.h */
+void console_close(void) {  } /* source/main/console.h */
+void console_dispose(void) {  } /* source/main/console.h */
+void console_initialize(void) {  } /* source/main/console.h */
+void console_initialize_for_new_map(void) {  } /* source/main/console.h */
+boolean console_is_active(void) { return 0; } /* source/main/console.h */
+void console_printf(boolean clear, const char *format, ...) {  } /* source/main/console.h */
+void console_startup(void) {  } /* source/main/console.h */
+boolean console_update(void) { return 0; } /* source/main/console.h */
+void console_warning(const char *format, ...) {  } /* source/main/console.h */
 volatile unsigned int * d3d_find_flipcount(void) { return 0; } /* source/main/d3d_intimacy.h */
+void debug_keys_dispose(void) {  } /* source/main/debug_keys.h */
+void debug_keys_initialize(void) {  } /* source/main/debug_keys.h */
+void debug_keys_update(void) {  } /* source/main/debug_keys.h */
 void display_error_damaged_media(void) {  } /* source/interface/ui_widget.h */
 void display_error_deferred(short error_code, short local_player_index, boolean modal, boolean pause_game_time) {  } /* source/interface/ui_widget.h */
 void display_error_when_main_menu_loaded(short error_code) {  } /* source/interface/ui_widget.h */
@@ -178,6 +201,18 @@ boolean player_profile_get_enclosing_directory_path(long profile, char *full_pat
 void player_profile_save_last_level_played(short local_player_index) {  } /* source/saved games/player_profile.h */
 void player_profile_save_level_completed(short local_player_index) {  } /* source/saved games/player_profile.h */
 void process_ui_widgets(void) {  } /* source/interface/ui_widget.h */
+void profile_frame_end(void) {  } /* source/cseries/profile.h */
+void profile_frame_start(void) {  } /* source/cseries/profile.h */
+void profile_idle_end(void) {  } /* source/cseries/profile.h */
+void profile_idle_start(void) {  } /* source/cseries/profile.h */
+void profile_initialize(void) {  } /* source/cseries/profile.h */
+void profile_lapsed_frames(short frames, boolean lapsed, char const *reason) {  } /* source/cseries/profile.h */
+void profile_lapsed_msec(long msec) {  } /* source/cseries/profile.h */
+void profile_render_end(void) {  } /* source/cseries/profile.h */
+void profile_render_start(void) {  } /* source/cseries/profile.h */
+void profile_seconds_elapsed(real seconds) {  } /* source/cseries/profile.h */
+void profile_tick_end(void) {  } /* source/cseries/profile.h */
+void profile_tick_start(void) {  } /* source/cseries/profile.h */
 void progress_bar_begin(boolean skip_frame_capture) {  } /* source/interface/progress_bar.h */
 void progress_bar_dispose(void) {  } /* source/interface/progress_bar.h */
 void progress_bar_end(void) {  } /* source/interface/progress_bar.h */
@@ -273,6 +308,10 @@ void telnet_console_dispose(void) {  } /* source/networking/telnet_console.h */
 void telnet_console_initialize(void) {  } /* source/networking/telnet_console.h */
 void telnet_console_print(char *string) {  } /* source/networking/telnet_console.h */
 void telnet_console_process(void) {  } /* source/networking/telnet_console.h */
+void terminal_dispose(void) {  } /* source/interface/terminal.h */
+void terminal_initialize(void) {  } /* source/interface/terminal.h */
+void terminal_printf(real_argb_color const *color, char const *format, ...) {  } /* source/interface/terminal.h */
+boolean terminal_update(void) { return 0; } /* source/interface/terminal.h */
 void texture_cache_close(void) {  } /* source/cache/cache_files.c */
 char const * tiff_export(struct file_reference *file, struct bitmap_data *bitmap) { return 0; } /* source/bitmaps/tiff_file.h */
 short transport_dispose(void) { return 0; } /* source/bungie_net/network/transport.h */

@@ -105,13 +105,22 @@ def find_declaration(name, texts, tops):
     return None
 
 
+def renamed():
+    """what the port's prefix header calls differently: the linker's name -> the game's
+    (console_close, a function of libdragon's too, is halo_console_close)"""
+    text = (ROOT / "port/n64/include/halo_n64_prefix.h").read_text()
+    return {new: old for old, new in re.findall(r"^#define (\w+) (halo_\1)\s*$", text, re.M)}
+
+
 def clean(text):
     text = PREPROC.sub(" ", text)
     return " ".join(text.split())
 
 
 def main():
+    own = renamed()
     names = [line.split()[-1] for line in open(sys.argv[1]) if line.strip()]
+    names = [own.get(name, name) for name in names]
     skip_file = ROOT / "port/n64/stubs_skip.txt"
     skip = set()
     if skip_file.exists():
