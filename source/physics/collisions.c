@@ -1615,11 +1615,61 @@ static struct n64_pill_cache *n64_pill_cache_get(
 	return oldest;
 }
 
+/* notes a leaf's cluster in the list; more clusters than it has room for are
+counted only */
+static void n64_pill_cache_add_leaf(
+	struct n64_pill_cache *cache,
+	long leaf_index)
+{
+	short cluster_index = TAG_BLOCK_GET_ELEMENT(
+		&global_structure_bsp_get()->leaves,
+		leaf_index & LONG_MAX,
+		struct structure_leaf)->cluster_index;
+	short known;
+
+	for (known = 0; known < MIN(cache->cluster_count, N64_PILL_CACHE_CLUSTERS); known++)
+	{
+		if (cache->cluster_indices[known] == cluster_index)
+			return;
+	}
+	if (cache->cluster_count < N64_PILL_CACHE_CLUSTERS)
+		cache->cluster_indices[known] = cluster_index;
+	cache->cluster_count++;
+
+	return;
+}
+
+/* the list being filled, and the result that its sphere test fills */
+static struct n64_pill_cache *n64_pill_cache_filled;
+static struct collision_bsp_test_sphere_result const *n64_pill_cache_result;
+
+static void n64_pill_cache_add_leaves(
+	void)
+{
+	long index;
+
+	n64_pill_cache_filled->cluster_count = 0;
+	for (index = 0; index < n64_pill_cache_result->leaf_count; index++)
+		n64_pill_cache_add_leaf(n64_pill_cache_filled, n64_pill_cache_result->leaf_indices[index]);
+
+	return;
+}
+
+/* (n64_sphere_test_more_leaves: the listed leaves first, in the walk's order) */
+static void n64_pill_cache_add_more_leaf(
+	long leaf_index)
+{
+	if (n64_pill_cache_filled->cluster_count == NONE)
+		n64_pill_cache_add_leaves();
+	n64_pill_cache_add_leaf(n64_pill_cache_filled, leaf_index);
+
+	return;
+}
+
 /* the list of what the sphere touches; FALSE when it held too much */
 static boolean n64_pill_cache_fill(
 	struct n64_pill_cache *cache,
 	struct collision_bsp const *bsp,
-	struct structure_bsp const *structure_bsp,
 	byte const *breakable_surface_flags,
 	real_point3d const *center,
 	real radius)
@@ -1628,6 +1678,10 @@ static boolean n64_pill_cache_fill(
 	long index;
 
 	cache->bsp = NULL;
+	cache->cluster_count = NONE;
+	n64_pill_cache_filled = cache;
+	n64_pill_cache_result = &result;
+	n64_sphere_test_more_leaves = n64_pill_cache_add_more_leaf;
 	collision_bsp_test_sphere(
 		bsp,
 		MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
@@ -1635,34 +1689,15 @@ static boolean n64_pill_cache_fill(
 		center,
 		radius,
 		&result);
+	n64_sphere_test_more_leaves = NULL;
+	if (cache->cluster_count == NONE)
+		n64_pill_cache_add_leaves();
 	if (result.vertex_count > N64_PILL_CACHE_VERTICES ||
 		result.edge_count > N64_PILL_CACHE_EDGES ||
 		result.surface_count > N64_PILL_CACHE_SURFACES ||
-		result.leaf_count >= 256)
+		cache->cluster_count > N64_PILL_CACHE_CLUSTERS)
 	{
 		return FALSE;
-	}
-
-	cache->cluster_count = 0;
-	for (index = 0; index < result.leaf_count; index++)
-	{
-		short cluster_index = TAG_BLOCK_GET_ELEMENT(
-			&structure_bsp->leaves,
-			result.leaf_indices[index] & LONG_MAX,
-			struct structure_leaf)->cluster_index;
-		short known;
-
-		for (known = 0; known < cache->cluster_count; known++)
-		{
-			if (cache->cluster_indices[known] == cluster_index)
-				break;
-		}
-		if (known == cache->cluster_count)
-		{
-			if (cache->cluster_count == N64_PILL_CACHE_CLUSTERS)
-				return FALSE;
-			cache->cluster_indices[cache->cluster_count++] = cluster_index;
-		}
 	}
 
 	cache->vertex_count = (short)result.vertex_count;
@@ -1727,7 +1762,6 @@ static boolean n64_pill_features_in_sphere(
 	struct collision_feature_list *features)
 {
 	struct collision_bsp const *bsp;
-	struct structure_bsp const *structure_bsp;
 	byte const *breakable_surface_flags;
 	struct n64_pill_cache *cache;
 	long time;
@@ -1759,7 +1793,6 @@ static boolean n64_pill_features_in_sphere(
 
 	collision_features_new(features);
 	bsp = global_collision_bsp_get();
-	structure_bsp = global_structure_bsp_get();
 	breakable_surface_flags = breakable_surface_flags_get();
 	reach = radius + 0.0625f;
 
@@ -1772,7 +1805,6 @@ static boolean n64_pill_features_in_sphere(
 		if (!n64_pill_cache_fill(
 			cache,
 			bsp,
-			structure_bsp,
 			breakable_surface_flags,
 			center,
 			reach + cache->margin))

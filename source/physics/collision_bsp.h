@@ -154,6 +154,14 @@ boolean collision_bsp_test_sphere(
 	real_point3d const *center,
 	real radius,
 	struct collision_bsp_test_sphere_result *result);
+#ifdef HALO_N64
+/* Told each leaf that a sphere test reaches past those that its result lists
+(collisions.c, n64_pill_cache_fill); NULL: they are dropped, as in Halo.
+Where many nearly level surfaces meet in a corner, a level's BSP can have
+hundreds of leaves with next to no room in them, and the walk, which tests
+the planes one by one, reaches them all from a few steps away. */
+extern void (*n64_sphere_test_more_leaves)(long leaf_index);
+#endif
 boolean collision_bsp_test_vector(
 	unsigned long flags,
 	struct collision_bsp const *bsp,
