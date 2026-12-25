@@ -525,6 +525,8 @@ int n64_render_speed_known(void);
 <map>-low.lvl where there is one); FALSE if there is none */
 /* the game's local players (before its level loads: the model cache's tiers) */
 void n64_render_set_players(int count);
+/* a game of more than 12 players, before a frame's first object */
+void n64_render_many_players(void);
 int n64_render_load_level(const char *map_name, int low);
 /* the level loaded has a sight table: the batches that open air sees, by
 place (tools/n64/level_sight.py) */
