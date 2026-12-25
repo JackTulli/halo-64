@@ -851,12 +851,49 @@ boolean object_mark_function(
 	return result;
 }
 
+#ifdef HALO_N64_CUSTOM_MAPS
+/* (the custom cartridge: a map's sound scenery is only a place that a looping
+sound comes from, and its attachments ask for the sound once, when it is
+made. They get none if the cartridge does not have the sound -- sounds.py
+leaves out machinery, and loops made only of single sounds, as waves and
+birds -- or if the 32 looping sounds that the N64 keeps are taken by then.
+Such a piece is silent for the whole game, in object memory that the map's
+weapons and the players' bodies need: 94 of the 114 on Area 53. So those go
+when the map's objects have been placed. One with a name stays, as a script
+may ask for it, and one that can be seen or touched) */
+static void delete_silent_sound_scenery(
+	void)
+{
+	struct object_iterator iterator;
+
+	object_iterator_new(&iterator, _object_mask_sound_scenery, 0);
+	while (object_iterator_next(&iterator))
+	{
+		struct object_datum *object = object_get(iterator.index);
+		struct object_definition const *definition = object_definition_get(object->definition_index);
+		short index;
+
+		for (index = 0; index < definition->object.attachments.count && object->object.attachment_indices[index] == NONE; index++)
+			;
+		if (index == definition->object.attachments.count && object->object.name_index == NONE &&
+			definition->object.model.index == NONE && definition->object.collision_model.index == NONE)
+		{
+			object_delete_immediately(iterator.index);
+		}
+	}
+	objects_compact_memory();
+}
+
+#endif
 void objects_place(
 	void)
 {
 	object_globals->initial_placement = TRUE;
 	object_types_place_all(global_scenario_get());
 	object_globals->initial_placement = FALSE;
+#ifdef HALO_N64_CUSTOM_MAPS
+	delete_silent_sound_scenery();
+#endif
 
 	return;
 }
