@@ -131,6 +131,38 @@ def swap_animation(raw, struct_raw, defs):
     return raw
 
 
+# The tables equal ones of which the image holds once, however many tags have
+# them (Repacker.shared): only tables that the game reads and never writes,
+# and whose address it neither compares nor keeps. A table that is not named
+# here has a copy for each tag. Before a path is added: every structure the
+# game reads it with made const in a build must give no error, and nothing
+# may write into it here after the tags are repacked. Tag numbers and the
+# tags' instances stay as they are: the online game names tags by number. The
+# tables the game writes: tests/test_n64_shared_tables.py WRITTEN_TABLES. The
+# tables of an object's collision BSPs are here, "bsps[]" itself is not (a
+# precaution: the game keeps the address of the level's BSP, collisions.c
+# n64_pill_caches).
+SHARED_TABLES = frozenset((
+    "Effect", "Effect.locations[]", "Effect.events[]", "Effect.events[].parts[]",
+    "MaterialEffects.effects[]", "MaterialEffects.effects[].materials[]",
+    "Projectile.projectile material response[]",
+    "Bitmap", "Bitmap.bitmap group sequence[]", "Bitmap.bitmap group sequence[].sprites[]",
+    "Model.nodes[]", "Model.markers[]", "Model.markers[].instances[]",
+    "Model.regions[]", "Model.regions[].permutations[]", "Model.geometries[]",
+    "ModelCollisionGeometry.materials[]", "ModelCollisionGeometry.regions[]",
+    "ModelCollisionGeometry.regions[].permutations[]", "ModelCollisionGeometry.pathfinding spheres[]",
+    *(f"ModelCollisionGeometry.nodes[].bsps[].{block}[]" for block in (
+        "bsp3d nodes", "planes", "leaves", "bsp2d references", "bsp2d nodes", "surfaces", "edges", "vertices")),
+    "ModelAnimations.units[].animations[]", "ModelAnimations.units[].ik points[]",
+    "ModelAnimations.units[].weapons[]", "ModelAnimations.units[].weapons[].animations[]",
+    "ModelAnimations.units[].weapons[].ik point[]", "ModelAnimations.units[].weapons[].weapon types[]",
+    "ModelAnimations.units[].weapons[].weapon types[].animations[]",
+    "Font.character tables[]", "Font.character tables[].character table[]",
+    *(f"{kind}.{block}[]" for block in ("functions", "attachments")
+      for kind in ("Biped", "Vehicle", "Weapon", "Equipment", "Projectile", "Scenery", "DeviceMachine", "DeviceControl",
+                   "DeviceLightFixture"))))
+
+
 class N64Policy(Policy):
     def __init__(self, xmap, defs):
         self.map = xmap
@@ -163,6 +195,9 @@ class N64Policy(Policy):
         if tag.group in SOUND_GROUPS:
             return self.sounds.blob(tag)
         return None
+
+    def share_key(self, tag, path):
+        return path if self.savings and path in SHARED_TABLES else None
 
     def array_data(self, tag, address, name, count, path):
         if name == "ScenarioStructureBSPLeaf":
