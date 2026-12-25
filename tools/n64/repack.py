@@ -218,9 +218,13 @@ class Repacker:
                         keep, blob = made
                         target = None
                         if keep > 0:
+                            start, relocs = len(self.image.data), len(self.image.relocs)
                             target = self.image.alloc(len(blob), 8)
                             self.image.put(target, blob)
                             self.count(tag, len(blob))
+                            key = self.policy.share_key(tag, sub)
+                            if key is not None:
+                                target = self.shared((key, "made anew", keep), tag, target, len(blob), start, relocs)
                         self.image.put_u32(dst + i * 12, keep)
                         self.image.put_pointer(dst + i * 12 + 4, target)
                         self.image.put_u32(dst + i * 12 + 8, 0)

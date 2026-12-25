@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 from tools.n64 import convert
+from tools.n64.collision import BLOCK_NAMES
 from tools.n64.convert import N64Policy, SHARED_TABLES
 from tools.n64.repack import Policy, Repacker
 
@@ -94,6 +95,24 @@ class SharedTableTests(unittest.TestCase):
         self.assertEqual([table(False), table(True), table(False), table(True)], [0, 4, 0, 4])
         self.assertEqual(image.relocs, [4])
 
+    def test_equal_tables_made_anew_are_one_table(self):
+        """a block the converter writes itself (an object's collision tables)"""
+        class Compact(Sharing):
+            def replace_block(self, tag, path, count, pointer):
+                return (count, bytes(4 * count)) if path == "Root.rows[]" else None
+        game = Map()
+        tags = [SimpleNamespace(index=i, group=0, group_name="test", name=str(i), address=game.root(i, [(5, [7])] * rows))
+                for i, rows in enumerate((2, 2, 3))]
+        for paths, tables in (((), 3), (("Root.rows[]",), 2)):
+            with self.subTest(paths=paths), mock.patch("tools.n64.repack.Walker"):
+                repacker = Repacker(game, Compact(paths), Defs())
+                roots = repacker.repack(tags)
+                blocks = [struct.unpack_from(">II", repacker.image.data, roots[i] + 4) for i in range(3)]
+                self.assertEqual([count for count, _ in blocks], [2, 2, 3])
+                self.assertEqual(len({at for _, at in blocks}), tables)
+                self.assertTrue(all(at % 8 == 0 for _, at in blocks))
+                self.assertEqual(sum(repacker.stats.values()), 3 * 16 + (8 if tables == 3 else 0) + 8 + 12)
+
 # The tables of a map that the game writes while it runs, and where. A write
 # to a table that two tags have would change both. Found by a build of the
 # five programs in which every structure of a tag is const, and by the words
@@ -170,6 +189,10 @@ class WrittenTableTests(unittest.TestCase):
     def test_a_table_whose_address_is_kept_is_not_shared(self):
         for path in KEPT_ADDRESSES:
             self.assertNotIn(path, SHARED_TABLES)
+
+    def test_every_table_of_an_objects_collision_is_named(self):
+        for block in BLOCK_NAMES:
+            self.assertIn(f"ModelCollisionGeometry.nodes[].bsps[].{block}[]", SHARED_TABLES)
 
     def test_nothing_is_shared_in_the_image_measured_without_the_savings(self):
         policy = N64Policy.__new__(N64Policy)

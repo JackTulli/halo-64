@@ -138,7 +138,10 @@ def swap_animation(raw, struct_raw, defs):
 # game reads it with made const in a build must give no error, and nothing
 # may write into it here after the tags are repacked. Tag numbers and the
 # tags' instances stay as they are: the online game names tags by number. The
-# tables the game writes: tests/test_n64_shared_tables.py WRITTEN_TABLES.
+# tables the game writes: tests/test_n64_shared_tables.py WRITTEN_TABLES. The
+# tables of an object's collision BSPs are here, "bsps[]" itself is not (a
+# precaution: the game keeps the address of the level's BSP, collisions.c
+# n64_pill_caches).
 SHARED_TABLES = frozenset((
     "Effect", "Effect.locations[]", "Effect.events[]", "Effect.events[].parts[]",
     "MaterialEffects.effects[]", "MaterialEffects.effects[].materials[]",
@@ -148,6 +151,8 @@ SHARED_TABLES = frozenset((
     "Model.regions[]", "Model.regions[].permutations[]", "Model.geometries[]",
     "ModelCollisionGeometry.materials[]", "ModelCollisionGeometry.regions[]",
     "ModelCollisionGeometry.regions[].permutations[]", "ModelCollisionGeometry.pathfinding spheres[]",
+    *(f"ModelCollisionGeometry.nodes[].bsps[].{block}[]" for block in (
+        "bsp3d nodes", "planes", "leaves", "bsp2d references", "bsp2d nodes", "surfaces", "edges", "vertices")),
     "ModelAnimations.units[].animations[]", "ModelAnimations.units[].ik points[]",
     "ModelAnimations.units[].weapons[]", "ModelAnimations.units[].weapons[].animations[]",
     "ModelAnimations.units[].weapons[].ik point[]", "ModelAnimations.units[].weapons[].weapon types[]",
