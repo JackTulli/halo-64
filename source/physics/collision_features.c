@@ -816,7 +816,54 @@ boolean collision_features_test_point(
 	return FALSE;
 }
 
-boolean collision_features_test_vector(
+#ifdef HALO_N64
+/* From here on the small vector functions are in place: a biped's step tests its
+move against dozens of features, and spent as much on these calls as on the
+tests. The same sums in the same order. */
+static __inline__ __attribute__((always_inline)) real n64_dot_product3d(
+	real_vector3d const *a,
+	real_vector3d const *b)
+{
+	return a->i*b->i + a->j*b->j + a->k*b->k;
+}
+
+static __inline__ __attribute__((always_inline)) real n64_magnitude_squared3d(
+	real_vector3d const *v)
+{
+	return v->i*v->i + v->j*v->j + v->k*v->k;
+}
+
+static __inline__ __attribute__((always_inline)) void n64_vector_from_points3d(
+	real_point3d const *a,
+	real_point3d const *b,
+	real_vector3d *result)
+{
+	result->i = b->x-a->x;
+	result->j = b->y-a->y;
+	result->k = b->z-a->z;
+}
+
+static __inline__ __attribute__((always_inline)) void n64_point_from_line3d(
+	real_point3d const *p,
+	real_vector3d const *v,
+	real t,
+	real_point3d *result)
+{
+	result->x = v->i*t + p->x;
+	result->y = v->j*t + p->y;
+	result->z = v->k*t + p->z;
+}
+
+#define dot_product3d n64_dot_product3d
+#define magnitude_squared3d n64_magnitude_squared3d
+#define vector_from_points3d n64_vector_from_points3d
+#define point_from_line3d n64_point_from_line3d
+#define N64_FEATURE_TEST __attribute__((hot, optimize("O2")))
+#else
+#define N64_FEATURE_TEST
+#endif
+
+N64_FEATURE_TEST boolean collision_features_test_vector(
 	struct collision_feature_list const *features,
 	real_point3d const *point,
 	real_vector3d const *vector,
@@ -1090,7 +1137,7 @@ boolean collision_prism_test_point(
 	return FALSE;
 }
 
-boolean collision_sphere_test_vector(
+N64_FEATURE_TEST boolean collision_sphere_test_vector(
 	struct collision_sphere const *sphere,
 	real_point3d const *point,
 	real_vector3d const *vector,
@@ -1147,7 +1194,7 @@ boolean collision_sphere_test_vector(
 	return result;
 }
 
-boolean collision_cylinder_test_vector(
+N64_FEATURE_TEST boolean collision_cylinder_test_vector(
 	struct collision_cylinder const *cylinder,
 	real_point3d const *point,
 	real_vector3d const *vector,
@@ -1258,7 +1305,7 @@ boolean collision_cylinder_test_vector(
 	return TRUE;
 }
 
-boolean collision_prism_test_vector(
+N64_FEATURE_TEST boolean collision_prism_test_vector(
 	struct collision_prism const *prism,
 	real_point3d const *point,
 	real_vector3d const *vector,
@@ -1268,7 +1315,7 @@ boolean collision_prism_test_vector(
 
 	real t_out = 0.0f;
 	real t_in = 1.0f;
-	real d = plane3d_distance_to_point(&prism->plane, point);
+	real d = dot_product3d((real_vector3d const *)point, &prism->plane.n) - prism->plane.d;
 	real vn = prism->plane.n.k*vector->k;
 	vn += prism->plane.n.j*vector->j;
 	vn += prism->plane.n.i*vector->i;
