@@ -401,10 +401,12 @@ and the vehicle a player rides, a player shows itself only by firing -- its
 weapon's flash, charge, tracers and projectiles (IMPACT FX and PROJECTILES),
 and a shadow under it for a moment -- and by what hits it; its body appears
 when it dies. Its other effects (a pilot light, a shield's recharge, a
-powerup's) show nothing while the player is idle. Nothing else helps the
-aim (no magnetism, no bent shots or homing, no name, no range). Bots notice
-a player only by its shots, a vehicle it rides, or up close. Looking at the
-other views is the screen cheat the name allows.
+powerup's) show nothing while the player is idle. Where the reticle is red,
+your shot bends toward the enemy under it, as in every other game (a bot's
+shot does not, and no shot does with GOLDEN STYLE). Nothing else helps the
+aim (no magnetism, no homing, no name, no range). Bots notice a player only
+by its shots, a vehicle it rides, or up close. Looking at the other views is
+the screen cheat the name allows.
 
 During a game, any player's **START** pauses it: the scoreboard (every
 player and bot, the best first, the leading team's first in a team game)
