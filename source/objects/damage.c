@@ -2401,6 +2401,11 @@ static void area_of_effect_cause_damage_to_object(
 				&spread_collision))
 			{
 				collision_blocked = FALSE;
+#ifdef HALO_N64
+				/* (one free way is enough; a ray writes only the search marks of
+				the objects it reaches) */
+				break;
+#endif
 			}
 		}
 	}
