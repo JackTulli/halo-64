@@ -1860,6 +1860,230 @@ static void bsp3d_test_sphere_recursive(
 	return;
 }
 
+#ifdef HALO_N64
+/* a plane that the ray crosses: the far side is looked at after the near one */
+struct n64_vector_step
+{
+	long far_index;
+	long plane_index;
+	real t;
+	real t1;
+};
+
+enum
+{
+	N64_VECTOR_STEPS = 32, /* (at most 15 waited in random rays on the deepest maps; a full list calls itself) */
+};
+
+/* the leaf's surface that the ray goes through at t, in the last plane crossed */
+static __attribute__((noinline)) boolean n64_leaf_test_vector(
+	struct collision_bsp_test_vector_context *data,
+	long test_leaf_index,
+	real t,
+	boolean test_surface)
+{
+	long surface_index = collision_leaf_test_vector(
+		data->bsp,
+		data->breakable_surface_count,
+		data->breakable_surface_flags,
+		data->point,
+		data->vector,
+		test_leaf_index,
+		data->last_plane_index,
+		t,
+		test_surface);
+
+	if (surface_index != NONE)
+	{
+		struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(
+			&data->bsp->surfaces,
+			surface_index,
+			struct collision_surface);
+
+		if ((!TEST_FLAG(surface->flags, _collision_surface_invisible_bit) ||
+				!TEST_FLAG(data->flags, _collision_test_ignore_invisible_surfaces_bit)) &&
+			(!TEST_FLAG(surface->flags, _collision_surface_breakable_bit) ||
+				!TEST_FLAG(data->flags, _collision_test_ignore_breakable_surfaces_bit)))
+		{
+			data->result->t = t;
+			data->result->plane = TAG_BLOCK_GET_ELEMENT(
+				&data->bsp->bsp3d.planes,
+				data->last_plane_index,
+				real_plane3d);
+			data->result->surface_index = surface_index;
+			data->result->plane_designator = surface->plane_designator;
+			data->result->flags = surface->flags;
+			data->result->breakable_surface_index =
+				surface->breakable_surface_index;
+			data->result->material_index = surface->material_index;
+
+			return TRUE;
+		}
+	}
+
+	return FALSE;
+}
+
+/* The walk of a ray, without a call of its own at each plane that it crosses:
+the far sides wait in a list. The nodes, planes, leaves and surfaces are those of
+the walk below, in its order, with its numbers.
+
+Most planes are farther from the ray's start than the ray is long. Both ends are
+then on the start's side (the ray's part along the normal is no longer than the
+ray, but for rounding and a normal a little longer than 1: the 1/16), and the
+start's distance alone says which. */
+static __attribute__((hot, optimize("O2"))) boolean collision_bsp_test_vector_recursive(
+	struct collision_bsp_test_vector_context *data,
+	long node_index,
+	real t0,
+	real t1)
+{
+	struct n64_vector_step steps[N64_VECTOR_STEPS];
+	struct n64_vector_step *step = steps;
+	struct bsp3d_node const *nodes = data->bsp->bsp3d.nodes.address;
+	real_plane3d const *planes = data->bsp->bsp3d.planes.address;
+	struct collision_leaf const *leaves = data->bsp->leaves.address;
+	struct collision_bsp_test_vector_result *result = data->result;
+	unsigned long const flags = data->flags;
+	real const x = data->point->x;
+	real const y = data->point->y;
+	real const z = data->point->z;
+	real const i = data->vector->i;
+	real const j = data->vector->j;
+	real const k = data->vector->k;
+	real const reach = square_root(i*i + j*j + k*k)*t1*1.0625f + 1.0e-12f;
+
+	while (TRUE)
+	{
+		long leaf_index = NONE;
+		byte contents = _contents_solid;
+		boolean test_surface = FALSE;
+		long test_leaf_index = NONE;
+
+		while (!(node_index & LONG_MIN))
+		{
+			struct bsp3d_node const *node = &nodes[node_index];
+			real_plane3d const *plane = &planes[node->plane_designator];
+			real distance = x*plane->n.i + y*plane->n.j + z*plane->n.k - plane->d;
+			boolean child;
+
+			if (distance > reach)
+			{
+				child = 1;
+			}
+			else if (distance < -reach)
+			{
+				child = 0;
+			}
+			else
+			{
+				real dot = i*plane->n.i + j*plane->n.j + k*plane->n.k;
+				real distance0 = dot*t0 + distance;
+				real distance1 = dot*t1 + distance;
+				boolean reaches_back = distance0 < 0.f || distance1 < 0.f;
+
+				child = distance0 >= 0.f || distance1 >= 0.f;
+				if (reaches_back && child)
+				{
+					boolean front = dot > 0.f;
+					real t = -(distance/dot);
+
+					if (step == steps + N64_VECTOR_STEPS)
+					{
+						/* (no room: as the walk below) */
+						if (collision_bsp_test_vector_recursive(
+							data,
+							BSP_FLAGGED_INDEX(node->children[!front]),
+							t0,
+							t))
+						{
+							return TRUE;
+						}
+						if (result->t <= t)
+							goto back;
+						data->last_plane_index = node->plane_designator;
+						t0 = t;
+						child = front;
+					}
+					else
+					{
+						step->far_index = BSP_FLAGGED_INDEX(node->children[front]);
+						step->plane_index = node->plane_designator;
+						step->t = t;
+						step->t1 = t1;
+						step++;
+						t1 = t;
+						child = !front;
+					}
+				}
+			}
+			node_index = BSP_FLAGGED_INDEX(node->children[child]);
+		}
+
+		if (node_index != NONE)
+		{
+			leaf_index = node_index & LONG_MAX;
+			contents = TEST_FLAG(leaves[leaf_index].flags, _collision_leaf_contains_two_sided_bit) ?
+				_contents_semi_empty : _contents_empty;
+		}
+		if (TEST_FLAG(flags, _collision_test_front_facing_surfaces_bit) &&
+			(data->last_contents == _contents_empty ||
+				data->last_contents == _contents_semi_empty) &&
+			contents == _contents_solid)
+		{
+			test_leaf_index = data->last_leaf_index;
+		}
+		else if (TEST_FLAG(flags, _collision_test_back_facing_surfaces_bit) &&
+			data->last_contents == _contents_solid &&
+			(contents == _contents_empty || contents == _contents_semi_empty))
+		{
+			test_leaf_index = leaf_index;
+		}
+		else if (!TEST_FLAG(flags, _collision_test_ignore_two_sided_surfaces_bit) &&
+			data->last_contents == _contents_semi_empty &&
+			contents == _contents_semi_empty)
+		{
+			test_leaf_index =
+				TEST_FLAG(flags, _collision_test_front_facing_surfaces_bit) ?
+				data->last_leaf_index : leaf_index;
+			test_surface = TRUE;
+		}
+		if (test_leaf_index != NONE &&
+			n64_leaf_test_vector(data, test_leaf_index, t0, test_surface))
+		{
+			return TRUE;
+		}
+
+		if (leaf_index != NONE)
+		{
+			if (result->leaf_count < 256)
+			{
+				result->leaf_indices[result->leaf_count] = leaf_index;
+				result->leaf_count++;
+			}
+			else
+			{
+				result->leaf_indices[255] = leaf_index;
+			}
+		}
+		data->last_leaf_index = leaf_index;
+		data->last_contents = contents;
+
+back:
+		do
+		{
+			if (step == steps)
+				return FALSE;
+			step--;
+		}
+		while (result->t <= step->t);
+		data->last_plane_index = step->plane_index;
+		node_index = step->far_index;
+		t0 = step->t;
+		t1 = step->t1;
+	}
+}
+#else
 static boolean collision_bsp_test_vector_recursive(
 	struct collision_bsp_test_vector_context *data,
 	long node_index,
@@ -2025,6 +2249,7 @@ static boolean collision_bsp_test_vector_recursive(
 
 	return FALSE;
 }
+#endif
 
 static boolean collision_surface_test_pill(
 	struct collision_bsp_test_pill_context *data,
