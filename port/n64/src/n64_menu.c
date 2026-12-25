@@ -53,13 +53,19 @@ int n64_field_of_view = 70;
 #ifdef HALO_N64_CUSTOM_MAPS
 /* the custom cartridge's maps (Custom Edition maps the ROM Builder made Xbox
 maps of: tools/n64/ce_prepare.py), named by its file maps/custom.list, a
-line a map: "<folder>|<NAME>" (tools/n64/rombuilder.py) */
+line a map: "<folder>|<NAME>|<game types>" (tools/n64/rombuilder.py). The
+third part names those of placed_types that the map has the places for; a
+line without it, an earlier ROM Builder's, allows them all */
 #define CUSTOM_MAP_LIMIT 24
 static struct
 {
 	char folder[32], name[24];
 	int picture;
+	int unsupported; /* a bit for each of placed_types */
 } maps[CUSTOM_MAP_LIMIT];
+/* the game types that need places in the map: flags, a hill, a ball, a track */
+static const char *const placed_types[] = {"ctf", "king", "oddball", "race"};
+#define PLACED_TYPE_COUNT ((int)(sizeof(placed_types) / sizeof(placed_types[0])))
 static int custom_map_count = -1;
 
 static int custom_maps(void)
@@ -74,17 +80,21 @@ static int custom_maps(void)
 		n64_fatal("this cartridge has no list of its maps (maps/custom.list)");
 	while (custom_map_count < CUSTOM_MAP_LIMIT && fgets(line, sizeof(line), file))
 	{
-		char *name = strchr(line, '|');
+		char *name = strchr(line, '|'), *types;
 
 		if (!name)
 			continue;
 		*name++ = 0;
 		name[strcspn(name, "\r\n")] = 0;
+		if ((types = strchr(name, '|')))
+			*types++ = 0;
 		if (!line[0] || strlen(line) >= sizeof(maps[0].folder))
 			continue;
 		snprintf(maps[custom_map_count].folder, sizeof(maps[0].folder), "%s", line);
 		snprintf(maps[custom_map_count].name, sizeof(maps[0].name), "%s", name[0] ? name : line);
 		maps[custom_map_count].picture = -1;
+		for (int i = 0; types && i < PLACED_TYPE_COUNT; i++)
+			maps[custom_map_count].unsupported |= !strstr(types, placed_types[i]) << i;
 		custom_map_count++;
 	}
 	fclose(file);
@@ -213,6 +223,27 @@ int n64_menu_map_from_folder(const char *folder)
 	}
 	return -1;
 }
+
+/* whether the chosen map has the places for the chosen game type: a Custom
+Edition map may have no flags, hill, ball or race track. A type without them
+stays in the list and cannot be started */
+#ifdef HALO_N64_CUSTOM_MAPS
+static int type_supported(const struct n64_menu_choice *c)
+{
+	for (int i = 0; i < PLACED_TYPE_COUNT && !c->firefight; i++)
+	{
+		if (maps[c->map].unsupported >> i & 1 && strstr(game_types[c->game_type].variant, placed_types[i]))
+			return 0;
+	}
+	return 1;
+}
+#else
+#define type_supported(c) 1
+#endif
+
+/* (an unsupported game type is gray, and lighter on the chosen row's bright
+bar) */
+#define TEXT_DIM_CHOSEN 0xFFA0ACBCu
 
 /* ---------- the menu's things */
 
@@ -2793,7 +2824,8 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 		if (r == ROW_START || r == ROW_OPTIONS)
 		{
 			text_centered(menu.large, (x0 + x1) / 2, y + 25,
-				c->player_count ? (selected ? pulsing() : TEXT_COLOR) : TEXT_DIM, labels[r]);
+				c->player_count && (r != ROW_START || type_supported(c)) ? (selected ? pulsing() : TEXT_COLOR) :
+				selected && !type_supported(c) ? TEXT_DIM_CHOSEN : TEXT_DIM, labels[r]);
 			continue;
 		}
 		menu_text(menu.small, x0 + 14, y + 13, selected ? TEXT_COLOR : TEXT_DIM,
@@ -2816,7 +2848,8 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 		else
 			snprintf(value, sizeof(value), "%d %s", game_types[c->game_type].scores[score_index],
 				game_types[c->game_type].unit);
-		text_centered(menu.large, (x0 + x1) / 2, y + 32, selected ? TEXT_BRIGHT : TEXT_COLOR, value);
+		text_centered(menu.large, (x0 + x1) / 2, y + 32, r == ROW_GAME_TYPE && !type_supported(c) ?
+			(selected ? TEXT_DIM_CHOSEN : TEXT_DIM) : selected ? TEXT_BRIGHT : TEXT_COLOR, value);
 		if (selected)
 		{
 			menu_text(menu.large, x0 + 14, y + 32, pulsing(), "<");
@@ -2875,7 +2908,8 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 		else
 			snprintf(line, sizeof(line), "%s   -   %d %s TO WIN", teams ? "TEAMS" : "FREE FOR ALL",
 				game_types[c->game_type].scores[score_index], game_types[c->game_type].unit);
-		text_centered(menu.small, (x0 + x1) / 2, 316, TEXT_COLOR, line);
+		text_centered(menu.small, (x0 + x1) / 2, 316, type_supported(c) ? TEXT_COLOR : TEXT_BRIGHT,
+			type_supported(c) ? line : "UNSUPPORTED GAME TYPE");
 	}
 	draw_player_cards(c, teams, 0);
 	hints(setup_burning(c) && row == ROW_BOTS ? "YOUR CONSOLE WILL BURN   LEFT/RIGHT  BOTS   START  PLAY" :
@@ -3518,6 +3552,13 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		if (screen != previous_screen && (previous_screen == SCREEN_SETTINGS || previous_screen == SCREEN_CONTROLS ||
 			previous_screen == SCREEN_LAYOUT))
 			settings_save();
+		/* (the setup says why) */
+		if (start && !type_supported(c))
+		{
+			start = 0;
+			screen = SCREEN_SETUP;
+			row = ROW_GAME_TYPE;
+		}
 		if (cycle && menu.frame >= cycle_frame + 30.f)
 			start = 1;
 		n64_render_frame_begin();

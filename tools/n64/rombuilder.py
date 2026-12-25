@@ -413,7 +413,7 @@ class RomBuilder:
         self.source = MapSource(source)
         # the Custom Edition cartridge's maps as chosen (.map files, .zip
         # files of them), its tools, and the maps once made Xbox maps
-        # ({"name", "display", "map"}, in order)
+        # ({"name", "display", "source", "game types"}, in order)
         self.custom_inputs = [Path(p) for p in custom_maps or []]
         self.ce_tools = Path(ce_tools) if ce_tools else ce_tools_folder()
         self.custom = []
@@ -775,7 +775,8 @@ class RomBuilder:
             if result["name"] != name or not made.resolve().is_relative_to(work.resolve()):
                 raise BuildError(f"the Custom Edition conversion of {name} returned something unexpected")
             shutil.move(str(made), str(self.custom_folder / f"{name}.map"))
-            self.custom.append({"name": name, "display": result["display"], "source": result["source"]})
+            self.custom.append({"name": name, "display": result["display"], "source": result["source"],
+                                "game types": " ".join(result["game types"])})
             self.log(f"{result['source']}: on the cartridge as {result['display']} ({name})")
         shutil.copyfile(maps / "a30.map", self.custom_folder / "a30.map")
 
@@ -909,7 +910,8 @@ class RomBuilder:
         if cartridge == "custom":
             # (the program's list of its maps: n64_menu.c)
             (fsdir / "maps" / "custom.list").write_text(
-                "".join(f"{m['name']}|{m['display']}\n" for m in self.custom), encoding="utf-8", newline="\n")
+                "".join(f"{m['name']}|{m['display']}|{m['game types']}\n" for m in self.custom), encoding="utf-8",
+                newline="\n")
         # the maps compressed (LZ4, as the ninja build's: compress_map.py), a few
         # at a time: uncompressed, the multiplayer cartridge was ~62 of the 64
         # MiB a cartridge may be, with no room for the maps' ambient sounds

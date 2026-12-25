@@ -90,6 +90,11 @@ STANDINS = {
     "sound/sfx/weapons/flamethrower/impact.sound": "sound/sfx/impulse/melee/flame_impact.sound",
     "sound/sfx/weapons/flamethrower/empty.sound": "sound/sfx/weapons/weapon_anims/flamethrower_posing.sound",
 }
+# the scenario's block of places for the game types, and the kinds asked for
+# (scenario_definitions.h's netgame flags)
+NETGAME_FLAGS = 0x378
+NETGAME_FLAG_SIZE = 148
+CTF_FLAG, BALL_SPAWN, RACE_TRACK, HILL_MARK = 0, 2, 3, 8
 # names a custom map can't have on the cartridge (the files beside it)
 RESERVED_NAMES = {"ui", "a30", "bitmaps", "sounds", "loc"}
 MAX_NAME = 24
@@ -145,6 +150,25 @@ def read_ce_map(path):
     if hidden or not scenario or scenario[0] != "scnr":
         raise CEPrepareError(f"{path.name}'s author protected it against being taken apart: it can't be converted")
     return name, scenario[1], tags
+
+
+def map_game_types(path):
+    """the game types an Xbox map has the places for, of "ctf", "king",
+    "oddball" and "race" (n64_menu.c's placed_types): its scenario's netgame
+    flags"""
+    from .xboxmap import XboxMap
+    xmap = XboxMap(path)
+    count, first = struct.unpack("<II", xmap.read(xmap.scenario.address + NETGAME_FLAGS, 8))
+    # (a place's type, and its team, hill or number on the track)
+    places = [struct.unpack("<hh", xmap.read(first + i * NETGAME_FLAG_SIZE + 16, 4)) for i in range(count)]
+    hills = [number for kind, number in places if kind == HILL_MARK]
+    types = {"ctf": {(CTF_FLAG, 0), (CTF_FLAG, 1)} <= set(places),
+             # (the game starts with hill 0. One mark is a square around it;
+             # two make a line, which nobody can stand in)
+             "king": hills.count(0) not in (0, 2),
+             "oddball": any(kind == BALL_SPAWN for kind, _ in places),
+             "race": sum(1 for kind, _ in places if kind == RACE_TRACK) > 1}
+    return [name for name, there in types.items() if there]
 
 
 def cartridge_name(text):
@@ -840,7 +864,8 @@ def repair(space, flat, log):
 
 
 def prepare_ce_map(ce_map, xbox_maps, tools, work, name=None, log=print, pc_maps=None):
-    """one Custom Edition map made an Xbox map: {"map", "name", "display"}
+    """one Custom Edition map made an Xbox map: {"map", "name", "display",
+    "source", "game types"}
     (pc_maps: the retail Halo PC maps of PC_ORDER and bitmaps.map, for the
     shared bitmaps no Xbox map has)"""
     ce_map, xbox_maps, work = (Path(p).expanduser().resolve() for p in (ce_map, xbox_maps, work))
@@ -875,7 +900,8 @@ def prepare_ce_map(ce_map, xbox_maps, tools, work, name=None, log=print, pc_maps
         pc_prepare.validate_xbox_map(output, name)
     except pc_prepare.PCPrepareError as error:
         raise CEPrepareError(str(error)) from error
-    result = {"map": str(output), "name": name, "display": display, "source": ce_map.name}
+    result = {"map": str(output), "name": name, "display": display, "source": ce_map.name,
+              "game types": map_game_types(output)}
     (work / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
 
