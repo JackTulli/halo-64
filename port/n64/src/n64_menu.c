@@ -237,8 +237,10 @@ static int type_supported(const struct n64_menu_choice *c)
 	}
 	return 1;
 }
+static int no_play; /* the setup's chosen game cannot be started: hints() */
 #else
 #define type_supported(c) 1
+#define no_play 0
 #endif
 
 /* (an unsupported game type is gray, and lighter on the chosen row's bright
@@ -861,7 +863,8 @@ static void hints(const char *text)
 		text += length;
 		while (*text == ' ')
 			text++;
-		if (groups[count][0])
+		/* (no START  PLAY while the chosen game cannot be started) */
+		if (groups[count][0] && !(no_play && strstr(groups[count], "  PLAY")))
 			count++;
 	}
 	for (int i = 0; i < count; i++)
@@ -3552,6 +3555,9 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		if (screen != previous_screen && (previous_screen == SCREEN_SETTINGS || previous_screen == SCREEN_CONTROLS ||
 			previous_screen == SCREEN_LAYOUT))
 			settings_save();
+#ifdef HALO_N64_CUSTOM_MAPS
+		no_play = !type_supported(c);
+#endif
 		/* (the setup says why) */
 		if (start && !type_supported(c))
 		{
