@@ -1204,12 +1204,9 @@ static int vehicle_choice(int set)
 	}
 	return 0;
 }
-/* bots (port/n64/game/n64_bots.c): at most this many, and no more than
-the game's sixteen players leave beside the players (each biped costs ~2.7
-ms of a tick: many will be slow). Eight are EXPERIMENTAL (measured slow),
-from BURNING_BOTS the menu warns that the console will burn */
-#define MAXIMUM_BOTS 15
-#define GAME_PLAYERS 16
+/* bots (port/n64/game/n64_bots.c): at most n64_most_bots (n64.h; each biped
+costs ~2.7 ms of a tick: many will be slow). Eight are EXPERIMENTAL (measured
+slow), from BURNING_BOTS the menu warns that the console will burn */
 #define EXPERIMENTAL_BOTS 8
 #define BURNING_BOTS 9
 #ifdef HALO_N64_CAMPAIGN
@@ -2462,10 +2459,8 @@ beside the players (the PC expansion's menu went 4 then 8: 5, 6 and 7 were
 gone) */
 static int setup_bot_count(int count, int players)
 {
-	int most = GAME_PLAYERS - (players > 1 ? players : 1);
+	int most = n64_most_bots(players);
 
-	if (most > MAXIMUM_BOTS)
-		most = MAXIMUM_BOTS;
 	return count > most ? most : count < 0 ? 0 : count;
 }
 

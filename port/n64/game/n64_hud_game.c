@@ -717,7 +717,9 @@ static real table_content(
 glyph and lowest packed), with 3 px of padding, then 1; while the game ends,
 then without the headings, then without the title too; after it, a team
 game, the teams grouped, then their totals on one line with A CONTINUE, then
-that without the headings; free for all, then without the headings. Then
+that without the headings; free for all, then without the headings; with
+more than 12 rows up to 2 px closer in each (the tallest glyph and the
+lowest rarely meet), 3 in the last. Then
 across, for those rows: the most columns at the widest spacing that fit
 (while the game ends, then without the headings); then the text squeezed,
 not below 0.7; at last the name column cut to the room. Two texts on a line
@@ -781,7 +783,7 @@ static void table_layout(
 		for (pass = 0; pass < 2 && !fit; pass++)
 		{
 			l->padv = (short)((pass ? 1 : 3) * vu);
-			for (extra = 3; extra >= 0 && !fit; extra--)
+			for (extra = 3; extra >= (t->count <= 12 ? 0 : mode < modes - 1 ? -2 : -3) && !fit; extra--)
 			{
 				l->pitch = (short)(cap + desc + extra);
 				lines = l->title + l->team_line + l->headings + t->count + (l->grouped ? 2 : 0);

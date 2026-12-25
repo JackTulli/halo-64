@@ -241,8 +241,9 @@ static void n64_game_start(
 	else
 	{
 		n64_firefight_stop();
-		/* (up to 8, whatever the players: each biped ~2.7 ms of a tick) */
-		n64_bots_begin(PIN(n64_choice.bots, 0, 8), n64_choice.bot_skill,
+		/* (as many as the menu offers: from 9 on, slow, each biped ~2.7 ms
+		of a tick) */
+		n64_bots_begin(PIN(n64_choice.bots, 0, n64_most_bots(n64_choice.player_count)), n64_choice.bot_skill,
 			n64_menu_game_teams(n64_choice.game_type));
 	}
 	player_spawn_count = (short)n64_choice.player_count;
@@ -300,7 +301,7 @@ void n64_game_setup(
 	n64_choice.player_count = n64_debug_text("debug_players", name, sizeof(name)) ? PIN(atoi(name), 1, 4) :
 		N64_TEST_PLAYER_COUNT;
 	/* (port.json flags "debug_bots=<n>", "debug_bot_skill=<0-3>") */
-	n64_choice.bots = n64_debug_text("debug_bots", name, sizeof(name)) ? PIN(atoi(name), 0, 15) : 0;
+	n64_choice.bots = n64_debug_text("debug_bots", name, sizeof(name)) ? PIN(atoi(name), 0, N64_MAXIMUM_BOTS) : 0;
 	n64_choice.bot_skill = n64_debug_text("debug_bot_skill", name, sizeof(name)) ? PIN(atoi(name), 0, 3) : 1;
 	/* (port.json flag "debug_game_type=<n>": the menu's game type) */
 	if (n64_debug_text("debug_game_type", name, sizeof(name)))

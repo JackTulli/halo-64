@@ -1093,6 +1093,18 @@ enum n64_vehicle_selection
 	N64_VEHICLES_COUNT
 };
 
+/* the most bots beside so many players on the controllers: the menu's limit
+and the game's */
+#define N64_MAXIMUM_BOTS 15
+#define N64_GAME_PLAYERS 16 /* Halo's */
+
+static inline int n64_most_bots(int players)
+{
+	int most = N64_GAME_PLAYERS - (players > 1 ? players : 1);
+
+	return most < N64_MAXIMUM_BOTS ? most : N64_MAXIMUM_BOTS;
+}
+
 struct n64_menu_choice
 {
 	int game_type; /* n64_menu_game_variant */
