@@ -599,6 +599,12 @@ static void create_the_ball(
 			struct object_placement_data placement_data;
 			long ball_object_index;
 
+#ifdef HALO_N64_CUSTOM_MAPS
+			/* (a custom map may have no place for a ball: the position would
+			be whatever the stack holds) */
+			if (find_netgame_flag(NULL, 0.0f, 0.0f, _netgame_flag_oddball_ball_spawn, NONE) == NONE)
+				return;
+#endif
 			object_placement_data_new(&placement_data, ball_definition_index, NONE);
 			placement_data.position = find_position_for_ball(ball_index);
 			ball_object_index = object_new(&placement_data);
