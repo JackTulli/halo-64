@@ -657,9 +657,11 @@ static void n64_pause_end(
 		{
 			struct n64_pad pad;
 			n64_input_get(p, &pad);
-			n64_controls[p].last_buttons = pad.buttons;
+			n64_controls[p].last_buttons = pad.held;
 		}
 	}
+	/* (nor is a press made in the pause the game's) */
+	n64_input_clear_pressed();
 	game_time_set_paused(FALSE);
 	n64_sound_pause(0);
 }

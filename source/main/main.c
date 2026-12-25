@@ -3348,6 +3348,18 @@ void main_loop(
 			main_reset_map_private();
 		}
 
+#ifdef HALO_N64
+		/* A frame done early waits here, before the controllers are read;
+		main_update_time below, which waited after they were, then finds
+		nothing left to wait for. What is pressed during the wait is in this
+		frame's ticks instead of the next one's. */
+		{
+			long milliseconds_elapsed = (long)(system_milliseconds() - main_globals.frame_start_milliseconds);
+
+			if (global_frame_rate_throttle && milliseconds_elapsed >= 0 && milliseconds_elapsed < 33)
+				Sleep(33 - milliseconds_elapsed);
+		}
+#endif
 		profile_frame_start();
 		input_frame_begin();
 		input_update();

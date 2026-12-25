@@ -906,16 +906,17 @@ static void scripted_press(void)
 
 static void read_pads(void)
 {
-	joypad_poll();
+	n64_input_poll();
 	/* (every Rumble Pak still in the menu, but for a buzz asked for) */
 	n64_input_rumble_menu_frame();
 	for (int p = 0; p < 4; p++)
 	{
 		struct pad *pad = &pads[p];
-		joypad_inputs_t inputs = joypad_get_inputs(p);
+		struct n64_pad inputs;
 		int direction = 0;
 
-		pad->pressed = joypad_get_buttons_pressed(p);
+		n64_input_get(p, &inputs);
+		pad->pressed.raw = n64_input_take_raw(p);
 		pad->up = pad->pressed.d_up;
 		pad->down = pad->pressed.d_down;
 		pad->left = pad->pressed.d_left;
@@ -3069,6 +3070,8 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		menu.terrain_detail = 0;
 		debugf("n64: cycle: next map %s\n", n64_menu_map_folder(c->map));
 	}
+	/* (no press made while the menu was loading) */
+	n64_input_clear_pressed();
 	for (;;)
 	{
 		int start = 0;

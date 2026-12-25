@@ -120,9 +120,13 @@ struct n64_pad
 	adapter (libdragon's JOYPAD_STYLE_GCN), whose C-stick, analog triggers
 	and X and Y are below; 0 on an N64 controller */
 	unsigned char style;
-	unsigned char analog_l, analog_r; /* 0 let go, about 200 all the way in (from the trigger's origin) */
+	unsigned char travel_l, travel_r; /* 0 let go, about 200 all the way in (from the trigger's origin), 255 clicked */
 	signed char stick_x, stick_y;
-	unsigned short buttons; /* N64_BUTTON_* (a GameCube controller's L and R: the triggers' clicks) */
+	/* N64_BUTTON_* (a GameCube controller's L and R: the triggers' clicks):
+	buttons, for what a press does: down now or pressed since the last frame
+	(n64_presses.h); held, for what goes on while a button is down (walking,
+	looking): down in the newest read */
+	unsigned short buttons, held;
 	signed char cstick_x, cstick_y; /* about -76 to 76, from the C-stick's origin */
 };
 
@@ -159,6 +163,11 @@ void n64_particles_reserve(void);
 void n64_hud_release(void);
 void n64_particles_release(void);
 
+/* a game's frame: what n64_input_get gives until the next, each press since
+the last frame given once (xdk_input.c alone asks: once a frame) */
+void n64_input_frame(void);
+/* the newest read, for the sticks and n64_input_get's held, and the presses
+up to now (a frame's buttons stay as they are) */
 void n64_input_poll(void);
 void n64_input_get(int port, struct n64_pad *pad);
 /* a GameCube controller in a port (on a passive adapter: the game reads it
@@ -167,14 +176,17 @@ int n64_input_gamecube(int port);
 /* the scheme a port plays: N64_SCHEME_GAMECUBE with a GameCube controller,
 else its N64 scheme */
 int n64_controls_scheme(int port);
-/* the buttons pressed on a port since this was last asked (N64_BUTTON_*:
-START, A, B and D-pad, gathered at every n64_input_poll, so that a press between
-two frames is not missed), and all of them forgotten */
+/* the buttons pressed on a port since this was last asked, for the menus
+(N64_BUTTON_*; n64_input_take_raw: as libdragon's joypad_buttons_t), and every
+press that nobody has been given yet forgotten, the game's too (made while
+nobody could act: a loading screen, a pause) */
 unsigned short n64_input_take_pressed(int port);
+unsigned short n64_input_take_raw(int port);
 void n64_input_clear_pressed(void);
 /* the game's gamepads read as untouched (xdk_input.c): while the pause
-menu is up */
+menu is up, and as N64_INPUT_LOADING from a map's load to its first frame */
 extern int n64_input_blocked;
+#define N64_INPUT_LOADING 2
 /* the Rumble Pak (n64_input.c): a frame's motor speeds (0-1, Halo's heavy
 and light motors), from XInputSetState; whether a port has one; the
 menu's buzz (frames) and its frame (every motor off but that) */

@@ -131,9 +131,9 @@ static void poll(void)
 	/* once per game frame is plenty: the game reads every port in turn */
 	unsigned long now = n64_ticks();
 
-	if (now - last_poll_tick > N64_TICKS_PER_SECOND / 240)
+	if (now - last_poll_tick > N64_TICKS_PER_SECOND / 120)
 	{
-		n64_input_poll();
+		n64_input_frame();
 		find_partners();
 		last_poll_tick = now;
 	}
@@ -270,7 +270,7 @@ void n64_golden_move(int local, float *forward, float *strafe)
 	const struct n64_pad *pad = &golden_pads[n64_gamepad_ports[local & 3] & 3];
 	*forward = pad->stick_y >= -5 && pad->stick_y <= 5 ? 0.f :
 		pad->stick_y > 0 ? n64_min_f(1.f, (pad->stick_y - 5.f) / 70.f) : n64_max_f(-1.f, (pad->stick_y + 5.f) / 70.f);
-	*strafe = (pad->buttons & N64_BUTTON_C_RIGHT) ? -1.f : (pad->buttons & N64_BUTTON_C_LEFT) ? 1.f : 0.f;
+	*strafe = (pad->held & N64_BUTTON_C_RIGHT) ? -1.f : (pad->held & N64_BUTTON_C_LEFT) ? 1.f : 0.f;
 }
 
 unsigned short n64_golden_buttons(int local)
@@ -288,9 +288,9 @@ int n64_golden_raw(int local, float *x, float *y, int *aim)
 	pad = &golden_pads[port];
 	controls = &n64_controls[port];
 	if (!pad->connected) return 0;
-	*aim = !!(pad->buttons & N64_BUTTON_R);
+	*aim = !!(pad->held & N64_BUTTON_R);
 	*x = pad->stick_x;
-	*y = *aim ? pad->stick_y : (pad->buttons & N64_BUTTON_C_UP) ? 80.f : (pad->buttons & N64_BUTTON_C_DOWN) ? -80.f : 0.f;
+	*y = *aim ? pad->stick_y : (pad->held & N64_BUTTON_C_UP) ? 80.f : (pad->held & N64_BUTTON_C_DOWN) ? -80.f : 0.f;
 	if (controls->inverted) *y = -*y;
 	return 1;
 }
@@ -343,12 +343,10 @@ static SHORT gamecube_axis(int value, int dead, int full)
 	return (SHORT)(scaled > 32767 ? 32767 : scaled);
 }
 
-static unsigned char gamecube_trigger(int value, int click)
+static unsigned char gamecube_trigger(int value)
 {
 	long scaled;
 
-	if (click)
-		return 255;
 	if (value <= GAMECUBE_TRIGGER_REST)
 		return 0;
 	scaled = (long)(value - GAMECUBE_TRIGGER_REST) * 255 / (GAMECUBE_TRIGGER_FULL - GAMECUBE_TRIGGER_REST);
@@ -445,6 +443,8 @@ static void pad_to_gamepad(int n64_port, const struct n64_pad *pad, int partner_
 	int gamecube = pad->style == N64_PAD_GAMECUBE, scheme = gamecube ? N64_SCHEME_GAMECUBE : controls->scheme;
 	int dual = N64_SCHEME_IS_DUAL(scheme) && partner_port >= 0;
 	unsigned short b = scheme == N64_SCHEME_DPAD ? swap_c_and_d(pad->buttons) : pad->buttons;
+	/* (the C buttons as a stick: as long as they are down, as a stick is) */
+	unsigned short c = scheme == N64_SCHEME_DPAD ? swap_c_and_d(pad->held) : pad->held;
 	unsigned short pressed;
 	unsigned short jump = N64_BUTTON_A, grenade = N64_BUTTON_R, fire = N64_BUTTON_Z;
 	SHORT look_y;
@@ -472,19 +472,19 @@ static void pad_to_gamepad(int n64_port, const struct n64_pad *pad, int partner_
 	case N64_SCHEME_GOLDENEYE:
 		gamepad->sThumbRX = stick(pad->stick_x);
 		gamepad->sThumbLY = stick(pad->stick_y);
-		gamepad->sThumbLX = c_axis(b, N64_BUTTON_C_RIGHT, N64_BUTTON_C_LEFT);
-		look_y = c_axis(b, N64_BUTTON_C_UP, N64_BUTTON_C_DOWN);
+		gamepad->sThumbLX = c_axis(c, N64_BUTTON_C_RIGHT, N64_BUTTON_C_LEFT);
+		look_y = c_axis(c, N64_BUTTON_C_UP, N64_BUTTON_C_DOWN);
 		break;
 	case N64_SCHEME_NORTH:
 		gamepad->sThumbLX = stick(pad->stick_x);
 		gamepad->sThumbLY = stick(pad->stick_y);
-		gamepad->sThumbRX = c_axis(b, N64_BUTTON_C_RIGHT, N64_BUTTON_C_LEFT);
-		look_y = c_axis(b, N64_BUTTON_C_UP, N64_BUTTON_C_DOWN);
+		gamepad->sThumbRX = c_axis(c, N64_BUTTON_C_RIGHT, N64_BUTTON_C_LEFT);
+		look_y = c_axis(c, N64_BUTTON_C_UP, N64_BUTTON_C_DOWN);
 		break;
 	default:
 		gamepad->sThumbRX = stick(pad->stick_x);
-		gamepad->sThumbLY = c_axis(b, N64_BUTTON_C_UP, N64_BUTTON_C_DOWN);
-		gamepad->sThumbLX = c_axis(b, N64_BUTTON_C_RIGHT, N64_BUTTON_C_LEFT);
+		gamepad->sThumbLY = c_axis(c, N64_BUTTON_C_UP, N64_BUTTON_C_DOWN);
+		gamepad->sThumbLX = c_axis(c, N64_BUTTON_C_RIGHT, N64_BUTTON_C_LEFT);
 		look_y = stick(pad->stick_y);
 		break;
 	}
@@ -519,8 +519,8 @@ static void pad_to_gamepad(int n64_port, const struct n64_pad *pad, int partner_
 	the other way round with fire and grenades swapped) */
 	if (gamecube)
 	{
-		unsigned char r = gamecube_trigger(pad->analog_r, (pad->buttons & N64_BUTTON_R) != 0);
-		unsigned char l = gamecube_trigger(pad->analog_l, (pad->buttons & N64_BUTTON_L) != 0);
+		unsigned char r = gamecube_trigger(pad->travel_r);
+		unsigned char l = gamecube_trigger(pad->travel_l);
 
 		gamepad->bAnalogButtons[XINPUT_GAMEPAD_RIGHT_TRIGGER] = controls->swap_fire ? l : r;
 		gamepad->bAnalogButtons[XINPUT_GAMEPAD_LEFT_TRIGGER] = controls->swap_fire ? r : l;
@@ -636,6 +636,7 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 				pad.stick_y = phase % 64 < 32 ? 20 : 0;
 				pad.buttons = phase % 64 < 32 ? N64_BUTTON_R : 0;
 				if (phase % 16 < 4) pad.buttons |= N64_BUTTON_Z;
+				pad.held = pad.buttons;
 				pad_to_gamepad(n64_gamepad_ports[port], &pad, -1, &state->Gamepad);
 			}
 			else test_gamepad(port, &state->Gamepad);
