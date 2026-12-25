@@ -165,6 +165,9 @@ static void object_delete_attachments(long object_index);
 static void object_delete_recursive(long object_index, boolean delete_siblings);
 static void object_compute_function_values(long object_index);
 static void object_compute_change_colors(long object_index);
+#ifdef HALO_N64
+static void n64_vehicle_pose_made(long object_index, struct object_datum const *object);
+#endif
 
 /* ---------- globals */
 
@@ -2987,6 +2990,10 @@ void object_compute_node_matrices(
 	{
 		object->object.bounding_sphere_radius *= object->object.scale;
 	}
+#ifdef HALO_N64
+	if (object->object.type == _object_type_vehicle)
+		n64_vehicle_pose_made(object_index, object);
+#endif
 
 	return;
 }
@@ -3908,62 +3915,164 @@ they were not) */
 unsigned long n64_unmoved_reasons[4];
 extern int n64_stage_type;
 
+/* What a vehicle's pose was last made from (object_compute_node_matrices, and
+the vehicle's and the unit's parts of it, vehicles.c and units.c), a place each
+for 12 vehicles near the players. (It was one of 8 by the object's number: a
+vehicle's gun has the number after its own, so all vehicles had even numbers, 4
+places served them all, and two that shared one lost each other's pose.) */
+static struct n64_vehicle_pose
+{
+	long object_index;
+	long time; /* (the tick it was last made or asked for) */
+	real_point3d position;
+	real_vector3d forward, up, translational_velocity;
+	real scale;
+	long animation_graph_index;
+	struct animation_state animation;
+	real functions[NUMBER_OF_OUTGOING_OBJECT_FUNCTIONS];
+	real_vector3d aiming, looking, seat_acceleration;
+	real mouth_aperture;
+	struct unit_animation unit_animation;
+	short emotion;
+	boolean looks;
+	real turn, speed, wheel;
+	byte suspension[8];
+} n64_vehicle_poses[12];
+
+static struct n64_vehicle_pose *n64_vehicle_pose_get(
+	long object_index,
+	long time,
+	boolean make)
+{
+	struct n64_vehicle_pose *free_pose = NULL;
+	short index;
+
+	for (index = 0; index < NUMBEROF(n64_vehicle_poses); index++)
+	{
+		struct n64_vehicle_pose *pose = &n64_vehicle_poses[index];
+
+		if (pose->object_index == object_index)
+			return pose;
+		/* (none yet, or its vehicle has not asked for a while: it is gone, or
+		far from every player) */
+		if (!pose->object_index || pose->time + 8 < time || pose->time > time)
+			free_pose = pose;
+	}
+
+	return make ? free_pose : NULL;
+}
+
+/* (whether it looks about, unit_preprocess_node_orientations) */
+#define N64_VEHICLE_LOOKS(vehicle) \
+	((vehicle)->unit.current_weapon_index != NONE || (vehicle)->unit.player_index != NONE)
+
+static void n64_vehicle_pose_made(
+	long object_index,
+	struct object_datum const *object)
+{
+	struct vehicle_datum const *vehicle = (struct vehicle_datum const *)object;
+	long time = game_time_get();
+	struct n64_vehicle_pose *pose = n64_vehicle_pose_get(object_index, time, TRUE);
+
+	if (!pose)
+		return;
+	/* (one in another's hold, or between two animations, moves with that) */
+	if (object->object.parent_object_index != NONE || object->object.animation.interpolation_frame_count)
+	{
+		pose->object_index = 0;
+		return;
+	}
+	pose->object_index = object_index;
+	pose->time = time;
+	pose->position = object->object.position;
+	pose->forward = object->object.forward;
+	pose->up = object->object.up;
+	pose->translational_velocity = object->object.translational_velocity;
+	pose->scale = object->object.scale;
+	pose->animation_graph_index = object->object.animation.animation_graph_index;
+	pose->animation = object->object.animation.state;
+	csmemcpy(pose->functions, object->object.outgoing_function_values, sizeof(pose->functions));
+	pose->aiming = vehicle->unit.aiming_vector;
+	pose->looking = vehicle->unit.looking_vector;
+	pose->seat_acceleration = vehicle->unit.seat_acceleration;
+	pose->mouth_aperture = vehicle->unit.mouth_aperture;
+	pose->unit_animation = vehicle->unit.animation;
+	pose->emotion = vehicle->unit.override_emotion_animation_index;
+	pose->looks = N64_VEHICLE_LOOKS(vehicle);
+	pose->turn = vehicle->vehicle.turn;
+	pose->speed = vehicle->vehicle.speed;
+	pose->wheel = vehicle->vehicle.wheel;
+	csmemcpy(pose->suspension, vehicle->vehicle.suspension, sizeof(pose->suspension));
+
+	return;
+}
+
+/* whether a part of it moves with the time alone */
+static boolean n64_vehicle_pose_runs(
+	struct object_datum const *object)
+{
+	struct object_definition const *definition = object_definition_get(object->definition_index);
+	struct animation_graph *graph;
+	short index;
+
+	if (object->object.animation.animation_graph_index != NONE &&
+		TEST_FLAG(object->object.flags, _object_animates_automatically_bit))
+	{
+		return TRUE;
+	}
+	if (definition->object.animation_graph.index == NONE)
+		return FALSE;
+	graph = animation_graph_definition_get(definition->object.animation_graph.index);
+	for (index = 0; index < graph->object_overlays.count; index++)
+	{
+		struct animation_graph_object_overlay const *overlay = TAG_BLOCK_GET_ELEMENT(
+			&graph->object_overlays, index, struct animation_graph_object_overlay);
+
+		if (overlay->animation_index != NONE && overlay->mode == _object_overlay_mode_scale &&
+			overlay->function_index < definition->object.functions.count &&
+			object->object.outgoing_function_values[overlay->function_index] != 0.f)
+		{
+			return TRUE;
+		}
+	}
+
+	return FALSE;
+}
+
 static boolean n64_vehicle_unmoved(
 	long object_index,
 	struct object_datum *object)
 {
-	static struct
-	{
-		long object_index;
-		real_point3d position;
-		real_vector3d forward, up, translational_velocity, angular_velocity;
-		real scale;
-		struct animation_state animation;
-		real functions[NUMBER_OF_OUTGOING_OBJECT_FUNCTIONS];
-		real_vector3d aiming, looking;
-		struct unit_animation unit_animation;
-		struct _vehicle_datum vehicle;
-	} last[8];
-	struct vehicle_datum *vehicle = (struct vehicle_datum *)object;
-	short slot = (short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 7);
+	struct vehicle_datum const *vehicle = (struct vehicle_datum const *)object;
+	long time = game_time_get();
+	struct n64_vehicle_pose *pose = n64_vehicle_pose_get(object_index, time, FALSE);
 
-	if (object->object.parent_object_index != NONE || object->object.animation.interpolation_frame_count)
-	{
-		if (last[slot].object_index == object_index)
-			last[slot].object_index = NONE;
+	if (!pose)
 		return FALSE;
-	}
-	if (last[slot].object_index == object_index &&
-		!csmemcmp(&last[slot].position, &object->object.position, sizeof(real_point3d)) &&
-		!csmemcmp(&last[slot].forward, &object->object.forward, sizeof(real_vector3d)) &&
-		!csmemcmp(&last[slot].up, &object->object.up, sizeof(real_vector3d)) &&
-		!csmemcmp(&last[slot].translational_velocity, &object->object.translational_velocity, sizeof(real_vector3d)) &&
-		!csmemcmp(&last[slot].angular_velocity, &object->object.angular_velocity, sizeof(real_vector3d)) &&
-		last[slot].scale == object->object.scale &&
-		last[slot].animation.index == object->object.animation.state.index &&
-		last[slot].animation.frame_index == object->object.animation.state.frame_index &&
-		!csmemcmp(last[slot].functions, object->object.outgoing_function_values, sizeof(last[slot].functions)) &&
-		!csmemcmp(&last[slot].aiming, &vehicle->unit.aiming_vector, sizeof(real_vector3d)) &&
-		!csmemcmp(&last[slot].looking, &vehicle->unit.looking_vector, sizeof(real_vector3d)) &&
-		!csmemcmp(&last[slot].unit_animation, &vehicle->unit.animation, sizeof(struct unit_animation)) &&
-		!csmemcmp(&last[slot].vehicle, &vehicle->vehicle, sizeof(struct _vehicle_datum)))
-	{
-		return TRUE;
-	}
-	last[slot].object_index = object_index;
-	last[slot].position = object->object.position;
-	last[slot].forward = object->object.forward;
-	last[slot].up = object->object.up;
-	last[slot].translational_velocity = object->object.translational_velocity;
-	last[slot].angular_velocity = object->object.angular_velocity;
-	last[slot].scale = object->object.scale;
-	last[slot].animation = object->object.animation.state;
-	csmemcpy(last[slot].functions, object->object.outgoing_function_values, sizeof(last[slot].functions));
-	last[slot].aiming = vehicle->unit.aiming_vector;
-	last[slot].looking = vehicle->unit.looking_vector;
-	last[slot].unit_animation = vehicle->unit.animation;
-	last[slot].vehicle = vehicle->vehicle;
-	return FALSE;
+	pose->time = time;
+
+	return object->object.parent_object_index == NONE && !object->object.animation.interpolation_frame_count &&
+		!csmemcmp(&pose->position, &object->object.position, sizeof(real_point3d)) &&
+		!csmemcmp(&pose->forward, &object->object.forward, sizeof(real_vector3d)) &&
+		!csmemcmp(&pose->up, &object->object.up, sizeof(real_vector3d)) &&
+		!csmemcmp(&pose->translational_velocity, &object->object.translational_velocity, sizeof(real_vector3d)) &&
+		pose->scale == object->object.scale &&
+		pose->animation_graph_index == object->object.animation.animation_graph_index &&
+		pose->animation.index == object->object.animation.state.index &&
+		pose->animation.frame_index == object->object.animation.state.frame_index &&
+		!csmemcmp(pose->functions, object->object.outgoing_function_values, sizeof(pose->functions)) &&
+		!csmemcmp(&pose->aiming, &vehicle->unit.aiming_vector, sizeof(real_vector3d)) &&
+		!csmemcmp(&pose->looking, &vehicle->unit.looking_vector, sizeof(real_vector3d)) &&
+		!csmemcmp(&pose->seat_acceleration, &vehicle->unit.seat_acceleration, sizeof(real_vector3d)) &&
+		pose->mouth_aperture == vehicle->unit.mouth_aperture &&
+		!csmemcmp(&pose->unit_animation, &vehicle->unit.animation, sizeof(struct unit_animation)) &&
+		pose->emotion == vehicle->unit.override_emotion_animation_index &&
+		pose->looks == N64_VEHICLE_LOOKS(vehicle) &&
+		pose->turn == vehicle->vehicle.turn &&
+		pose->speed == vehicle->vehicle.speed &&
+		pose->wheel == vehicle->vehicle.wheel &&
+		!csmemcmp(pose->suspension, vehicle->vehicle.suspension, sizeof(pose->suspension)) &&
+		!n64_vehicle_pose_runs(object);
 }
 
 /* a biped no player controls (Firefight's Covenant) far from every local
