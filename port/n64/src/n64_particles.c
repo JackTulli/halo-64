@@ -228,8 +228,11 @@ void n64_sniper_ribbon(const float *start, const float *end)
 /* ---------- projectiles: the setting, the module, the dots. The tracers,
 trails and glows are a module, rom:/projectiles.dso (n64_projectiles.c),
 loaded here only while PROJECTILES (Settings, n64_projectiles_set_mode) is
-LIGHT, HEAVY or FULL, no earlier than PROJECTILE_HOLD_FRAMES after the map's load
-or the module's last give-back (twice as long after each give-back in the
+LIGHT, HEAVY or FULL: after the map's first frame where the heap holds it
+beside every model of the map (n64_render_room_beside_models: nothing the
+first seconds load sends it out again), else no earlier than
+PROJECTILE_HOLD_FRAMES after the map's load; and as long after
+the module's last give-back (twice as long after each give-back in the
 map, up to 16 times: it does not come and go), and only into room the heap
 has with PROJECTILE_HEAP_FREE besides -- the model cache's own margin, so
 that its load never leaves a model short, more than HUD STYLE 64's (58 KB,
@@ -248,6 +251,9 @@ and the setting. */
 /* after the heap had not the module's room: asked again 60 frames later
 (the room test walks the heap, ~0.1 ms), not in the next frame */
 #define PROJECTILE_REFUSED_FRAMES 60
+/* what the module and the FULL part take, the links' temporaries besides
+(17.7 and 9 KB stay) */
+#define PROJECTILE_MODULE_ROOM (48 * 1024)
 
 static uint8_t projectile_mode = 1, projectile_map_mode, projectile_views = 1, projectile_map_live;
 static unsigned long projectile_frame, projectile_hold;
@@ -256,6 +262,8 @@ loads (the HEAVY trails' life, n64_projectiles.c) */
 static float projectile_frame_time = 1.f / 30.f;
 /* the module's give-backs in this map (its hold doubles with each) */
 static uint8_t projectile_gives;
+/* the map's first frame not yet asked whether the module fits */
+static uint8_t projectile_first;
 /* the module's glows' texture (n64_projectiles_module.h): a soft round
 falloff, 1 - r^2 squared, the top left quarter of 16x16 I4 */
 const unsigned char n64_projectile_glow_texels[32] __attribute__((aligned(16))) = {
@@ -305,6 +313,7 @@ static void projectiles_reset(int mode, int live)
 	projectile_map_live = (uint8_t)live;
 	projectile_hold = projectile_frame + PROJECTILE_HOLD_FRAMES;
 	projectile_gives = 0;
+	projectile_first = 1;
 }
 
 /* the module in, where the setting wants it, the hold is over and the heap
@@ -313,7 +322,17 @@ static void projectiles_module_start(void)
 {
 	void *address;
 
-	if (!projectile_map_mode || projectile_module || projectile_frame < projectile_hold)
+	if (!projectile_map_mode || projectile_module)
+		return;
+	if (projectile_first)
+	{
+		int room = n64_render_room_beside_models(PROJECTILE_MODULE_ROOM);
+
+		projectile_first = room < 0;
+		if (room > 0)
+			projectile_hold = projectile_frame;
+	}
+	if (projectile_frame < projectile_hold)
 		return;
 	projectile_module = n64_module_load_spare(PROJECTILES_MODULE, N64_PROJECTILES_ENTRIES, PROJECTILE_HEAP_FREE, &address);
 	if (!projectile_module)

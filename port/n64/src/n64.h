@@ -914,6 +914,11 @@ room is looked for (n64_render.c, n64_hud.c): 1 if it was in */
 int n64_projectiles_give_back(void);
 /* the frame's objects gathered again for its later views (n64_render_game.c) */
 void n64_render_gather_again(void);
+/* whether bytes more fit in the heap beside everything the map shows: every
+model of its objects, loaded yet or not, the cache's margin and what play
+adds (hud_detail_models_room: the rule of the HUD at 640x240): 1 or 0; -1
+before the map's first frame has loaded a model */
+int n64_render_room_beside_models(unsigned long bytes);
 /* a projectile definition's look, found by the projectiles' module
 (n64_projectiles_game.c) and kept in it, N64_PROJECTILE_LOOKS of them by
 definition */
