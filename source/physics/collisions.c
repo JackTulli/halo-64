@@ -596,6 +596,19 @@ boolean collision_test_vector(
 
 						if (!TEST_FLAG(flags, header->type + _collision_test_objects_first_type_bit))
 							continue;
+						/* (its bounding sphere before the rest: most objects of a
+						cluster are out of the ray's way, and their mark, flags
+						and next object lie in other cache lines. An object of a
+						cluster's list has no next object, so object_test_vector
+						would do nothing more) */
+						if (!fast_vector_intersects_sphere(
+							point,
+							vector,
+							&header->datum->object.bounding_sphere_center,
+							header->datum->object.bounding_sphere_radius))
+						{
+							continue;
+						}
 						/* (marked through the header in hand: object_mark_function
 						looked the same object up again) */
 						if (n64_object_mark(header->datum) &&
