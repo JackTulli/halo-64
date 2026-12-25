@@ -1094,6 +1094,17 @@ void objects_initialize(
 void objects_initialize_for_new_map(
 	void)
 {
+#ifdef HALO_N64
+	{
+		/* (a picture counts its views as it is drawn, and a match runs a few
+		ticks before its first one. With the last match's count of three or
+		four, those ticks made each biped's pose every other tick,
+		n64_far_ai_biped; a program's first match made it every tick) */
+		extern int n64_view_total;
+
+		n64_view_total = 0;
+	}
+#endif
 	damage_initialize_for_new_map();
 	widgets_initialize_for_new_map();
 	object_types_initialize_for_new_map();
