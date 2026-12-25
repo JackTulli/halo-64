@@ -111,6 +111,10 @@ running notebook. Paths are relative to `source/`.
 - Model shaders can be two-sided (shader_model flags bit 1; transparent
   shaders bit 2, meters bit 1): those batches draw without back-face
   culling. In Wizard only the needler's core is.
+- The near models are Halo's low level, which Halo draws only when small on
+  the screen. The Warthogs' low level folds the air intake on the hood to a
+  spike (one front corner for two), so that piece alone is the medium
+  level's (unfold.py: 3 triangles more, in the lighter set too).
 
 ## First-person textures (October 2026)
 

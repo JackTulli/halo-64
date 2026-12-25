@@ -52,6 +52,7 @@ from PIL import Image
 
 from .bitmaps import bitmap_images, decode
 from .level import is_light_volume
+from .unfold import corner, folded_pieces
 from .stages import evaluate as evaluate_stages
 from .decimate import decimate
 from .level import (LevelBuilder, MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_CHANGE_COLOR, MATERIAL_GLOW,
@@ -68,6 +69,11 @@ MODEL_UV_EXTENT = 1792.0
 DECAL = 0x8000
 VERSION = 4
 LOD_PREFERENCE = ("low", "super low", "medium", "high", "super high")
+# the models whose low level folds the air intake on the hood to a spike
+# (unfold.py), and the most triangles that a piece taken from the medium level
+# may add to a model
+FOLDED_INTAKES = ("vehicles\\warthog\\warthog", "vehicles\\rwarthog\\rwarthog")
+UNFOLDED_MOST = 4
 OBJECT_GROUPS = ("bipd", "vehi", "weap", "eqip", "garb", "proj", "scen", "mach", "ctrl", "lifi", "plac", "ssce")
 SKY_LIGHT = (0.3, 0.2, 0.93)
 # triangles a model may keep (tools/n64/decimate.py): the first-person
@@ -243,6 +249,9 @@ class ModelConverter:
     # environment shader with no bump map drawn opaque, as the level's are
     # (level.py LevelBuilder.custom)
     custom = False
+    # by address of a part of the current model: its pieces taken from the
+    # medium level of detail (folded_parts)
+    unfolded = {}
 
     def __init__(self, xmap, defs, map_name, out_dir):
         self.map = xmap
@@ -765,6 +774,58 @@ class ModelConverter:
         self.masked[key] = index
         return index
 
+    def folded_parts(self, tag, nodes_inverse, u_scale, v_scale, shaders):
+        """a player's or vehicle's pieces that the low level of detail folds
+        to a spike (unfold.py): by address of the low level's part, [(the
+        piece's corners, the vertices and the triangles of the medium level's
+        piece)]. A model of FOLDED_INTAKES must have one, its air intake; if it
+        does not, a line says so and the model stays as it is"""
+        if tag.index not in self.units:
+            return {}
+        mf, rf, pf, gf, qf = (self.f(s) for s in ("Model", "ModelRegion", "ModelRegionPermutation", "ModelGeometry",
+                                                  "ModelGeometryPart"))
+        gc, gp = self.block(tag.address + mf["geometries"])
+        rc, rp = self.block(tag.address + mf["regions"])
+
+        def parts(gi):
+            """a geometry's parts' addresses by shader"""
+            count, first = self.block(gp + gi * self.defs.size("ModelGeometry") + gf["parts"])
+            addresses = [first + p * self.defs.size("ModelGeometryPart") for p in range(max(count, 0))]
+            return {struct.unpack("<h", self.map.read(a + qf["shader index"], 2))[0]: a for a in addresses}
+
+        levels = set()
+        for r in range(max(rc, 0)):
+            pc, pp = self.block(rp + r * self.defs.size("ModelRegion") + rf["permutations"])
+            for p in range(max(pc, 0)):
+                raw = self.map.read(pp + p * self.defs.size("ModelRegionPermutation"),
+                                    self.defs.size("ModelRegionPermutation"))
+                taken = next((g for g in (struct.unpack_from("<h", raw, pf[lod])[0] for lod in
+                                          self.lod_preferences.get(tag.index, LOD_PREFERENCE)) if 0 <= g < gc), -1)
+                medium = struct.unpack_from("<h", raw, pf["medium"])[0]
+                if 0 <= medium < gc and medium != taken:
+                    levels.add((taken, medium))
+        setup = nodes_inverse, u_scale, v_scale, shaders
+        found = {}
+        for taken, medium in sorted(levels):
+            finer = parts(medium)
+            for shader, address in parts(taken).items():
+                if shader not in finer or address in found:
+                    continue
+                vertices, triangles = self.part_mesh(address, *setup)[:2]
+                finer_vertices, finer_triangles = self.part_mesh(finer[shader], *setup)[:2]
+                for corners, members, piece in folded_pieces(vertices, triangles, finer_vertices, finer_triangles):
+                    if len(piece) - len(members) > UNFOLDED_MOST:
+                        continue
+                    used = sorted({i for t in piece for i in t})
+                    place = {i: k for k, i in enumerate(used)}
+                    found.setdefault(address, []).append(
+                        (corners, [finer_vertices[i] for i in used], [tuple(place[i] for i in t) for t in piece]))
+        if tag.name.lower() in FOLDED_INTAKES and sum(len(pieces) for pieces in found.values()) != 1:
+            print(f"WARNING {self.map.name}: {tag.name}: not the one folded air intake expected (unfold.py), "
+                  f"the model stays as it is")
+            return {}
+        return found
+
     def part_triangle_count(self, part_address):
         pf = self.f("ModelGeometryPart")
         raw = self.map.read(part_address, self.defs.size("ModelGeometryPart"))
@@ -824,6 +885,11 @@ class ModelConverter:
                 if len(again) < len(simplified):
                     simplified = again
             triangles = simplified
+        # (after the simplifier: the rest of the part is as without them)
+        for corners, piece_vertices, piece in self.unfolded.get(part_address, ()):
+            triangles = [t for t in triangles if corner(vertices[t[0]]) not in corners]
+            triangles += [tuple(len(vertices) + i for i in t) for t in piece]
+            vertices += piece_vertices
 
         groups = None
         if detail and texture >= 0 and DETAIL_WINDOWS:
@@ -1214,6 +1280,7 @@ class ModelConverter:
                 if biggest > BIG_STATIC_TRIANGLES:
                     big_static.add(tag.index)
                     self.no_far.add(tag.index)
+            self.unfolded = self.folded_parts(tag, nodes_inverse, u_scale, v_scale, shaders)
 
             def geometry(gi):
                 if gi in geometry_map:
