@@ -500,7 +500,7 @@ static int fx_file_record(FILE *file, uint32_t offset, uint32_t bytes)
     return previous == emitters;
 }
 
-void n64_particles_load(const char *map_name)
+__attribute__((cold)) void n64_particles_load(const char *map_name)
 {
     char path[48];
     uint8_t header[32], colours[CELLS][4], explosions[MAXIMUM_EXPLOSION_EFFECTS][4];

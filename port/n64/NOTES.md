@@ -184,6 +184,70 @@ running notebook. Paths are relative to `source/`.
   references); their animation graphs reference dialogue too (sleeping,
   retreating), which merge.py follows.
 
+## Sight tables (December 2026)
+
+Halo's own visible clusters leave much of an open level in view: its BSP
+has few clusters outdoors, and a hill hides nothing. A sight table
+(`rom:/levels/<map>.vis`) has a bit a batch for each cell of 8 x 8 x 2 units
+(4 x 4 x 2 on small levels): 0 where the level itself stands before the whole
+batch from every place in the cell. `tools/n64/level_sight.py` makes it, the
+renderer tests the bit before a batch's box (`in_sight`, n64_render.c), and
+frustum, far limit and clusters work as before.
+
+- A bit is 0 only by proof (`level_sight/sight_table.c`), never by samples:
+  what neither a ray sees nor the proof hides is drawn.
+- A table fits one conversion of one level: it has a check of what the level's
+  file has of the proof (`level_check`): the batches, the materials' flags,
+  where the vertices are and the strips. (The solid is the map's own.) The game
+  and `convert.py` leave out a table with another check, and the game one that is
+  not whole. So a shader that becomes a cut-out needs a new table; new light or
+  another texture does not.
+- A level without a table, a cell that people do not get to, and an eye within
+  0.11 unit of the level's solid (`open_about`, n64_render_game.c: the near
+  plane may cut through the wall there) draw everything.
+- Objects (`object_hidden`), in a table with the second part that
+  `level_sight.py objects` adds (`struct sight_objects`): a bit for the box
+  about each piece of the map's scenery, each of its lamps and each place where
+  a weapon or other item lies; one for each 12 x 12 units of ground with the 1.4
+  units of air over it, for what moves (none with `--still`); a row for each
+  cell. An object is left out when the true box about its model, with its pose
+  and what it holds, lies wholly in places proven hidden. The box of a piece
+  hides only scenery, devices, and weapons, equipment and garbage that nobody
+  holds (`still`, `struct n64_object`: n64_render_game.c sets it; the objects of
+  an online game and the menu's have it 0). A body, a vehicle and a projectile
+  are left out only over the ground's squares: with `--still`, never. From a
+  cell that a box lies in or touches it counts as seen (`boxes_about`): the
+  proof is of its faces, not of what is in it. In the air above, across a square
+  without ground, seen from a cell without a row: it is drawn. The game does not
+  know of it: only the drawing is left out.
+- Levels streamed from the cartridge have none.
+- Cells that see alike share a row; joining more of them saves bytes and only
+  adds batches (`--rows`).
+- `make --fine` has cells of 2 x 2 x 2 units and proves with solids of half the
+  size, for a level of small rooms with doorways. It holds for both of a map's
+  levels, the lighter one of 3 and 4 players too; `--rows 0` or `--low-rows 0`
+  leaves one of the two out.
+- `convert.py` packs a table with the second part: the rows (`packed`), each as
+  what differs from a row before it, half the bytes in memory; and no edges of
+  the grid where no cell has a row (`cropped`): people get to a small part of
+  some levels' box, and an eye out of the grid has no row either. The game makes
+  a view's own again when its eye enters another cell (`sight_unpack`). A table
+  without that part goes in as it is.
+- To make them: build once, then `python -m tools.n64.level_sight make <map
+  file> build/n64/filesystem sight_tables`, then `objects --still` with the same
+  three (and once more with `--low`), then write the build's rules and build
+  again. `convert.py` takes what fits the level from the repository's
+  `sight_tables` (not in git: they are made from the game's maps), in the build
+  and when the ROM Builder runs from the repository. The packaged Windows
+  program carries tables only with `package_rombuilder.py --sight-tables
+  <folder>`. On one core a small map takes about 5 minutes, Damnation's full
+  level 35, and all 13 maps several hours.
+- Options that paid (December 2026): Damnation `make --fine --low-rows 0`, and
+  its lighter level `make --rows 0`, without `--fine`; Beaver Creek, and both
+  levels of Hang 'Em High and Rat Race, `--rows 128 --low-rows 128`; the others
+  `make` as it is. `objects` without `--still` on Ice Fields and Danger Canyon,
+  where bodies and vehicles behind hills cost 2 ms a frame and more.
+
 ## Performance (October 2026, the deep round)
 
 - Measure first: `devtools/bench-set.sh <label> [seconds] [scenes]`;

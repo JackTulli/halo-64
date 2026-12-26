@@ -39,6 +39,8 @@ renderer's (port/n64/src/n64_render.c).
 #include "game/game_engine.h"
 #include "structures/structures.h"
 #include "structures/structure_bsp_definitions.h"
+#include "physics/bsp3d.h"
+#include "physics/collision_bsp_definitions.h"
 #include "scenario/sky_definitions.h"
 #include "objects/widgets/light_volumes.h"
 #include "objects/widgets/widgets.h"
@@ -577,6 +579,8 @@ static void gather_frame_objects(
 			n64->tier = definition->object.collision_model.index != NONE ? N64_TIER_OBSTACLE : N64_TIER_DECORATION;
 			break;
 		}
+		n64->still = n64->tier == N64_TIER_ITEM ||
+			TEST_FLAG(_object_mask_scenery | _object_mask_device, object->object.type);
 		n64->head_node = -1;
 		n64->head_mask[0] = n64->head_mask[1] = 0;
 		if (n64_big_head_enabled() && object->object.type == _object_type_biped)
@@ -910,6 +914,7 @@ void n64_first_person_model_draw(
 	n64.key = 0;
 	n64.obstacle_definition = 0;
 	n64.lowest = 0;
+	n64.still = 0;
 	n64.flare = 0;
 	n64.region_permutations = no_permutations;
 	n64.region_count = 0;
@@ -1087,6 +1092,46 @@ void n64_render_hud_markers(
 
 static boolean frame_begun;
 
+/* The near plane lies 1/16 of a unit before the eye, its corners up to 1.7
+times that (two views' wide picture): what stands nearer than this may be cut
+open, and the level's sight table does not hold behind it */
+#define NEAR_REACH 0.11f
+
+/* whether every leaf of the collision's tree within reach of a point is open
+air (a side of a plane that the sphere only just meets may be taken for one it
+reaches: then "no" where "yes" was true, never the other way) */
+static boolean open_about(
+	struct collision_bsp const *bsp,
+	float const *point,
+	float reach)
+{
+	long waiting[24], node_index = 0;
+	int count = 0;
+
+	for (;;)
+	{
+		while (node_index >= 0)
+		{
+			struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.nodes, node_index, struct bsp3d_node);
+			real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, node->plane_designator, real_plane3d);
+			float distance = point[0] * plane->n.i + point[1] * plane->n.j + point[2] * plane->n.k - plane->d;
+
+			if (distance < reach && distance > -reach)
+			{
+				if (count == (int)NUMBEROF(waiting))
+					return FALSE;
+				waiting[count++] = BSP_FLAGGED_INDEX(node->children[0]);
+			}
+			node_index = BSP_FLAGGED_INDEX(node->children[distance > -reach]);
+		}
+		if (node_index == NONE)
+			return FALSE;
+		if (!count)
+			return TRUE;
+		node_index = waiting[--count];
+	}
+}
+
 static void render_frame_begin(
 	void)
 {
@@ -1262,6 +1307,9 @@ void render_frame(
 			}
 			n64_view_clusters = view.visible_clusters;
 			n64_view_cluster_count = view.cluster_count;
+			/* (the level is drawn from the drawn eye: that one's place) */
+			view.eye_open = view.visible_clusters && n64_render_level_has_sight() &&
+				open_about(global_collision_bsp_get(), view.position, NEAR_REACH);
 		}
 		render.local_player_index = window->local_player_index;
 		render.window_index = window_index;
