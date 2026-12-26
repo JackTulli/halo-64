@@ -151,6 +151,16 @@ SHIELD_PALE = {"sotr": 1.5, "schi": 1.0}
 SHIELD_SECONDS = 0.7
 SHIELD_BEHIND = 0.12
 SHIELD_EDGE = 0.12
+# a shield's movement (moving_shield): its shader's first noise slides over the
+# still picture, twice across it (the renderer's SHIELD_NOISE_SHIFT), and
+# brightens and dims its pale parts by up to this much from the noise's black
+# to its white. Each moves the light as much as Halo's two noises do (the
+# root mean square of a texel's brightness over time: the stand's 0.034 and
+# 0.023 of full white, the Jackal's 0.032 and 0.035, which 1 comes nearest)
+SHIELD_MOVE = {
+    ("sotr", "generator shield"): 0.8, ("schi", "generator shield"): 0.4,
+    ("sotr", "jackal shield"): 1.0, ("schi", "jackal shield"): 1.0,
+}
 # a teleporter's field (energy_texture): Halo adds it to the frame, which the
 # RDP's blender cannot do without wrapping where it passes 255. Blended
 # instead, its noise over 0 to 1 as the opacity (drawn at full PRIM / ENV
@@ -740,6 +750,8 @@ class LevelBuilder:
         # water materials: their colour (MATERIAL_WATER); a teleporter's
         # field's (MATERIAL_BLEND, field_colour)
         self.water_colour = {}
+        # a moving shield's texture -> its noise's mean (moving_shield)
+        self.shield_mean = {}
         # texture -> its slide's rates (MATERIAL_SLIDE, slide_rates)
         self.slides = {}
         # natural materials' detail drawn over them: material -> overlay
@@ -1329,31 +1341,10 @@ class LevelBuilder:
         key = ("energy", tag.index, colour, white)
         if key in self.texture_by_bitmap:
             return self.texture_by_bitmap[key]
-        found = []
-
-        def on_dependency(t, address, f, path, group, datum):
-            if group == 0x6269746D and datum != 0xFFFFFFFF and not found:  # 'bitm'
-                found.append(datum)
-
-        from .walk import Walker
-        Walker(self.map, self.defs).walk(tag, on_dependency=on_dependency)
-        bitmap = self.map.tag(found[0]) if found else None
-        images = bitmap_images(self.map, bitmap, self.defs) if bitmap is not None else []
-        try:
-            img = decode(self.map, images[0], 32).convert("RGBA") if images else None
-        except ValueError:
-            img = None
         index = -1
-        if img is not None:
-            img = img.resize((32, 32), Image.LANCZOS)
-            alpha = img.getchannel("A")
-            low, high = alpha.getextrema()
-            noise = list((alpha if high - low > 32 else img.convert("L")).getdata())
-            ordered = sorted(noise)
-            lo, hi = ordered[len(ordered) // 50], ordered[-1 - len(ordered) // 50]
-            span = max(1, hi - lo)
+        noise = self.first_noise(tag)
+        if noise is not None:
             out = Image.new("RGBA", (32, 32))
-            noise = [max(0.0, min(1.0, (n - lo) / span)) for n in noise]
             base = [max(0.0, min(1.0, c)) for c in colour]
             if white:
                 out.putdata([(int(round(255 * FIELD_PALE * v)),) * 3 + (int(round(255 * v)),) for v in noise])
@@ -1369,6 +1360,35 @@ class LevelBuilder:
             self.slide_rates(index, map_slide(self.map, self.defs, tag, 0), scaled=False)
         self.texture_by_bitmap[key] = index
         return index
+
+    def first_noise(self, tag):
+        """a transparent shader's first map's noise (the map's alpha where it
+        varies, else its brightness), stretched over 0 to 1: 32x32 texels, or
+        None"""
+        found = []
+
+        def on_dependency(t, address, f, path, group, datum):
+            if group == 0x6269746D and datum != 0xFFFFFFFF and not found:  # 'bitm'
+                found.append(datum)
+
+        from .walk import Walker
+        Walker(self.map, self.defs).walk(tag, on_dependency=on_dependency)
+        bitmap = self.map.tag(found[0]) if found else None
+        images = bitmap_images(self.map, bitmap, self.defs) if bitmap is not None else []
+        try:
+            img = decode(self.map, images[0], 32).convert("RGBA") if images else None
+        except ValueError:
+            img = None
+        if img is None:
+            return None
+        img = img.resize((32, 32), Image.LANCZOS)
+        alpha = img.getchannel("A")
+        low, high = alpha.getextrema()
+        noise = list((alpha if high - low > 32 else img.convert("L")).getdata())
+        ordered = sorted(noise)
+        lo, hi = ordered[len(ordered) // 50], ordered[-1 - len(ordered) // 50]
+        span = max(1, hi - lo)
+        return [max(0.0, min(1.0, (n - lo) / span)) for n in noise]
 
     def mask_light(self, tag):
         """a PC map's shield's light as shield_texture takes it, the white part
@@ -1401,9 +1421,10 @@ class LevelBuilder:
         by texel, a white part and a part in the shield's colour: with that
         colour blue, red and green hold the first, blue both. Blended over a
         frame of brightness SHIELD_BEHIND the same light needs the opacity
-        and the paleness below. Still: Halo slides two noises over the shape,
-        the N64 would need two textures. (The PC maps' shader has the shape
-        and its pale rim in its mask: mask_light.) The texture, or -1"""
+        and the paleness below. A still picture, with one of the two noises
+        that Halo slides over it to follow (moving_shield). (The PC maps'
+        shader has the shape and its pale rim in its mask: mask_light.) The
+        texture, or -1"""
         key = ("shield", tag.index)
         if key in self.texture_by_bitmap:
             return self.texture_by_bitmap[key]
@@ -1414,7 +1435,8 @@ class LevelBuilder:
             img = self.mask_light(tag)
         index = -1
         if img is not None:
-            least, pale = SHIELD_LEAST[tag.name.lower().rsplit("\\", 1)[-1]], SHIELD_PALE[tag.group_name]
+            shield = tag.name.lower().rsplit("\\", 1)[-1]
+            least, pale = SHIELD_LEAST[shield], SHIELD_PALE[tag.group_name]
             texels = []
             # (without its alpha, which says nothing here: Pillow would weigh
             # the colours with it)
@@ -1425,12 +1447,43 @@ class LevelBuilder:
                 texels.append((int(round(255 * white)),) * 3 + (int(round(255 * opacity)),))
             out = Image.new("RGBA", (32, 32))
             out.putdata(texels)
-            brightness, self.texture_brightness = self.texture_brightness, 1.0
-            try:
-                index = self.write_texture(out, tag.name, fmt="IA16")
-            finally:
-                self.texture_brightness = brightness
+            index = self.moving_shield(tag, out, SHIELD_MOVE[tag.group_name, shield])
         self.texture_by_bitmap[key] = index
+        return index
+
+    def moving_shield(self, tag, picture, strength):
+        """a shield's texture from its picture (shield_texture): under the
+        picture's 32 rows, in 8 more, the noise that the renderer slides over
+        it (upload_shield), I4 32x32, from 0 to strength, a repeat as often as
+        the shader's first map's. Drawn at half the size, it moves half as
+        fast over the surface, and the light at one place changes about as
+        fast as Halo's. (Halo's second noise slides against the first.) The
+        renderer multiplies the picture's intensity by
+        1 + the noise - its mean (shield_mean: the shade on the shield's
+        vertices, models.py build_batches), so that on average the picture
+        keeps its look; its alpha, the shape, stays. Without a noise that
+        slides, the picture alone. The texture"""
+        noise, slide = self.first_noise(tag), map_slide(self.map, self.defs, tag, 0)
+        texels = [(p[0], p[3]) for p in picture.getdata()]
+        if noise is not None and slide is not None:
+            levels = [int(round(15 * strength * v)) for v in noise]
+            pairs = [16 * a + b for a, b in zip(levels[0::2], levels[1::2])]
+            texels += zip(pairs[0::2], pairs[1::2])
+        out = Image.new("LA", (32, len(texels) // 32))
+        out.putdata(texels)
+        index = len(self.textures)
+        work_dir = self.out_dir / "tex" / f".{self.map_name}"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        png = work_dir / f"{self.texture_prefix}s{index:02d}.png"
+        out.save(png)
+        white = sum(i * a for i, a in texels[:32 * 32]) / max(1, 255 * sum(a for _, a in texels[:32 * 32]))
+        # (its size, to the texture coordinates and the slide: the picture's)
+        self.textures.append(Texture(self.make_sprite(png, "IA16"), 32, 32, (white,) * 3))
+        if len(texels) > 32 * 32:
+            # (at most half under the noise's white: the RDP's first cycle
+            # holds up to 1.5 for its second)
+            self.shield_mean[index] = max(sum(levels) / len(levels), max(levels) - 7.5) / 15.0
+            self.slide_rates(index, slide, scaled=False)
         return index
 
     def slide_rates(self, texture, slide, scaled=True):
@@ -1438,7 +1491,8 @@ class LevelBuilder:
         tile's origin moves, in SLIDE_RATE_UNITS a second -- against Halo's
         offset, a whole texture a repeat; with the map's scale not in the
         texture coordinates (scaled False: the models'), divided by it, so
-        that the texture moves over the surface as fast as Halo's"""
+        that the texture moves over the surface as fast as Halo's (a shield's
+        noise, which the renderer draws at half the size: half as fast)"""
         if texture < 0 or slide is None:
             return
         (u, v), (su, sv) = slide

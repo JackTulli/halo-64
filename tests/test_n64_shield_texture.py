@@ -2,7 +2,9 @@
 from the shader's light (tools/n64/stages.py), and no colour of its own."""
 
 import struct
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -20,27 +22,31 @@ class ShieldTexture(unittest.TestCase):
         with mock.patch.object(stages, "evaluate", return_value=Image.new("RGBA", (64, 64), light)):
             return self.written(builder, SimpleNamespace(name=name, index=9, group_name="sotr"))
 
-    def written(self, builder, tag):
-        """the shield's picture, one colour all over: its intensity and its opacity"""
+    def written(self, builder, tag, noise=None, slide=None):
+        """the shield's picture, one colour all over: its intensity and its opacity; with a noise that slides, its
+        rows after them too"""
         written = []
-        builder.texture_by_bitmap, builder.texture_brightness = {}, 0.5
+        builder.texture_by_bitmap, builder.textures, builder.slides, builder.shield_mean = {}, [], {}, {}
 
-        def write_texture(img, tag_name, fmt):
-            written.append((img, fmt, builder.texture_brightness))
-            return 3
+        def make_sprite(png, fmt):
+            with Image.open(png) as img:
+                written.append((img.copy(), fmt))
+            return "name"
 
-        builder.write_texture = write_texture
-        self.assertEqual(builder.shield_texture(tag), 3)
-        self.assertEqual(builder.shield_texture(tag), 3)
+        builder.make_sprite, builder.first_noise = make_sprite, lambda tag: noise
+        builder.map_name, builder.texture_prefix = "map", ""
+        with mock.patch.object(level, "map_slide", return_value=slide), tempfile.TemporaryDirectory() as directory:
+            builder.out_dir = Path(directory)
+            self.assertEqual(builder.shield_texture(tag), 0)
+            self.assertEqual(builder.shield_texture(tag), 0)
         self.assertEqual(len(written), 1)
-        img, fmt, brightness = written[0]
-        self.assertEqual((img.size, fmt, brightness), ((32, 32), "IA16", 1.0))
-        self.assertEqual(builder.texture_brightness, 0.5)
-        colours = {texel for _, texel in img.getcolors()}
-        self.assertEqual(len(colours), 1)
-        r, g, b, a = colours.pop()
-        self.assertTrue(r == g == b)
-        return r / 255, a / 255
+        img, fmt = written[0]
+        self.assertEqual((img.mode, img.width, fmt), ("LA", 32, "IA16"))
+        self.assertEqual((builder.textures[0].width, builder.textures[0].height), (32, 32))
+        texels = list(img.getdata())
+        self.assertEqual(len(set(texels[:32 * 32])), 1)
+        picture = tuple(c / 255 for c in texels[0])
+        return picture if noise is None else (picture, texels[32 * 32:])
 
     def test_the_light_blended_is_the_light_added(self):
         """over the brightness it is made for, a Jackal's shield gives Halo's sum (its pale parts paler)"""
@@ -73,6 +79,25 @@ class ShieldTexture(unittest.TestCase):
         light, least = 100 / 255 / (1 - level.SHIELD_BEHIND), level.SHIELD_LEAST["generator shield"]
         self.assertAlmostEqual(white, 20 / 255 / light + level.SHIELD_BEHIND, delta=0.01)
         self.assertAlmostEqual(opacity, least + (1 - least) * light, delta=0.01)
+
+    def test_a_noise_slides_over_the_same_picture(self):
+        """the first map's noise after the picture's rows, four texels to one of theirs, the first in the high bits;
+        its mean for the vertices, its rate the map's: a repeat of 32 texels in 2 s, against Halo's offset"""
+        builder = object.__new__(level.LevelBuilder)
+        builder.map = builder.defs = None
+        tag = SimpleNamespace(name="jackal shield", index=9, group_name="sotr")
+        with mock.patch.object(stages, "evaluate", return_value=Image.new("RGBA", (64, 64), (51, 51, 153, 255))):
+            still = self.written(builder, tag)
+            self.assertEqual((builder.slides, builder.shield_mean), ({}, {}))
+            picture, noise = self.written(builder, tag, [0.0, 14 / 15, 13 / 15, 1.0] * 256, ((0.5, -0.25), (1.0, 1.0)))
+        self.assertEqual(picture, still)
+        self.assertEqual(noise, [(0x0E, 0xDF)] * 256)
+        self.assertAlmostEqual(builder.shield_mean[0], 42 / 60)
+        self.assertEqual(builder.slides, {0: (-512, 256)})
+        # (a noise mostly dark: its white at most half over the mean)
+        with mock.patch.object(stages, "evaluate", return_value=Image.new("RGBA", (64, 64), (51, 51, 153, 255))):
+            self.written(builder, tag, [0.0, 0.0, 0.0, 1.0] * 256, ((0.5, -0.25), (1.0, 1.0)))
+        self.assertAlmostEqual(builder.shield_mean[0], 0.5)
 
     def test_the_shaders_alpha_leaves_no_holes(self):
         opaque = self.picture("jackal shield", (20, 20, 120, 255))

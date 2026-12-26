@@ -153,13 +153,14 @@ enum
 	MATERIAL_WATER drawn at FALLS_ALPHA (tools/n64/level.py) */
 	MATERIAL_FALLS = 8192,
 	/* a texture that slides, at its rate in the file's slide table (Halo's
-	map animation "slide": a teleporter's field, the falls' streaks;
-	slide_tile) */
+	map animation "slide": a teleporter's field, the falls' streaks, a
+	shield's noise; slide_tile) */
 	MATERIAL_SLIDE = 16384,
 	/* a model glow that is a shield's energy (a stand's, a Jackal's): drawn in
 	the object's shield colour (n64_shield_color), its texture's alpha its
 	opacity, its intensity the way from that colour to white
-	(tools/n64/level.py shield_texture) */
+	(tools/n64/level.py shield_texture); with MATERIAL_SLIDE a noise slides
+	over that intensity (upload_shield) */
 	MATERIAL_SHIELD = 32768,
 };
 
@@ -2675,6 +2676,30 @@ static void upload_sprite(sprite_t *sprite, const rdpq_texparms_t *parms)
 		rdpq_sync_load();
 }
 
+/* a moving shield's texture (tools/n64/level.py moving_shield): the sprite's
+rows are its picture, as high as it is wide, then the noise that slides over
+it, as large, in I4. Both in TMEM (2 KB and 512 bytes of its 4), the noise
+TILE1's, drawn at half its size, twice across the picture: so its grain is
+nearer to that of Halo's two noises together, which is finer than one's */
+#define SHIELD_NOISE_SHIFT (-1)
+static void upload_shield(sprite_t *sprite)
+{
+	surface_t picture = sprite_get_pixels(sprite);
+	surface_t noise;
+
+	picture.height = picture.width;
+	noise = surface_make_linear((uint8_t *)picture.buffer + picture.stride * picture.height, FMT_I4,
+		picture.width, picture.height);
+	rdpq_tex_upload(TILE0, &picture, &(rdpq_texparms_t){
+		.s.repeats = REPEAT_INFINITE, .t.repeats = REPEAT_INFINITE,
+	});
+	rdpq_tex_upload(TILE1, &noise, &(rdpq_texparms_t){
+		.tmem_addr = picture.stride * picture.height,
+		.s = {.repeats = REPEAT_INFINITE, .scale_log = SHIELD_NOISE_SHIFT},
+		.t = {.repeats = REPEAT_INFINITE, .scale_log = SHIELD_NOISE_SHIFT},
+	});
+}
+
 /* a batch's texture (and the RSP's culling: Halo's two-sided shaders are
 drawn without back-face culling), recorded */
 static rspq_block_t *record_setup(sprite_t *sprite, int flags)
@@ -2682,7 +2707,9 @@ static rspq_block_t *record_setup(sprite_t *sprite, int flags)
 	int two_sided = (flags & MATERIAL_TWO_SIDED) != 0;
 
 	rspq_block_begin();
-	if (sprite)
+	if (sprite && (flags & MATERIAL_SHIELD) && (flags & MATERIAL_SLIDE))
+		upload_shield(sprite);
+	else if (sprite)
 	{
 		upload_sprite(sprite, &(rdpq_texparms_t){
 			.s.repeats = REPEAT_INFINITE, .t.repeats = REPEAT_INFINITE,
@@ -4545,11 +4572,12 @@ void n64_render_frame_begin(void)
 static void record_material(int index);
 
 /* a sliding texture (MATERIAL_SLIDE) after its setup -- a material's or a
-model batch's recorded block, which uploaded it with its tile at 0: the
-tile's origin at its rates (texture_slide, 1/32 texel a second) times the
-time, within the texture (its repeats wrap it) */
+model batch's recorded block, which uploaded it with its tile (a shield's
+noise: TILE1) at 0: the tile's origin at its rates (texture_slide, 1/32 texel
+a second) times the time, within the texture (its repeats wrap it) */
 __attribute__((cold, noinline))
-static void slide_tile(const struct texture_slide *slides, int count, int texture, int width, int height)
+static void slide_tile(rdpq_tile_t tile, const struct texture_slide *slides, int count, int texture, int width,
+	int height)
 {
 	for (int i = 0; slides && i < count; i++)
 	{
@@ -4565,7 +4593,7 @@ static void slide_tile(const struct texture_slide *slides, int count, int textur
 		if (t < 0)
 			t += height * 4;
 		/* (as rdpq_tex_upload sets it: the far corner a texture on) */
-		rdpq_set_tile_size_fx(TILE0, s, t, s + width * 4, t + height * 4);
+		rdpq_set_tile_size_fx(tile, s, t, s + width * 4, t + height * 4);
 		return;
 	}
 }
@@ -4577,7 +4605,7 @@ static void slide_level_material(int index)
 	int texture = level.materials[index].texture;
 
 	if (texture >= 0 && level.sprites[texture] && !debug_untextured)
-		slide_tile(level.slides, level.header->slide_count, texture, level.textures[texture].width,
+		slide_tile(TILE0, level.slides, level.header->slide_count, texture, level.textures[texture].width,
 			level.textures[texture].height);
 }
 
@@ -5823,7 +5851,9 @@ static int current_model_opacity = -1;
 block sets it) */
 static int current_glow_alpha = GLOW_ALPHA;
 /* (the shield's colour in PRIM, with the shields' combiner in force over the
-translucent glows' mode; -1: that mode's own) */
+translucent glows' mode, SHIELD_SLIDES: the one with the sliding noise; -1:
+that mode's own) */
+#define SHIELD_SLIDES 0x1000000
 static long current_shield_color = -1;
 
 static void use_setup(struct loaded_model *loaded, int b, struct model_batch *batch, unsigned long color)
@@ -5833,7 +5863,8 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	sprite_t *sprite = debug_untextured || batch->texture < 0 ? NULL : models.sprites[batch->texture];
 	unsigned char opacity = (unsigned char)(color >> 24);
 	int mode = model_mode(batch->texture >= 0 ? sprite : NULL, batch->flags, opacity);
-	long shield_color = batch->flags & MATERIAL_SHIELD ? (long)(color & 0xFFFFFF) : -1;
+	int slides = sprite && (batch->flags & MATERIAL_SLIDE);
+	long shield_color = batch->flags & MATERIAL_SHIELD ? (long)(color & 0xFFFFFF) | (slides ? SHIELD_SLIDES : 0) : -1;
 	color &= 0xFFFFFF;
 
 	if (!(batch->flags & MATERIAL_CHANGE_COLOR))
@@ -5874,10 +5905,20 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	{
 		/* The glows' mode with a shield's combiner: from its colour (PRIM) to
 		white by the texel's intensity, as Halo's added light is palest at the
-		rim, at the texel's alpha. Set here and not recorded: a mode of its own
-		would keep room on every map, where few draw a shield */
-		if (current_shield_color < 0)
-			rdpq_mode_combiner(RDPQ_COMBINER1((ONE, PRIM, TEX0, PRIM), (0, 0, 0, TEX0)));
+		rim, at the texel's alpha. The noise that slides over it (TEX1) moves
+		that intensity about its value, by 1 + the noise - its mean (SHADE,
+		the vertices'), in a cycle more: past white, up to 1.5, it is clamped
+		only at the end, so it is never the second cycle's factor (as that, 1
+		and more would be read as less than 0). Set here and not recorded: a
+		mode of its own would keep room on every map, where few draw a shield */
+		if (current_shield_color < 0 || ((current_shield_color ^ shield_color) & SHIELD_SLIDES))
+		{
+			if (slides)
+				rdpq_mode_combiner(RDPQ_COMBINER2((TEX1, SHADE, TEX0, TEX0), (0, 0, 0, TEX0),
+					(ONE, COMBINED, PRIM, COMBINED), (0, 0, 0, COMBINED)));
+			else
+				rdpq_mode_combiner(RDPQ_COMBINER1((ONE, PRIM, TEX0, PRIM), (0, 0, 0, TEX0)));
+		}
 		if (shield_color != current_shield_color)
 			rdpq_set_prim_color(RGBA32((shield_color >> 16) & 0xFF, (shield_color >> 8) & 0xFF, shield_color & 0xFF, 255));
 		current_shield_color = shield_color;
@@ -5896,9 +5937,9 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	if (key != renderer.current_texture || (color == 0xFFFFFF && current_color != 0xFFFFFF))
 	{
 		rspq_block_run(loaded->setups[b]);
-		if ((batch->flags & MATERIAL_SLIDE) && sprite)
-			slide_tile(models.slides, models.header->slide_count, batch->texture,
-				models.textures[batch->texture].width, models.textures[batch->texture].height);
+		if (slides)
+			slide_tile(batch->flags & MATERIAL_SHIELD ? TILE1 : TILE0, models.slides, models.header->slide_count,
+				batch->texture, models.textures[batch->texture].width, models.textures[batch->texture].height);
 		renderer.current_texture = key;
 		current_color = 0xFFFFFF;
 	}

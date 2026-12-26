@@ -496,12 +496,13 @@ class ModelConverter:
             if texture >= 0:
                 return texture, flags | MATERIAL_BLEND, None
         # a Covenant shield stand's or a Jackal's shield: its shape and its
-        # pale rim, translucent; its colour the game's (level.py
-        # shield_texture)
+        # pale rim, translucent, a noise sliding over them; its colour the
+        # game's (level.py shield_texture)
         if not self.custom and tag.group_name in ("sotr", "schi") and is_energy_shield(tag.name):
             texture = self.textures.shield_texture(tag)
             if texture >= 0:
-                return texture, flags | MATERIAL_BLEND | MATERIAL_SHIELD, None
+                return texture, flags | MATERIAL_BLEND | MATERIAL_SHIELD | (
+                    MATERIAL_SLIDE if texture in self.textures.slides else 0), None
         # a teleporter's field: its noise in its colour, sliding, translucent
         # (Halo adds it to the frame: noise maps sliding over a mask) --
         # level.py energy_texture
@@ -1098,6 +1099,9 @@ class ModelConverter:
         colour = self.texture_colour.get(texture)
         if colour is not None:
             flags &= ~MATERIAL_CHANGE_COLOR
+        # (a moving shield's: the mean of its noise, level.py moving_shield)
+        if texture in self.textures.shield_mean:
+            vertices = [v[:3] + (self.textures.shield_mean[texture],) + v[4:] for v in vertices]
         # a part whose texture coordinates span more than s10.5 holds (Blood
         # Gulch's trees: bark repeated ~100 times, 8,000 texels): its batches
         # each within MODEL_UV_EXTENT, the triangles in order of their
