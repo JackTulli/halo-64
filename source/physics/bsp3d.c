@@ -132,6 +132,137 @@ long bsp3d_test_point(
 	return NONE;
 }
 
+#ifdef HALO_N64
+/* A walk back along a ray (point + vector*t) from t to 0, a step at a time,
+asks at each place whether it is in a leaf, until one is. Inside solid ground
+that can be 500,000 places. The answer: the t from which the walk can go on
+without a change, as every place that it leaves out is solid.
+
+The ray's part from 0 to t goes down the tree in one piece, cut where it
+crosses a plane, its upper end first: so the first leaf on the way is the
+highest. A place is asked for in rounded numbers, so a cut is not sharp: up to
+"doubt" from a plane both of its sides are looked at. All the rounding of a
+place and of its distance from a plane, here and in bsp3d_test_point, comes to
+less than 32/2^24 of the coordinates' sum; the doubt is twice that, and 1/512
+unit more.
+
+(Rarely run: kept out of the ray's own code, which runs all the time.) */
+__attribute__((cold, noinline)) real n64_bsp3d_skip_solid(
+	struct bsp3d const *bsp,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	real t,
+	real step)
+{
+	/* the parts that wait for the one above them: at most one for each node
+	on the way down */
+	struct
+	{
+		long node_index;
+		real t0, t1;
+	} waiting[64], part = { 0, 0.f, t };
+	short waiting_count = 0;
+	real open_t = -1.f;
+	real doubt = 1.f/512 + (fabsf(point->x) + fabsf(point->y) + fabsf(point->z) +
+		(fabsf(vector->i) + fabsf(vector->j) + fabsf(vector->k))*t)/(1 << 18);
+
+	/* (an endless ray has a step of 0: its walk would never end) */
+	if (t - step == t)
+		return 0.f;
+	/* (not a number, or hundreds of miles away: a step at a time) */
+	if (!(doubt < 1.f))
+		return t;
+
+	for (;;)
+	{
+		struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(
+			&bsp->nodes,
+			part.node_index,
+			struct bsp3d_node);
+		real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(
+			&bsp->planes,
+			node->plane_designator,
+			real_plane3d);
+		real distance = point->x*plane->n.i + point->y*plane->n.j + point->z*plane->n.k - plane->d;
+		real rate = vector->i*plane->n.i + vector->j*plane->n.j + vector->k*plane->n.k;
+		real distance0 = distance + rate*part.t0;
+		real distance1 = distance + rate*part.t1;
+		short side = distance1 > distance0;
+
+		if (distance0 > doubt && distance1 > doubt)
+		{
+			side = 1;
+		}
+		else if (distance0 < -doubt && distance1 < -doubt)
+		{
+			side = 0;
+		}
+		else
+		{
+			if (waiting_count == NUMBEROF(waiting))
+				return t;
+			waiting[waiting_count] = part;
+			waiting[waiting_count].node_index = BSP_FLAGGED_INDEX(node->children[!side]);
+			if (fabsf(distance0) > doubt || fabsf(distance1) > doubt)
+			{
+				real crossing = -distance/rate;
+				real room = 2.f*doubt/fabsf(rate);
+
+				part.t0 = MAX(part.t0, crossing - room);
+				waiting[waiting_count].t1 = MIN(part.t1, crossing + room);
+			}
+			waiting_count++;
+		}
+		part.node_index = BSP_FLAGGED_INDEX(node->children[side]);
+
+		while (part.node_index & LONG_MIN)
+		{
+			if (part.node_index != NONE)
+				open_t = part.t1;
+			/* (a part that ends below a leaf already found is of no use) */
+			do
+			{
+				if (!waiting_count)
+					goto done;
+				part = waiting[--waiting_count];
+			}
+			while (part.t1 <= open_t);
+		}
+	}
+
+done:
+	if (open_t < 0.f)
+		return 0.f;
+
+	/* Down to open_t by the walk's own subtractions, so that t is the same to
+	the bit. Between two powers of two a float is a whole number of units, and
+	the same step takes the same number of them each time (of two equally near
+	numbers the even one is taken: from the first step on it is always the same
+	side). So the steps that stay there are one division. */
+	while (t - step > open_t)
+	{
+		union { real value; long bits; } from, to, lowest;
+
+		from.value = t -= step;
+		to.value = t - step;
+		lowest.value = open_t;
+		if (to.bits == from.bits)
+			return 0.f;
+		if (!((from.bits ^ to.bits) >> 23))
+		{
+			lowest.bits = MAX(lowest.bits, from.bits & (0xFF << 23)) + 1;
+			if (from.bits > lowest.bits)
+			{
+				from.bits -= (from.bits - lowest.bits)/(from.bits - to.bits)*(from.bits - to.bits);
+				t = from.value;
+			}
+		}
+	}
+
+	return t;
+}
+#endif
+
 long bsp3d_clip_line_to_leaves(
 	struct bsp3d const *bsp,
 	long node_index,
