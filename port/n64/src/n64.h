@@ -350,12 +350,18 @@ struct n64_object
 	short node_count;
 	const float *node_matrices;
 	const unsigned char *region_permutations;
-	unsigned char region_count; /* (at most MAXIMUM_REGIONS_PER_OBJECT, 8) */
+	unsigned char region_count : 7; /* (at most MAXIMUM_REGIONS_PER_OBJECT, 8) */
+	/* a biped: what is hardest to see from afar (n64_horizon.h
+	horizon_widened) */
+	unsigned char biped : 1;
 	/* the shield's flare: its strength, 0 (none) to 255 -- Halo's own value
 	for a biped whose plasma modifier shader glows (n64_render_game.c), its
 	colour given just before (n64_render_set_flare_color) */
 	unsigned char flare;
-	short head_node; /* -1: unchanged; renderer only, collision never changes */
+	signed char head_node; /* -1: unchanged; renderer only, collision never changes */
+	/* Halo's own end for its model: left out under so many pixels of Halo's
+	640x480 picture (its tag's lowest cutoff); 0: none */
+	unsigned char least_pixels;
 	unsigned long head_mask[2];
 	float center[3];
 	float radius;
@@ -437,6 +443,8 @@ memory (rom:/levels/<map>.hzn, n64_horizon.h), whose views then show all of it;
 for any other nothing. What the game reckons its views show stays
 n64_render_set_fog's (n64_render_visible_range) */
 void n64_render_set_horizon_fog(unsigned long rgb, float start, float end);
+/* whether the last object drawn (n64_render_object) stands past that */
+int n64_render_object_far(void);
 /* the sky behind the views, while there is fog: its colours (0xRRGGBB) at
 0, 15, 30, 50 and 90 degrees above the horizon (N64_SKY_STOPS), or NULL:
 the fog's colour alone */

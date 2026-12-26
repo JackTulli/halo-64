@@ -616,6 +616,8 @@ static void gather_frame_objects(
 		n64->key = (unsigned long)iterator.index;
 		n64->region_permutations = object->object.region_permutations;
 		n64->region_count = MAXIMUM_REGIONS_PER_OBJECT;
+		n64->biped = object->object.type == _object_type_biped;
+		n64->least_pixels = (unsigned char)PIN(model_definition_get(definition->object.model.index)->detail_cutoff_pixels[0], 0.f, 255.f);
 		n64->center[0] = object->object.bounding_sphere_center.x;
 		n64->center[1] = object->object.bounding_sphere_center.y;
 		n64->center[2] = object->object.bounding_sphere_center.z;
@@ -798,8 +800,11 @@ static void render_objects_for_view(
 			n64_render_set_flare_color(shield_flare_color(entry->object_index));
 		if (n64_render_object(&entry->n64))
 		{
-			n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(entry->object_index) & (N64_SEEN_SLOTS - 1)] =
-				(unsigned short)render.frame_index;
+			/* (one past the game's own range, before far hills, is drawn and no
+			more: the game goes on as without) */
+			if (!n64_render_object_far())
+				n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(entry->object_index) & (N64_SEEN_SLOTS - 1)] =
+					(unsigned short)render.frame_index;
 			/* (a projectile whose model had no room -- its model ranks
 			lowest: a grenade in flight, a rocket where memory is short --
 			shown by a dot in its colour, n64_particles.c) */
@@ -928,6 +933,8 @@ void n64_first_person_model_draw(
 	n64.flare = 0;
 	n64.region_permutations = no_permutations;
 	n64.region_count = 0;
+	n64.biped = 0;
+	n64.least_pixels = 0;
 	n64.center[0] = render.camera.position.x;
 	n64.center[1] = render.camera.position.y;
 	n64.center[2] = render.camera.position.z;

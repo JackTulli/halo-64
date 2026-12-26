@@ -98,6 +98,35 @@ running notebook. Paths are relative to `source/`.
   pointers once the HUD's allocations reached that far). The game now runs
   on its own 256 KB stack.
 
+## Far hills (December 2026)
+
+- `levels/<map>.hzn` is a level's horizon (`tools/n64/level_horizon.py`, which
+  has the file's format): the same level simplified for the distance, within .45
+  unit of it. With it a view shows all of the level, in Halo's own fog and not
+  in ours. The converter makes it with the map, for the maps of `LEVELS`. The
+  game's side is `port/n64/src/n64_horizon.h`.
+- The level's own batches are drawn near the eye, the mesh from 30 units on (21.6
+  with two views, and nearer with fewer pixels a unit, never under 21.6). The
+  mesh is cut into cells; a batch is drawn until every cell that it lies in is far
+  enough, so a piece changes whole and no gap opens. Side by side both are drawn:
+  there the mesh is .3 unit farther from the eye and as much larger, so that the
+  level stands before it.
+- From 20 units on (12 with two views) an overlay is left out, a second pass over
+  its batch's pixels: the batch is drawn darker by its mean instead.
+- The game does not know of it. `n64_render_visible_range` and the objects that
+  count as seen are those of the fog without hills; what is drawn past that is only
+  drawn (`n64_render_object_far`): players to 90 units (45 with two
+  views), as Halo's own cutoff in pixels has it; vehicles from 2.5 pixels (5 with
+  two views); scenery and items from 5. A body there is never drawn narrower than
+  a pixel: half a pixel wide it came and went as it moved.
+- Three and four players get the hills only on a machine that draws faster than
+  the N64 (`n64_render_slow`), four not at 640 pixels across.
+- The hills are loaded only where the models keep 256 KB (`HORIZON_HEAP_MARGIN`).
+  A level without them, or with a file of another level, is drawn as before.
+- Marks (bullet holes, scorch, blood) fade out where a view without hills ends:
+  past it each is a pixel or two, and a fight leaves dozens.
+- "debug_no_horizon": the level without its hills.
+
 ## Simplified models (October 2026)
 
 - Each part of a model (one per shader: glove, hand, gun body...) is

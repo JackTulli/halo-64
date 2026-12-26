@@ -71,6 +71,17 @@ patches). Not the others: a player close behind them would show */
 #define HORIZON_BEHIND .3f
 /* the heap that must be left past it, the models' */
 #define HORIZON_HEAP_MARGIN (256 * 1024)
+/* (horizon_least_pixels) what Halo draws at any distance is drawn past the
+game's range while it is as many pixels across, of 240 lines: vehicles in one
+view, then those of two and the scenery and what lies on the ground, whose models
+hold as many triangles at any size */
+#define HORIZON_ACTOR_PIXELS 2.5f
+#define HORIZON_OBJECT_PIXELS 5.f
+/* (horizon_widened) how wide a body is on the mean, world units, and the least
+that it is drawn, pixels of 240 lines */
+#define HORIZON_BODY_WIDTH .17f
+#define HORIZON_BODY_PIXELS 1.f
+#define HORIZON_BODY_NODES 32
 
 struct level_horizon
 {
@@ -586,4 +597,48 @@ static void draw_horizon(struct level_horizon *horizon, const T3DFrustum *frustu
 		if (beside && beside == count)
 			t3d_matrix_pop(1);
 	}
+}
+
+/* ---------- what stands before them */
+
+/* how small an object past the distance that the game asked for (visible_range)
+is still drawn: as far as Halo drew it, in the pixels of its picture -- twice our
+240 lines, and all but two players' views seen .85 as wide (main.c
+set_window_camera_values), so they grow with a scope's zoom. What Halo always
+draws, scenery and vehicles most of all, ends at sizes of our own */
+static float horizon_least_pixels(const struct n64_object *object)
+{
+	float pixels = object->tier <= N64_TIER_ACTOR && renderer.view_total == 1 ? HORIZON_ACTOR_PIXELS : HORIZON_OBJECT_PIXELS;
+
+	if (object->least_pixels)
+		pixels = object->least_pixels * (renderer.view_total == 2 ? 0.5f : 0.5f * 0.85f);
+	return pixels * screen_height * (1.f / 240.f);
+}
+
+/* A body past the game's range is half a pixel wide: its triangles missed the
+pixels in many pictures, and it came and went as it moved. It is drawn as wide as
+HORIZON_BODY_PIXELS there, about its middle, and as tall as it is: *widened, with
+its nodes in `nodes`; or the object as it is */
+static const struct n64_object *horizon_widened(const struct n64_object *object, float distance_squared,
+	struct n64_object *widened, float (*nodes)[13])
+{
+	float wider = HORIZON_BODY_PIXELS * sqrtf(distance_squared) / horizon_distance(HORIZON_BODY_WIDTH);
+
+	if (!object->biped || wider <= 1.f || object->node_count > HORIZON_BODY_NODES)
+		return object;
+	for (int n = 0; n < object->node_count; n++)
+	{
+		memcpy(nodes[n], object->node_matrices + n * 13, sizeof(nodes[n]));
+		for (int k = 0; k < 2; k++)
+		{
+			for (int axis = 1; axis < 10; axis += 3)
+				nodes[n][axis + k] *= wider;
+			nodes[n][10 + k] = object->center[k] + (nodes[n][10 + k] - object->center[k]) * wider;
+		}
+	}
+	*widened = *object;
+	widened->node_matrices = nodes[0];
+	/* (its matrices are for this view's distance alone) */
+	widened->key = 0;
+	return widened;
 }

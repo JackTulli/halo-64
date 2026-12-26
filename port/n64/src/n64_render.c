@@ -5916,9 +5916,17 @@ static void forget_converted_matrices(void)
 
 /* (render_object's culling passed: the object is in the view) */
 static int object_in_view;
+/* it stands past the game's range (n64_render_object_far) */
+static int object_past_range;
+
+int n64_render_object_far(void)
+{
+	return object_past_range;
+}
 
 int n64_render_object(const struct n64_object *object)
 {
+	object_past_range = 0;
 	object_in_view = 0;
 	render_object(object);
 	return object_in_view;
@@ -7040,6 +7048,8 @@ static void render_object(const struct n64_object *object)
 	int node_count;
 	int far;
 	float flare_distance_squared = 0.f;
+	struct n64_object wide;
+	float wide_nodes[HORIZON_BODY_NODES][13];
 	/* (debug flags looked up once: asked for each object in each view) */
 	static int no_objects = -1, first_person_far = -1;
 
@@ -7060,7 +7070,8 @@ static void render_object(const struct n64_object *object)
 		far = model->far_count != 0;
 	if (!renderer.first_person)
 	{
-		/* smaller than a pixel and a half across: not drawn; smaller than
+		/* smaller than a pixel and a half across (past the game's range:
+		horizon_least_pixels): not drawn; smaller than
 		FAR_PIXELS: its far version, if it has one -- its size in pixels,
 		2 r ppu / distance, compared squared (no square root or division,
 		for each object in each view) */
@@ -7071,17 +7082,23 @@ static void render_object(const struct n64_object *object)
 
 		flare_distance_squared = distance_squared;
 
-		/* wholly past the fog's end (before the frustum: the cheaper test) */
+		/* wholly past the fog's end (before the frustum: the cheaper test),
+		where no far hills are */
 		if (renderer.fog && distance_squared > (renderer.visible_range + radius) * (renderer.visible_range + radius))
-			return;
+		{
+			if (!renderer.horizon)
+				return;
+			object_past_range = 1;
+		}
 		if (distance_squared > radius * radius)
 		{
 			/* (a quarter of the screen: the far versions sooner) */
 			float size = radius * 2.0f * renderer.pixels_per_unit * (renderer.view_total > 2 ? 0.6f : 1.f);
 			float far_pixels = FAR_PIXELS * (screen_height * (1.f / 240.f));
+			float least = object_past_range ? horizon_least_pixels(object) : 1.5f;
 
 			size *= size;
-			if (size < 1.5f * 1.5f * distance_squared)
+			if (size < least * least * distance_squared)
 				return;
 			far = model->far_count && size < far_pixels * far_pixels * distance_squared;
 		}
@@ -7164,6 +7181,8 @@ static void render_object(const struct n64_object *object)
 		standin_queueing = object;
 	}
 #endif
+	if (object_past_range)
+		object = horizon_widened(object, flare_distance_squared, &wide, wide_nodes);
 	/* an object seen in an earlier view of this frame has its matrices */
 	matrices = NULL;
 	if (object->key)
