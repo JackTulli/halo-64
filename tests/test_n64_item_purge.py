@@ -117,6 +117,11 @@ static void datum_delete(struct data_array *data, int index)
 }
 #define memory_pool_block_allocate(pool, block, size) ((*(block) = malloc(size)) != NULL)
 #define memory_pool_block_free(pool, block) free(*(block))
+/* (what a new match can also clear: kept lists and counts that no function here reads) */
+#define n64_still_objects_forget() ((void)0)
+#define n64_clustered_projectiles_forget() ((void)0)
+int n64_view_total;
+void n64_objects_seen_reset(void) {}
 #define game_engine_running() FALSE
 #define object_definition_get(index) NULL
 static void deleted(int index);
