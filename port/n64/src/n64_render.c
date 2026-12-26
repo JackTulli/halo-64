@@ -4917,6 +4917,25 @@ static inline int batch_near(const struct level_batch *batch)
 	return d2 < tiles.near_squared;
 }
 
+/* a terrain tile into TMEM: rdpq_tex_upload's commands, in its order,
+without its plans, which were most of the work (every batch of ground has a
+tile of its own). A tile has 16 bits a texel, wraps on both axes, and its
+sides are powers of two from 4 to 64, 2 KB at most (tile_bytes): for all of
+these the general way is one LOAD_BLOCK through the next tile */
+static void upload_tile(const uint8_t *pixels, int shift_s, int shift_t, int size)
+{
+	int width = 1 << (size >> 4), height = 1 << (size & 15), pitch = width * 2;
+
+	rdpq_set_texture_image_raw(0, PhysicalAddr(pixels), FMT_RGBA16, width, height);
+	rdpq_set_tile(TILE2, FMT_RGBA16, tiles.tmem, 0, NULL);
+	rdpq_set_tile(TILE1, FMT_RGBA16, tiles.tmem, pitch, &(rdpq_tileparms_t){
+		.s = {.mask = size >> 4, .shift = shift_s},
+		.t = {.mask = size & 15, .shift = shift_t},
+	});
+	rdpq_load_block(TILE2, 0, 0, width * height, pitch);
+	rdpq_set_tile_size_fx(TILE1, 0, 0, width * 4, height * 4);
+}
+
 /* a tiled terrain batch's tile into TMEM (TILE1, after the detail map's
 level): its big one near the eye if it is in memory or can be read now,
 else the small one -- each addressed by the batch's detail coordinates
@@ -4927,7 +4946,6 @@ static void bind_tile(int b)
 	const struct tile_entry *entry;
 	uint8_t *pixels;
 	int shift_s, shift_t, size;
-	surface_t surface;
 
 	if (e < 0)
 		return;
@@ -4951,12 +4969,7 @@ static void bind_tile(int b)
 		else
 			tiles.waiting++;
 	}
-	surface = surface_make(pixels, FMT_RGBA16, 1 << (size >> 4), 1 << (size & 15), 2 << (size >> 4));
-	rdpq_tex_upload(TILE1, &surface, &(rdpq_texparms_t){
-		.tmem_addr = tiles.tmem,
-		.s = {.scale_log = shift_s, .repeats = REPEAT_INFINITE},
-		.t = {.scale_log = shift_t, .repeats = REPEAT_INFINITE},
-	});
+	upload_tile(pixels, shift_s, shift_t, size);
 }
 
 static struct
