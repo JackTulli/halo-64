@@ -435,9 +435,13 @@ void object_set_garbage(
 	long object_index,
 	boolean garbage)
 {
+#ifndef HALO_N64
+	/* (this walk and the one at the end only check, and the checks are out) */
 	struct object_datum *garbage_object;
+#endif
 	struct object_datum* object = object_get(object_index);
 	
+#ifndef HALO_N64
 	long garbage_object_index;
 	for (garbage_object_index = object_globals->first_garbage_object_index;
 		garbage_object_index!=NONE;
@@ -449,6 +453,7 @@ void object_set_garbage(
 			1952,
 			TEST_FLAG(garbage_object->object.flags, _object_garbage_bit));
 	}
+#endif
 
 	if (garbage)
 	{
@@ -479,6 +484,7 @@ void object_set_garbage(
 		}
 	}
 
+#ifndef HALO_N64
 	for (garbage_object_index = object_globals->first_garbage_object_index;
 		garbage_object_index!=NONE;
 		garbage_object_index = garbage_object->object.next_garbage_object_index)
@@ -489,6 +495,7 @@ void object_set_garbage(
 			2006,
 			TEST_FLAG(garbage_object->object.flags, _object_garbage_bit));
 	}
+#endif
 
 	return;
 }
