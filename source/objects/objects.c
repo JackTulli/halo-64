@@ -4839,6 +4839,13 @@ void objects_garbage_collection(
 						}
 					}
 
+#ifdef HALO_N64
+					/* (written only when it is printed below: on a full map this
+					runs at every tick) */
+					if (!status_still_critical && !garbage_collection_after_first_attempt &&
+						!(debug_garbage_collection && garbage_should_warn))
+						break;
+#endif
 					if (debug_slots_free)
 					{
 						sprintf(warningbuf, "%d slots free", free_objects);
