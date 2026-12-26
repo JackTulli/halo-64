@@ -155,6 +155,7 @@ class ReadTests(unittest.TestCase):
         for changes in ({"name": "bloodgulch"}, {"planes": 0}, {"planes": 2}, {"normal": 0.9},
                         {"flags": level_mist.ATMOSPHERE_DOMINANT}):
             self.assertIsNone(self.read(**changes), changes)
+        self.assertIsNone(level_mist.read(None, None))
 
 
 class WriteTests(unittest.TestCase):

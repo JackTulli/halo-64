@@ -75,9 +75,9 @@ class Mist:
 
 
 def read(xmap, defs):
-    """the Mist of a map's structure, or None (not one of MAPS; not one level
-    plane; a water's)"""
-    if xmap.name not in MAPS:
+    """the Mist of a map's structure, or None (no map: a test's own level; not
+    one of MAPS; not one level plane; a water's)"""
+    if xmap is None or xmap.name not in MAPS:
         return None
 
     def fields(name):
