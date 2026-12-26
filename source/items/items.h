@@ -72,6 +72,11 @@ boolean item_new(
 	long item_index);
 boolean item_update(
 	long item_index);
+#ifdef HALO_N64
+/* FALSE when an item was made, a unit took or dropped one, or a script set a
+scale, since game_engine_update_weapons gave each item its scale */
+extern boolean n64_item_scales_stand;
+#endif
 boolean dangerous_items_near_player(
 	void);
 void item_in_unit_inventory(

@@ -1934,6 +1934,9 @@ void objects_scripting_set_scale(
 	{
 		struct object_datum *object = object_get(object_index);
 		object->object.scale = scale;
+#ifdef HALO_N64
+		n64_item_scales_stand = FALSE;
+#endif
 		if (!TEST_FLAG(_object_mask_cannot_interpolate, object->object.type))
 		{
 			object_start_interpolation(object_index, interpolation_frame_count);

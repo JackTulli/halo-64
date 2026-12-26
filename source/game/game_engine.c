@@ -7566,20 +7566,40 @@ static void game_engine_update_weapons(
 	void)
 {
 	struct object_iterator iterator;
+#ifdef HALO_N64
+	/* (an item's scale changes when it is made, and when a unit takes it or
+	drops it. With none of those since the last tick each item has it, and
+	only a flag or a ball has something to do here) */
+	boolean const scales_stand = n64_item_scales_stand;
+#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\game_engine.c",
 		0x828,
 		NULL != game_engine);
 
+#ifdef HALO_N64
+	n64_item_scales_stand = TRUE;
+	if (scales_stand && !game_engine->objective_weapon_update)
+		return;
+	object_iterator_new(
+		&iterator,
+		scales_stand ? _object_mask_weapon : _object_mask_item,
+		0);
+#else
 	object_iterator_new(
 		&iterator,
 		_object_mask_item,
 		0);
+#endif
 	while (object_iterator_next(&iterator))
 	{
 		struct item_datum *item = item_get(iterator.index);
 
+#ifdef HALO_N64
+		/* (asked again for each: a flag's update can take or drop a weapon) */
+		if (!scales_stand || !n64_item_scales_stand)
+#endif
 		if (TEST_FLAG(item->item.flags, _item_attached_to_unit_bit))
 		{
 			item->object.scale = 1.f;
