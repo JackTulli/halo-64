@@ -5185,13 +5185,14 @@ static inline int batch_beyond_fog(const int16_t *minimum, const int16_t *maximu
 
 /* The frustum's planes (a bit each) a box of batches lies wholly inside by
 t3d_frustum_vs_aabb_s16's own sums: all eight of its corners pass that
-test's comparison, in the same float operations (the library is built
-without reassociation, so they are these). A batch inside the box passes
-the same comparison at each such plane: every product, sum and difference
-is rounded monotonically, so none of its corners comes out worse than the
-box's worst. Those planes are left out of its test (batch_in_frustum): the
-same batches in view, where a cluster or group crossing one plane had each
-of its batches tested against all six */
+test's comparison. One is asked, the corner farthest outside the plane, in
+the same float operations (this file and the library are built without
+reassociation, so they are these): every product, sum and difference is
+rounded monotonically, so none of the other seven comes out worse. For the
+same reason a batch inside the box passes at each such plane. Those planes
+are left out of its test (batch_in_frustum): the same batches in view, where
+a cluster or group crossing one plane had each of its batches tested against
+all six */
 static unsigned frustum_planes_inside(const T3DFrustum *frustum, const float *minimum, const float *maximum)
 {
 	unsigned inside = 0;
@@ -5199,53 +5200,34 @@ static unsigned frustum_planes_inside(const T3DFrustum *frustum, const float *mi
 	for (int i = 0; i < 6; i++)
 	{
 		const float *plane = frustum->planes[i].v;
-		int passed = 0;
+		float p0 = plane[0] * (plane[0] > 0.f ? minimum : maximum)[0];
+		float p1 = plane[1] * (plane[1] > 0.f ? minimum : maximum)[1];
 
-		for (int corner = 0; corner < 8; corner++)
-		{
-			float p0 = plane[0] * (corner & 1 ? maximum : minimum)[0];
-			float p1 = plane[1] * (corner & 2 ? maximum : minimum)[1];
-			float p2AndW = -plane[3] - plane[2] * (corner & 4 ? maximum : minimum)[2];
-
-			passed += p0 + p1 > p2AndW;
-		}
-		if (passed == 8)
+		if (p0 + p1 > -plane[3] - plane[2] * (plane[2] > 0.f ? minimum : maximum)[2])
 			inside |= 1u << i;
 	}
 	return inside;
 }
 
-/* t3d_frustum_vs_aabb_s16 (tiny3d's t3dmath.c, the same sums) at the planes
-not in inside (frustum_planes_inside: those it would pass). (Called, as
-tiny3d's was: inlined twice it took a kilobyte) */
+/* t3d_frustum_vs_aabb_s16 (tiny3d's t3dmath.c) at the planes not in inside
+(frustum_planes_inside: those it would pass). Of the box's eight corners only
+the one farthest inside a plane is asked, in the same sums: the others pass
+only if it does. A box's minimum is never past its maximum (the converter's
+floor and ceiling). (Called: inlined twice it takes 350 bytes more and gains
+1 %) */
 static __attribute__((noinline)) int batch_in_frustum(const T3DFrustum *frustum, const int16_t min[3], const int16_t max[3], unsigned inside)
 {
-	float min0 = min[0], max0 = max[0], min1 = min[1], max1 = max[1], min2 = min[2], max2 = max[2];
-
 	for (int i = 0; i < 6; i++)
 	{
 		const float *plane = frustum->planes[i].v;
 
 		if (inside & (1u << i))
 			continue;
-		float p0Min = plane[0] * min0;
-		float p0Max = plane[0] * max0;
-		float p1Min = plane[1] * min1;
-		float p1Max = plane[1] * max1;
-		float p2MinAndW = -plane[3] - plane[2] * min2;
+		float p0 = plane[0] * (plane[0] > 0.f ? max : min)[0];
+		float p1 = plane[1] * (plane[1] > 0.f ? max : min)[1];
 
-		if (p0Min + p1Min > p2MinAndW) continue;
-		if (p0Max + p1Min > p2MinAndW) continue;
-		if (p0Min + p1Max > p2MinAndW) continue;
-		if (p0Max + p1Max > p2MinAndW) continue;
-
-		float p2MaxAndW = -plane[3] - plane[2] * max2;
-
-		if (p0Min + p1Min > p2MaxAndW) continue;
-		if (p0Max + p1Min > p2MaxAndW) continue;
-		if (p0Min + p1Max > p2MaxAndW) continue;
-		if (p0Max + p1Max > p2MaxAndW) continue;
-		return 0;
+		if (!(p0 + p1 > -plane[3] - plane[2] * (plane[2] > 0.f ? max : min)[2]))
+			return 0;
 	}
 	return 1;
 }
