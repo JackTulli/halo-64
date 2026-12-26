@@ -17,8 +17,10 @@ its own:
 3. invader-extract: the Xbox build's menu tags (bloodgulch.map's), the
    map's own tags, those of step 2 (the Xbox maps' first);
 4. the PC maps' normalization (pc_prepare.py): models and chicago shaders
-   made the Xbox's kinds, bludgeoned indices, HUD scales, Vorbis sounds made
-   16-bit PCM (decoded by ogg2wav, tools/n64/invader_lite, or ffmpeg);
+   made the Xbox's kinds, bludgeoned indices, HUD scales (an element drawn
+   from a bitmap of step 2's Xbox tags keeps its scale: the Xbox's art is
+   not Halo PC's at twice the size), Vorbis sounds made 16-bit PCM (decoded
+   by ogg2wav, tools/n64/invader_lite, or ffmpeg);
 5. tags only Custom Edition has: the PC-only vehicles' and weapons' from the
    Xbox tags nearest them (STANDINS), any other bitmap white and any other
    sound silent (the build loop);
@@ -865,9 +867,15 @@ def prepare_ce_map(ce_map, xbox_maps, tools, work, name=None, log=print, pc_maps
             space.invoke("refactor", "-t", space.tags, "-M", "no-move", "-g", old, new)
     for kind in ("invalid-indices", "invalid-enums"):
         space.invoke("bludgeon", "-t", space.tags, "-T", kind, "-b", "*")
-    hud = pc_prepare._normalize_hud(space.tags, space.invoke)
+    # (the shared bitmaps taken from the Xbox maps are the Xbox's HUD art at
+    # its own size: Custom Edition's HUD tags, Halo PC's, flag the elements
+    # drawn from them for Halo PC's art at twice the size, halved)
+    xbox_bitmaps = frozenset(pc_prepare.bitmap_key(name) for group, name in found if group == "bitm")
+    hud = pc_prepare._normalize_hud(space.tags, space.invoke, xbox_bitmaps)
     sounds = pc_prepare._normalize_vorbis(space.tags, space.audio, space.invoke, space.decode_ogg)
-    log(f"normalized: {len(hud)} HUD scales, {len(sounds)} Vorbis sounds made 16-bit PCM")
+    kept = sum(1 for change in hud if change["scale"] == "kept")
+    log(f"normalized: {len(hud)} HUD scales ({kept} kept: the Xbox's art), {len(sounds)} Vorbis sounds made "
+        f"16-bit PCM")
     apply_standins(space)
     keep_one_bsp(space, scenario, log)
     output = build(space, scenario, name, log)

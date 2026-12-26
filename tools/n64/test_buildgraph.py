@@ -127,6 +127,13 @@ class BuildGraphTests(unittest.TestCase):
         self.assertIn('--pc-ui-bitmap', result.stderr)
         self.assertFalse(out.exists())
 
+    def test_maps_of_an_earlier_preparation_are_refused(self):
+        maps, bitmap = self.pc_inputs()
+        (maps.parent / 'manifest.json').write_text('{"recipe": {"id": "halo-retail-pc-to-xbox-intermediate-v2"}}')
+        out, result = self.generate('--pc-expansion', '--pc-maps', maps, '--pc-ui-bitmap', bitmap, ok=False)
+        self.assertIn('Run tools.n64.pc_prepare again', result.stderr)
+        self.assertFalse(out.exists())
+
     def test_pc_variant_isolated_dependencies_and_package_settings(self):
         maps, bitmap = self.pc_inputs()
         out, _ = self.generate('--pc-expansion', '--pc-maps', maps, '--pc-ui-bitmap', bitmap)
