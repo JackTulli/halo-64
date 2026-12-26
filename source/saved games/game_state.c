@@ -192,6 +192,9 @@ static game_state_before_load_proc before_load_procs[] =
 
 static game_state_after_load_proc after_load_procs[] =
 {
+#ifdef HALO_N64
+	n64_objects_of_type_make,
+#endif
 	scenario_reload_structure_bsp_if_necessary,
 	sound_stop_all,
 	game_sound_restore,

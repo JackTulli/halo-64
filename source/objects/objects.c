@@ -310,6 +310,68 @@ void object_iterator_new(
 	return;
 }
 
+#ifdef HALO_N64
+/* The objects of each type, a bit for each slot of the header table (the
+lowest for the first): set when object_new gives a header its type, cleared
+when the header is deleted, and made again from the headers for a new map and
+when a saved game is loaded. Who looks for the bodies, or the items, passes 32
+slots a word; it read each header of the map, and that is a cache miss for most
+of them. */
+static unsigned long n64_objects_of_type[NUMBER_OF_OBJECT_TYPES][BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_OBJECTS_PER_MAP)];
+
+void n64_objects_of_type_make(
+	void)
+{
+	struct object_header_datum const *header = (struct object_header_datum const *)object_header_data->data;
+	short absolute_index;
+
+	csmemset(n64_objects_of_type, 0, sizeof(n64_objects_of_type));
+	for (absolute_index = 0; absolute_index<object_header_data->count; absolute_index++, header++)
+	{
+		if (header->identifier)
+			n64_objects_of_type[header->type][absolute_index >> 5] |= 1UL << (absolute_index & 31);
+	}
+
+	return;
+}
+
+/* the first object of these types from this slot on; when there is none, the
+table's count, or the slot itself when it lies beyond */
+static short n64_object_of_types(
+	unsigned long type_flags,
+	short absolute_index)
+{
+	long const count = object_header_data->count;
+	long slot = absolute_index;
+
+	type_flags &= FLAG(NUMBER_OF_OBJECT_TYPES) - 1;
+	while (slot<count)
+	{
+		unsigned long const *word = &n64_objects_of_type[0][slot >> 5];
+		unsigned long types;
+		unsigned long slots = 0;
+
+		for (types = type_flags; types; types >>= 1, word += NUMBEROF(n64_objects_of_type[0]))
+		{
+			if (types & 1)
+				slots |= *word;
+		}
+		slots >>= slot & 31;
+		if (slots)
+		{
+			for (; !(slots & 0xFF); slots >>= 8)
+				slot += 8;
+			for (; !(slots & 1); slots >>= 1)
+				slot++;
+			break;
+		}
+		slot = (slot | 31) + 1;
+	}
+
+	return (short)(slot<count ? slot : MAX(count, absolute_index));
+}
+#endif
+
 void *object_iterator_next(
 	struct object_iterator *iterator)
 {
@@ -327,9 +389,28 @@ void *object_iterator_next(
 	
 	abs_index = iterator->absolute_index;
 
+#ifndef HALO_N64
 	// The operation to get this header is inlined in the original code?
 	header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
+#endif
 
+#ifdef HALO_N64
+	while ((abs_index = n64_object_of_types(iterator->type_flags, abs_index))<object_header_data->count)
+	{
+		header = (struct object_header_datum *)object_header_data->data + abs_index;
+		if ((iterator->flags&header->flags)==iterator->flags)
+		{
+			iterator->index = DATUM_INDEX_NEW(abs_index, header->identifier);
+			result = header->datum;
+			++abs_index;
+			break;
+		}
+		++abs_index;
+	}
+	iterator->absolute_index = abs_index;
+
+	return result;
+#else
 	while (abs_index<object_header_data->count)
 	{
 		long index = DATUM_INDEX_NEW(abs_index++, header->identifier);
@@ -348,6 +429,7 @@ void *object_iterator_next(
 	iterator->absolute_index = abs_index;
 
 	return result;
+#endif
 }
 
 long object_get_ultimate_parent(
@@ -412,6 +494,32 @@ void objects_compact_memory(
 void objects_fix_for_deleted_object(
 	long deleted_object_index)
 {
+#ifdef HALO_N64
+	/* (only a unit and a projectile look for the deleted one: object_types.c,
+	handle_deleted_object; and no object is ever given an umbrella shield. The
+	others are passed by their types' bits: each deletion read every object of the
+	map, and a shotgun's shot deletes 15 pellets. A projectile's target is
+	always a unit -- weapons.c: player_aim_projectile, actor_aim_projectile --
+	so the pellets in flight are read only when a unit goes) */
+	extern void unit_handle_deleted_object(long unit_index, long deleted_object_index);
+	struct object_header_datum const *header = (struct object_header_datum const *)object_header_data->data;
+	unsigned long const type_flags = TEST_FLAG(_object_mask_unit, object_get(deleted_object_index)->object.type) ?
+		_object_mask_unit | _object_mask_projectile :
+		_object_mask_unit;
+	short absolute_index;
+
+	for (absolute_index = n64_object_of_types(type_flags, 0);
+		absolute_index < object_header_data->count;
+		absolute_index = n64_object_of_types(type_flags, absolute_index + 1))
+	{
+		long const object_index = DATUM_INDEX_NEW(absolute_index, header[absolute_index].identifier);
+
+		if (header[absolute_index].type == _object_type_projectile)
+			object_type_handle_deleted_object(object_index, deleted_object_index);
+		else
+			unit_handle_deleted_object(object_index, deleted_object_index);
+	}
+#else
 	struct object_datum *object;
 
 	struct object_iterator iterator;
@@ -427,6 +535,7 @@ void objects_fix_for_deleted_object(
 		}
 		object_type_handle_deleted_object(iterator.index, deleted_object_index);
 	}
+#endif
 
 	return;
 }
@@ -727,6 +836,10 @@ static void object_header_delete(
 		memory_pool_block_free(object_memory_pool, (void**)&object_header->datum);
 	}
 
+#ifdef HALO_N64
+	n64_objects_of_type[object_header->type][DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) >> 5] &=
+		~(1UL << (DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 31));
+#endif
 	datum_delete(data, object_index);
 	object_header->datum = NULL;
 	object_header->flags = 0;
@@ -1100,6 +1213,9 @@ void objects_initialize_for_new_map(
 	lights_initialize_for_new_map();
 	
 	data_make_valid(object_header_data);
+#ifdef HALO_N64
+	n64_objects_of_type_make();
+#endif
 	object_name_list_clear();
 
 	cluster_partition_make_valid(&collideable_object_cluster_partition);
@@ -3511,6 +3627,10 @@ long object_new(
 			SET_FLAG(object_header->flags, _object_header_automatically_deactivate_bit, TRUE);
 
 			object_header->type = object_definition->object.type;
+#ifdef HALO_N64
+			n64_objects_of_type[object_header->type][DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) >> 5] |=
+				1UL << (DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 31);
+#endif
 			object->definition_index = definition_index;
 			object->object.type = object_definition->object.type;
 			
