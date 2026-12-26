@@ -231,6 +231,12 @@ void memory_pool_compact(
 	struct memory_pool_block *block;
 	struct memory_pool_block *previous_block;
 
+#ifdef HALO_N64
+	/* (no hole: every block is where it would be moved, and linked as it is.
+	The garbage collection asks at every tick while the pool is nearly full) */
+	if (memory_pool_get_used_size(pool) == pool->size - pool->free_size)
+		return;
+#endif
 	block = pool->first_block;
 	if (block)
 	{
@@ -335,7 +341,9 @@ static boolean memory_pool_block_allocate_in_gap(
     struct memory_pool_block *previous = NULL;
     struct memory_pool_block *next;
 
-    if (actual_size > pool->free_size)
+    /* (what the holes have together: the room behind the last block, which
+    was too small, does not count) */
+    if (actual_size > pool->free_size - memory_pool_get_contiguous_free_size(pool))
         return FALSE;
 
     for (next = pool->first_block; next; next = next->next_block)
@@ -396,6 +404,9 @@ static void *code_0010dc20(
 static void code_0010dc50(
 	struct memory_pool *pool)
 {
+#ifndef HALO_N64
+	/* (only checks, which are out on the N64: what was left was a walk over
+	every block, several times for each object made) */
 	struct memory_pool_block *block;
 	struct memory_pool_block *previous_block;
 
@@ -413,6 +424,7 @@ static void code_0010dc50(
 		match_assert("c:\\halo\\SOURCE\\memory\\memory_pool.c", 359, (byte *)block+block->size<=(byte *)pool->base_address+pool->size);
 		previous_block = block;
 	}
+#endif
 	return;
 }
 
@@ -421,7 +433,9 @@ static struct memory_pool_block *code_0010ddc0(
 	void **reference)
 {
 	struct memory_pool_block *block;
+#ifndef HALO_N64
 	struct memory_pool_block *other_block;
+#endif
 
 	match_assert("c:\\halo\\SOURCE\\memory\\memory_pool.c", 372, reference && (*reference));
 	code_0010dc50(pool);
@@ -432,9 +446,11 @@ static struct memory_pool_block *code_0010ddc0(
 		block->reference==reference,
 		csprintf(temporary, "expected reference %08x but got %08x", block->reference, reference));
 
+#ifndef HALO_N64
 	for (other_block = pool->first_block; other_block && block != other_block; other_block = other_block->next_block)
 	{
 	}
 	match_assert("c:\\halo\\SOURCE\\memory\\memory_pool.c", 388, other_block);
+#endif
 	return block;
 }
