@@ -217,6 +217,7 @@ class CustomEditionTests(unittest.TestCase):
                     mock.patch.object(ce_prepare, "apply_standins"), \
                     mock.patch.object(ce_prepare, "keep_one_bsp"), \
                     mock.patch.object(ce_prepare, "build", return_value=output), \
+                    mock.patch.object(ce_prepare, "map_game_types", return_value=[], create=True), \
                     mock.patch.object(ce_prepare.pc_prepare, "validate_xbox_map"):
                 ce_prepare.prepare_ce_map(root / "test.map", root / "xbox", root / "tools", root / "work",
                                           log=log.append)
