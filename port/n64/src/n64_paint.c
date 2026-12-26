@@ -288,6 +288,9 @@ void n64_paint_draw(const struct n64_particle_view *view)
 	marks are mostly one kind of decal) */
 	int combiner = -1;
 	const void *loaded = NULL;
+	/* (a scope's near plane farther out has finer steps: what a mark's pull
+	lacks there to be as without it, else 0) */
+	float scope_rate = PAINT_PULL_STEPS / 32768.f * (1.f / (view->z_least * 0.5f) - 1.f / view->z_near);
 	/* Diagnostic only: distinguish depth rejection from missing/offscreen
 	   marks. Production packages forbid all debug flags. */
 	if (paint_no_depth < 0) paint_no_depth = n64_debug_flag("debug_paint_no_depth");
@@ -340,6 +343,7 @@ void n64_paint_draw(const struct n64_particle_view *view)
 			if (!paint_no_depth && distance > 0.f)
 			{
 				pull = PAINT_PULL_MINIMUM + distance * distance * pull_rate;
+				pull += distance * distance * scope_rate;
 				pull = n64_max_f(0.5f, (distance - pull) / distance);
 				for (int k = 0; k < 3; k++) camera[v][k] *= pull;
 			}

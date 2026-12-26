@@ -112,6 +112,23 @@ running notebook. Paths are relative to `source/`.
   shaders bit 2, meters bit 1): those batches draw without back-face
   culling. In Wizard only the needler's core is.
 
+## A scope's depth (December 2026)
+
+- tiny3d rounds each corner's depth to a whole step, distance^2 / (32768 x the
+  near plane's distance): .4 unit at 30 with Halo's plane, .0625 unit off. So
+  far off a thin wall shares a step with what stands behind it, and a scope
+  makes it large enough to see: Blood Gulch's teleporters showed the green
+  inside of their frame through its back.
+- A scope's view now has its near plane farther out (`scope_near`: 1 unit at 8
+  times, a quarter at 2 times, or half of that), but only while nothing
+  stands in that narrow view up to there: the level by its collision tree
+  (`n64_collision_bsp_clear`, which says no in doubt), objects by their spheres.
+  What the level shows but nobody can touch is not asked: a teleporter's field,
+  King of the Hill's band.
+- Effects before the plane are drawn as before, in front of everything
+  (`z_least`; a sniper's trail in two parts), and marks and glows as far nearer
+  than their surface as without the scope (`depth_pull`).
+
 ## First-person textures (October 2026)
 
 - A weapon's first-person texture is one 512x512 atlas; squeezed into one

@@ -631,6 +631,11 @@ struct n64_particle_view
 	float x_scale;
 	float x0, y0, x1, y1;
 	float z_near, z_far; /* world units, this pass's */
+	float z_least; /* nearer than this no effect is drawn; also where a scope's
+	view has its near plane farther off (what is before that has depth 0) */
+	float depth_pull; /* 0, or in such a view: how much nearer an effect's depth
+	is, as much as the coarse steps without it hid (the wall a glow sits on
+	cut it) */
 	float fog_start, fog_end; /* 0: no fog */
 	int local_player, first_person, chunky;
 	/* chunky's or medium's: the drawn width over the view's (1/2, 4/5) */

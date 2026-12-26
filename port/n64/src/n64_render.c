@@ -5474,6 +5474,11 @@ static void particle_view(struct n64_particle_view *view, int first_person)
 	view->center_y = (rect[1] + rect[3]) * 0.5f;
 	view->z_near = first_person ? 0.01171875f : renderer.z_near;
 	view->z_far = first_person ? 16.f : renderer.z_far;
+	/* (a view's near plane without a scope) */
+	const float usual_near = 0.0625f;
+
+	view->z_least = n64_min_f(view->z_near, usual_near) * 2.f;
+	view->depth_pull = view->z_near > usual_near ? view->z_near * (1.f / (usual_near * 32768.f)) : 0.f;
 	view->fog_start = renderer.fog && !first_person ? renderer.fog_start : 0.f;
 	view->fog_end = renderer.fog && !first_person ? renderer.fog_end : 0.f;
 	view->local_player = renderer.local_player;
