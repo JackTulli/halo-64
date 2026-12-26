@@ -644,6 +644,19 @@ boolean n64_object_recently_seen(
 		n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (N64_SEEN_SLOTS - 1)]) <= 2;
 }
 
+/* (a new map, objects.c: every object counts as seen just now, as in a
+program's first match. Its first ticks come before its first picture, and
+the marks of the last match's objects told them which of the new ones to
+pose less often) */
+void n64_objects_seen_reset(
+	void)
+{
+	short slot;
+
+	for (slot = 0; slot < N64_SEEN_SLOTS; slot++)
+		n64_object_seen[slot] = (unsigned short)render.frame_index;
+}
+
 /* whether any cluster an object's bounding sphere reaches (Halo's cluster
 partitions: its ultimate parent's) is in the eye's potentially visible set:
 Halo draws an object from every cluster it touches. By its own cluster
