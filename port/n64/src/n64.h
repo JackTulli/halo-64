@@ -109,6 +109,7 @@ void n64_file_close(long handle);
 /* ---------- animation frames streamed from the cartridge (n64_anim.c) */
 
 void n64_animation_open(const char *map_name);
+void n64_animation_rests(void);
 void *n64_animation_frame(long data_offset, long data_size, short frame_index, short frame_size);
 
 /* ---------- controllers (n64_input.c) */
