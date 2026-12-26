@@ -4842,8 +4842,8 @@ void objects_garbage_collection(
 #ifdef HALO_N64
 					/* (written only when it is printed below: on a full map this
 					runs at every tick) */
-					if (!status_still_critical && !garbage_collection_after_first_attempt &&
-						!(debug_garbage_collection && garbage_should_warn))
+					if (!garbage_should_warn || (!status_still_critical &&
+						!garbage_collection_after_first_attempt && !debug_garbage_collection))
 						break;
 #endif
 					if (debug_slots_free)
@@ -4858,6 +4858,13 @@ void objects_garbage_collection(
 					break;
 				}
 
+#ifdef HALO_N64
+				/* (as seldom as the milder warning: on a full map it is critical
+				at every tick, and only the debug output shows this text) */
+				if (!garbage_should_warn)
+					;
+				else
+#endif
 				if (status_still_critical || garbage_collection_after_first_attempt)
 				{
 					char tempbuffer[512];
