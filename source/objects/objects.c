@@ -1101,8 +1101,10 @@ void objects_initialize_for_new_map(
 		four, those ticks made each biped's pose every other tick,
 		n64_far_ai_biped; a program's first match made it every tick) */
 		extern int n64_view_total;
+		extern void n64_objects_seen_reset(void);
 
 		n64_view_total = 0;
+		n64_objects_seen_reset();
 	}
 #endif
 	damage_initialize_for_new_map();
