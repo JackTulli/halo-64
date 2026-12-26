@@ -85,6 +85,20 @@ MATERIAL_OVERLAY = 512
 # one channel or all wrapped. Halo's own min(1, 2 x texture x light) is kept
 # up to 0.75, 1.5 x texture past it (the brightest texels clip to white)
 DOUBLE_SHADE_LIMIT = 191
+# how near a map's walls and floors come to the brightness of Halo's
+# (LevelBuilder.detail_factor): 1, its own; 0, twice texture x light whatever
+# the shader. That "twice" is a detail map's (double multiply about its grey): a
+# surface without one was twice too bright. 1 but where that hides players: of a
+# player before a wall, 12 to 22 units away (nearer on small maps), 9 to 20
+# points in 100 more were within 12 of the wall's colour in CIE Lab on these
+# four maps, on the others 6.4 at most. They go half way (0.5: the square root
+# of the factor)
+DETAIL_LIGHT = {
+    **dict.fromkeys(("bloodgulch", "carousel", "chillout", "damnation", "dangercanyon", "deathisland", "gephyrophobia",
+                     "hangemhigh", "icefields", "infinity", "longest", "prisoner", "putput", "ratrace",
+                     "timberland"), 1.0),
+    **dict.fromkeys(("beavercreek", "boardingaction", "sidewinder", "wizard"), 0.5),
+}
 
 
 def fit_shade(colour, top):
@@ -631,6 +645,13 @@ class LevelBuilder:
         # Halo's environment shader doubles texture x light; the N64 draws
         # the level in one RDP cycle, so the doubling is in the texture
         self.texture_brightness = 2.0
+        # that doubling by the shader's own detail maps (DETAIL_LIGHT; none for
+        # the campaign's and Custom Edition's maps), the brightness that each
+        # base map's texture was made with, and by shader how many times its
+        # base map's colour a light of 1 shows
+        self.detail_light = DETAIL_LIGHT.get(map_name, 0.0)
+        self.bitmap_brightness = {}
+        self.shader_doubling = {}
         # the level's environment textures in greyscale from the larger
         # original images (grey_texture), the colour left to the lighting
         self.greyscale = False
@@ -1020,6 +1041,9 @@ class LevelBuilder:
                 else:
                     option = "grey-128x64" if self.greyscale and not self.base_needs_colour(base) else "ci4-64x64"
                 dither = choice is not None and choice.dither
+                factor = self.detail_factor(tag, base) if self.detail_light and not self.custom else None
+                if factor is not None:
+                    self.shader_doubling[shader_datum] = [2.0 * k for k in factor]
                 if option.startswith("grey"):
                     texture, shade = self.grey_texture(base, bool(env_flags & 1),
                                                        (bump, bump_scale) if env_flags & 1 else None,
@@ -1031,8 +1055,21 @@ class LevelBuilder:
                             tint = choice.tint or self.grey_tint(base)
                 else:
                     fmt, box = ("RGBA16", (64, 32)) if option == "colour-32x64" else (None, None)
+                    doubled = self.texture_brightness
+                    if factor is not None and not (self.mist and not self.mist.fills_pit):
+                        # (a bright texture is not clipped where Halo's is not. On a
+                        # map with a ground mist in its light it is doubled as
+                        # before: the mist can be brighter than the texture)
+                        self.texture_brightness = self.bitmap_brightness.setdefault(
+                            base, min(doubled, max(1.0, *(2.0 * k for k in factor))))
+                        factor = [2.0 * k / self.texture_brightness for k in factor]
                     texture = (self.environment_texture(base, bump, bump_scale, fmt=fmt, box=box, dither=dither)
                                if env_flags & 1 else self.texture(base, fmt=fmt, box=box, dither=dither))
+                    self.texture_brightness = doubled
+                if factor is not None:
+                    # (a grey texture's stretch is chosen without it, so no
+                    # bitmap becomes two; write keeps the light within it)
+                    tint = [t * k for t, k in zip(tint or (1.0, 1.0, 1.0), factor)]
                 overlay = self.overlay_material(tag, base) if texture >= 0 and not env_flags & 1 else None
                 if overlay is not None:
                     shade /= overlay[1]
@@ -1373,6 +1410,28 @@ class LevelBuilder:
         shader = Terrain(None, [])
         shader.tint = self.detail_tint(tag, False)
         return shader.tinted([*colour, 1.0])
+
+    def detail_factor(self, tag, base):
+        """an environment shader's brightness as Halo has it, over the
+        doubled texture x light of the N64's level, per channel: Halo's
+        detail functions over the maps' mean colours (detail_tint), and a
+        shader without a detail map leaves texture x light as it is. As far
+        as the map takes it (DETAIL_LIGHT); None where the map cannot be read"""
+        f = self.fields("ShaderEnvironment")
+        kind = struct.unpack("<H", self.map.read(tag.address + f["shader environment type"], 2))[0]
+        base_tag = self.map.tag(base)
+        images = bitmap_images(self.map, base_tag, self.defs) if base_tag is not None else []
+        try:
+            img = decode(self.map, images[0], 64).convert("RGBA") if images else None
+        except ValueError:
+            img = None
+        if img is None:
+            return None
+        n = img.width * img.height
+        mean = [max(1.0, sum(channel.getdata()) / n) / 255.0 for channel in img.split()]
+        terrain = Terrain(None, [])
+        terrain.tint = self.detail_tint(tag, kind in (1, 2))
+        return [(max(0.0, c) / m / 2.0) ** self.detail_light for c, m in zip(terrain.tinted(mean), mean)]
 
     def detail_texture(self, bitmap_datum, micro=None):
         """a detail map as an I4 texture with mipmaps, DETAIL_SIZE a side,

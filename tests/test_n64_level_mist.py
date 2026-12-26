@@ -19,14 +19,16 @@ def vertex(x, y, z, light=(0.5, 0.5, 0.5)):
     return ((x, y, z), (0.0, 0.0, 1.0), (x, y), light, None)
 
 
-def builder(tint=(1.0, 1.0, 1.0), detail=1.0):
-    """a level with one grey material (a mean of 0.4, doubled), its shader's
-    detail maps brightening by detail"""
+def builder(tint=(1.0, 1.0, 1.0), detail=1.0, doubling=2.0):
+    """a level with one grey material (a mean of 0.4, doubled, or by its tint
+    only so many times as bright: level.py DETAIL_LIGHT), its shader's detail
+    maps brightening by detail"""
     b = LevelBuilder.__new__(LevelBuilder)
     b.map = types.SimpleNamespace(tag=lambda datum: types.SimpleNamespace(group_name="senv"))
     b.texture_brightness = 2.0
     b.textures = [Texture("grey", 64, 64, (0.8, 0.8, 0.8))]
-    b.materials, b.material_tint, b.material_terrain = [(0, 0)], [tint], [None]
+    b.shader_doubling = {7: [doubling] * 3} if doubling != 2.0 else {}
+    b.materials, b.material_tint, b.material_terrain = [(0, 0)], [[t * doubling / 2.0 for t in tint]], [None]
     b.material_by_shader = {7: 0}
     same = ([1.0] * 3, [0.0] * 3)
     b.detail_tint = lambda tag, blended: (([detail] * 3, [0.0] * 3), same, same)
@@ -65,11 +67,12 @@ class MistTests(unittest.TestCase):
         self.assertEqual(shares[-2:], [0.5, 0.5])
 
     def test_the_floor_is_seen_in_halos_colour(self):
-        for tint, detail in (((1.0, 1.0, 1.0), 1.0), ((1.2, 1.0, 0.7), 1.8)):
-            b = builder(tint, detail)
+        for tint, detail, doubling in (((1.0, 1.0, 1.0), 1.0, 2.0), ((1.2, 1.0, 0.7), 1.8, 2.0),
+                                       ((1.2, 1.0, 0.7), 1.8, 1.8), ((1.0, 1.0, 1.0), 1.0, 1.5)):
+            b = builder(tint, detail, doubling)
             floor = [(0, vertex(0, 0, 0), vertex(1, 0, 0), vertex(0, 1, 0))]
             self.assertEqual(level_mist.bake(b, [floor], self.mist), 1)
-            here = [0.8 * t * light for t, light in zip(tint, floor[0][1][3])]
+            here = [0.8 * t * light for t, light in zip(b.material_tint[0], floor[0][1][3])]
             halo = [0.75 * 0.5 * 0.4 * t * detail + 0.25 * m for t, m in zip(tint, self.mist.colour)]
             for a, c in zip(here, halo):
                 self.assertAlmostEqual(a, c)

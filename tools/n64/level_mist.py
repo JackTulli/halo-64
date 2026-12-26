@@ -134,13 +134,15 @@ def bake(builder, surface_info, mist):
 
     def look(material):
         """what a material makes of a light of 1, on average: here (its texture,
-        doubled), and in Halo (its base map with its detail maps)"""
+        doubled as far as the map has it: level.py DETAIL_LIGHT), and in Halo
+        (its base map with its detail maps)"""
         texture, flags = builder.materials[material]
         tag = builder.map.tag(shaders[material]) if material in shaders else None
         if texture < 0 or builder.material_terrain[material] or tag is None or tag.group_name != "senv":
             return None
         here = [c * t for c, t in zip(builder.textures[texture].colour, builder.material_tint[material])]
-        base = [c / builder.texture_brightness for c in here]
+        doubling = builder.shader_doubling.get(shaders[material]) or [builder.texture_brightness] * 3
+        base = [c / max(d, 1e-3) for c, d in zip(here, doubling)]
         return here, builder.detailed(tag, base)
 
     def veiled(material, v):

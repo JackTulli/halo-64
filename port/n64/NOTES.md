@@ -147,8 +147,17 @@ running notebook. Paths are relative to `source/`.
   rendered vertices: a compressed normal, then u and v over 32767) samples
   its page of the BSP's lightmap bitmap (r5g6b5), averaging the texels
   within a texel and a half and skipping the fill (pure yellow and pure
-  red) that pads the pages. The level textures stay doubled (Halo's
-  lightmaps are half intensity).
+  red) that pads the pages.
+- Texture x light is doubled only as far as Halo doubles it. In Halo that is the
+  shader's detail maps' work ("double/biased multiply" about their grey), and a
+  wall without one shows texture x light. The converter doubled all of them, so
+  such walls were twice too bright: Wizard's level had 1.76 times Halo's mean
+  brightness, now 1.30. `level.py` DETAIL_LIGHT has each map's share: the whole step
+  on 15 maps, half on the four where players would be hard to see before the darker
+  walls. It changes the vertices' colours and what a texture is multiplied by
+  before its palette is made: no byte more, and the same batches. The mist in
+  Chill Out's light looks as before (level_mist.py). The campaign's and Custom
+  Edition's maps keep the doubling.
 - Triangles are split where the lightmap changes across them (an edge over
   2 texels whose middle differs from its ends by more than 0.06, up to 3
   times; decisions shared per edge so no crack opens): Wizard goes from
