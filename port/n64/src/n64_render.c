@@ -139,8 +139,11 @@ enum
 	/* Halo's water: untextured, one flat colour on its vertices, blended at
 	WATER_ALPHA (tools/n64/level.py) */
 	MATERIAL_WATER = 1024,
-	/* a model glow of one emitted colour (a teleporter's energy), drawn
-	translucent at GLOW_ALPHA (tools/n64/models.py glow_texture) */
+	/* a model glow of one emitted colour, drawn translucent at GLOW_ALPHA
+	(tools/n64/models.py glow_texture; a teleporter's field at ENERGY_ALPHA);
+	in the level, a teleporter's field: drawn as water is, at ENERGY_ALPHA,
+	its vertices' colour toward white by its texture (tools/n64/level.py
+	field_colour) */
 	MATERIAL_BLEND = 2048,
 	/* natural terrain whose colour map is in tiles, a batch's own with the
 	light baked in (tools/n64/terrain_tiles.py): drawn tile x (0.5 +
@@ -149,6 +152,25 @@ enum
 	/* a chicago water's falls (Damnation's and Timberland's waterfalls):
 	MATERIAL_WATER drawn at FALLS_ALPHA (tools/n64/level.py) */
 	MATERIAL_FALLS = 8192,
+	/* a texture that slides, at its rate in the file's slide table (Halo's
+	map animation "slide": a teleporter's field, the falls' streaks, a
+	shield's noise; slide_tile) */
+	MATERIAL_SLIDE = 16384,
+	/* a model glow that is a shield's energy (a stand's, a Jackal's): drawn in
+	the object's shield colour (n64_shield_color), its texture's alpha its
+	opacity, its intensity the way from that colour to white
+	(tools/n64/level.py shield_texture); with MATERIAL_SLIDE a noise slides
+	over that intensity (upload_shield) */
+	MATERIAL_SHIELD = 32768,
+};
+
+/* a sliding texture's record (MATERIAL_SLIDE): its rates, the tile's origin
+moving 1/32 texel a second in s and t. A level's or the models' file has
+slide_count of them, after its batches (a level's) or its segments (the
+models') */
+struct texture_slide
+{
+	int16_t texture, s_rate, t_rate, pad;
 };
 
 /* the water's opacity (MATERIAL_WATER) */
@@ -158,6 +180,11 @@ shader's data); at WATER_ALPHA they were a thin veil */
 #define FALLS_ALPHA 179
 /* a translucent glow's (MATERIAL_BLEND) */
 #define GLOW_ALPHA 112
+/* a teleporter's field's (a sliding MATERIAL_BLEND that is not a shield): its
+texture's alpha is the noise over 0 to 1, its colour paler where the noise is
+strong (tools/n64/level.py FIELD_PALE): Halo adds it, which the blender cannot
+without wrapping past 255 */
+#define ENERGY_ALPHA 255
 
 /* ---------- the level file */
 
@@ -173,7 +200,7 @@ struct level_header
 	uint32_t indices_offset, indices_size;
 	/* the clusters' owners: BSP cluster indices (level_cluster) */
 	uint32_t owners_offset;
-	uint16_t owner_total, pad;
+	uint16_t owner_total, slide_count;
 	/* (version 5, a streamed level: its chunks, level_chunk) */
 	uint32_t stream_offset;
 };
@@ -308,6 +335,9 @@ static struct
 	int stream_waiting, stream_waited;
 	int16_t *slot_chunk;
 	int16_t *chunk_slot;
+	/* (its sliding textures' rates, texture_slide: last, so that no
+	member before it moves) */
+	struct texture_slide *slides;
 } level;
 
 struct level_group
@@ -455,7 +485,7 @@ struct models_header
 	char magic[4];
 	uint32_t version;
 	uint16_t texture_count, model_count, region_count, permutation_count;
-	uint16_t geometry_count, batch_count, segment_count, pad;
+	uint16_t geometry_count, batch_count, segment_count, slide_count;
 	uint32_t textures_offset, models_offset, regions_offset, permutations_offset;
 	uint32_t geometries_offset, batches_offset, segments_offset;
 	uint32_t vertices_offset, indices_offset;
@@ -475,6 +505,11 @@ struct model_record
 	uint16_t far_first, far_count;
 };
 struct region_record { uint16_t permutation_count, first_permutation; };
+/* a permutation record's bit (below it the geometry's index): the geometry
+drawn without its energy-shield batches (MATERIAL_SHIELD), and the model's
+far version too while an object shows it, if that has any -- a Covenant
+shield stand's depleted shield (tools/n64/models.py PERMUTATION_NO_SHIELD) */
+#define PERMUTATION_NO_SHIELD 0x4000
 struct geometry_record { uint16_t first_batch, batch_count; };
 struct model_batch
 {
@@ -603,6 +638,9 @@ static struct
 	/* by batch: the batches alike from it on (RUN_LENGTH) and whether a run
 	starts there (RUN_HEAD) -- see mark_batch_runs */
 	uint8_t *runs;
+	/* (the sliding textures' rates, texture_slide: last, so that no member
+	before it moves) */
+	struct texture_slide *slides;
 } models;
 
 #define RUN_HEAD 0x80
@@ -2638,6 +2676,30 @@ static void upload_sprite(sprite_t *sprite, const rdpq_texparms_t *parms)
 		rdpq_sync_load();
 }
 
+/* a moving shield's texture (tools/n64/level.py moving_shield): the sprite's
+rows are its picture, as high as it is wide, then the noise that slides over
+it, as large, in I4. Both in TMEM (2 KB and 512 bytes of its 4), the noise
+TILE1's, drawn at half its size, twice across the picture: so its grain is
+nearer to that of Halo's two noises together, which is finer than one's */
+#define SHIELD_NOISE_SHIFT (-1)
+static void upload_shield(sprite_t *sprite)
+{
+	surface_t picture = sprite_get_pixels(sprite);
+	surface_t noise;
+
+	picture.height = picture.width;
+	noise = surface_make_linear((uint8_t *)picture.buffer + picture.stride * picture.height, FMT_I4,
+		picture.width, picture.height);
+	rdpq_tex_upload(TILE0, &picture, &(rdpq_texparms_t){
+		.s.repeats = REPEAT_INFINITE, .t.repeats = REPEAT_INFINITE,
+	});
+	rdpq_tex_upload(TILE1, &noise, &(rdpq_texparms_t){
+		.tmem_addr = picture.stride * picture.height,
+		.s = {.repeats = REPEAT_INFINITE, .scale_log = SHIELD_NOISE_SHIFT},
+		.t = {.repeats = REPEAT_INFINITE, .scale_log = SHIELD_NOISE_SHIFT},
+	});
+}
+
 /* a batch's texture (and the RSP's culling: Halo's two-sided shaders are
 drawn without back-face culling), recorded */
 static rspq_block_t *record_setup(sprite_t *sprite, int flags)
@@ -2645,7 +2707,9 @@ static rspq_block_t *record_setup(sprite_t *sprite, int flags)
 	int two_sided = (flags & MATERIAL_TWO_SIDED) != 0;
 
 	rspq_block_begin();
-	if (sprite)
+	if (sprite && (flags & MATERIAL_SHIELD) && (flags & MATERIAL_SLIDE))
+		upload_shield(sprite);
+	else if (sprite)
 	{
 		upload_sprite(sprite, &(rdpq_texparms_t){
 			.s.repeats = REPEAT_INFINITE, .t.repeats = REPEAT_INFINITE,
@@ -3674,7 +3738,7 @@ static void load_models(const char *map_name)
 	long file_size = ftell(file);
 	if (file_size < (long)sizeof(header) || fseek(file, 0, SEEK_SET) ||
 		fread(&header, 1, sizeof(header), file) != sizeof(header) ||
-		memcmp(header.magic, "H64O", 4) || header.version != 4 ||
+		memcmp(header.magic, "H64O", 4) || header.version != 5 ||
 		header.vertices_offset < sizeof(header) || header.vertices_offset > (unsigned long)file_size ||
 		!file_span(header.vertices_offset, header.textures_offset, header.texture_count, sizeof(struct level_texture)) ||
 		!file_span(header.vertices_offset, header.models_offset, header.model_count, sizeof(struct model_record)) ||
@@ -3705,6 +3769,20 @@ static void load_models(const char *map_name)
 	models.geometries = (struct geometry_record *)(models.data + models.header->geometries_offset);
 	models.batches = (struct model_batch *)(models.data + models.header->batches_offset);
 	models.segments = (struct model_segment *)(models.data + models.header->segments_offset);
+	/* (the sliding textures' rates follow the segments) */
+	models.slides = NULL;
+	if (models.header->slide_count)
+	{
+		unsigned long slides_offset = models.header->segments_offset +
+			(unsigned long)models.header->segment_count * sizeof(struct model_segment);
+
+		/* (out of range: the textures drawn still, as the other tables are
+		checked above -- a log line, no stop) */
+		if (file_span(models.header->vertices_offset, slides_offset, models.header->slide_count, sizeof(struct texture_slide)))
+			models.slides = (struct texture_slide *)(models.data + slides_offset);
+		else
+			debugf("n64: models' slide table out of range %s: the textures drawn still\n", models.path);
+	}
 	models.sprites = calloc(models.header->texture_count, sizeof(sprite_t *));
 	models.texture_users = calloc(models.header->texture_count, sizeof(unsigned short));
 	models.texture_size = calloc(models.header->texture_count, sizeof(unsigned long));
@@ -4191,6 +4269,17 @@ int n64_render_load_level(const char *map_name, int low)
 	level.clusters = (struct level_cluster *)(level.data + level.header->clusters_offset);
 	level.owners = (uint16_t *)(level.data + level.header->owners_offset);
 	level.batches = (struct level_batch *)(level.data + level.header->batches_offset);
+	/* (the sliding textures' rates follow the batches) */
+	level.slides = NULL;
+	if (level.header->slide_count)
+	{
+		unsigned long slides_offset = level.header->batches_offset +
+			(unsigned long)level.header->batch_count * sizeof(struct level_batch);
+
+		if (!file_span(level.header->vertices_offset, slides_offset, level.header->slide_count, sizeof(struct texture_slide)))
+			n64_fatal("invalid native level slide table");
+		level.slides = (struct texture_slide *)(level.data + slides_offset);
+	}
 	if (level.stream)
 	{
 		memset(level.batch_chunk, 0xff, level.header->batch_count * sizeof(uint16_t));
@@ -4482,6 +4571,44 @@ void n64_render_frame_begin(void)
 
 static void record_material(int index);
 
+/* a sliding texture (MATERIAL_SLIDE) after its setup -- a material's or a
+model batch's recorded block, which uploaded it with its tile (a shield's
+noise: TILE1) at 0: the tile's origin at its rates (texture_slide, 1/32 texel
+a second) times the time, within the texture (its repeats wrap it) */
+__attribute__((cold, noinline))
+static void slide_tile(rdpq_tile_t tile, const struct texture_slide *slides, int count, int texture, int width,
+	int height)
+{
+	for (int i = 0; slides && i < count; i++)
+	{
+		if (slides[i].texture != texture)
+			continue;
+		/* (in 10.2 fixed point: 1/32 texel a second x 4 / 1000 a ms) */
+		int64_t ms = (int64_t)(get_ticks() / (TICKS_PER_SECOND / 1000));
+		int s = (int)((slides[i].s_rate * ms / 8000) % (width * 4));
+		int t = (int)((slides[i].t_rate * ms / 8000) % (height * 4));
+
+		if (s < 0)
+			s += width * 4;
+		if (t < 0)
+			t += height * 4;
+		/* (as rdpq_tex_upload sets it: the far corner a texture on) */
+		rdpq_set_tile_size_fx(tile, s, t, s + width * 4, t + height * 4);
+		return;
+	}
+}
+
+/* (a level material's: its texture drawn, MATERIAL_SLIDE) */
+__attribute__((cold, noinline))
+static void slide_level_material(int index)
+{
+	int texture = level.materials[index].texture;
+
+	if (texture >= 0 && level.sprites[texture] && !debug_untextured)
+		slide_tile(TILE0, level.slides, level.header->slide_count, texture, level.textures[texture].width,
+			level.textures[texture].height);
+}
+
 /* a material's mode and texture: recorded the first time it is used (the
 CPU's work of working out the RDP's modes and texture upload, once) */
 static void set_material(int index)
@@ -4495,6 +4622,8 @@ static void set_material(int index)
 		/* Same native commands without a recording when its table cannot
 		   be allocated. Never dereference the failed allocation. */
 		record_material(index);
+		if (level.materials[index].flags & MATERIAL_SLIDE)
+			slide_level_material(index);
 		return;
 	}
 	if (!level.material_blocks[fog][index])
@@ -4504,6 +4633,8 @@ static void set_material(int index)
 		level.material_blocks[fog][index] = rspq_block_end();
 	}
 	rspq_block_run(level.material_blocks[fog][index]);
+	if (level.materials[index].flags & MATERIAL_SLIDE)
+		slide_level_material(index);
 }
 
 /* a natural material's detail map over what its own pass drew (that pass
@@ -4646,11 +4777,19 @@ static void record_material(int index)
 	rdpq_mode_fog(renderer.fog ? RDPQ_FOG_STANDARD : 0);
 	/* Halo's environment shader doubles texture x light; the converter
 	doubled the textures, so one combiner cycle does */
-	if (material->flags & MATERIAL_WATER)
+	if (material->flags & (MATERIAL_WATER | MATERIAL_BLEND))
 	{
-		/* water: the vertices' colour at a constant opacity (the shade's
-		alpha is the fog) */
-		rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, SHADE), (0, 0, 0, ENV)));
+		/* water, a teleporter's field: the vertices' colour at a constant
+		opacity (the shade's alpha is the fog); textured, both by the
+		texel's (the falls' streaks, the field's noise in its colour) */
+		/* (a field's: its vertices' colour toward ENV, white, by the texel's
+		intensity -- paler where its noise is strong -- at the texel's alpha) */
+		if (textured && (material->flags & MATERIAL_BLEND))
+			rdpq_mode_combiner(RDPQ_COMBINER1((ENV, SHADE, TEX0, SHADE), (TEX0, 0, ENV, 0)));
+		else if (textured)
+			rdpq_mode_combiner(RDPQ_COMBINER1((TEX0, 0, SHADE, 0), (TEX0, 0, ENV, 0)));
+		else
+			rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, SHADE), (0, 0, 0, ENV)));
 	}
 	else if (tiled)
 	{
@@ -4717,8 +4856,9 @@ static void record_material(int index)
 		(material->flags & (MATERIAL_DOUBLE | MATERIAL_DETAIL)))
 		rdpq_mode_blender(RDPQ_BLENDER((IN_RGB, ZERO, IN_RGB, ONE)));
 	rdpq_mode_end();
-	if (material->flags & MATERIAL_WATER)
-		rdpq_set_env_color(RGBA32(255, 255, 255, material->flags & MATERIAL_FALLS ? FALLS_ALPHA : WATER_ALPHA));
+	if (material->flags & (MATERIAL_WATER | MATERIAL_BLEND))
+		rdpq_set_env_color(RGBA32(255, 255, 255, material->flags & MATERIAL_FALLS ? FALLS_ALPHA :
+			material->flags & MATERIAL_BLEND ? (textured ? ENERGY_ALPHA : GLOW_ALPHA) : WATER_ALPHA));
 	else if (textured && (material->flags & MATERIAL_DETAIL))
 		rdpq_set_env_color(RGBA32(128, 128, 128, 255));
 	else if (textured && (material->flags & MATERIAL_DOUBLE))
@@ -5707,6 +5847,14 @@ player's colour on a MATERIAL_CHANGE_COLOR texture (color 0xRRGGBB; white
 leaves it as it is) */
 static int current_model_mode = -1;
 static int current_model_opacity = -1;
+/* (the translucent glows' PRIM alpha in force: GLOW_ALPHA as their mode's
+block sets it) */
+static int current_glow_alpha = GLOW_ALPHA;
+/* (the shield's colour in PRIM, with the shields' combiner in force over the
+translucent glows' mode, SHIELD_SLIDES: the one with the sliding noise; -1:
+that mode's own) */
+#define SHIELD_SLIDES 0x1000000
+static long current_shield_color = -1;
 
 static void use_setup(struct loaded_model *loaded, int b, struct model_batch *batch, unsigned long color)
 {
@@ -5715,6 +5863,8 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	sprite_t *sprite = debug_untextured || batch->texture < 0 ? NULL : models.sprites[batch->texture];
 	unsigned char opacity = (unsigned char)(color >> 24);
 	int mode = model_mode(batch->texture >= 0 ? sprite : NULL, batch->flags, opacity);
+	int slides = sprite && (batch->flags & MATERIAL_SLIDE);
+	long shield_color = batch->flags & MATERIAL_SHIELD ? (long)(color & 0xFFFFFF) | (slides ? SHIELD_SLIDES : 0) : -1;
 	color &= 0xFFFFFF;
 
 	if (!(batch->flags & MATERIAL_CHANGE_COLOR))
@@ -5733,11 +5883,14 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	}
 	if (renderer.current_texture == -2)
 		current_model_mode = -1;
-	if (mode != current_model_mode)
+	/* (after a shield another glow takes its mode's combiner back) */
+	if (mode != current_model_mode || (current_shield_color >= 0 && shield_color < 0))
 	{
 		rspq_block_run(model_modes[mode]);
+		current_shield_color = -1;
 		current_model_mode = mode;
 		current_model_opacity = -1;
+		current_glow_alpha = GLOW_ALPHA;
 	}
 	if (mode >= MODEL_CLOAK_FIRST)
 	{
@@ -5748,9 +5901,45 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 			current_model_opacity = alpha;
 		}
 	}
+	else if (mode % MODEL_MODES_WITH_DEPTH == MODEL_MODE_BLEND && shield_color >= 0)
+	{
+		/* The glows' mode with a shield's combiner: from its colour (PRIM) to
+		white by the texel's intensity, as Halo's added light is palest at the
+		rim, at the texel's alpha. The noise that slides over it (TEX1) moves
+		that intensity about its value, by 1 + the noise - its mean (SHADE,
+		the vertices'), in a cycle more: past white, up to 1.5, it is clamped
+		only at the end, so it is never the second cycle's factor (as that, 1
+		and more would be read as less than 0). Set here and not recorded: a
+		mode of its own would keep room on every map, where few draw a shield */
+		if (current_shield_color < 0 || ((current_shield_color ^ shield_color) & SHIELD_SLIDES))
+		{
+			if (slides)
+				rdpq_mode_combiner(RDPQ_COMBINER2((TEX1, SHADE, TEX0, TEX0), (0, 0, 0, TEX0),
+					(ONE, COMBINED, PRIM, COMBINED), (0, 0, 0, COMBINED)));
+			else
+				rdpq_mode_combiner(RDPQ_COMBINER1((ONE, PRIM, TEX0, PRIM), (0, 0, 0, TEX0)));
+		}
+		if (shield_color != current_shield_color)
+			rdpq_set_prim_color(RGBA32((shield_color >> 16) & 0xFF, (shield_color >> 8) & 0xFF, shield_color & 0xFF, 255));
+		current_shield_color = shield_color;
+	}
+	else if (mode % MODEL_MODES_WITH_DEPTH == MODEL_MODE_BLEND)
+	{
+		/* (a teleporter's field at full alpha: its texture holds its opacity) */
+		int alpha = batch->flags & MATERIAL_SLIDE ? ENERGY_ALPHA : GLOW_ALPHA;
+
+		if (alpha != current_glow_alpha)
+		{
+			rdpq_set_prim_color(RGBA32(255, 255, 255, alpha));
+			current_glow_alpha = alpha;
+		}
+	}
 	if (key != renderer.current_texture || (color == 0xFFFFFF && current_color != 0xFFFFFF))
 	{
 		rspq_block_run(loaded->setups[b]);
+		if (slides)
+			slide_tile(batch->flags & MATERIAL_SHIELD ? TILE1 : TILE0, models.slides, models.header->slide_count,
+				batch->texture, models.textures[batch->texture].width, models.textures[batch->texture].height);
 		renderer.current_texture = key;
 		current_color = 0xFFFFFF;
 	}
@@ -6011,6 +6200,9 @@ static inline int batch_run_length(int b)
 	return length ? length : 1;
 }
 
+/* (the object being queued, n64_object.key: a shield's batch asks its colour) */
+static unsigned long queueing_key;
+
 static void queue_draw(int model_index, int b, unsigned long color, T3DMat4FP *matrices)
 {
 	struct model_record *model = &models.models[model_index];
@@ -6032,7 +6224,8 @@ static void queue_draw(int model_index, int b, unsigned long color, T3DMat4FP *m
 		((uint32_t)(batch->texture & 0xFFFF) << 10) | (batch->flags & 0x3FF);
 	/* Alpha lives in the previously unused byte: no larger resident queue. */
 	draw->color = (color & 0xFF000000u) |
-		(batch->flags & MATERIAL_CHANGE_COLOR ? color & 0xFFFFFF : 0xFFFFFF);
+		(batch->flags & MATERIAL_CHANGE_COLOR ? color & 0xFFFFFF :
+		batch->flags & MATERIAL_SHIELD ? n64_shield_color(queueing_key) : 0xFFFFFF);
 	draw->matrices = matrices;
 	draw->model = (uint16_t)model_index;
 	draw->batch = (uint16_t)b;
@@ -7163,6 +7356,7 @@ converted_already:
 		((unsigned long)object->tint[1] << 8) | object->tint[2];
 	struct flare_draw flare = {0};
 
+	queueing_key = object->key;
 	if (object->flare && shield_flare && !renderer.first_person)
 		flare_prepare(object, model, node_count, matrices, flare_distance_squared, &flare);
 	/* (SCREEN CHEAT: no body; its veins with a plain depth test, or where the
@@ -7181,9 +7375,27 @@ converted_already:
 	all, mark_batch_runs) */
 	if (far)
 	{
+		/* (a region whose permutation leaves its shield out: the far
+		version's shield batches too -- the depleted stand's. There are
+		any only where models.py convert_far keeps a stand's shield in its
+		far version) */
+		int no_shield = 0;
+
+		for (int r = 0; r < model->region_count && r < object->region_count; r++)
+		{
+			struct region_record *region = &models.regions[model->first_region + r];
+			int permutation = object->region_permutations[r];
+			int geometry_index = permutation < region->permutation_count ?
+				models.permutations[region->first_permutation + permutation] : -1;
+
+			if (geometry_index >= 0 && (geometry_index & PERMUTATION_NO_SHIELD))
+				no_shield = 1;
+		}
 		for (int b = model->far_first; b < model->far_first + model->far_count;
 			b += batch_run_length(model->first_batch + b))
 		{
+			if (no_shield && (models.batches[model->first_batch + b].flags & MATERIAL_SHIELD))
+				continue;
 			if (!flare_only)
 				queue_draw(model - models.models, b, color, matrices);
 			if (flare.mode)
@@ -7196,7 +7408,7 @@ converted_already:
 	{
 		struct region_record *region = &models.regions[model->first_region + r];
 		int permutation = r < object->region_count ? object->region_permutations[r] : 0;
-		int geometry_index;
+		int geometry_index, no_shield;
 		struct geometry_record *geometry;
 
 		if (!region->permutation_count)
@@ -7206,9 +7418,13 @@ converted_already:
 		geometry_index = models.permutations[region->first_permutation + permutation];
 		if (geometry_index < 0)
 			continue;
-		geometry = &models.geometries[geometry_index];
+		no_shield = geometry_index & PERMUTATION_NO_SHIELD;
+		geometry = &models.geometries[geometry_index & ~PERMUTATION_NO_SHIELD];
 		for (int b = geometry->first_batch; b < geometry->first_batch + geometry->batch_count; b += batch_run_length(b))
 		{
+			/* (a run is one texture and flags: its first's) */
+			if (no_shield && (models.batches[b].flags & MATERIAL_SHIELD))
+				continue;
 			if (!flare_only)
 				queue_draw(model - models.models, b - model->first_batch, color, matrices);
 			if (flare.mode)

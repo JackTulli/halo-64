@@ -32,10 +32,14 @@ The output file (big-endian):
                   coloured with its textures' average colours; no far
                   version for players and first-person models)
     regions[]     permutation count, first permutation
-    permutations[] geometry (index into geometries, -1 for none)
+    permutations[] geometry (index into geometries, -1 for none), and
+                  PERMUTATION_NO_SHIELD: drawn without its energy-shield batches
     geometries[]  first batch, batch count
     batches[]     texture, flags, segment count, triangle count, first segment, index offset
     segments[]    node, cache slot, vertex count, vertex pair offset
+    slides[]      after the segments: the sliding textures (MATERIAL_SLIDE; the
+                  header's slide count): texture, rates s and t (1/32 texel a
+                  second), pad
     model data    per model, a file of its own: its vertices (T3DVertPacked,
                   positions in node space * MODEL_SCALE), then its indices
                   (three u8 per triangle: cache slots); a batch's segments and
@@ -55,8 +59,9 @@ from .level import is_light_volume
 from .stages import evaluate as evaluate_stages
 from .decimate import decimate
 from .level import (LevelBuilder, MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_CHANGE_COLOR, MATERIAL_GLOW,
-                    MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS, Texture,
-                    fit_shade, pack_normal, unpack_normal, texture_choices)
+                    MATERIAL_SHIELD, MATERIAL_SLIDE, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS,
+                    Texture, fit_shade, is_energy_shield, is_teleporter_field, pack_normal, unpack_normal,
+                    texture_choices)
 
 MODEL_SCALE = 1024.0
 MAXIMUM_CACHE = 70
@@ -64,9 +69,19 @@ MAXIMUM_CACHE = 70
 # 0: s10.5 holds +-1024), where a part's span more (build_batches)
 MODEL_UV_EXTENT = 1792.0
 # (the converter's own flag, not written: a part of an alpha-blended decal
-# shader, left out of the far version)
-DECAL = 0x8000
-VERSION = 4
+# shader, left out of the far version; above the file's 16 bits of flags,
+# where MATERIAL_SHIELD is the top one)
+DECAL = 0x10000
+VERSION = 5
+# a permutation record's bit (the geometry index below it): the geometry is
+# drawn without its energy-shield batches (MATERIAL_SHIELD), and so is the
+# model's far version while the object shows this permutation, where
+# convert_far keeps any. A Covenant shield stand's depleted shield is its
+# region's permutation "~shield_off", which has the shield at every level of
+# detail but super high, the only one Halo draws for this model (its cutoffs
+# are all 0: models.c render_model): the shield stayed drawn when it was down
+# (shield_off_permutation)
+PERMUTATION_NO_SHIELD = 0x4000
 LOD_PREFERENCE = ("low", "super low", "medium", "high", "super high")
 OBJECT_GROUPS = ("bipd", "vehi", "weap", "eqip", "garb", "proj", "scen", "mach", "ctrl", "lifi", "plac", "ssce")
 SKY_LIGHT = (0.3, 0.2, 0.93)
@@ -480,6 +495,21 @@ class ModelConverter:
             texture = self.stages_texture(tag)
             if texture >= 0:
                 return texture, flags | MATERIAL_BLEND, None
+        # a Covenant shield stand's or a Jackal's shield: its shape and its
+        # pale rim, translucent, a noise sliding over them; its colour the
+        # game's (level.py shield_texture)
+        if not self.custom and tag.group_name in ("sotr", "schi") and is_energy_shield(tag.name):
+            texture = self.textures.shield_texture(tag)
+            if texture >= 0:
+                return texture, flags | MATERIAL_BLEND | MATERIAL_SHIELD | (
+                    MATERIAL_SLIDE if texture in self.textures.slides else 0), None
+        # a teleporter's field: its noise in its colour, sliding, translucent
+        # (Halo adds it to the frame: noise maps sliding over a mask) --
+        # level.py energy_texture
+        if not self.custom and tag.group_name in ("sotr", "schi") and is_teleporter_field(tag.name):
+            texture = self.textures.energy_texture(tag, self.textures.energy_colour(tag))
+            if texture >= 0:
+                return texture, flags | MATERIAL_BLEND | (MATERIAL_SLIDE if texture in self.textures.slides else 0), None
         texture = self.glow_texture(tag)
         # a glow of one emitted colour (a teleporter's energy) is drawn
         # translucent: solid, Sidewinder's teleporters were opaque green slabs
@@ -1069,6 +1099,9 @@ class ModelConverter:
         colour = self.texture_colour.get(texture)
         if colour is not None:
             flags &= ~MATERIAL_CHANGE_COLOR
+        # (a moving shield's: the mean of its noise, level.py moving_shield)
+        if texture in self.textures.shield_mean:
+            vertices = [v[:3] + (self.textures.shield_mean[texture],) + v[4:] for v in vertices]
         # a part whose texture coordinates span more than s10.5 holds (Blood
         # Gulch's trees: bark repeated ~100 times, 8,000 texels): its batches
         # each within MODEL_UV_EXTENT, the triangles in order of their
@@ -1166,6 +1199,38 @@ class ModelConverter:
             return (c << 24) | (c << 16) | (c << 8) | 255
         return struct.pack(">3hH3hHII2h2h", *pos(a), pack_normal(a[4]), *pos(b), pack_normal(b[4]),
                            rgba(a), rgba(b), *st(a), *st(b))
+
+    def geometry_shaders(self, gp, gf, gsize, gi, shaders):
+        """geometry gi's parts' shaders: (those drawn as an energy shield
+        (MATERIAL_SHIELD), the others), sets of shader indices"""
+        pf = self.f("ModelGeometryPart")
+        part_size = self.defs.size("ModelGeometryPart")
+        pc, pp = self.block(gp + gi * gsize + gf["parts"])
+        shield, other = set(), set()
+        for p in range(max(pc, 0)):
+            s = struct.unpack_from("<h", self.map.read(pp + p * part_size, part_size), pf["shader index"])[0]
+            (shield if 0 <= s < len(shaders) and shaders[s][1] & MATERIAL_SHIELD else other).add(s)
+        return shield, other
+
+    def shield_off_permutation(self, raw, pf, gc, gp, gf, gsize, shaders, source, address, mf):
+        """whether a permutation (its record raw) is drawn without its
+        energy-shield batches (PERMUTATION_NO_SHIELD): Halo draws the model at
+        super high detail at every size (every cutoff 0: render_model keeps
+        the last level), and the permutation's super-high geometry is the
+        geometry taken here (source) without its shield parts -- by their
+        shaders (the powerups' overshield, whose super-high geometry has
+        another shader, is not)"""
+        if source < 0:
+            return False
+        shield, other = self.geometry_shaders(gp, gf, gsize, source, shaders)
+        if not shield:
+            return False
+        cutoffs = [struct.unpack("<f", self.map.read(address + mf[name + " detail cutoff"], 4))[0]
+                   for name in ("super high", "high", "medium", "low", "super low")]
+        if any(c > 0.0 for c in cutoffs):
+            return False
+        top = struct.unpack_from("<h", raw, pf["super high"])[0]
+        return 0 <= top < gc and self.geometry_shaders(gp, gf, gsize, top, shaders) == (set(), other)
 
     def write(self, path):
         mf, nf, rf, pf, gf = (self.f(s) for s in ("Model", "ModelNode", "ModelRegion", "ModelRegionPermutation", "ModelGeometry"))
@@ -1276,6 +1341,8 @@ class ModelConverter:
                             break
                     if p == 0:
                         first_sources.append(source)
+                    if choice >= 0 and self.shield_off_permutation(raw, pf, gc, gp, gf, gsize, shaders, source, a, mf):
+                        choice |= PERMUTATION_NO_SHIELD
                     permutation_records.append(choice)
                 region_records.append((max(pc, 0), first_permutation))
             near_count = len(batches) - first_batch
@@ -1310,8 +1377,11 @@ class ModelConverter:
             batch_records.append((texture, flags, len(segs), tri_count, len(segments), index_offset))
             segments.extend(segs)
 
+        # (the textures' slides, MATERIAL_SLIDE: a record each -- texture,
+        # rates (u, v) -- after the segments, if any)
+        slides = sorted(self.textures.slides.items())
         sizes = [len(textures) * 28, len(model_records) * 40, len(region_records) * 4, len(permutation_records) * 2,
-                 len(geometry_records) * 4, len(batch_records) * 12, len(segments) * 8]
+                 len(geometry_records) * 4, len(batch_records) * 12, len(segments) * 8 + len(slides) * 8]
         offset = 64
         offsets = []
         for size in sizes:
@@ -1330,8 +1400,9 @@ class ModelConverter:
         write_list(mdl_dir / f"{self.textures.map_name}.list", sorted(set(data_names)))
 
         out = bytearray()
-        out += b"H64O" + struct.pack(">I HHHHHHH xx", VERSION, len(textures), len(model_records), len(region_records),
-                                     len(permutation_records), len(geometry_records), len(batch_records), len(segments))
+        out += b"H64O" + struct.pack(">I HHHHHHH H", VERSION, len(textures), len(model_records), len(region_records),
+                                     len(permutation_records), len(geometry_records), len(batch_records), len(segments),
+                                     len(slides))
         out += struct.pack(">7I II", *offsets, tables_size, 0)
         out += b"\0" * (64 - len(out))
 
@@ -1362,6 +1433,8 @@ class ModelConverter:
         pad_to(offsets[6])
         for node, slot, count, pair_offset in segments:
             out += struct.pack(">BBBxI", node, slot, count, pair_offset)
+        for texture, (u, v) in slides:
+            out += struct.pack(">hhhxx", texture, u, v)
         pad_to(tables_size)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_bytes(out)

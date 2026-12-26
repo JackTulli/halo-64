@@ -241,8 +241,14 @@ static void n64_fog_for_new_map(
 		unsigned long g = (unsigned long)(PIN(color->green, 0.f, 1.f) * 255.f);
 		unsigned long b = (unsigned long)(PIN(color->blue, 0.f, 1.f) * 255.f);
 
-		/* (a sky without fog has a black colour: the default then) */
+		/* (a black one too: a sky whose fog is black or near black is
+		space -- Derelict's, with no fog at all, and Boarding Action's --
+		whose open sky and windows the default grey filled; the distance
+		fades to it too. Custom Edition keeps v0.8.0's rule: such a sky
+		the default grey, Rainbow Road black by name below) */
+#ifdef HALO_N64_CUSTOM_MAPS
 		if (r + g + b > 48)
+#endif
 			n64_fog.color = (r << 16) | (g << 8) | b;
 		if (sky->outdoor_fog.maximum_density >= 1.f && sky->outdoor_fog.opaque_distance > 1.f)
 			n64_fog.opaque_distance = sky->outdoor_fog.opaque_distance;
@@ -354,6 +360,14 @@ static unsigned char shield_flare_of(struct object_datum const *object, struct o
 	return value > 0.f ? (unsigned char)PIN(value * 255.f + 0.5f, 1.f, 255.f) : 0;
 }
 
+/* 0xRRGGBB of a colour whose parts run from 0 to 1 */
+static unsigned long packed_color(real red, real green, real blue)
+{
+	return ((unsigned long)PIN(red * 255.f + 0.5f, 0.f, 255.f) << 16) |
+		((unsigned long)PIN(green * 255.f + 0.5f, 0.f, 255.f) << 8) |
+		(unsigned long)PIN(blue * 255.f + 0.5f, 0.f, 255.f);
+}
+
 /* (its colour, 0xRRGGBB, looked up where a view draws it: only a flaring
 body's, nothing kept) */
 static unsigned long shield_flare_color(long object_index)
@@ -373,9 +387,29 @@ static unsigned long shield_flare_color(long object_index)
 	if (!isfinite(brightness) || !isfinite(rgb->red) || !isfinite(rgb->green) || !isfinite(rgb->blue))
 		return 0xFF8B3E;
 	brightness = PIN(brightness, 0.f, 1.f);
-	return ((unsigned long)PIN(rgb->red * brightness * 255.f + 0.5f, 0.f, 255.f) << 16) |
-		((unsigned long)PIN(rgb->green * brightness * 255.f + 0.5f, 0.f, 255.f) << 8) |
-		(unsigned long)PIN(rgb->blue * brightness * 255.f + 0.5f, 0.f, 255.f);
+	return packed_color(rgb->red * brightness, rgb->green * brightness, rgb->blue * brightness);
+}
+
+/* A Covenant shield's colour now (a shield stand's, a Jackal's), 0xRRGGBB, as
+their shader mixes it in Halo: the object's third change colour -- the
+stand's, or the Jackal's by its rank -- toward red by the object's first
+function, its recent shield damage: full at a hit, gone in 2 seconds. The
+renderer asks for it as it queues the shield's batches, so an object
+without one costs nothing (n64_render.c, MATERIAL_SHIELD). Not an object of
+this game's (0, or an online game's key, n64_online.c): the stand's */
+unsigned long n64_shield_color(unsigned long object_index)
+{
+	struct object_datum const *object = object_index ? object_try_and_get((long)object_index) : NULL;
+	real_rgb_color const *color;
+	real hit;
+
+	if (!object)
+		return 0x7547FE;
+	color = &object->object.outgoing_change_colors[_object_change_color_c];
+	hit = object->object.outgoing_function_values[0];
+	/* (a value that is not a number: no hit) */
+	hit = isfinite(hit) ? PIN(hit, 0.f, 1.f) : 0.f;
+	return packed_color(color->red + (1.f - color->red) * hit, color->green * (1.f - hit), color->blue * (1.f - hit));
 }
 
 static struct frame_object

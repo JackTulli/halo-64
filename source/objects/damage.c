@@ -403,9 +403,18 @@ void damage_dispose(void)
 	return;
 }
 
+#ifdef HALO_N64
+/* the map has made a scenery object with a shield of its own (a Covenant
+shield stand): objects.c n64_object_idle looks for one that was hit */
+boolean n64_shield_scenery = FALSE;
+#endif
+
 void damage_initialize_for_new_map(void)
 {
 	global_debug_damage_object_index = NONE;
+#ifdef HALO_N64
+	n64_shield_scenery = FALSE;
+#endif
 	return;
 }
 
@@ -451,6 +460,10 @@ void object_initialize_vitality(
 	object->object.maximum_shield_vitality = maximum_shield_vitality;
 	object->object.body_vitality = maximum_body_vitality > 0.f ? 1.f : 0.f;
 	object->object.shield_vitality = maximum_shield_vitality > 0.f ? 1.f : 0.f;
+#ifdef HALO_N64
+	if (maximum_shield_vitality > 0.f && object->object.type == _object_type_scenery)
+		n64_shield_scenery = TRUE;
+#endif
 	return;
 }
 
@@ -657,6 +670,30 @@ void object_destroy(
 	return;
 }
 
+#ifdef HALO_N64
+/* is the shield a part of the model that goes with it (a Jackal's, a shield
+stand's), as object_permutation_shield_regions finds it? */
+static boolean shield_is_region(
+	struct collision_model *collision_model)
+{
+	short region_index;
+
+	for (region_index = 0; region_index < collision_model->resistance.regions.count; region_index++)
+	{
+		struct damage_region *region = TAG_BLOCK_GET_ELEMENT(
+			&collision_model->resistance.regions, region_index, struct damage_region);
+
+		if (TEST_FLAG(region->flags, _object_region_missing_when_shield_is_zero_bit) &&
+			region->permutations.count > 1)
+		{
+			return TRUE;
+		}
+	}
+
+	return FALSE;
+}
+#endif
+
 void object_deplete_shield(
 	long object_index)
 {
@@ -673,11 +710,13 @@ void object_deplete_shield(
 				collision_model_definition_get(collision_model_index);
 
 #ifdef HALO_N64
-			/* (SHIELD FLARE on: the depletion's pop whole, effects.c) */
+			/* (SHIELD FLARE on: the depletion's pop whole, effects.c. Off:
+			a few of its glows and sparks for a shield that goes with it --
+			the one glow left of it did not show that shots now pass) */
 			extern int n64_effect_whole;
 			extern int n64_render_shield_flare(void);
 
-			n64_effect_whole = n64_render_shield_flare() != 0;
+			n64_effect_whole = n64_render_shield_flare() != 0 || shield_is_region(collision_model);
 #endif
 			damage_effect_new_on_object(
 				collision_model->resistance.shield_depleted_effect.index,

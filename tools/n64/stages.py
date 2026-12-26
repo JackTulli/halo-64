@@ -5,21 +5,30 @@ maps; the N64 draws one texture. For shaders whose colour lives in the
 stages (the overshield's and active camouflage's energy: grey noise maps,
 coloured by the stages' constant colours) the stages are evaluated here,
 texel by texel, into that texture: the maps sampled where they lie (their
-animations still), vertex colours and fades full, the object's functions 0
-(a constant colour "controlled by A out" is its lower bound), outputs as
-the combiners give them (mux on scratch alpha 0, scale and bias, clamped to
--1..1). The final colour is scratch colour 0, its alpha scratch alpha 0.
+animations still, or their slides at a moment), vertex colours and fades
+full, the object's functions 0 (a constant colour "controlled by A out" is
+its lower bound), outputs as the combiners give them (mux on scratch alpha 0,
+scale and bias, clamped to -1..1), into the scratch registers and, as the
+shields' stages do, the vertex colours' and the maps'. The final colour is
+scratch colour 0, its alpha scratch alpha 0.
 """
 
 import struct
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from .bitmaps import bitmap_images, decode
 
 ZERO_ONE = (0.0, 1.0, 0.5, -1.0, -0.5)
 OUTPUT_SCALE = (1.0, 0.5, 2.0, 4.0, 1.0, 1.0)
 OUTPUT_BIAS = (0.0, 0.0, 0.0, 0.0, -0.5, 0.0)
+# a stage's first constant colour times the object's third change colour (its
+# "color0 source"), and a map's animation function "slide"
+CHANGE_COLOR_C = 3
+ANIMATION_SLIDE = 6
+# the inputs' order of the registers (the maps, the vertex colours, scratch), in
+# the outputs' (scratch, the vertex colours, the maps)
+INPUTS = (4, 5, 6, 7, 2, 3, 0, 1)
 
 
 def _clamp(x, lo=0.0, hi=1.0):
@@ -33,8 +42,10 @@ def _mapping(x, kind):
     return (c, 1.0 - c, 2.0 * c - 1.0, 1.0 - 2.0 * c, c - 0.5, 0.5 - c, x, -x)[kind]
 
 
-def evaluate(xmap, defs, tag, size):
-    """the shader's colour (RGB) and alpha (A) as a size x size image, or None"""
+def evaluate(xmap, defs, tag, size, change_color=None, seconds=0.0):
+    """the shader's colour (RGB) and alpha (A) as a size x size image, or None;
+    change_color: the object's third, where a stage takes it (None: as if
+    white); seconds: the moment of the maps' slides"""
     gf = {f.name: o for o, f in defs.fields("ShaderTransparentGeneric")}
     mf = {f.name: o for o, f in defs.fields("ShaderTransparentGenericMap")}
     map_size = defs.size("ShaderTransparentGenericMap")
@@ -51,7 +62,15 @@ def evaluate(xmap, defs, tag, size):
             img = decode(xmap, images[0], size)
         except ValueError:
             return None
-        maps.append(img.convert("RGBA").resize((size, size), Image.BILINEAR).load())
+        img = img.convert("RGBA").resize((size, size), Image.BILINEAR)
+        slide = []
+        for axis in ("u", "v"):
+            function = struct.unpack("<h", xmap.read(pointer + i * map_size + mf[f"{axis} animation function"], 2))[0]
+            period, scale = (struct.unpack("<f", xmap.read(pointer + i * map_size + mf[f"{axis} animation {k}"], 4))[0]
+                             for k in ("period", "scale"))
+            slide.append(round(seconds / period % 1.0 * scale * size)
+                         if seconds and function == ANIMATION_SLIDE and abs(period) > 0.01 else 0)
+        maps.append((ImageChops.offset(img, -slide[0], -slide[1]) if any(slide) else img).load())
     count, pointer = struct.unpack("<iI", xmap.read(tag.address + gf["stages"], 8))
     stages = [xmap.read(pointer + i * stage_size, stage_size) for i in range(count)]
     if not maps or not stages:
@@ -64,51 +83,39 @@ def evaluate(xmap, defs, tag, size):
             texel = [tuple(c / 255.0 for c in m[x, y]) for m in maps]
             while len(texel) < 4:
                 texel.append((0.0, 0.0, 0.0, 0.0))
-            scratch_color = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
-            scratch_alpha = [0.0, 0.0]
+            # (the registers as the outputs number them, from 1: scratch 0 and
+            # 1, vertex colour 0 and 1, the four maps)
+            colors = [[0.0] * 3, [0.0] * 3, [1.0] * 3, [1.0] * 3] + [list(t[:3]) for t in texel]
+            alphas = [0.0, 0.0, 1.0, 1.0] + [t[3] for t in texel]
             for raw in stages:
                 flags = struct.unpack_from("<H", raw, 0)[0]
                 lower = struct.unpack_from("<4f", raw, 0x0C)  # a r g b
                 c1 = struct.unpack_from("<4f", raw, 0x2C)
                 constant_color = ((lower[1], lower[2], lower[3]), (c1[1], c1[2], c1[3]))
+                if change_color and struct.unpack_from("<h", raw, 4)[0] == CHANGE_COLOR_C:
+                    constant_color = (tuple(a * b for a, b in zip(constant_color[0], change_color)), constant_color[1])
                 constant_alpha = (lower[0], c1[0])
 
                 def color_input(i):
                     if i < 5:
                         return [ZERO_ONE[i]] * 3
-                    if i < 9:
-                        return list(texel[i - 5][:3])
-                    if i in (9, 10):
-                        return [1.0] * 3
-                    if i in (11, 12):
-                        return list(scratch_color[i - 11])
+                    if i < 13:
+                        return colors[INPUTS[i - 5]]
                     if i in (13, 14):
-                        return list(constant_color[i - 13])
-                    if i < 19:
-                        return [texel[i - 15][3]] * 3
-                    if i in (19, 20):
-                        return [1.0] * 3
-                    if i in (21, 22):
-                        return [scratch_alpha[i - 21]] * 3
+                        return constant_color[i - 13]
+                    if i < 23:
+                        return [alphas[INPUTS[i - 15]]] * 3
                     return [constant_alpha[i - 23]] * 3
 
                 def alpha_input(i):
                     if i < 5:
                         return ZERO_ONE[i]
-                    if i < 9:
-                        return texel[i - 5][3]
-                    if i in (9, 10):
-                        return 1.0
-                    if i in (11, 12):
-                        return scratch_alpha[i - 11]
+                    if i < 13:
+                        return alphas[INPUTS[i - 5]]
                     if i in (13, 14):
                         return constant_alpha[i - 13]
-                    if i < 19:
-                        return texel[i - 15][2]
-                    if i in (19, 20):
-                        return 1.0
-                    if i in (21, 22):
-                        return scratch_color[i - 21][2]
+                    if i < 23:
+                        return colors[INPUTS[i - 15]][2]
                     return constant_color[i - 23][2]
 
                 color_in = struct.unpack_from("<8H", raw, 0x3C)
@@ -117,7 +124,7 @@ def evaluate(xmap, defs, tag, size):
                 alpha_out = struct.unpack_from("<4H", raw, 0x68)
                 c = [[_mapping(v, color_in[2 * j + 1]) for v in color_input(color_in[2 * j])] for j in range(4)]
                 a = [_mapping(alpha_input(alpha_in[2 * j]), alpha_in[2 * j + 1]) for j in range(4)]
-                mux_high = scratch_alpha[0] >= 0.5
+                mux_high = alphas[0] >= 0.5
 
                 # colour: A*B (or A.B), C*D (or C.D), their sum or mux
                 if color_out[1] == 1:
@@ -139,14 +146,13 @@ def evaluate(xmap, defs, tag, size):
                 afix = lambda v, m=am: _clamp((v + OUTPUT_BIAS[m]) * OUTPUT_SCALE[m], -1.0, 1.0)
                 aab, acd, asum = afix(aab), afix(acd), afix(asum)
 
-                new_color = [list(scratch_color[0]), list(scratch_color[1])]
-                new_alpha = list(scratch_alpha)
+                new_colors, new_alphas = list(colors), list(alphas)
                 for target, value in ((color_out[0], ab), (color_out[2], cd), (color_out[4], total)):
-                    if target in (1, 2):
-                        new_color[target - 1] = value
+                    if 1 <= target <= 8:
+                        new_colors[target - 1] = value
                 for target, value in ((alpha_out[0], aab), (alpha_out[1], acd), (alpha_out[2], asum)):
-                    if target in (1, 2):
-                        new_alpha[target - 1] = value
-                scratch_color, scratch_alpha = new_color, new_alpha
-            pixels[x, y] = tuple(int(_clamp(v) * 255) for v in scratch_color[0]) + (int(_clamp(scratch_alpha[0]) * 255),)
+                    if 1 <= target <= 8:
+                        new_alphas[target - 1] = value
+                colors, alphas = new_colors, new_alphas
+            pixels[x, y] = tuple(int(_clamp(v) * 255) for v in colors[0]) + (int(_clamp(alphas[0]) * 255),)
     return out
