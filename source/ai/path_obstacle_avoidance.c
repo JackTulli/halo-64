@@ -327,6 +327,8 @@ static boolean heap_verify(
 	struct obstacle_path *path,
 	char *message)
 {
+#ifndef HALO_N64
+	/* (nobody uses the answer: a walk over the heap for a line in the log) */
 	short heap_index;
 
 	for (heap_index= 1; heap_index<path->heap_count; ++heap_index)
@@ -341,6 +343,7 @@ static boolean heap_verify(
 		}
 	}
 
+#endif
 	return TRUE;
 }
 

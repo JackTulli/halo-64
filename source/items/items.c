@@ -746,10 +746,13 @@ boolean item_update(
 							0.05f,
 							&new_position);
 					}
+#ifndef HALO_N64
+					/* (its answer is never used) */
 					collision_test_point(
 						ITEM_UPDATE_COLLISION_TEST_FLAGS,
 						&new_position,
 						item_index);
+#endif
 				}
 			}
 

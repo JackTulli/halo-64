@@ -2451,6 +2451,79 @@ void object_export_function_values(
 	return;
 }
 
+#ifdef HALO_N64
+/* The matrix that an object's root node stands on. object_compute_node_matrices
+makes it of a translation, a rotation, the origin's offset and the parent's
+node, two or three matrix products, and nearly all of them are products with 1
+and 0. Here is what is left of them: the same numbers. FALSE: not such an
+object, or a zero whose sign is not known; the full way then. */
+static boolean n64_object_root_matrix(
+	struct object_datum const *object,
+	struct object_definition const *object_definition,
+	real_matrix4x3 const *parent_node_matrix,
+	real_matrix4x3 *result)
+{
+	real_matrix4x3 pose;
+	real_matrix4x3 *root = parent_node_matrix ? &pose : result;
+	short element_index;
+
+	if (object_definition->object.origin_offset.x != 0.f ||
+		object_definition->object.origin_offset.y != 0.f ||
+		object_definition->object.origin_offset.z != 0.f ||
+		object_definition->object.physics.index != NONE ||
+		TEST_FLAG(object->object.flags, _object_mirrored_bit))
+	{
+		return FALSE;
+	}
+	if (parent_node_matrix &&
+		(parent_node_matrix->scale != 1.f ||
+		TEST_FLAG(object_get(object->object.parent_object_index)->object.flags, _object_mirrored_bit)))
+	{
+		return FALSE;
+	}
+
+	root->scale = 1.f;
+	root->forward = object->object.forward;
+	cross_product3d(&object->object.up, &object->object.forward, &root->left);
+	root->up = object->object.up;
+	root->position = object->object.position;
+	if (parent_node_matrix)
+	{
+		real const *element = result->n[0];
+
+		matrix4x3_multiply(parent_node_matrix, &pose, result);
+		for (element_index = 0; element_index < 12; element_index++)
+		{
+			if (element[element_index] == 0.f)
+				return FALSE;
+		}
+	}
+	else
+	{
+		/* (a -0 becomes a 0 when anything is added that is not a -0: the
+		other two of its column, times 0) */
+		long *bits = (long *)result->n[0];
+
+		for (element_index = 0; element_index < 9; element_index++)
+		{
+			if (bits[element_index] == (long)0x80000000)
+			{
+				if (bits[(element_index + 3) % 9] < 0 && bits[(element_index + 6) % 9] < 0)
+					return FALSE;
+				bits[element_index] = 0;
+			}
+		}
+		for (; element_index < 12; element_index++)
+		{
+			if (bits[element_index] == (long)0x80000000)
+				bits[element_index] = 0;
+		}
+	}
+
+	return TRUE;
+}
+#endif
+
 // These local variants preserve the original XDK 3911 operand provenance for
 // this large function.  They are semantically identical to the shared matrix
 // validation macros, but the typed aliases reproduce the January codegen.
@@ -2736,6 +2809,14 @@ void object_compute_node_matrices(
 			short next_sibling_node_index;
 			struct model_node *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_stack_index, struct model_node);
 			
+#ifdef HALO_N64
+			if (node_stack_index==0 && !world_relative &&
+				n64_object_root_matrix(object, object_definition, object_node_matrix, object_nodes))
+			{
+				matrix4x3_multiply_orientation(object_nodes, node_orientations, object_nodes);
+			}
+			else
+#endif
 			if (node_stack_index==0)
 			{
 				matrix4x3_from_orientation(&node_matrix, node_orientations);
@@ -2819,6 +2900,8 @@ void object_compute_node_matrices(
 					object_nodes[node_stack_index] = node_matrix;
 				}
 
+#ifndef HALO_N64
+				/* (only a line in the log, for two checks of each pose) */
 				if (!valid_real_matrix4x3(&object_nodes[node_stack_index]))
 				{
 					real_matrix4x3 const *validated_root_node_matrix;
@@ -2919,6 +3002,7 @@ void object_compute_node_matrices(
 						validated_root_node_matrix,
 						"object_compute_node_matrices root node matrix");
 				}
+#endif
 			}
 			else
 			{
@@ -2943,6 +3027,7 @@ void object_compute_node_matrices(
 #endif
 			}
 
+#ifndef HALO_N64
 			if (node_stack_index==0)
 			{
 				real_matrix4x3 *final_matrix = &object_nodes[node_stack_index];
@@ -2953,6 +3038,7 @@ void object_compute_node_matrices(
 					match_assert_valid_real_matrix4x3_internal("c:\\halo\\SOURCE\\objects\\objects.c", 2935, final_matrix, string);
 				}
 			}
+#endif
 
 			next_sibling_node_index = node->next_sibling_node_index;
 
