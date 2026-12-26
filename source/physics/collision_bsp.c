@@ -179,8 +179,10 @@ typedef char collision_bsp_test_pill_context_size_assert[
 #ifdef HALO_N64
 /* The surfaces that a sphere test met and does not touch. The walk meets a
 surface from each leaf along it and from each leaf that a plane near it has
-cut off, and always through 2D references of the surface's own plane: the
-answer is the same each time. */
+cut off. Through 2D references of the surface's own plane the answer is the same
+each time. Nearly all are; but one plane can stand for surfaces that are only
+almost in it, or be named from its other side (482 and 125 times in a30). Seen
+from there the center can be above a surface that it isn't above in its own. */
 enum
 {
 	MAXIMUM_N64_MISSED_SURFACES = 128,
@@ -208,10 +210,16 @@ struct collision_bsp_test_sphere_context
 	boolean projection_sign;
 	byte pad2;
 	real_point2d center2d;
+#ifdef HALO_N64
+	/* the plane that the walk's reference has, and its side */
+	long reference_plane;
+#endif
 };
 
+#ifndef HALO_N64
 typedef char collision_bsp_test_sphere_context_size_assert[
 	sizeof(struct collision_bsp_test_sphere_context) == 0x228 ? 1 : -1];
+#endif
 typedef char collision_bsp_test_sphere_context_plane_stack_offset_assert[
 	offsetof(struct collision_bsp_test_sphere_context, plane_stack) == 0x1C ? 1 : -1];
 typedef char collision_bsp_test_sphere_context_projection_axis_offset_assert[
@@ -1057,6 +1065,7 @@ boolean collision_bsp_test_sphere(
 	result->edge_count = 0;
 	result->vertex_count = 0;
 #ifdef HALO_N64
+	context.reference_plane = NONE;
 	n64_feature_hash_begin(&missed);
 #endif
 
@@ -1194,23 +1203,40 @@ static unsigned long *n64_surface_slot(
 	}
 }
 
-/* whether this test has the surface's answer already */
-static boolean n64_surface_known(
-	struct collision_bsp_test_sphere_result const *result,
+/* whether the walk's reference has the surface's own plane */
+static __inline__ __attribute__((always_inline)) boolean n64_own_plane(
+	struct collision_bsp_test_sphere_context const *data,
 	long surface_index)
 {
-	return (*n64_surface_slot(result, surface_index) & 0xFFFF0000) == n64_feature_stamp;
+	struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(
+		&data->bsp->surfaces,
+		surface_index,
+		struct collision_surface);
+
+	return surface->plane_designator == data->reference_plane;
+}
+
+/* whether this test has the surface's answer already: it is listed, or it was
+missed and this reference has its own plane, too */
+static boolean n64_surface_known(
+	struct collision_bsp_test_sphere_context const *data,
+	long surface_index)
+{
+	unsigned long const entry = *n64_surface_slot(data->result, surface_index);
+
+	return (entry & 0xFFFF0000) == n64_feature_stamp &&
+		((entry & 0xFFFF) <= 256 || n64_own_plane(data, surface_index));
 }
 
 static void n64_surface_missed(
-	struct collision_bsp_test_sphere_result const *result,
+	struct collision_bsp_test_sphere_context const *data,
 	long surface_index)
 {
 	struct n64_missed_surfaces *missed = n64_missed_surfaces;
 
-	if (missed->count < MAXIMUM_N64_MISSED_SURFACES)
+	if (missed->count < MAXIMUM_N64_MISSED_SURFACES && n64_own_plane(data, surface_index))
 	{
-		unsigned long *slot = n64_surface_slot(result, surface_index);
+		unsigned long *slot = n64_surface_slot(data->result, surface_index);
 
 		missed->indices[missed->count++] = surface_index;
 		*slot = n64_feature_stamp | (unsigned long)(256 + missed->count);
@@ -1273,7 +1299,7 @@ static void collision_surface_test_sphere(
 	boolean hit_feature = FALSE;
 
 #ifdef HALO_N64
-	if (n64_surface_known(data->result, surface_index))
+	if (n64_surface_known(data, surface_index))
 		return;
 #endif
 	if (TEST_FLAG(surface->flags, _collision_surface_breakable_bit))
@@ -1397,7 +1423,7 @@ static void collision_surface_test_sphere(
 			if (cross_product2d(&vector0, &vector1) < 0.f)
 			{
 #ifdef HALO_N64
-				n64_surface_missed(data->result, surface_index);
+				n64_surface_missed(data, surface_index);
 #endif
 				return;
 			}
@@ -1889,7 +1915,8 @@ static void bsp3d_test_sphere_recursive(
 #ifdef HALO_N64
 			long root_index = BSP_FLAGGED_INDEX(reference->root_index);
 
-			if ((root_index & LONG_MIN) && n64_surface_known(data->result, root_index & LONG_MAX))
+			data->reference_plane = BSP_FLAGGED_INDEX(reference->plane_designator);
+			if ((root_index & LONG_MIN) && n64_surface_known(data, root_index & LONG_MAX))
 				continue;
 #endif
 
