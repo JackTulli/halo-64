@@ -1813,6 +1813,7 @@ void n64_game_tick(
 	n64_profile_zone = 0;
 	/* (the audio fed between ticks too: a slow frame runs several) */
 	n64_sound_poll();
+	n64_animation_rests();
 	elapsed = n64_ticks() - start;
 	{
 		extern unsigned long n64_last_tick_us;
