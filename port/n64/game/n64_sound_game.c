@@ -732,7 +732,8 @@ static void update_looping(short index)
 		}
 		audible = object_get_function_value(looping->object_index, looping->function_index, &scale);
 	}
-	if (looping->object_index != NONE && !looping->unattached)
+	/* (its place matters only while its function lets it sound) */
+	if (audible && looping->object_index != NONE && !looping->unattached)
 	{
 		real pan;
 
