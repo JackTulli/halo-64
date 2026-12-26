@@ -506,6 +506,46 @@ static size_t voxel_index(
 	return ((size_t)x * voxel_count[1] + y) * voxel_count[2] + z;
 }
 
+/* in a line: each place's smallest, over all places j, of the larger of
+in[j] and the way to j. Forward, then back: from a place to the next it grows
+by one at most, and it stays where a place with such a value lies near
+enough. last: by value, the last place with it */
+static void spread_line(
+	uint8_t *line,
+	uint8_t *in,
+	size_t step,
+	int count)
+{
+	for (int k = 0; k < count; k++)
+		in[k] = line[step * k] < 250 ? line[step * k] : 250;
+	for (int back = 0; back < 2; back++)
+	{
+		int last[252], best = 250, near = -1000;
+
+		for (int v = 0; v < 252; v++)
+			last[v] = -1000;
+		for (int k = 0; k < count; k++)
+		{
+			int at = back ? count - 1 - k : k, value = in[at];
+
+			/* (near: the last place whose value is best or less) */
+			if (best < 250 && k - near > best)
+			{
+				best++;
+				near = last[best] > near ? last[best] : near;
+			}
+			if (value <= best)
+			{
+				best = value;
+				near = k;
+			}
+			last[value] = k;
+			if (!back || best < line[step * at])
+				line[step * at] = best;
+		}
+	}
+}
+
 /* 0 at a set, 255 elsewhere -> the distance to it, 250 at most */
 static void spread_distance(
 	uint8_t *field)
@@ -514,36 +554,13 @@ static void spread_distance(
 
 	for (int axis = 2; axis >= 0; axis--)
 	{
-		int count = voxel_count[axis], a = (axis + 1) % 3, b = (axis + 2) % 3;
-		uint8_t *in = allocate(count), *out = allocate(count);
+		int a = (axis + 1) % 3, b = (axis + 2) % 3;
+		uint8_t *in = allocate(voxel_count[axis]);
 
 		for (int i = 0; i < voxel_count[a]; i++)
-		{
 			for (int j = 0; j < voxel_count[b]; j++)
-			{
-				uint8_t *line = field + step[a] * i + step[b] * j;
-
-				for (int k = 0; k < count; k++)
-					in[k] = line[step[axis] * k];
-				for (int k = 0; k < count; k++)
-				{
-					int best = in[k] < 250 || axis != 2 ? in[k] : 250;
-
-					for (int q = 1; q < best; q++)
-					{
-						if (k - q >= 0)
-							best = in[k - q] > q ? (in[k - q] < best ? in[k - q] : best) : q < best ? q : best;
-						if (k + q < count)
-							best = in[k + q] > q ? (in[k + q] < best ? in[k + q] : best) : q < best ? q : best;
-					}
-					out[k] = best;
-				}
-				for (int k = 0; k < count; k++)
-					line[step[axis] * k] = out[k];
-			}
-		}
+				spread_line(field + step[a] * i + step[b] * j, in, step[axis], voxel_count[axis]);
 		free(in);
-		free(out);
 	}
 }
 

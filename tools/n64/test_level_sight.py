@@ -723,6 +723,92 @@ class GameReaderTests(unittest.TestCase):
                 self.assertIsNone(self.read(data, table_here(whole, damage))[1])
 
 
+DISTANCE = """
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static int voxel_count[3];
+static void *allocate(size_t size) { return calloc(size + 16, 1); }
+%s
+/* the larger of the axes' ways to the nearest 0, looked for one after the other */
+static int slow(const uint8_t *field, int x, int y, int z)
+{
+	int best = 250;
+
+	for (int a = 0, i = 0; a < voxel_count[0]; a++)
+		for (int b = 0; b < voxel_count[1]; b++)
+			for (int c = 0; c < voxel_count[2]; c++, i++)
+			{
+				int far = abs(a - x) > abs(b - y) ? abs(a - x) : abs(b - y);
+
+				far = far > abs(c - z) ? far : abs(c - z);
+				if (!field[i] && far < best)
+					best = far;
+			}
+	return best;
+}
+int main(void)
+{
+	long places = 0, wrong = 0;
+	unsigned random = 1;
+
+	for (int n = 0; n < 200; n++)
+	{
+		int shape = n %% 3, few = 1 + n %% 7 * 40;
+		uint8_t *field, *made;
+
+		for (int k = 0; k < 3; k++)
+			voxel_count[k] = 1 + (random = random * 1103515245 + 12345) / 65536 %% (shape == k ? 300 : n %% 2 ? 2 : 6);
+		field = allocate(voxel_count[0] * voxel_count[1] * voxel_count[2]);
+		made = allocate(voxel_count[0] * voxel_count[1] * voxel_count[2]);
+		for (int i = 0; i < voxel_count[0] * voxel_count[1] * voxel_count[2]; i++)
+			made[i] = field[i] = (random = random * 1103515245 + 12345) / 65536 %% few ? 255 : 0;
+		spread_distance(made);
+		for (int x = 0, i = 0; x < voxel_count[0]; x++)
+			for (int y = 0; y < voxel_count[1]; y++)
+				for (int z = 0; z < voxel_count[2]; z++, i++, places++)
+					wrong += made[i] != slow(field, x, y, z);
+		free(field);
+		free(made);
+	}
+	/* lines far longer than the most that is looked for, a 0 at one end */
+	for (int n = 0; n < 6; n++)
+	{
+		uint8_t *field = allocate(2400), *made = allocate(2400);
+
+		for (int k = 0; k < 3; k++)
+			voxel_count[k] = k == n / 2 ? 600 : 2;
+		memset(field, 255, 2400);
+		field[n %% 2 ? 2399 : 0] = 0;
+		memcpy(made, field, 2400);
+		spread_distance(made);
+		for (int x = 0, i = 0; x < voxel_count[0]; x++)
+			for (int y = 0; y < voxel_count[1]; y++)
+				for (int z = 0; z < voxel_count[2]; z++, i++)
+					wrong += made[i] != slow(field, x, y, z);
+		free(field);
+		free(made);
+	}
+	printf("%%d %%ld", places > 50000, wrong);
+	return 0;
+}
+"""
+
+
+@NEEDS_COMPILER
+class DistanceTests(unittest.TestCase):
+    def test_the_distance_to_the_nearest(self):
+        source = TOOL.read_text()
+        first = source.index("static void spread_line(")
+        last = source.index("\n}\n", source.index("static void spread_distance(")) + 3
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "distance.c").write_text(DISTANCE % source[first:last])
+            subprocess.run([os.environ.get("CC", "cc"), "-O2", "-w", "-o", f"{folder}/distance", f"{folder}/distance.c"], check=True)
+            made = subprocess.run([f"{folder}/distance"], check=True, capture_output=True, text=True)
+        self.assertEqual(made.stdout, "1 0")
+
+
 @NEEDS_COMPILER
 class SightTableTests(RowsTests):
     @classmethod
