@@ -37,7 +37,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import dither as dithering
-from . import toolpaths
+from . import level_mist, toolpaths
 from .bitmaps import bitmap_images, decode
 
 POSITION_SCALE = 64.0
@@ -109,6 +109,13 @@ MATERIAL_BLEND = 2048
 # natural terrain whose colour map is in tiles of its own (terrain_tiles.py:
 # a tile a batch, the lightmap baked in), the detail map drawn over them
 MATERIAL_TILED = 4096
+# a pit's mist (level_mist.py), drawn before the level and without depth: an
+# untextured material that says "detail", the level's first
+MATERIAL_MIST = MATERIAL_UNTEXTURED | MATERIAL_DETAIL
+# half the side of the box that the mist's clusters and batches get in the
+# file: every eye is in it, and the renderer draws them at any distance (world
+# units: what a batch's coordinates hold)
+EVERYWHERE = 511.0
 # a chicago water's falls (its first map a mask: Damnation's and Timberland's
 # waterfalls; not the campaign's): water drawn at the renderer's FALLS_ALPHA,
 # about 0.70 -- Halo's sheet over its middle, from the shader's data -- in
@@ -702,6 +709,9 @@ class LevelBuilder:
         self.unlit_chicago = False
         # (those soft maps' colours, by texture: their vertices')
         self.unlit_colour = {}
+        # the map's ground mist, baked into the level (level_mist.py; write), or
+        # None
+        self.mist = None
 
     def fields(self, struct_name):
         return {f.name: o for o, f in self.defs.fields(struct_name)}
@@ -1358,6 +1368,12 @@ class LevelBuilder:
         primary = primary or secondary or identity
         return primary, secondary or primary, micro or identity
 
+    def detailed(self, tag, colour):
+        """an environment shader's base map colour with its detail maps' average"""
+        shader = Terrain(None, [])
+        shader.tint = self.detail_tint(tag, False)
+        return shader.tinted([*colour, 1.0])
+
     def detail_texture(self, bitmap_datum, micro=None):
         """a detail map as an I4 texture with mipmaps, DETAIL_SIZE a side,
         about grey: the renderer draws light x (0.5 + texel), so a texel
@@ -1825,12 +1841,15 @@ class LevelBuilder:
         if depth >= self.split_depth:
             return [triangle]
         split = []
+        seen = 1.0
+        if self.mist and self.mist.holds(triangle):
+            seen -= self.mist.share(sum(v[0][2] for v in triangle) / 3)
         for i in range(3):
             p, q = triangle[i], triangle[(i + 1) % 3]
             key = tuple(sorted((tuple(round(c, 4) for c in p[0]), tuple(round(c, 4) for c in q[0]))))
             decision = self.edge_splits.get(key)
             if decision is None:
-                decision = self.edge_wants_split(p, q)
+                decision = self.edge_wants_split(p, q, seen)
                 self.edge_splits[key] = decision
             split.append(decision)
         if not any(split):
@@ -1862,8 +1881,8 @@ class LevelBuilder:
             out.extend(self.split_by_lightmap(child, depth + 1))
         return out
 
-    def edge_wants_split(self, p, q):
-        return self.lightmap_wants_split(p, q) or self.terrain_wants_split(p, q)
+    def edge_wants_split(self, p, q, seen=1.0):
+        return self.lightmap_wants_split(p, q, seen) or self.terrain_wants_split(p, q)
 
     def terrain_wants_split(self, p, q):
         """a terrain edge across which the base map's colour changes"""
@@ -1876,7 +1895,9 @@ class LevelBuilder:
         middle = terrain.sampler.sample(((p[2][0] + q[2][0]) / 2, (p[2][1] + q[2][1]) / 2))
         return max(abs(m - (x + y) / 2) for m, x, y in zip(middle[:3], a[:3], b[:3])) > TERRAIN_SPLIT_DIFFERENCE
 
-    def lightmap_wants_split(self, p, q):
+    def lightmap_wants_split(self, p, q, seen=1.0):
+        """a level edge across which the light changes; seen, how much of the
+        light shows (less in the map's mist)"""
         if p[4] is None or q[4] is None or p[4][0] is not q[4][0]:
             return False
         page, pu, pv = p[4]
@@ -1887,7 +1908,7 @@ class LevelBuilder:
         middle = self.light(page, (pu + qu) / 2, (pv + qv) / 2)
         if middle is None:
             return False
-        return max(abs(m - (a + b) / 2) for m, a, b in zip(middle, p[3], q[3])) > LIGHTMAP_SPLIT_DIFFERENCE
+        return max(abs(m - (a + b) / 2) for m, a, b in zip(middle, p[3], q[3])) * seen > LIGHTMAP_SPLIT_DIFFERENCE
 
     def midpoint(self, p, q):
         """the vertex halfway along p-q (one per edge and side), lit from the
@@ -2070,7 +2091,13 @@ class LevelBuilder:
         return split(items) if items else []
 
     def write(self, path, bsp_tag):
+        # (not a Custom Edition map that has the name of one of its maps)
+        self.mist = None if self.custom else level_mist.read(self.map, self.defs)
+        if self.mist and self.mist.fills_pit:
+            # (the first material is drawn first)
+            self.add_material(-1, MATERIAL_MIST)
         clusters, surface_info = self.build(bsp_tag)
+        misty = level_mist.add(self, clusters, surface_info, self.mist) if self.mist else 0
         self.fit_detail_scales(surface_info)
         streamed = getattr(self, "streamed", False)
         # natural terrain's tiles: every terrain triangle, for the light
@@ -2114,6 +2141,8 @@ class LevelBuilder:
                             hi[k] = max(hi[k], v[0][k])
             if lo[0] == math.inf:
                 lo = hi = [0.0, 0.0, 0.0]
+            elif self.materials[out_batches[first][0]][1] == MATERIAL_MIST:
+                lo, hi = [-EVERYWHERE] * 3, [EVERYWHERE] * 3
             if streamed:
                 # (the cluster's batches in chunks of near ones: chunk_batches)
                 ordered = self.chunk_batches(out_batches[first:])
@@ -2183,6 +2212,8 @@ class LevelBuilder:
             index_data += strip_chunks(tris)
             lo = [max(-32768, min(32767, int(math.floor(min(v[0][k] for v in verts) * POSITION_SCALE)))) for k in range(3)]
             hi = [max(-32768, min(32767, int(math.ceil(max(v[0][k] for v in verts) * POSITION_SCALE)))) for k in range(3)]
+            if flags == MATERIAL_MIST:
+                lo, hi = [int(-EVERYWHERE * POSITION_SCALE)] * 3, [int(EVERYWHERE * POSITION_SCALE)] * 3
             batch_records.append((material, len(verts), len(tris), pair_offset, index_offset, lo, hi))
 
         # a streamed level (version 5: a campaign level, too big to keep in
@@ -2263,6 +2294,8 @@ class LevelBuilder:
             "batches": len(batch_records), "vertices": len(vertex_data) // 16,
             "triangles": len(index_data) // 3, "bytes": len(out),
         }
+        if misty:
+            stats["triangles in the mist"] = misty
         if tiles is not None:
             for k, v in tiles.write(Path(path).with_suffix(".tiles")).items():
                 stats["terrain " + k] = v
