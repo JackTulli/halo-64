@@ -19,6 +19,9 @@ void n64_body_smooth_begin(void);
 /* a body's number this frame (from 1 to N64_BODY_POSES), if it is drawn
 moved; 0: drawn as it was posed */
 int n64_body_smooth_number(long object_index);
+/* whether a body is drawn moved in these ticks, also where this frame has a
+new pose; way (x y z): how far it is drawn from its pose in this frame */
+int n64_body_smooth_way(long object_index, float *way);
 /* the motion of that number, until the next call for another one */
 const struct n64_motion *n64_body_smooth_motion(int number);
 

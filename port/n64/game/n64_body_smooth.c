@@ -97,8 +97,9 @@ static struct body_pose
 	/* this frame, if it is drawn moved: how far from its pose, and its turn
 	(cosine, sine) */
 	real move[3], turn[2];
-	/* the last tick on which it was so near that its legs go on */
-	long near;
+	/* the last tick on which it was drawn moved, and on which it was so near
+	that its legs go on */
+	long moved, near;
 	/* the legs' joints in the pose before it, from the body's place then
 	(1/4096 unit), and the ticks between the two; 0: not known */
 	short joints[N64_LEG_NODES][3];
@@ -207,7 +208,7 @@ static struct body_pose *new_pose(
 	pose = &poses[found];
 	pose->object_index = object_index;
 	pose->tick = now;
-	pose->near = now - SEEN_TICKS - 1;
+	pose->moved = pose->near = now - SEEN_TICKS - 1;
 	pose->ticks = 0;
 	return pose;
 }
@@ -488,6 +489,7 @@ const struct n64_motion *n64_body_smooth_motion(
 		return motion;
 	built.number = number;
 	built.tick = now;
+	pose->moved = now;
 	for (k = 0; k < 3; k++)
 	{
 		motion->pivot[k] = (&pose->position.x)[k];
@@ -518,4 +520,20 @@ const struct n64_motion *n64_body_smooth_motion(
 		}
 	}
 	return motion;
+}
+
+int n64_body_smooth_way(
+	long object_index,
+	float *way)
+{
+	struct object_datum const *object = object_get(object_index);
+	struct body_pose const *pose;
+
+	if (object->object.type != _object_type_biped || object->object.parent_object_index != NONE)
+		return 0;
+	pose = pose_of(object_index);
+	if (!pose || (unsigned long)(game_time_get() - pose->moved) > SEEN_TICKS || !n64_object_recently_seen(object_index))
+		return 0;
+	pose_way(pose, object, way);
+	return 1;
 }

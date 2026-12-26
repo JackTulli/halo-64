@@ -59,6 +59,7 @@ symbols in this file:
 #include "cseries/errors.h"
 #include "bitmaps/bitmap_group.h"
 #include "cache/texture_cache.h"
+#include "game/aim_assist.h"
 #include "game/game.h"
 #include "game/game_globals.h"
 #include "game/player_control.h"
@@ -85,6 +86,13 @@ symbols in this file:
 
 #include <math.h>
 #include <string.h>
+
+#ifdef HALO_N64
+/* (as the picture has the target's body: aim_assist.c) */
+#define reticle_autoaim_level n64_reticle_autoaim_level
+#else
+#define reticle_autoaim_level player_control_get_autoaim_level
+#endif
 
 /* ---------- constants */
 
@@ -829,7 +837,7 @@ static void hud_update_weapon_local_player(
 				case _crosshair_state_aim:
 					result = weapon_index == NONE ?
 						FALSE :
-						player_control_get_autoaim_level(player->local_player_index) == 1.0f;
+						reticle_autoaim_level(player->local_player_index) == 1.0f;
 					break;
 
 				case _crosshair_state_zoom:
@@ -1904,7 +1912,7 @@ static void render_weapon_hud(
 			long target_object_index =
 				player_control_get_target_object_index(local_player_index);
 
-			if (player_control_get_autoaim_level(local_player_index) == 1.0f &&
+			if (reticle_autoaim_level(local_player_index) == 1.0f &&
 				target_object_index != NONE)
 			{
 				long player_index = local_player_get_player_index(local_player_index);
