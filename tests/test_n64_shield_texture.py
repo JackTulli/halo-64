@@ -53,7 +53,8 @@ class ShieldTexture(unittest.TestCase):
         white, opacity = self.picture("jackal shield", (51, 51, 153, 255))
         behind = level.SHIELD_BEHIND
         self.assertAlmostEqual(behind * (1 - opacity) + opacity, behind + 153 / 255, delta=0.01)
-        pale = level.SHIELD_PALE["sotr"]
+        pale, rim = level.SHIELD_WHITE["sotr", "jackal shield"]
+        self.assertEqual(rim, 0.0)
         self.assertAlmostEqual(behind * (1 - opacity) + opacity * white / pale, behind + 51 / 255, delta=0.01)
 
     def test_a_pc_maps_shield_takes_its_masks_light(self):
@@ -99,14 +100,47 @@ class ShieldTexture(unittest.TestCase):
             self.written(builder, tag, [0.0, 0.0, 0.0, 1.0] * 256, ((0.5, -0.25), (1.0, 1.0)))
         self.assertAlmostEqual(builder.shield_mean[0], 0.5)
 
+    def test_each_shield_has_its_white_and_its_noise(self):
+        """by shader and shield, over the same light: how white, and the noise's strongest, of 15"""
+        light = 153 / 255 / (1 - level.SHIELD_BEHIND)
+        white = 51 / 255 / light + level.SHIELD_BEHIND
+        for group, shield, whiteness, strongest in (("sotr", "generator shield", white + 51 / 255, 15),
+                                                    ("schi", "generator shield", white, 6),
+                                                    ("sotr", "jackal shield", 1.5 * white, 15),
+                                                    ("schi", "jackal shield", white, 15)):
+            builder = object.__new__(level.LevelBuilder)
+            builder.map = builder.defs = None
+            image = Image.new("RGBA", (64, 64), (51, 51, 153, 255))
+            builder.mask_light = lambda tag: image
+            with self.subTest(group=group, shield=shield), mock.patch.object(stages, "evaluate", return_value=image):
+                picture, noise = self.written(builder, SimpleNamespace(name=shield, index=9, group_name=group),
+                                              [1.0] * 1024, ((0.5, -0.25), (1.0, 1.0)))
+                self.assertAlmostEqual(picture[0], whiteness, delta=0.01)
+                self.assertEqual(noise, [(17 * strongest,) * 2] * 256)
+
     def test_the_shaders_alpha_leaves_no_holes(self):
         opaque = self.picture("jackal shield", (20, 20, 120, 255))
         self.assertEqual(opaque, self.picture("jackal shield", (20, 20, 120, 0)))
         self.assertGreater(opaque[1], 0.4)
 
+    def test_the_stands_middle_is_clear_and_its_rim_pale(self):
+        """what is behind the stand's middle shows through it, and the light's own white makes its rim and its veins
+        paler; the Jackal's shield does not get either"""
+        middle, rim = (4, 4, 40, 255), (90, 90, 160, 255)
+        (white, opacity), (rim_white, rim_opacity) = (self.picture("generator shield", c) for c in (middle, rim))
+        self.assertLess(opacity, 0.5)
+        self.assertLess(white, 0.25)
+        self.assertGreater(rim_opacity, opacity + 0.2)
+        light = 160 / 255 / (1 - level.SHIELD_BEHIND)
+        self.assertAlmostEqual(rim_white, 90 / 255 / light + level.SHIELD_BEHIND + 90 / 255, delta=0.01)
+        jackal = self.picture("jackal shield", rim)
+        self.assertAlmostEqual(jackal[0], min(1, 1.5 * (90 / 255 / light + level.SHIELD_BEHIND)), delta=0.01)
+        self.assertAlmostEqual(jackal[1], light, delta=0.01)
+
     def test_the_stands_middle_stays_easy_to_see(self):
         """an obstacle: faint light inside its shape still gives the least opacity; outside it, none"""
         least = level.SHIELD_LEAST["generator shield"]
+        self.assertGreaterEqual(least, 0.25)
         self.assertGreaterEqual(self.picture("generator shield", (10, 10, 40, 255))[1], least)
         self.assertEqual(self.picture("generator shield", (0, 0, 0, 255))[1], 0.0)
 

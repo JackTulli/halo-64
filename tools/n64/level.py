@@ -133,18 +133,25 @@ SLIDE_RATE_UNITS = 32
 # version's chicago shader emits none, its green is in its mask map)
 TELEPORTER_GREEN = (0.0627, 0.8196, 0.0196)
 # the Covenant shields (shield_texture): the least opacity inside their shape.
-# The stand is an obstacle: with 0.55 its middle is as easy to see as the even
-# sheet it was, at its places on The Silent Cartographer and Rat Race, over
-# their dark rock, their ground and their sky or lights (the median and the
-# lowest tenth of the colour differences, CIEDE2000). The Jackal's, on an arm
-# that shows where it is, keeps Halo's own
+# Halo adds the stand's light to the frame: what is behind it stays whole.
+# Blended, its middle lets through about half of that with 0.25. The stand is
+# an obstacle: its middle stands out from what is behind it more than Halo's
+# does over dark rock, a sunlit cliff and a grey wall, and nearly as much over
+# the sky (colour differences, CIEDE2000: 31, 33, 29 and 9 against 24, 23, 24
+# and 10). The Jackal's, on an arm that shows where it is, keeps Halo's own
 SHIELD_LEAST = {
-    "generator shield": 0.55,
+    "generator shield": 0.25,
     "jackal shield": 0.0,
 }
-# how much paler than the light over a dark wall their pale parts are: the
-# Xbox's shader's, and the PC maps' one's, whose mask has a white rim
-SHIELD_PALE = {"sotr": 1.5, "schi": 1.0}
+# how white their picture is: how much paler than the light over a dark wall,
+# and how much of the light's white part is added to that. The stand's middle
+# has hardly any white of its own, its rim and its veins have: the second
+# keeps those pale while the middle stays clear. (The PC maps' shader has its
+# white rim in its mask)
+SHIELD_WHITE = {
+    ("sotr", "generator shield"): (1.0, 1.0), ("schi", "generator shield"): (1.0, 0.0),
+    ("sotr", "jackal shield"): (1.5, 0.0), ("schi", "jackal shield"): (1.0, 0.0),
+}
 # the moment of the shields' two sliding noises that their picture shows; how
 # bright a frame behind them it is made for (Halo adds their light, the N64
 # blends it); the opacity in Halo's picture under which it is their soft edge
@@ -156,9 +163,10 @@ SHIELD_EDGE = 0.12
 # brightens and dims its pale parts by up to this much from the noise's black
 # to its white. Each moves the light as much as Halo's two noises do (the
 # root mean square of a texel's brightness over time: the stand's 0.034 and
-# 0.023 of full white, the Jackal's 0.032 and 0.035, which 1 comes nearest)
+# 0.023 of full white, the Jackal's 0.032 and 0.035, which 1 comes nearest).
+# The first stand's picture is so clear that 1, the noise's most, gives 0.028
 SHIELD_MOVE = {
-    ("sotr", "generator shield"): 0.8, ("schi", "generator shield"): 0.4,
+    ("sotr", "generator shield"): 1.0, ("schi", "generator shield"): 0.4,
     ("sotr", "jackal shield"): 1.0, ("schi", "jackal shield"): 1.0,
 }
 # a teleporter's field (energy_texture): Halo adds it to the frame, which the
@@ -1436,13 +1444,14 @@ class LevelBuilder:
         index = -1
         if img is not None:
             shield = tag.name.lower().rsplit("\\", 1)[-1]
-            least, pale = SHIELD_LEAST[shield], SHIELD_PALE[tag.group_name]
+            least, (pale, rim) = SHIELD_LEAST[shield], SHIELD_WHITE[tag.group_name, shield]
             texels = []
             # (without its alpha, which says nothing here: Pillow would weigh
             # the colours with it)
             for r, g, b in img.convert("RGB").resize((32, 32), Image.BOX).getdata():
                 opacity = min(1.0, b / 255.0 / (1.0 - SHIELD_BEHIND))
-                white = min(1.0, pale * (min(r, g) / 255.0 / max(opacity, 0.001) + SHIELD_BEHIND))
+                light = min(r, g) / 255.0
+                white = min(1.0, pale * (light / max(opacity, 0.001) + SHIELD_BEHIND) + rim * light)
                 opacity = min(1.0, opacity / SHIELD_EDGE) * (least + (1.0 - least) * opacity)
                 texels.append((int(round(255 * white)),) * 3 + (int(round(255 * opacity)),))
             out = Image.new("RGBA", (32, 32))
