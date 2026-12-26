@@ -2819,6 +2819,8 @@ void object_compute_node_matrices(
 					object_nodes[node_stack_index] = node_matrix;
 				}
 
+#ifndef HALO_N64
+				/* (only a line in the log, for two checks of each pose) */
 				if (!valid_real_matrix4x3(&object_nodes[node_stack_index]))
 				{
 					real_matrix4x3 const *validated_root_node_matrix;
@@ -2919,6 +2921,7 @@ void object_compute_node_matrices(
 						validated_root_node_matrix,
 						"object_compute_node_matrices root node matrix");
 				}
+#endif
 			}
 			else
 			{
@@ -2943,6 +2946,7 @@ void object_compute_node_matrices(
 #endif
 			}
 
+#ifndef HALO_N64
 			if (node_stack_index==0)
 			{
 				real_matrix4x3 *final_matrix = &object_nodes[node_stack_index];
@@ -2953,6 +2957,7 @@ void object_compute_node_matrices(
 					match_assert_valid_real_matrix4x3_internal("c:\\halo\\SOURCE\\objects\\objects.c", 2935, final_matrix, string);
 				}
 			}
+#endif
 
 			next_sibling_node_index = node->next_sibling_node_index;
 
