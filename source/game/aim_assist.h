@@ -69,6 +69,10 @@ long local_player_aim_assist(
 	real *magnetism_level,
 	real_euler_angles2d *target_angular_position,
 	real_euler_angles2d *target_angular_velocity);
+#ifdef HALO_N64
+real n64_reticle_autoaim_level(
+	short local_player_index);
+#endif
 
 /* ---------- globals */
 

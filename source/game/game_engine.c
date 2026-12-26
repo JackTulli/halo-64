@@ -5358,11 +5358,40 @@ void game_engine_render_nav_points(
 								NONE);
 #endif
 
+#ifdef HALO_N64
+							{
+								/* (a goal that follows a player -- a carried flag or ball,
+								whose goal stands 0.63 above it, game_engine_set_goal_position
+								-- in a vehicle drawn moved between its physics steps: its
+								marker moved as the point under it is, the height kept
+								upright; port/n64/game/n64_vehicle_smooth.c) */
+								extern void n64_vehicle_smooth_point(long object_index, float *point);
+								real_point3d drawn = goal->position;
+								real_point3d base = goal->position;
+
+								base.z -= 0.63f;
+								if (goal->player_index != NONE && player_get(goal->player_index)->unit_index != NONE)
+								{
+									real_point3d moved = base;
+
+									n64_vehicle_smooth_point(player_get(goal->player_index)->unit_index, &moved.x);
+									drawn.x += moved.x - base.x;
+									drawn.y += moved.y - base.y;
+									drawn.z += moved.z - base.z;
+								}
+								custom_render_nav_point(
+									local_player_index,
+									&drawn,
+									(word)goal->nav_point_index,
+									render_type);
+							}
+#else
 							custom_render_nav_point(
 								local_player_index,
 								goal,
 								(word)goal->nav_point_index,
 								render_type);
+#endif
 						}
 
 						goal++;
