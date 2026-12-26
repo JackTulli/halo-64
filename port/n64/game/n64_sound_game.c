@@ -41,6 +41,7 @@ shot cuts the last one's).
 #include "objects/objects.h"
 #include "scenario/scenario.h"
 #include "sound/game_sound.h"
+#include "sound/sound_classes.h"
 #include "structures/structures.h"
 #include "structures/structure_bsp_definitions.h"
 #include "sound/sound_definitions.h"
@@ -158,6 +159,8 @@ struct playing_sound
 	boolean spatialized;
 	/* in the node's space when followed, else the world's */
 	real_point3d position;
+	/* where it was in the world the last time its object was there */
+	real_point3d last_position;
 	real base_gain; /* the permutation's and the sound's */
 	real gain; /* that and the scale's, before distance */
 	real pitch; /* the voice's rate */
@@ -401,6 +404,15 @@ static real hear(real_point3d const *position, real minimum_distance, real maxim
 	return distance <= minimum_distance ? 1.f : minimum_distance / distance;
 }
 
+/* Halo's speech classes (sound_classes.c) */
+static boolean class_is_speech(short sound_class)
+{
+	return sound_class == _sound_class_unit_dialog ||
+		sound_class == _sound_class_scripted_dialog_to_player ||
+		sound_class == _sound_class_scripted_dialog_to_other ||
+		sound_class == _sound_class_scripted_dialog_force_unspatialized;
+}
+
 /* where a playing sound is now (FALSE: its object is gone) */
 static boolean playing_position(struct playing_sound const *sound, real_point3d *position)
 {
@@ -582,7 +594,10 @@ static long sound_start(
 	sound->node_index = node_index;
 	sound->spatialized = position != NULL;
 	if (position)
+	{
 		sound->position = *position;
+		sound->last_position = world;
+	}
 	sound->gain = gain;
 	sound->pitch = pitch * range->playback_rate;
 	sound->pitch_range_index = range_index;
@@ -637,16 +652,27 @@ static void update_playing(void)
 		if (!sound->spatialized)
 			continue;
 		definition = sound_get(sound->definition_index);
-		if (!definition || !playing_position(sound, &position))
+		if (!definition)
 		{
-			/* (its object is gone: it stays where it was) */
-			if (definition && sound->object_index != NONE)
-			{
-				sound->object_index = NONE;
-				continue;
-			}
 			playing_free(i);
 			continue;
+		}
+		if (playing_position(sound, &position))
+		{
+			sound->last_position = position;
+		}
+		else if (class_is_speech(definition->sound_class))
+		{
+			/* (its object is gone: Halo stops speech ...) */
+			playing_free(i);
+			continue;
+		}
+		else
+		{
+			/* (... and any other sound plays on at its last place) */
+			position = sound->last_position;
+			sound->position = position;
+			sound->object_index = NONE;
 		}
 		audible = hear(&position, definition->minimum_distance, definition->maximum_distance, &pan);
 		n64_voice_set(sound->voice, sound->gain * audible * MASTER_GAIN, pan, sound->pitch);
