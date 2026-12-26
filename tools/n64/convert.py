@@ -798,6 +798,12 @@ def main():
         stats = standins.write(xmap, repacker.defs, args.filesystem, xmap.name,
                                args.filesystem / "levels" / f"{xmap.name}.sti")
         print(f"{xmap.name} stand-ins: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+        # the level simplified for the distance (level_horizon.py)
+        from . import level_horizon
+        for name in (xmap.name, f"{xmap.name}-low") if xmap.name in level_horizon.LEVELS and not args.custom else ():
+            stats = level_horizon.make(xmap, repacker.defs, args.filesystem, name)
+            print(f"{name} horizon: " + (", ".join(f"{k} {v}" for k, v in stats.items()) if stats else
+                                         "none, it needs a C compiler (cc): this level ends in fog as before"))
         # the effects' particles (port/n64/src/n64_particles.c)
         from .effects import EffectParticles
         stats = EffectParticles(xmap, repacker.defs).write(args.filesystem / "fx" / f"{xmap.name}.fx")
