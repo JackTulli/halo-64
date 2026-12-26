@@ -3317,11 +3317,32 @@ boolean game_engine_make_room_for_spawn(
 }
 #endif
 
+#ifdef HALO_N64
+/* The tick of the purge's last look, and the first tick at which it can find
+anything. An item is due 900 ticks after its last_owned_time, a dead body
+when it has lain still for more than 900 ticks: a look takes the least time
+of them all. Nothing becomes due earlier after it: a new item starts with the
+tick of its making (game_engine_update_item_spawn corrects the time of a place
+with a shorter period), nothing else makes last_owned_time less, and
+idle_ticks grows by one a tick at most. */
+static long n64_purge_looked;
+static long n64_purge_due;
+#endif
+
 static void game_engine_update_purge(
 	void)
 {
 	struct object_iterator iterator;
 	long cutoff_time = game_time_get() - 900;
+#ifdef HALO_N64
+	long due = cutoff_time + 1800;
+	long expired[32];
+	short expired_count = 0;
+
+	if (cutoff_time + 900 >= n64_purge_looked && cutoff_time + 900 < n64_purge_due)
+		return;
+	n64_purge_looked = cutoff_time + 900;
+#endif
 
 	object_iterator_new(&iterator, _object_mask_item, 0);
 	/* (a client of the distributed netcode removes items when the host does,
@@ -3345,12 +3366,29 @@ static void game_engine_update_purge(
 			long item_index = iterator.index;
 			if (can_delete_item(item_index))
 #ifdef HALO_N64
-				object_delete_immediately(iterator.index);
+			{
+				if (expired_count == NUMBEROF(expired))
+				{
+					n64_objects_delete_items(expired, expired_count);
+					expired_count = 0;
+				}
+				expired[expired_count++] = item_index;
+			}
 #else
 				object_delete(iterator.index);
 #endif
 		}
+#ifdef HALO_N64
+		/* (an item in a unit's hands counts too: its time stands while the
+		unit is not updated. One that is due and stays is a flag, which the
+		purge never takes) */
+		else
+			due = MIN(due, item->item.last_owned_time + 900);
+#endif
 	}
+#ifdef HALO_N64
+	n64_objects_delete_items(expired, expired_count);
+#endif
 
 	object_iterator_new(&iterator, _object_mask_biped, 0);
 	while (object_iterator_next(&iterator))
@@ -3365,7 +3403,13 @@ static void game_engine_update_purge(
 		{
 			object_delete(iterator.index);
 		}
+#ifdef HALO_N64
+		due = MIN(due, n64_purge_looked + 901 - object->object.idle_ticks);
+#endif
 	}
+#ifdef HALO_N64
+	n64_purge_due = due;
+#endif
 
 	return;
 }
@@ -7014,6 +7058,7 @@ void game_engine_initialize_for_new_map(
 #ifdef HALO_N64
 		/* (the last game's line-of-sight answers are not this game's goals') */
 		csmemset(n64_goal_render_types, 0, sizeof(n64_goal_render_types));
+		n64_purge_due = 0;
 #endif
 		game_engine_globals.next_team_index = 0;
 		timeout_for_endgame_sound = 0;
@@ -7533,20 +7578,40 @@ static void game_engine_update_weapons(
 	void)
 {
 	struct object_iterator iterator;
+#ifdef HALO_N64
+	/* (an item's scale changes when it is made, and when a unit takes it or
+	drops it. With none of those since the last tick each item has it, and
+	only a flag or a ball has something to do here) */
+	boolean const scales_stand = n64_item_scales_stand;
+#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\game_engine.c",
 		0x828,
 		NULL != game_engine);
 
+#ifdef HALO_N64
+	n64_item_scales_stand = TRUE;
+	if (scales_stand && !game_engine->objective_weapon_update)
+		return;
+	object_iterator_new(
+		&iterator,
+		scales_stand ? _object_mask_weapon : _object_mask_item,
+		0);
+#else
 	object_iterator_new(
 		&iterator,
 		_object_mask_item,
 		0);
+#endif
 	while (object_iterator_next(&iterator))
 	{
 		struct item_datum *item = item_get(iterator.index);
 
+#ifdef HALO_N64
+		/* (asked again for each: a flag's update can take or drop a weapon) */
+		if (!scales_stand || !n64_item_scales_stand)
+#endif
 		if (TEST_FLAG(item->item.flags, _item_attached_to_unit_bit))
 		{
 			item->object.scale = 1.f;
@@ -8263,6 +8328,11 @@ static void game_engine_update_item_spawn(
 			return;
 	}
 #endif
+#ifdef HALO_N64
+	/* (every respawn_period below is a whole number of seconds) */
+	if (game_time_get() % TICKS_PER_SECOND != 0)
+		return;
+#endif
 
 	for (equipment_index = 0;
 		equipment_index < scenario->netgame_equipment.count;
@@ -8334,6 +8404,10 @@ static void game_engine_update_item_spawn(
 					}
 					item->item.last_owned_time +=
 						respawn_period - 30 * TICKS_PER_SECOND;
+#ifdef HALO_N64
+					/* (a period of less than 30 seconds: due earlier) */
+					n64_purge_due = MIN(n64_purge_due, item->item.last_owned_time + 900);
+#endif
 				}
 			}
 		}
