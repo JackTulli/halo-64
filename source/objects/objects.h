@@ -401,6 +401,9 @@ long object_get_ultimate_parent(long object_index);
 void object_add_scenario_permutation(long object_index, struct scenario_object_permutation *permutation);
 void object_set_object_index_for_name_index(short name_index, long object_index);
 void objects_fix_for_deleted_object(long deleted_object_index);
+#ifdef HALO_N64
+void n64_objects_delete_items(long const *item_indices, short count);
+#endif
 void object_set_garbage(long object_index, boolean garbage);
 void garbage_collect_now(void);
 void objects_information_get(struct objects_information *information);

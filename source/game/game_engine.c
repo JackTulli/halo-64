@@ -3336,6 +3336,8 @@ static void game_engine_update_purge(
 	long cutoff_time = game_time_get() - 900;
 #ifdef HALO_N64
 	long due = cutoff_time + 1800;
+	long expired[32];
+	short expired_count = 0;
 
 	if (cutoff_time + 900 >= n64_purge_looked && cutoff_time + 900 < n64_purge_due)
 		return;
@@ -3364,7 +3366,14 @@ static void game_engine_update_purge(
 			long item_index = iterator.index;
 			if (can_delete_item(item_index))
 #ifdef HALO_N64
-				object_delete_immediately(iterator.index);
+			{
+				if (expired_count == NUMBEROF(expired))
+				{
+					n64_objects_delete_items(expired, expired_count);
+					expired_count = 0;
+				}
+				expired[expired_count++] = item_index;
+			}
 #else
 				object_delete(iterator.index);
 #endif
@@ -3377,6 +3386,9 @@ static void game_engine_update_purge(
 			due = MIN(due, item->item.last_owned_time + 900);
 #endif
 	}
+#ifdef HALO_N64
+	n64_objects_delete_items(expired, expired_count);
+#endif
 
 	object_iterator_new(&iterator, _object_mask_biped, 0);
 	while (object_iterator_next(&iterator))

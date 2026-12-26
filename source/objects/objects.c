@@ -491,6 +491,11 @@ void objects_compact_memory(
 }
 #endif
 
+#ifdef HALO_N64
+/* (n64_objects_delete_items: every unit was asked about this one) */
+static long n64_item_units_asked = NONE;
+#endif
+
 void objects_fix_for_deleted_object(
 	long deleted_object_index)
 {
@@ -508,6 +513,8 @@ void objects_fix_for_deleted_object(
 		_object_mask_unit;
 	short absolute_index;
 
+	if (deleted_object_index == n64_item_units_asked)
+		return;
 	for (absolute_index = n64_object_of_types(type_flags, 0);
 		absolute_index < object_header_data->count;
 		absolute_index = n64_object_of_types(type_flags, absolute_index + 1))
@@ -4726,6 +4733,47 @@ void object_delete_immediately(
 
 	return;
 }
+
+#ifdef HALO_N64
+/* Deletes items that nobody holds, at once. A deletion asks every unit whether
+it knows the deleted object (objects_fix_for_deleted_object), and the purge can
+delete dozens of items in a tick: here each unit is asked about up to 32 of
+them in turn, while its data is in the cache. A unit's answer changes only the
+unit, and reads only the weapons that it holds: the order makes no difference. */
+void n64_objects_delete_items(
+	long const *item_indices,
+	short count)
+{
+	extern void unit_handle_deleted_object(long unit_index, long deleted_object_index);
+	struct object_header_datum const *header = (struct object_header_datum const *)object_header_data->data;
+	short absolute_index;
+	short item;
+
+	for (absolute_index = count > 0 ? n64_object_of_types(_object_mask_unit, 0) : object_header_data->count;
+		absolute_index < object_header_data->count;
+		absolute_index = n64_object_of_types(_object_mask_unit, absolute_index + 1))
+	{
+		for (item = 0; item < count; item++)
+		{
+			unit_handle_deleted_object(
+				DATUM_INDEX_NEW(absolute_index, header[absolute_index].identifier),
+				item_indices[item]);
+		}
+	}
+	for (item = 0; item < count; item++)
+	{
+		/* (one can have gone with another, as its child) */
+		if (object_try_and_get(item_indices[item]))
+		{
+			n64_item_units_asked = item_indices[item];
+			object_delete_immediately(item_indices[item]);
+			n64_item_units_asked = NONE;
+		}
+	}
+
+	return;
+}
+#endif
 
 #ifdef HALO_LINUX
 /* the active garbage limits are per 16 players: a session of up to 128
