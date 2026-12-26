@@ -930,6 +930,16 @@ boolean collision_get_features_in_sphere(
 			collision_usage_times.features.QuadPart);
 	}
 
+#ifdef HALO_N64
+	/* (what a pill's move cannot reach is not in the list) */
+	if (n64_feature_reach.left_out[_collision_feature_sphere] != 0 ||
+		n64_feature_reach.left_out[_collision_feature_cylinder] != 0 ||
+		n64_feature_reach.left_out[_collision_feature_prism] != 0)
+	{
+		return TRUE;
+	}
+
+#endif
 	return features->count[_collision_feature_sphere] != 0 ||
 		features->count[_collision_feature_cylinder] != 0 ||
 		features->count[_collision_feature_prism] != 0;
@@ -1222,6 +1232,70 @@ static void clip_velocity_to_line(
 	return;
 }
 
+#ifdef HALO_N64
+/* Every feature is made again. */
+static void n64_feature_reach_end(
+	void)
+{
+	csmemset(&n64_feature_reach, 0, sizeof(n64_feature_reach));
+
+	return;
+}
+
+/* The features for a pill's move from the position: those that the move cannot
+reach are left out (collision_features.c). A move clipped by what it hits goes on
+with the rest of its way, so it stays as near its start as it is long; but for the
+rounding, which n64_feature_reach_holds asks about. A biped that stands still
+asks only whether anything is there: collision_move_point then tests nothing, and
+its features are made as before. So are those of a move longer than any body's in
+a tick: the tests' own rounding grows with it, past the room here (seen from 92
+units on). */
+#define N64_FEATURE_REACH_ROOM (1.f/32.f)
+#define N64_FEATURE_REACH_LONGEST 16.f
+
+static void n64_feature_reach_begin(
+	real_point3d const *position,
+	real_vector3d const *velocity)
+{
+	real distance;
+
+	if (fabs(velocity->i) < _real_epsilon &&
+		fabs(velocity->j) < _real_epsilon &&
+		fabs(velocity->k) < _real_epsilon)
+	{
+		return;
+	}
+	distance = magnitude3d(velocity);
+	if (!(distance <= N64_FEATURE_REACH_LONGEST))
+		return;
+	n64_feature_reach.point = *position;
+	n64_feature_reach.distance = distance + N64_FEATURE_REACH_ROOM;
+
+	return;
+}
+
+/* TRUE when the rest of the move, from the position, is as near its start as the
+list needs (by half the room; the other half is for the tests' own rounding) */
+static boolean n64_feature_reach_holds(
+	real_point3d const *position,
+	real_vector3d const *velocity)
+{
+	real distance = n64_feature_reach.distance - N64_FEATURE_REACH_ROOM * 0.5f;
+	real x = position->x - n64_feature_reach.point.x;
+	real y = position->y - n64_feature_reach.point.y;
+	real z = position->z - n64_feature_reach.point.z;
+
+	distance *= distance;
+	if (!(x*x + y*y + z*z <= distance))
+		return FALSE;
+	x += velocity->i;
+	y += velocity->j;
+	z += velocity->k;
+
+	return x*x + y*y + z*z <= distance;
+}
+#endif
+
 short collision_move_point(
 	real_point3d const *old_position,
 	real_vector3d const *old_velocity,
@@ -1259,6 +1333,17 @@ short collision_move_point(
 		match_assert_valid_real_point3d("c:\\halo\\SOURCE\\physics\\collisions.c", 0x3C0, &clipped_position);
 		match_assert_valid_real_vector3d("c:\\halo\\SOURCE\\physics\\collisions.c", 0x3C1, &clipped_velocity);
 
+#ifdef HALO_N64
+		/* (collision_move_pill's list has only what is near the move's start:
+		only the hit list is written, which the next try writes again: it asks
+		with all) */
+		if (n64_feature_reach.distance != 0.f && collision_count != 0 &&
+			!n64_feature_reach_holds(&clipped_position, &clipped_velocity))
+		{
+			return NONE;
+		}
+
+#endif
 		if (collision_features_test_vector(features, &clipped_position, &clipped_velocity, collision))
 		{
 			short new_clip_indices[3];
@@ -1559,6 +1644,8 @@ struct n64_pill_cache
 
 static struct n64_pill_cache n64_pill_caches[N64_PILL_CACHES];
 static boolean n64_pill_caches_off;
+/* the last pill's features came from its list */
+static boolean n64_pill_listed;
 
 void n64_pill_caches_reset(
 	void)
@@ -1734,9 +1821,13 @@ static boolean n64_pill_features_in_sphere(
 	real reach;
 	real room;
 	real radius_squared;
+	real center_radius = radius;
+	boolean reached = n64_feature_reach.distance != 0.f;
 	boolean objects;
+	short edges_left_out = 0;
 	short index;
 
+	n64_pill_listed = FALSE;
 	if (n64_pill_caches_off ||
 		ignore_object_index == NONE ||
 		!TEST_FLAG(flags, _collision_test_structure_bit) ||
@@ -1787,6 +1878,8 @@ static boolean n64_pill_features_in_sphere(
 		}
 	}
 
+	n64_pill_listed = TRUE;
+
 	/* the walk's tests, on the kept list (collision_surface_test_sphere) */
 	radius = reach;
 	radius_squared = radius * radius;
@@ -1802,6 +1895,12 @@ static boolean n64_pill_features_in_sphere(
 
 		if (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z <= radius_squared)
 		{
+			if (reached && height > 0.f && n64_vertex_out_of_reach(&vertex->point, height, width))
+			{
+				n64_feature_reach.left_out[_collision_feature_sphere] += 2;
+				n64_feature_reach.left_out[_collision_feature_cylinder]++;
+				continue;
+			}
 			collision_features_from_vertex(bsp, cache->vertex_indices[index], NULL, height, width, NONE, features);
 		}
 	}
@@ -1824,6 +1923,11 @@ static boolean n64_pill_features_in_sphere(
 		vector_from_points3d(&vertex0->point, &vertex1->point, &edge_vector);
 		if (fast_vector_intersects_sphere(&vertex0->point, &edge_vector, center, radius))
 		{
+			if (reached && n64_edge_out_of_reach(&vertex0->point, &edge_vector, height, width))
+			{
+				edges_left_out++;
+				continue;
+			}
 			collision_features_from_edge(bsp, cache->edge_indices[index], NULL, height, width, NONE, features);
 		}
 	}
@@ -1922,9 +2026,27 @@ static boolean n64_pill_features_in_sphere(
 		object_marker_end();
 	}
 
+	/* (the edges left out whole have two cylinders and two prisms at most) */
+	if (edges_left_out != 0)
+	{
+		if (features->count[_collision_feature_cylinder] + n64_feature_reach.left_out[_collision_feature_cylinder] +
+				edges_left_out * 2 > MAXIMUM_COLLISION_FEATURES_PER_TEST ||
+			features->count[_collision_feature_prism] + n64_feature_reach.left_out[_collision_feature_prism] +
+				edges_left_out * 2 > MAXIMUM_COLLISION_FEATURES_PER_TEST)
+		{
+			n64_feature_reach_end();
+			return n64_pill_features_in_sphere(flags, center, center_radius, height, width, ignore_object_index, features);
+		}
+
+		return TRUE;
+	}
+
 	return features->count[_collision_feature_sphere] != 0 ||
 		features->count[_collision_feature_cylinder] != 0 ||
-		features->count[_collision_feature_prism] != 0;
+		features->count[_collision_feature_prism] != 0 ||
+		n64_feature_reach.left_out[_collision_feature_sphere] != 0 ||
+		n64_feature_reach.left_out[_collision_feature_cylinder] != 0 ||
+		n64_feature_reach.left_out[_collision_feature_prism] != 0;
 }
 #endif
 
@@ -1943,6 +2065,10 @@ short collision_move_pill(
 	short result = FALSE;
 	struct collision_feature_list features;
 	real_point3d center;
+#ifdef HALO_N64
+	boolean left_out;
+	boolean walk = FALSE;
+#endif
 
 	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1214, global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH);
 	global_current_collision_users[global_current_collision_user_depth++] = 7;
@@ -1952,7 +2078,9 @@ short collision_move_pill(
 	center.z = height * 0.5f + (position->z + velocity->k * 0.5f);
 
 #ifdef HALO_N64
-	if (n64_pill_features_in_sphere(
+	n64_feature_reach_begin(position, velocity);
+again:
+	if ((walk ? collision_get_features_in_sphere : n64_pill_features_in_sphere)(
 #else
 	if (collision_get_features_in_sphere(
 #endif
@@ -1981,6 +2109,17 @@ short collision_move_pill(
 			(real_vector3d *)clipped_position);
 		*clipped_velocity = *velocity;
 	}
+#ifdef HALO_N64
+	left_out = n64_feature_reach.distance != 0.f;
+	n64_feature_reach_end();
+	if (left_out && result == NONE)
+	{
+		/* (from the same place: a body that is pushed out of what it stands
+		in meets surfaces that only its list has) */
+		walk = !n64_pill_listed;
+		goto again;
+	}
+#endif
 
 	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1230, global_current_collision_user_depth > 1);
 	--global_current_collision_user_depth;
