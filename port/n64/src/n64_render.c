@@ -5872,6 +5872,65 @@ static void forget_converted_matrices(void)
 	memset(converted, 0, sizeof(converted));
 }
 
+/* The view's first look at the frame's objects (n64_render_game.c). Most of
+them are not in a view, and to find that out one by one cost each a call and
+most of its record. Here it is one line of the data cache and a few products.
+It leaves out only what render_object leaves out too: what is outside the
+frustum, past the fog's end or smaller than a pixel and a half. Each test has a
+margin of a unit, far more than the floats' rounding */
+void n64_render_sift(const float *first, int stride, int count, unsigned long *kept)
+{
+	float planes[6][4];
+	float const eye_x = renderer.eye[0], eye_y = renderer.eye[1], eye_z = renderer.eye[2];
+	float const range = renderer.fog ? renderer.fog_end + 1.f : 1e9f;
+	/* (how many times its radius an object is away when it is that small) */
+	float const reach = 2.0f * renderer.pixels_per_unit * (renderer.view_total > 2 ? 0.6f : 1.f) / 1.5f;
+	unsigned long bits = 0;
+
+	if (!renderer.viewport)
+	{
+		memset(kept, 0, (count + 31) / 32 * sizeof(*kept));
+		return;
+	}
+	for (int p = 0; p < 6; p++)
+	{
+		const float *plane = renderer.viewport->viewFrustum.planes[p].v;
+
+		planes[p][0] = plane[0];
+		planes[p][1] = plane[1];
+		planes[p][2] = plane[2];
+		planes[p][3] = (plane[3] + 8.0f) / WORLD_SCALE + 1.f;
+	}
+	for (int i = 0; i < count; i++, first = (const float *)((const char *)first + stride))
+	{
+		float const x = first[0], y = first[1], z = first[2], radius = first[3];
+		int in = 1;
+
+		for (int p = 0; p < 6; p++)
+			if (planes[p][0] * x + planes[p][1] * y + planes[p][2] * z + planes[p][3] + radius < 0.f)
+			{
+				in = 0;
+				break;
+			}
+		if (in)
+		{
+			float const dx = x - eye_x, dy = y - eye_y, dz = z - eye_z;
+			float const distance_squared = dx * dx + dy * dy + dz * dz;
+			float const seen = radius * reach + 1.f;
+
+			if (distance_squared > (range + radius) * (range + radius) ||
+				(distance_squared > seen * seen && distance_squared > (radius + 1.f) * (radius + 1.f)))
+				in = 0;
+		}
+		bits |= (unsigned long)in << (i & 31);
+		if ((i & 31) == 31 || i == count - 1)
+		{
+			kept[i >> 5] = bits;
+			bits = 0;
+		}
+	}
+}
+
 /* (render_object's culling passed: the object is in the view) */
 static int object_in_view;
 
