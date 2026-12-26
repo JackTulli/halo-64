@@ -160,6 +160,21 @@ running notebook. Paths are relative to `source/`.
   or facing yaw degrees. Without objects Wizard's centre draws at ~30 fps:
   the objects (first-person models included) are the larger cost.
 
+## Ground mist (December 2026)
+
+- Halo's second fog is a plane with mist under it (the structure's fog
+  planes). What lies under it takes the mist's colour by depth under the
+  plane and by distance. The N64 draws no second fog;
+  tools/n64/level_mist.py puts a map's mist into the level file.
+- Chill Out (`MAPS`, bake): in the light on the lower floor's vertices. Most
+  of that floor is seen from further than the mist's distance, 2 units, and
+  from there on the share depends on the place alone. Same batches, no more
+  vertices, no code in the renderer.
+- Not taken: Battle Creek's lies in low tunnels, where Halo shows the floor
+  at the player's feet without it: in the light it was further from Halo's
+  picture than none. Damnation's fills the bottom of a deep shaft, seen from
+  few places.
+
 ## Sound (October 2026)
 
 - Xbox ADPCM is IMA ADPCM in 36-byte blocks a channel: a 4-byte header
