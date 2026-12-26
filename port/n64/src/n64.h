@@ -338,6 +338,10 @@ struct n64_view
 	set: a bit per cluster), or NULL for all of them */
 	short cluster_count;
 	const unsigned long *visible_clusters;
+	/* the drawn eye and all about it that the near plane may cut is open air
+	(only asked for with a level that has a sight table:
+	n64_render_level_has_sight): the table holds from there */
+	short eye_open;
 };
 
 /* an object to draw in the current view: its model (the model tag's index),
@@ -381,7 +385,11 @@ struct n64_object
 	/* a projectile's (a rocket, a needle, a grenade in flight): its model
 	loaded only into room no other model and no margin uses, never by
 	dropping another model (n64_render.c load_model) */
-	unsigned char lowest;
+	unsigned char lowest : 1;
+	/* scenery, a device, or a weapon, equipment or garbage that nobody holds:
+	alone what the sight table's pieces may hide (n64_render.c object_hidden).
+	0 where that is not known: in an online game, in the menu */
+	unsigned char still : 1;
 };
 #define N64_TIER_FIRST_PERSON 0
 #define N64_TIER_ACTOR 1
@@ -411,6 +419,9 @@ int n64_render_speed_known(void);
 /* the game's local players (before its level loads: the model cache's tiers) */
 void n64_render_set_players(int count);
 int n64_render_load_level(const char *map_name, int low);
+/* the level loaded has a sight table: the batches that open air sees, by
+place (tools/n64/level_sight.py) */
+int n64_render_level_has_sight(void);
 void n64_render_frame_begin(void);
 void n64_render_view(const struct n64_view *view);
 /* after n64_render_view: objects in that view */

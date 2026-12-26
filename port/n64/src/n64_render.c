@@ -303,6 +303,18 @@ static struct
 	uint8_t *slots;
 	unsigned long slot_size;
 	int slot_count;
+	/* the batches seen from each place, or NULL (load_level_sight) */
+	struct level_sight *sight;
+	/* what stands on the level and the air over its ground, seen from each
+	place: in the sight table's file, or NULL; the current view's row of
+	them, or NULL; and by an object's key, its piece (object_hidden) */
+	const struct sight_objects *objects;
+	const uint8_t *objects_seen;
+	uint8_t *object_pieces;
+	/* by view: the cell of the sight table that its eye is in, from 1, or 0; and
+	its rows of the table, made from the packed ones (level_sight_row) */
+	int sight_cell[MAXIMUM_VIEWS];
+	uint8_t *sight_rows;
 	/* chunks in view but not in memory, this frame and the last (the FPS
 	counter's) */
 	int stream_waiting, stream_waited;
@@ -356,6 +368,8 @@ struct tile_entry
 /* the heap the slots leave free at least (else fewer slots, or none: the
 small tiles alone) */
 #define TILE_HEAP_MARGIN (160 * 1024)
+/* the heap left past a sight table, the models' (load_level_sight) */
+#define LEVEL_SIGHT_HEAP_MARGIN (256 * 1024)
 
 static struct
 {
@@ -559,7 +573,12 @@ struct loaded_model
 	/* the view that last drew it in first person (first_person_drawn;
 	switched_view_model) */
 	unsigned char first_person_view;
+	/* its nodes' boxes are known (model_boxes), from its first load on */
+	unsigned char boxed;
 };
+
+/* what a node's vertices reach, in its own space, as they are stored */
+struct node_box { int16_t low[3], high[3]; };
 
 static struct
 {
@@ -600,6 +619,9 @@ static struct
 	HUD's first critical pass (load_model) */
 	unsigned long give_way_held, first_pass_wait;
 #endif
+	/* the models' nodes' boxes, a model after the other, on a map whose sight
+	table has objects (object_hidden), or NULL */
+	struct node_box *boxes;
 	/* by batch: the batches alike from it on (RUN_LENGTH) and whether a run
 	starts there (RUN_HEAD) -- see mark_batch_runs */
 	uint8_t *runs;
@@ -2074,7 +2096,7 @@ static void measure_blend(void)
 			n64_render_blend_ticks = ticks[i];
 }
 
-void n64_render_initialize(void)
+__attribute__((cold)) void n64_render_initialize(void)
 {
 	char setting[16];
 
@@ -3169,6 +3191,64 @@ int n64_render_lowest_refused(void)
 /* the heap a projectile's model leaves free past the models' own margin */
 #define PROJECTILE_MODEL_MARGIN (32 * 1024)
 
+/* a model's nodes' boxes */
+static struct node_box *boxes_of(int index)
+{
+	struct node_box *boxes = models.boxes;
+
+	for (int i = 0; i < index; i++)
+		boxes += models.models[i].node_count;
+	return boxes;
+}
+
+/* finds what a model just loaded reaches, all of its permutations and its far
+version, node by node. Kept when the model is dropped */
+static void model_boxes(int index)
+{
+	const struct model_record *model = &models.models[index];
+	struct loaded_model *loaded = &models.loaded[index];
+	struct node_box *boxes;
+
+	if (!models.boxes)
+	{
+		int nodes = 0;
+
+		for (int i = 0; i < models.header->model_count; i++)
+			nodes += models.models[i].node_count;
+		if (!(models.boxes = malloc(nodes * sizeof(struct node_box))))
+			return;
+	}
+	boxes = boxes_of(index);
+	for (int n = 0; n < model->node_count; n++)
+		boxes[n] = (struct node_box){{INT16_MAX, INT16_MAX, INT16_MAX}, {INT16_MIN, INT16_MIN, INT16_MIN}};
+	for (int b = 0; b < model->far_first + model->far_count; b++)
+	{
+		const struct model_batch *batch = &models.batches[model->first_batch + b];
+
+		for (int g = 0; g < batch->segment_count; g++)
+		{
+			const struct model_segment *segment = &models.segments[batch->first_segment + g];
+			const T3DVertPacked *pair = (const T3DVertPacked *)loaded->data + segment->vertex_pair_offset;
+
+			if (segment->node >= model->node_count)
+				return;
+			for (int v = 0; v < segment->count; v++)
+			{
+				const int16_t *place = v & 1 ? pair[v / 2].posB : pair[v / 2].posA;
+
+				for (int k = 0; k < 3; k++)
+				{
+					if (place[k] < boxes[segment->node].low[k])
+						boxes[segment->node].low[k] = place[k];
+					if (place[k] > boxes[segment->node].high[k])
+						boxes[segment->node].high[k] = place[k];
+				}
+			}
+		}
+	}
+	loaded->boxed = 1;
+}
+
 static int load_model(int index, int tier, int gun_first)
 {
 	struct model_record *model = &models.models[index];
@@ -3569,6 +3649,8 @@ static int load_model(int index, int tier, int gun_first)
 
 		loaded->cost16 = (uint16_t)((used + 15) / 16 < 0xFFFF ? (used + 15) / 16 : 0xFFFF);
 	}
+	if (level.objects && !loaded->boxed)
+		model_boxes(index);
 	return 1;
 }
 
@@ -3638,7 +3720,7 @@ static void mark_batch_runs(void)
 	free(edge);
 }
 
-static void load_models(const char *map_name)
+static __attribute__((cold)) void load_models(const char *map_name)
 {
 	struct models_header header;
 	FILE *file;
@@ -3656,6 +3738,7 @@ static void load_models(const char *map_name)
 		free(models.loaded);
 		free(models.by_tag);
 		free(models.runs);
+		free(models.boxes);
 		free(models.data);
 		memset(&models, 0, sizeof(models));
 	}
@@ -3748,7 +3831,7 @@ static void load_models(const char *map_name)
 	debugf("n64: %d models, %ld KB of tables\n", models.header->model_count, (long)header.vertices_offset / 1024);
 }
 
-void n64_render_unload_level(void)
+__attribute__((cold)) void n64_render_unload_level(void)
 {
 	standin_unload();
 	if (level.data)
@@ -3790,11 +3873,467 @@ void n64_render_unload_level(void)
 		unload_tiles();
 		free(level.geometry_cache);
 		free(level.geometry_offsets);
+		free(level.sight);
+		free(level.object_pieces);
 		free(level.index_sizes);
 		free(level.data);
 		memset(&level, 0, sizeof(level));
 		flare_veins_update();
 	}
+}
+
+/* The level's sight table (rom:/levels/<map>.vis, tools/n64/level_sight.py):
+for each cell of a grid over the level, the batches that any place in open
+air inside that cell sees some of, a bit each. A batch without its bit has
+no pixel in a view from there, whatever its direction and field of view: the
+level itself stands before all of it. A cell without a row, or an eye outside
+the grid, sees everything */
+struct level_sight
+{
+	char magic[4]; /* "H64V" */
+	uint16_t version, batch_count;
+	/* the level it was made from (level_check): nothing is proven of another */
+	uint32_t check;
+	float origin[3];
+	float per_unit[3]; /* cells a world unit */
+	uint16_t cells[3];
+	uint16_t row_count, row_bytes;
+	uint16_t packed_bytes; /* (version 3) of the packed rows */
+	/* then a byte a cell (x by y by z): 0, no row; n, row n - 1; then the
+	rows, a batch's bit from each byte's top down; then, from version 2 on, from
+	a multiple of 4 bytes on, struct sight_objects. In version 3 its rows and
+	these are packed (sight_unpack), these from an even place on */
+	uint8_t rows[];
+};
+
+/* What a level hides of the objects on it. A piece is the box about one piece
+of the map's scenery where it stands; a square is one of a grid over the
+level, with the air over its ground. Each cell of the sight table that has a
+row has one here of its own: a bit a piece, a bit a square with ground, from
+each byte's top down. What has no bit is proven hidden as a batch is: the
+level stands before all of it, and what lies wholly in it has no pixel */
+struct sight_objects
+{
+	uint16_t piece_count, ground_count, row_count, row_bytes;
+	float origin[2];
+	float per_unit; /* squares a world unit */
+	uint8_t squares[2];
+	uint16_t pad[3];
+	/* then: by 32 cells of the sight table (x by y by z) a word, a bit each
+	that has a row, from the top down; the pieces; the squares (x by y); by 32
+	cells the rows before theirs, 16 bits; the rows */
+	uint32_t with_row[];
+};
+
+/* (1/64 world unit) */
+struct sight_piece { int16_t low[3], high[3]; };
+struct sight_square
+{
+	int16_t low, high; /* its air, from under its ground on */
+	uint16_t bit; /* its place in a row, or 0xFFFF: no ground */
+};
+
+static inline int sight_words(const struct level_sight *sight)
+{
+	return (sight->cells[0] * sight->cells[1] * sight->cells[2] + 31) / 32;
+}
+
+static inline const struct sight_piece *sight_pieces(void)
+{
+	return (const struct sight_piece *)(level.objects->with_row + sight_words(level.sight));
+}
+
+static inline const struct sight_square *sight_squares(void)
+{
+	return (const struct sight_square *)(sight_pieces() + level.objects->piece_count);
+}
+
+static inline const uint16_t *sight_rows_before(void)
+{
+	return (const uint16_t *)(sight_squares() + level.objects->squares[0] * level.objects->squares[1]);
+}
+
+/* A packed row (tools/n64/level_sight.py packed_rows) is what differs from a row
+before it: how many rows back that is (0: from a row of zeros), a bit a byte that
+differs, then those bytes, exclusive or. The rows' places are first, from there on */
+static __attribute__((cold)) void sight_unpack(uint8_t *out, const uint16_t *places, int row, int bytes)
+{
+	int back;
+
+	memset(out, 0, bytes);
+	do
+	{
+		const uint8_t *differs = (const uint8_t *)places + places[row] + 1, *with = differs + (bytes + 7) / 8;
+
+		back = differs[-1];
+		row -= back;
+		for (int i = 0; i < bytes; i++)
+			if (differs[i >> 3] >> (7 - (i & 7)) & 1)
+				out[i] ^= *with++;
+	} while (back);
+}
+
+/* whether packed rows are whole within size bytes */
+static __attribute__((cold)) int sight_packed_whole(const uint16_t *places, int count, int bytes, unsigned long size)
+{
+	if (size < count * sizeof(*places))
+		return 0;
+	for (int row = 0; row < count; row++)
+	{
+		const uint8_t *at = (const uint8_t *)places + places[row];
+		unsigned long end = places[row] + 1 + (bytes + 7) / 8;
+
+		if (end > size || at[0] > row)
+			return 0;
+		for (int i = 0; i < (bytes + 7) / 8; i++)
+			end += __builtin_popcount(at[1 + i]);
+		if (end > size)
+			return 0;
+	}
+	return 1;
+}
+
+static inline uint32_t check_word(uint32_t check, uint32_t word)
+{
+	check = (check ^ word) * 16777619u;
+	return check ^ check >> 15;
+}
+
+/* a check of what a table is proven from (tools/n64/level_sight.py Level.check):
+the batches, each material's flags (what is seen through hides nothing), where
+the vertices are and the strips, as they are in the file. The vertices' light
+and their places in the texture change nothing in the proof */
+static __attribute__((cold)) uint32_t level_check(void)
+{
+	const uint32_t *words = (const uint32_t *)level.batches;
+	uint32_t check = 2166136261u;
+
+	for (unsigned long i = 0; i < level.header->batch_count * sizeof(struct level_batch) / 4; i++)
+		check = check_word(check, words[i]);
+	for (int i = 0; i < level.header->material_count; i++)
+		check = check_word(check, level.materials[i].flags);
+	/* (two vertices in 32 bytes: x, y and z of one and its normal, the other's) */
+	words = (const uint32_t *)level.vertices;
+	for (unsigned long i = 0; i < level.header->vertices_size / 32 * 8; i += 8)
+	{
+		for (int k = 0; k < 4; k += 2)
+		{
+			check = check_word(check, words[i + k]);
+			check = check_word(check, words[i + k + 1] >> 16);
+		}
+	}
+	words = (const uint32_t *)level.indices;
+	for (unsigned long i = 0; i < level.header->indices_size / 4; i++)
+		check = check_word(check, words[i]);
+	return check;
+}
+
+/* whether a table was made from the level loaded, and is whole: nothing in it
+leads out of its size bytes */
+static __attribute__((cold)) int level_sight_fits(const struct level_sight *sight, unsigned long size)
+{
+	const struct sight_objects *objects;
+	const struct sight_square *squares;
+	const uint16_t *before;
+	unsigned long cells, end, rows, squares_count, found = 0;
+
+	if (size <= sizeof(*sight) || memcmp(sight->magic, "H64V", 4) || sight->version < 1 || sight->version > 3 ||
+		(sight->cells[0] | sight->cells[1] | sight->cells[2]) > 1023 ||
+		sight->row_bytes != (level.header->batch_count + 7) / 8 || sight->check != level_check())
+		return 0;
+	cells = (unsigned long)sight->cells[0] * sight->cells[1] * sight->cells[2];
+	end = sizeof(*sight) + cells;
+	if (size < end)
+		return 0;
+	for (unsigned long i = 0; i < cells; i++)
+		if (sight->rows[i] > sight->row_count)
+			return 0;
+	if (sight->version == 3)
+	{
+		end = (end + 1) & ~1ul;
+		if (size < end + sight->packed_bytes || !sight_packed_whole((const uint16_t *)((const uint8_t *)sight + end),
+				sight->row_count, sight->row_bytes, sight->packed_bytes))
+			return 0;
+		end += sight->packed_bytes;
+	}
+	else
+		end += (unsigned long)sight->row_count * sight->row_bytes;
+	if (sight->version == 1)
+		return size == end;
+	end = (end + 3) & ~3ul;
+	objects = (const struct sight_objects *)((const uint8_t *)sight + end);
+	if (size < end + sizeof(*objects) || objects->row_bytes != (objects->piece_count + objects->ground_count + 7) / 8)
+		return 0;
+	/* (the objects' rows, to the file's end) */
+	squares_count = objects->squares[0] * objects->squares[1];
+	rows = end + sizeof(*objects) + sight_words(sight) * (sizeof(uint32_t) + sizeof(uint16_t)) +
+		objects->piece_count * sizeof(struct sight_piece) + squares_count * sizeof(struct sight_square);
+	if (sight->version == 2 ? size != rows + (unsigned long)objects->row_count * objects->row_bytes :
+		size < rows || !sight_packed_whole((const uint16_t *)((const uint8_t *)sight + rows), objects->row_count,
+			objects->row_bytes, size - rows))
+		return 0;
+	before = (const uint16_t *)((const uint8_t *)sight + rows) - sight_words(sight);
+	for (int i = 0; i < sight_words(sight); i++)
+	{
+		if (before[i] != found)
+			return 0;
+		found += __builtin_popcount(objects->with_row[i]);
+	}
+	squares = (const struct sight_square *)before - squares_count;
+	for (unsigned long i = 0; i < squares_count; i++)
+		if (squares[i].bit != 0xFFFF && squares[i].bit >= objects->piece_count + objects->ground_count)
+			return 0;
+	if (found != objects->row_count)
+		return 0;
+	level.objects = objects;
+	return 1;
+}
+
+/* (a slot an object by its key's low bits: 0, not looked for; 1, no piece; or
+its piece + 2) */
+#define OBJECT_PIECES 1024
+
+static __attribute__((cold)) void load_level_sight(const char *level_path)
+{
+	char path[64];
+	struct level_sight *sight = NULL;
+	FILE *file;
+	int stored, size = 0, packed, unpacked = 0;
+
+	/* (a streamed level has none: its heap is the geometry's) */
+	if (level.geometry_rom || level.stream)
+		return;
+	snprintf(path, sizeof(path), "%.*svis", (int)strlen(level_path) - 3, level_path);
+	if (!(file = fopen(path, "rb")))
+		return;
+	fseek(file, 0, SEEK_END);
+	stored = (int)ftell(file);
+	rewind(file);
+	asset_loadf_into(file, &stored, NULL, &size);
+	rewind(file);
+	if (size > (int)sizeof(*sight) && n64_heap_has(size + LEVEL_SIGHT_HEAP_MARGIN) && (sight = memalign(32, size)) &&
+		(!asset_loadf_into(file, &stored, sight, &size) || !level_sight_fits(sight, stored)))
+	{
+		free(sight);
+		sight = NULL;
+	}
+	fclose(file);
+	if (!sight)
+		level.objects = NULL;
+	packed = sight && sight->version == 3;
+	if (packed)
+		unpacked = MAXIMUM_VIEWS * (sight->row_bytes + level.objects->row_bytes);
+	/* (without room for the slots the objects are drawn as before; without room
+	for the rows all is) */
+	if (level.objects && !(level.object_pieces = calloc(OBJECT_PIECES + unpacked, 1)))
+	{
+		level.objects = NULL;
+		if (packed)
+		{
+			free(sight);
+			sight = NULL;
+		}
+	}
+	else if (packed)
+		level.sight_rows = level.object_pieces + OBJECT_PIECES;
+	level.sight = sight;
+	debugf("n64: sight table: %d bytes%s\n", size, sight ? "" : ", not used");
+}
+
+int n64_render_level_has_sight(void)
+{
+	return level.sight != NULL;
+}
+
+/* the batches seen from the view's eye (level_sight's row), or NULL: all; and
+likewise what is seen of its objects */
+static const uint8_t *level_sight_row(const struct n64_view *view)
+{
+	const struct level_sight *sight = level.sight;
+	int v = renderer.view_count - 1, before_cell = level.sight_cell[v], cell = 0, row = -1;
+	uint8_t *rows;
+
+	level.sight_cell[v] = 0;
+	if (!sight || !view->eye_open)
+		return NULL;
+	for (int k = 0; k < 3; k++)
+	{
+		float place = (renderer.eye[k] - sight->origin[k]) * sight->per_unit[k];
+
+		if (!(place >= 0.f && place < (float)sight->cells[k]))
+			return NULL;
+		cell = cell * sight->cells[k] + (int)place;
+	}
+	if (!sight->rows[cell])
+		return NULL;
+	level.sight_cell[v] = cell + 1;
+	if (level.objects && level.objects->with_row[cell >> 5] << (cell & 31) >> 31)
+		row = sight_rows_before()[cell >> 5] +
+			__builtin_popcount(level.objects->with_row[cell >> 5] >> (31 - (cell & 31)) >> 1);
+	if (level.objects && row >= level.objects->row_count)
+		row = -1;
+	if (level.sight_rows)
+	{
+		rows = level.sight_rows + v * (sight->row_bytes + level.objects->row_bytes);
+		if (row >= 0)
+			level.objects_seen = rows + sight->row_bytes;
+		/* (some 20 us on the mean, each time that an eye enters a cell) */
+		if (before_cell != cell + 1)
+		{
+			sight_unpack(rows, (const uint16_t *)(sight->rows +
+				((sight->cells[0] * sight->cells[1] * sight->cells[2] + 1) & ~1)), sight->rows[cell] - 1, sight->row_bytes);
+			if (row >= 0)
+				sight_unpack(rows + sight->row_bytes, sight_rows_before() + sight_words(sight), row, level.objects->row_bytes);
+		}
+		return rows;
+	}
+	if (row >= 0)
+		level.objects_seen = (const uint8_t *)(sight_rows_before() + sight_words(sight)) + row * level.objects->row_bytes;
+	return sight->rows + sight->cells[0] * sight->cells[1] * sight->cells[2] +
+		(sight->rows[cell] - 1) * sight->row_bytes;
+}
+
+/* whether a row has a batch in it */
+static inline int in_sight(const uint8_t *row, int b)
+{
+	return !row || row[b >> 3] >> (7 - (b & 7)) & 1;
+}
+
+/* (world units: more than the fixed point of what is drawn moves it) */
+#define HIDDEN_MARGIN .05f
+
+/* the box (1/64 world unit) about all that an object's nodes draw, where they
+are drawn; 0 if that is not known. (The game's own sphere does not do: some
+models reach out of theirs, and a pine fills a tenth of its) */
+static int object_box(const struct n64_object *object, int model_index, const struct model_record *model, float *low,
+	float *high)
+{
+	const struct node_box *boxes = boxes_of(model_index);
+	float unit = 0.5f / MODEL_SCALE;
+
+	for (int k = 0; k < 3; k++)
+	{
+		low[k] = 1e9f;
+		high[k] = -1e9f;
+	}
+	for (int n = 0; n < model->node_count; n++)
+	{
+		const struct node_box *box = &boxes[n];
+		const float *m = object->node_matrices + n * 13;
+		float middles[3], halves[3];
+
+		if (box->low[0] > box->high[0])
+			continue;
+		if (n >= object->node_count)
+			return 0;
+		for (int k = 0; k < 3; k++)
+		{
+			middles[k] = (box->high[k] + box->low[k]) * unit * m[0];
+			halves[k] = (box->high[k] - box->low[k]) * unit * m[0];
+		}
+		for (int k = 0; k < 3; k++)
+		{
+			float place = m[10 + k] + middles[0] * m[1 + k] + middles[1] * m[4 + k] + middles[2] * m[7 + k];
+			float reach = halves[0] * fabsf(m[1 + k]) + halves[1] * fabsf(m[4 + k]) + halves[2] * fabsf(m[7 + k]);
+
+			if (place - reach < low[k])
+				low[k] = place - reach;
+			if (place + reach > high[k])
+				high[k] = place + reach;
+		}
+	}
+	for (int k = 0; k < 3; k++)
+	{
+		low[k] = (low[k] - HIDDEN_MARGIN) * 64.f;
+		high[k] = (high[k] + HIDDEN_MARGIN) * 64.f;
+	}
+	return 1;
+}
+
+static int in_piece(const struct sight_piece *piece, const float *low, const float *high)
+{
+	return low[0] >= piece->low[0] && low[1] >= piece->low[1] && low[2] >= piece->low[2] && high[0] <= piece->high[0] &&
+		high[1] <= piece->high[1] && high[2] <= piece->high[2];
+}
+
+/* whether the level itself hides an object from the view's eye, all of it: its
+box lies in a piece, or over squares, that the eye's place sees nothing of
+(struct sight_objects). A piece is where scenery stands or an item lies: a
+body, a vehicle and a projectile are never looked for there. Not known, so
+drawn: where the eye has no row; a model never loaded, whose reach is not known;
+a flare's shell and a big head, which are drawn larger than their nodes; and what
+is not wholly in such air */
+static int object_hidden(const struct n64_object *object, int model_index, const struct model_record *model)
+{
+	const struct sight_objects *objects = level.objects;
+	const uint8_t *seen = level.objects_seen;
+	const struct sight_square *squares, *middle;
+	float low[3], high[3];
+	uint8_t *slot;
+	int boxed = 0, first[2], last[2];
+
+	if (!seen || renderer.first_person || !models.loaded[model_index].boxed || object->flare || object->head_node >= 0)
+		return 0;
+	/* (looked for once, and now and then again: a slot can change hands) */
+	slot = &level.object_pieces[object->key & (OBJECT_PIECES - 1)];
+	if (object->still && (!*slot || !((renderer.frame_index ^ object->key) & 127)))
+	{
+		const struct sight_piece *pieces = sight_pieces();
+		int piece = 0;
+
+		if (!(boxed = object_box(object, model_index, model, low, high)))
+			return 0;
+		while (piece < objects->piece_count && !in_piece(&pieces[piece], low, high))
+			piece++;
+		*slot = piece < objects->piece_count && piece < 254 ? piece + 2 : 1;
+	}
+	if (object->still && *slot > 1)
+	{
+		int piece = *slot - 2;
+
+		if (in_sight(seen, piece))
+			return 0;
+		if (!boxed && !(boxed = object_box(object, model_index, model, low, high)))
+			return 0;
+		if (in_piece(&sight_pieces()[piece], low, high))
+			return 1;
+	}
+	/* (most of what is in view is in sight, or on another floor: its middle's
+	square tells) */
+	squares = sight_squares();
+	for (int k = 0; k < 2; k++)
+	{
+		float place = (object->center[k] - objects->origin[k]) * objects->per_unit;
+
+		if (!(place >= 0.f && place < (float)objects->squares[k]))
+			return 0;
+		first[k] = (int)place;
+	}
+	middle = &squares[first[0] * objects->squares[1] + first[1]];
+	if (middle->bit == 0xFFFF || in_sight(seen, middle->bit) || object->center[2] * 64.f < middle->low ||
+		object->center[2] * 64.f > middle->high || (!boxed && !object_box(object, model_index, model, low, high)))
+		return 0;
+	for (int k = 0; k < 2; k++)
+	{
+		float from = (low[k] * (1.f / 64.f) - objects->origin[k]) * objects->per_unit;
+		float to = (high[k] * (1.f / 64.f) - objects->origin[k]) * objects->per_unit;
+
+		if (!(from >= 0.f && to >= from && to < (float)objects->squares[k]))
+			return 0;
+		first[k] = (int)from;
+		last[k] = (int)to;
+	}
+	for (int x = first[0]; x <= last[0]; x++)
+	{
+		for (int y = first[1]; y <= last[1]; y++)
+		{
+			const struct sight_square *square = &squares[x * objects->squares[1] + y];
+
+			if (square->bit == 0xFFFF || low[2] < square->low || high[2] > square->high || in_sight(seen, square->bit))
+				return 0;
+		}
+	}
+	return 1;
 }
 
 /* Level clusters are the BSP's: a map of one cluster (Hang 'em High,
@@ -3911,7 +4450,7 @@ static int compare_batch_centers(const void *a, const void *b)
 	return (x->minimum[group_axis] + x->maximum[group_axis]) - (y->minimum[group_axis] + y->maximum[group_axis]);
 }
 
-static void split_level_group(uint16_t *list, int count, int *group_count, int maximum_groups)
+static __attribute__((cold)) void split_level_group(uint16_t *list, int count, int *group_count, int maximum_groups)
 {
 	int low[3] = {INT16_MAX, INT16_MAX, INT16_MAX}, high[3] = {INT16_MIN, INT16_MIN, INT16_MIN};
 
@@ -4078,7 +4617,7 @@ void n64_render_set_players(int count)
 	forget_converted_matrices();
 }
 
-int n64_render_load_level(const char *map_name, int low)
+__attribute__((cold)) int n64_render_load_level(const char *map_name, int low)
 {
 	char path[64];
 	FILE *file = NULL;
@@ -4233,6 +4772,8 @@ int n64_render_load_level(const char *map_name, int low)
 	/* (a streamed level is culled by its chunks instead) */
 	if (!level.stream)
 		build_level_groups();
+	/* (its check is of the strips as they are in the file) */
+	load_level_sight(path);
 	/* the strips' indices made into tiny3d's vertex cache addresses, once
 	(the RSP reads them by DMA: written back after) -- recorded blocks of
 	the triangles cost Sidewinder 275 KB, the indices ~40 */
@@ -5252,6 +5793,7 @@ static __attribute__((noinline)) int batch_in_frustum(const T3DFrustum *frustum,
 
 static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 {
+	const uint8_t *sight;
 	int visible_count = 0;
 	int material_count;
 	int tiled;
@@ -5267,7 +5809,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	fog_end_squared_units = renderer.fog_end * WORLD_SCALE * renderer.fog_end * WORLD_SCALE;
 	material_count = level.header->material_count;
 	/* the batches in view (the eye's potentially visible set of clusters,
-	the frustum)... */
+	the frustum), but those the level itself hides from the eye's place... */
+	sight = level_sight_row(view);
 	for (int c = 0; c < level.header->cluster_count; c++)
 	{
 		struct level_cluster *cluster = &level.clusters[c];
@@ -5340,7 +5883,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]))
 		{
 			for (int b = cluster->first_batch; b < cluster->first_batch + cluster->batch_count; b++)
-				level.visible[visible_count++] = (uint16_t)b;
+				if (in_sight(sight, b))
+					level.visible[visible_count++] = (uint16_t)b;
 			continue;
 		}
 		/* a big cluster partly in view: its groups first, then the
@@ -5365,7 +5909,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 						group->maximum[0], group->maximum[1], group->maximum[2]))
 				{
 					for (int i = 0; i < group->count; i++)
-						level.visible[visible_count++] = list[i];
+						if (in_sight(sight, list[i]))
+							level.visible[visible_count++] = list[i];
 					continue;
 				}
 				/* (the group's box is its batches' boxes together, exactly:
@@ -5374,6 +5919,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 
 				for (int i = 0; i < group->count; i++)
 				{
+					if (!in_sight(sight, list[i]))
+						continue;
 					struct level_batch *batch = &level.batches[list[i]];
 
 					if (batch_in_frustum(&viewport->viewFrustum, batch->minimum, batch->maximum, inside) &&
@@ -5394,6 +5941,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 		}
 		for (int b = cluster->first_batch; b < cluster->first_batch + cluster->batch_count; b++)
 		{
+			if (!in_sight(sight, b))
+				continue;
 			struct level_batch *batch = &level.batches[b];
 
 			if (batch_in_frustum(&viewport->viewFrustum, batch->minimum, batch->maximum, inside) &&
@@ -5576,6 +6125,7 @@ void n64_render_view(const struct n64_view *view)
 	renderer.eye[0] = view->position[0];
 	renderer.eye[1] = view->position[1];
 	renderer.eye[2] = view->position[2];
+	level.objects_seen = NULL;
 	renderer.pixels_per_unit = (view->y1 - view->y0) * 0.5f / tanf(view->vertical_field_of_view * 0.5f);
 	eye = (T3DVec3){{view->position[0] * WORLD_SCALE, view->position[1] * WORLD_SCALE, view->position[2] * WORLD_SCALE}};
 	target = (T3DVec3){{eye.v[0] + view->forward[0] * WORLD_SCALE, eye.v[1] + view->forward[1] * WORLD_SCALE,
@@ -6996,7 +7546,7 @@ static void render_object(const struct n64_object *object)
 	T3DMat4FP *matrices;
 	T3DVec3 center;
 	int node_count;
-	int far;
+	int far, hidden;
 	float flare_distance_squared = 0.f;
 	/* (debug flags looked up once: asked for each object in each view) */
 	static int no_objects = -1, first_person_far = -1;
@@ -7052,6 +7602,9 @@ static void render_object(const struct n64_object *object)
 	standin_queueing = NULL;
 	if (node_count <= 0 || !MATRICES_FIT(model->node_count, 1))
 		return;
+	/* (for the game it is in view all the same, and its model is kept, as
+	before) */
+	hidden = object_hidden(object, model - models.models, model);
 	/* (the view models kept: the weapon, not the arms, n64_render_game.c;
 	on the PC Expansion cartridge only the arms rank with decoration in a
 	first-person view) */
@@ -7102,6 +7655,8 @@ static void render_object(const struct n64_object *object)
 	int loaded_now = load_model(model - models.models, tier, gun_first);
 	loading_lowest = 0;
 	lowest_refused = object->lowest && !loaded_now;
+	if (hidden)
+		return;
 	if (!loaded_now)
 	{
 		if (object->obstacle_definition)
