@@ -45,6 +45,7 @@ a view draws as seen, counts the same.
 
 #include "../src/n64.h"
 #include "n64_vehicle_smooth.h"
+#include "n64_body_smooth.h"
 
 #include <math.h>
 #include <string.h>
@@ -260,8 +261,6 @@ static int vehicle_motion(long vehicle_index, struct smooth_vehicle *e)
 	return 1;
 }
 
-/* the frame's moving vehicles, once a frame (the first view's eye or the
-frame's objects ask first) */
 static int listed(long vehicle_index)
 {
 	int i;
@@ -274,6 +273,8 @@ static int listed(long vehicle_index)
 	return 0;
 }
 
+/* the frame's moving vehicles, and its bodies drawn between their poses, once
+a frame (the first view's eye asks first) */
 static void smooth_frame_begin(void)
 {
 	struct object_iterator iterator;
@@ -303,6 +304,7 @@ static void smooth_frame_begin(void)
 		if (!listed(iterator.index) && vehicle_motion(iterator.index, &smooth[smooth_count]))
 			smooth_count++;
 	}
+	n64_body_smooth_begin();
 }
 
 static struct smooth_vehicle *smooth_of(long vehicle_index)
@@ -339,6 +341,7 @@ void n64_vehicle_smooth_new_map(void)
 		turrets[i].definition_index = NONE;
 	smooth_count = 0;
 	smooth_frame = -1;
+	n64_body_smooth_new_map();
 }
 
 /* a rider's rule (or what it carries): the held group of the vehicle's node
@@ -363,7 +366,17 @@ void n64_vehicle_smooth_object(long object_index, long ultimate_parent, signed c
 
 	*motion = 0;
 	if ((e = smooth_of(ultimate_parent)) == NULL)
+	{
+		/* (a body between its poses, and what it holds) */
+		int body = n64_body_smooth_number(ultimate_parent);
+
+		if (body)
+		{
+			*motion = (signed char)(SMOOTH_VEHICLES + body);
+			*group = (signed char)(object_index == ultimate_parent ? N64_MOTION_VEHICLE : N64_MOTION_RIDER);
+		}
 		return;
+	}
 	*motion = (signed char)(e - smooth + 1);
 	*group = (signed char)(object_index == ultimate_parent ? N64_MOTION_VEHICLE :
 		rider_group(e, object_index, ultimate_parent));
@@ -371,7 +384,8 @@ void n64_vehicle_smooth_object(long object_index, long ultimate_parent, signed c
 
 const struct n64_motion *n64_vehicle_smooth_motion(int motion)
 {
-	return motion > 0 && motion <= smooth_count ? &smooth[motion - 1].motion : NULL;
+	return motion > SMOOTH_VEHICLES ? n64_body_smooth_motion(motion - SMOOTH_VEHICLES) :
+		motion > 0 && motion <= smooth_count ? &smooth[motion - 1].motion : NULL;
 }
 
 void n64_vehicle_smooth_point(long object_index, float *point)
@@ -380,11 +394,21 @@ void n64_vehicle_smooth_point(long object_index, float *point)
 	long ultimate_parent;
 	real p[3];
 
-	if (object_index == NONE || (e = smooth_of(ultimate_parent = object_get_ultimate_parent(object_index))) == NULL)
+	if (object_index == NONE)
 		return;
+	ultimate_parent = object_get_ultimate_parent(object_index);
+	e = smooth_of(ultimate_parent);
 	p[0] = point[0];
 	p[1] = point[1];
 	p[2] = point[2];
+	if (e == NULL)
+	{
+		int body = n64_body_smooth_number(ultimate_parent);
+
+		if (body)
+			n64_motion_point(n64_body_smooth_motion(body), N64_MOTION_RIDER, p, point);
+		return;
+	}
 	n64_motion_point(&e->motion, object_index == ultimate_parent ? N64_MOTION_RIDER :
 		rider_group(e, object_index, ultimate_parent), p, point);
 }
@@ -398,8 +422,28 @@ void n64_vehicle_smooth_view(short local_player_index, float *position)
 	real anchor[3], moved[3];
 	int group = -1, k;
 
-	if (player_index == NONE || (unit_index = player_get(player_index)->unit_index) == NONE ||
-		(parent = object_get(unit_index)->object.parent_object_index) == NONE ||
+	smooth_frame_begin();
+	if (player_index == NONE)
+		return;
+	if ((unit_index = player_get(player_index)->unit_index) == NONE)
+	{
+		/* (a dead player's camera: moved with the body that it looks at,
+		where that is drawn moved) */
+		extern long n64_director_dead_camera_unit(short local_player_index);
+		struct object_datum *seen;
+
+		if ((unit_index = n64_director_dead_camera_unit(local_player_index)) == NONE ||
+			(seen = object_try_and_get(unit_index)) == NULL)
+			return;
+		moved[0] = anchor[0] = seen->object.bounding_sphere_center.x;
+		moved[1] = anchor[1] = seen->object.bounding_sphere_center.y;
+		moved[2] = anchor[2] = seen->object.bounding_sphere_center.z;
+		n64_vehicle_smooth_point(unit_index, moved);
+		for (k = 0; k < 3; k++)
+			position[k] += moved[k] - anchor[k];
+		return;
+	}
+	if ((parent = object_get(unit_index)->object.parent_object_index) == NONE ||
 		(e = smooth_of(object_get_ultimate_parent(unit_index))) == NULL)
 		return;
 	/* (only a camera that follows the rider: first person, or the following

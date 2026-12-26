@@ -321,6 +321,19 @@ director_perspective director_get_perspective(
 	return camera->perspective;
 }
 
+#ifdef HALO_N64
+/* the unit that a dead player's camera looks at (his body, then another
+player), or NONE: port/n64/game/n64_vehicle_smooth.c */
+long n64_director_dead_camera_unit(
+	short local_player_index)
+{
+	struct director *director = director_get(local_player_index);
+
+	return director->camera_proc == (director_camera_update_proc)dead_camera_update ?
+		((struct dead_camera *)director->camera_data)->unit_index : NONE;
+}
+#endif
+
 short director_desired_perspective(
 	long unit_index,
 	director_perspective *perspective)

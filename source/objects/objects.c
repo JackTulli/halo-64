@@ -2538,6 +2538,13 @@ void object_compute_node_matrices(
 		TEST_FLAG(_object_mask_cannot_interpolate, object->object.type) ?
 		cannot_interpolate_node_orientations_storage :
 		(real_orientation *)N64_OBJECT_BLOCK(object, node_orientations);
+	if (object->object.type == _object_type_biped)
+	{
+		/* (its last pose's matrices are still there: port/n64/game/n64_body_smooth.c) */
+		extern void n64_body_pose_made(long object_index, struct object_datum const *object, real_matrix4x3 const *nodes);
+
+		n64_body_pose_made(object_index, object, object_nodes);
+	}
 #else
 	real_matrix4x3 *object_nodes = (real_matrix4x3 *)object_header_block_get(object_index, &object->object.node_matrices);
 	real_orientation *node_orientations =

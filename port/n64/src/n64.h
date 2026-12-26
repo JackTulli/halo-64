@@ -345,12 +345,25 @@ a vehicle between its physics steps, and what rides it). Each node is
 turned by turn (rows; only if turns) about pivot, then moved by move. The
 vehicle's own nodes in held_nodes[g] (a gunned turret, held on its aim)
 are moved by held_move[g] alone. Draw only: the game's matrices stay as
-they are. */
+they are. A body between its poses (n64_body_smooth.c) is turned about the
+vertical alone (turns N64_MOTION_LEVEL), and its legs' joints first go on
+by themselves (legs) */
 #define N64_MOTION_GROUPS 4
+#define N64_MOTION_LEVEL 2
+#define N64_LEG_NODES 6
+struct n64_leg_motion
+{
+	/* hip, knee, ankle of each leg: a bit each, the nodes, how far each goes
+	on, and the small turn (an axis as long as its angle) of the bone under it */
+	unsigned long nodes[2];
+	signed char node[N64_LEG_NODES];
+	float on[N64_LEG_NODES][3], bend[N64_LEG_NODES][3];
+};
 struct n64_motion
 {
 	float turn[9], pivot[3], move[3];
 	int turns;
+	const struct n64_leg_motion *legs;
 	int held_count;
 	unsigned long held_nodes[N64_MOTION_GROUPS][2];
 	float held_move[N64_MOTION_GROUPS][3];
@@ -366,6 +379,9 @@ by motion, by group's rule, until NULL: set around one object's draw. The
 game's matrices are not changed; its bounding sphere stays the game's (a
 view culls by the game's places and eye, n64_render_view_cull_eye) */
 void n64_render_set_motion(const struct n64_motion *motion, int group);
+/* the same with a motion that find gives for its number, asked for only if
+the object is drawn: one out of the view costs nothing */
+void n64_render_find_motion(const struct n64_motion *(*find)(int number), int number, int group);
 /* point p (world units) moved as a rider's point by motion (group: a held
 group's move alone, else turned and moved) */
 void n64_motion_point(const struct n64_motion *motion, int group, const float *p, float *out);
