@@ -221,6 +221,10 @@ static struct
 	unsigned long color;
 	real opaque_distance;
 	real start;
+	/* Halo's own, for a level with its far hills: its colour, where it starts
+	and where it would be opaque, as dense as it grows */
+	unsigned long halo_color;
+	real halo_start, halo_end;
 } n64_fog;
 
 static void n64_fog_for_new_map(
@@ -233,6 +237,9 @@ static void n64_fog_for_new_map(
 	n64_fog.color = 0x60708C;
 	n64_fog.opaque_distance = 0.f;
 	n64_fog.start = N64_FOG_START;
+	n64_fog.halo_color = n64_fog.color;
+	n64_fog.halo_start = 1000.f;
+	n64_fog.halo_end = 2000.f;
 	n64_render_set_sky(NULL);
 	if (sky)
 	{
@@ -244,6 +251,13 @@ static void n64_fog_for_new_map(
 		/* (a sky without fog has a black colour: the default then) */
 		if (r + g + b > 48)
 			n64_fog.color = (r << 16) | (g << 8) | b;
+		n64_fog.halo_color = (r << 16) | (g << 8) | b;
+		if (sky->outdoor_fog.maximum_density > 0.f && sky->outdoor_fog.opaque_distance > sky->outdoor_fog.start_distance)
+		{
+			n64_fog.halo_start = sky->outdoor_fog.start_distance;
+			n64_fog.halo_end = n64_fog.halo_start +
+				(sky->outdoor_fog.opaque_distance - n64_fog.halo_start) / PIN(sky->outdoor_fog.maximum_density, 0.01f, 1.f);
+		}
 		if (sky->outdoor_fog.maximum_density >= 1.f && sky->outdoor_fog.opaque_distance > 1.f)
 			n64_fog.opaque_distance = sky->outdoor_fog.opaque_distance;
 		snprintf(line, sizeof(line), "n64: fog %06lx (Halo's: density %.2f, %.1f to %.1f)", n64_fog.color,
@@ -280,6 +294,7 @@ static void n64_fog_for_views(
 	if (n64_fog.opaque_distance > 0.f && n64_fog.opaque_distance < distance)
 		distance = n64_fog.opaque_distance;
 	n64_render_set_fog(n64_fog.color, distance * n64_fog.start, distance);
+	n64_render_set_horizon_fog(n64_fog.halo_color, n64_fog.halo_start, n64_fog.halo_end);
 }
 
 /* the dots' colours found, by projectile definition (n64_projectile_dot_color;

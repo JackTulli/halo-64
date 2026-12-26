@@ -432,6 +432,11 @@ void n64_render_set_clear_color(unsigned long rgb);
 reached at end, nothing drawn past it (the frame cleared to the colour);
 end 0: no fog, the views' own far planes */
 void n64_render_set_fog(unsigned long rgb, float start, float end);
+/* after n64_render_set_fog: Halo's own fog, for a level with its far hills in
+memory (rom:/levels/<map>.hzn, n64_horizon.h), whose views then show all of it;
+for any other nothing. What the game reckons its views show stays
+n64_render_set_fog's (n64_render_visible_range) */
+void n64_render_set_horizon_fog(unsigned long rgb, float start, float end);
 /* the sky behind the views, while there is fog: its colours (0xRRGGBB) at
 0, 15, 30, 50 and 90 degrees above the horizon (N64_SKY_STOPS), or NULL:
 the fog's colour alone */

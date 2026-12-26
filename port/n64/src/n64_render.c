@@ -286,6 +286,8 @@ static struct
 	/* by cluster, the box its batches' own boxes make together (N64 units,
 	frustum_planes_inside) */
 	int16_t (*cluster_boxes)[6];
+	/* the level simplified for the distance, or NULL (n64_horizon.h) */
+	struct level_horizon *horizon;
 	/* a streamed level (version 5): the file, its chunks, each chunk's data
 	in memory (NULL: not read) and the frame it was last drawn in, each
 	batch's chunk, the bytes in memory and read */
@@ -699,6 +701,14 @@ static struct
 	float z_near, z_far;
 	int local_player;
 	int world_particles_drawn;
+	/* how far the game's views show anything as the game reckons
+	(n64_render_visible_range), and where they begin to fade: the fog that it
+	asked for; whether this frame's views draw the level's far hills past it, in
+	Halo's fog (n64_render_set_horizon_fog), and that fog's colour (what is
+	behind the hills keeps fog_color) */
+	float visible_range, near_fog_start;
+	int horizon;
+	color_t horizon_color;
 } renderer;
 
 /* the game's last tick, in microseconds (n64_game.c), for the counter */
@@ -713,6 +723,8 @@ void n64_render_set_clear_color(unsigned long rgb)
 }
 
 static void load_models(const char *map_name);
+static void load_level_horizon(const char *level_path);
+static void free_horizon_modes(void);
 static void flush_draws(void);
 static void standin_load(const char *map_name);
 static void standin_unload(void);
@@ -778,6 +790,9 @@ void n64_render_set_fog(unsigned long rgb, float start, float end)
 	renderer.fog_color = RGBA32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 0xFF);
 	renderer.fog_start = start;
 	renderer.fog_end = end;
+	renderer.near_fog_start = start;
+	renderer.visible_range = end;
+	renderer.horizon = 0;
 }
 
 /* ---------- the sky behind a view (n64_render_set_sky) */
@@ -872,7 +887,7 @@ static void apply_fog(void)
 		return;
 	t3d_fog_set_range(renderer.fog_start * WORLD_SCALE, renderer.fog_end * WORLD_SCALE);
 	t3d_fog_set_enabled(true);
-	rdpq_set_fog_color(renderer.fog_color);
+	rdpq_set_fog_color(renderer.horizon ? renderer.horizon_color : renderer.fog_color);
 }
 
 /* 0 the whole width, 1 medium (the 3D at four fifths of the view's width:
@@ -1475,7 +1490,7 @@ fog, else the far plane (n64_render_game.c's 200) -- effects.c leaves out
 what no view could show */
 float n64_render_visible_range(void)
 {
-	return renderer.fog ? renderer.fog_end : 200.f;
+	return renderer.fog ? renderer.visible_range : 200.f;
 }
 
 int n64_render_screen_width(void)
@@ -2612,6 +2627,7 @@ void n64_render_set_antialias(int on)
 	want_antialias = on;
 	rspq_wait();
 	record_model_modes(1);
+	free_horizon_modes();
 	for (int fog = 0; level.data && fog < 2; fog++)
 	{
 		for (int m = 0; level.material_blocks[fog] && m < level.header->material_count; m++)
@@ -3771,6 +3787,8 @@ void n64_render_unload_level(void)
 		free(level.cluster_first_group);
 		free(level.cluster_group_count);
 		free(level.cluster_boxes);
+		free_horizon_modes();
+		free(level.horizon);
 		for (int i = 0; i < level.header->texture_count; i++)
 		{
 			if (level.sprites && level.sprites[i])
@@ -4245,6 +4263,7 @@ int n64_render_load_level(const char *map_name, int low)
 	}
 	if (!level.stream && !streamed) data_cache_hit_writeback(level.indices, level.header->indices_size);
 	debugf("n64: level strips ready, %lu KB of heap left\n", n64_heap_free() / 1024);
+	load_level_horizon(path);
 	level.sprites = calloc(level.header->texture_count ? level.header->texture_count : 1, sizeof(sprite_t *));
 	if (!level.sprites) n64_fatal("no memory for native level texture table");
 	for (int i = 0; i < level.header->texture_count; i++)
@@ -5038,6 +5057,30 @@ static void geometry_next_region(void)
 	level.geometry_region = next;
 }
 
+/* a batch's vertices, then its triangles: strips in tiny3d's form
+(convert_level_strips) */
+static void draw_vertices_and_strips(const T3DVertPacked *vertices, int vertex_count, uint8_t *chunk)
+{
+	t3d_vert_load(vertices, 0, vertex_count);
+	/* (measuring, "debug_level_parts=1": the vertices alone) */
+	while (debug_level_parts != 1)
+	{
+		uint16_t count = ((uint16_t *)chunk)[0], more = ((uint16_t *)chunk)[1];
+
+		/* the last strip with the triangles' sync: tiny3d's strip command
+		runs on into its sync command (T3DCmd_TriDraw_Strip), one RSP
+		command fewer a batch */
+		if (!more)
+		{
+			t3d_tri_draw_strip_and_sync((int16_t *)(chunk + 8), count);
+			return;
+		}
+		t3d_tri_draw_strip((int16_t *)(chunk + 8), count);
+		chunk += 8 + ((count * 2 + 7) & ~7);
+	}
+	t3d_tri_sync();
+}
+
 static void draw_batch(int b)
 {
 	const struct level_batch *batch = &level.batches[b];
@@ -5112,25 +5155,10 @@ static void draw_batch(int b)
 		vertices = level.vertices + batch->vertex_pair_offset;
 		chunk = level.indices + batch->index_offset;
 	}
-	t3d_vert_load(vertices, 0, batch->vertex_count);
-	/* (measuring, "debug_level_parts=1": the vertices alone) */
-	while (debug_level_parts != 1)
-	{
-		uint16_t count = ((uint16_t *)chunk)[0], more = ((uint16_t *)chunk)[1];
-
-		/* the last strip with the triangles' sync: tiny3d's strip command
-		runs on into its sync command (T3DCmd_TriDraw_Strip), one RSP
-		command fewer a batch */
-		if (!more)
-		{
-			t3d_tri_draw_strip_and_sync((int16_t *)(chunk + 8), count);
-			return;
-		}
-		t3d_tri_draw_strip((int16_t *)(chunk + 8), count);
-		chunk += 8 + ((count * 2 + 7) & ~7);
-	}
-	t3d_tri_sync();
+	draw_vertices_and_strips(vertices, batch->vertex_count, chunk);
 }
+
+#include "n64_horizon.h"
 
 /* a box wholly inside the frustum (its corner nearest each plane's
 outside within it) */
@@ -5401,6 +5429,9 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				level.visible[visible_count++] = (uint16_t)b;
 		}
 	}
+	/* (before the level's far hills the near ones of them) */
+	if (renderer.horizon)
+		visible_count = horizon_near_batches(level.horizon, visible_count);
 	/* ...drawn a material at a time: changing material runs rdpq's RSP
 	code in place of tiny3d's and back, which cost more than the batch
 	itself when the materials alternated cluster by cluster */
@@ -5419,6 +5450,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	product by 1 and 0 exact, at a matrix push and pop a view) */
 	for (int pass = 0; pass < 3; pass++)
 	{
+		if (pass == 1 && renderer.horizon)
+			draw_horizon(level.horizon, &viewport->viewFrustum);
 		for (int m = 0; m < material_count; m++)
 		{
 			int first = m ? level.material_starts[m - 1] : 0;
@@ -5637,10 +5670,19 @@ void n64_render_view(const struct n64_view *view)
 		toward the eye, and the objects in front of them then cover them
 		(after the objects, the pull showed them over a player against the
 		wall) */
-		struct n64_particle_view marks;
+		struct n64_particle_view marks, near_marks;
 
 		particle_view(&marks, 0);
-		n64_paint_draw(&marks);
+		/* (before a level's far hills they fade out where a view without
+		those ends: a mark is a pixel there, and after a fight there are
+		dozens) */
+		near_marks = marks;
+		if (renderer.horizon)
+		{
+			near_marks.fog_start = renderer.near_fog_start;
+			near_marks.fog_end = renderer.visible_range;
+		}
+		n64_paint_draw(&near_marks);
 		/* (SCREEN CHEAT: a shooter's shadow, its body unseen -- on the
 		level, under whatever stands in front of it, as the decals) */
 		if (n64_screen_cheat_shadows)
@@ -5793,7 +5835,7 @@ int n64_render_dynamic_view(struct n64_particle_view *view, unsigned long *fog_r
 	if (!renderer.view_count || renderer.first_person)
 		return 0;
 	particle_view(view, 0);
-	*fog_rgba = color_to_packed32(renderer.fog_color);
+	*fog_rgba = color_to_packed32(renderer.horizon ? renderer.horizon_color : renderer.fog_color);
 	*frame = renderer.frame_index;
 	return 1;
 }
@@ -7030,7 +7072,7 @@ static void render_object(const struct n64_object *object)
 		flare_distance_squared = distance_squared;
 
 		/* wholly past the fog's end (before the frustum: the cheaper test) */
-		if (renderer.fog && distance_squared > (renderer.fog_end + radius) * (renderer.fog_end + radius))
+		if (renderer.fog && distance_squared > (renderer.visible_range + radius) * (renderer.visible_range + radius))
 			return;
 		if (distance_squared > radius * radius)
 		{
