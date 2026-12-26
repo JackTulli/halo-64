@@ -109,6 +109,13 @@ MATERIAL_BLEND = 2048
 # natural terrain whose colour map is in tiles of its own (terrain_tiles.py:
 # a tile a batch, the lightmap baked in), the detail map drawn over them
 MATERIAL_TILED = 4096
+# a pit's mist (level_mist.py), drawn before the level and without depth: an
+# untextured material that says "detail", the level's first
+MATERIAL_MIST = MATERIAL_UNTEXTURED | MATERIAL_DETAIL
+# half the side of the box that the mist's clusters and batches get in the
+# file: every eye is in it, and the renderer draws them at any distance (world
+# units: what a batch's coordinates hold)
+EVERYWHERE = 511.0
 # a chicago water's falls (its first map a mask: Damnation's and Timberland's
 # waterfalls; not the campaign's): water drawn at the renderer's FALLS_ALPHA,
 # about 0.70 -- Halo's sheet over its middle, from the shader's data -- in
@@ -2086,8 +2093,11 @@ class LevelBuilder:
     def write(self, path, bsp_tag):
         # (not a Custom Edition map that has the name of one of its maps)
         self.mist = None if self.custom else level_mist.read(self.map, self.defs)
+        if self.mist and self.mist.fills_pit:
+            # (the first material is drawn first)
+            self.add_material(-1, MATERIAL_MIST)
         clusters, surface_info = self.build(bsp_tag)
-        misty = level_mist.bake(self, surface_info, self.mist) if self.mist else 0
+        misty = level_mist.add(self, clusters, surface_info, self.mist) if self.mist else 0
         self.fit_detail_scales(surface_info)
         streamed = getattr(self, "streamed", False)
         # natural terrain's tiles: every terrain triangle, for the light
@@ -2131,6 +2141,8 @@ class LevelBuilder:
                             hi[k] = max(hi[k], v[0][k])
             if lo[0] == math.inf:
                 lo = hi = [0.0, 0.0, 0.0]
+            elif self.materials[out_batches[first][0]][1] == MATERIAL_MIST:
+                lo, hi = [-EVERYWHERE] * 3, [EVERYWHERE] * 3
             if streamed:
                 # (the cluster's batches in chunks of near ones: chunk_batches)
                 ordered = self.chunk_batches(out_batches[first:])
@@ -2200,6 +2212,8 @@ class LevelBuilder:
             index_data += strip_chunks(tris)
             lo = [max(-32768, min(32767, int(math.floor(min(v[0][k] for v in verts) * POSITION_SCALE)))) for k in range(3)]
             hi = [max(-32768, min(32767, int(math.ceil(max(v[0][k] for v in verts) * POSITION_SCALE)))) for k in range(3)]
+            if flags == MATERIAL_MIST:
+                lo, hi = [int(-EVERYWHERE * POSITION_SCALE)] * 3, [int(EVERYWHERE * POSITION_SCALE)] * 3
             batch_records.append((material, len(verts), len(tris), pair_offset, index_offset, lo, hi))
 
         # a streamed level (version 5: a campaign level, too big to keep in

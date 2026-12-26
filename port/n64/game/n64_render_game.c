@@ -259,6 +259,13 @@ static void n64_fog_for_new_map(
 			n64_render_set_sky(n64_skies[i].colors);
 		}
 	}
+#ifdef HALO_N64_PC_EXPANSION
+	/* (Gephyrophobia's walls are near black in Halo, whose haze there is at
+	most a tenth of its colour: that colour whole, a night blue, was a bright
+	edge over the mist in its pit) */
+	if (!strcmp(n64_loaded_map_name(), "gephyrophobia"))
+		n64_fog.color = 0x07070C;
+#endif
 #ifdef HALO_N64_CUSTOM_MAPS
 	/* (a map named rainbow_road, Custom Edition's Rainbow Road, in space:
 	its sky is a model of stars on black, which the N64 does not draw, and

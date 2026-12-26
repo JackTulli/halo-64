@@ -9,7 +9,7 @@ from unittest import mock
 
 from PIL import Image
 
-from tools.n64 import level_mist
+from tools.n64 import level, level_mist
 from tools.n64.level import LevelBuilder, Terrain, Texture
 
 CURVE = [0.0, 0.25, 0.75, 1.0]
@@ -31,6 +31,26 @@ def builder(tint=(1.0, 1.0, 1.0), detail=1.0):
     same = ([1.0] * 3, [0.0] * 3)
     b.detail_tint = lambda tag, blended: (([detail] * 3, [0.0] * 3), same, same)
     return b
+
+
+# the box that every eye is in
+EVERYWHERE = [-level.EVERYWHERE] * 3 + [level.EVERYWHERE] * 3
+# a pit's mist, 20 under the level's zero
+PIT = level_mist.Mist(-20.0, (0.2, 0.6, 1.0), 1.0, 20.0, CURVE, True)
+
+
+def pit():
+    """a square pit from 5 to -60 with a pier in it, and a deck over it:
+    (surfaces, clusters) without their material"""
+    def tube(half, facing):
+        ring = [(-half, -half), (half, -half), (half, half), (-half, half)][::facing]
+        low, high = ([vertex(*p, z) for p in ring] for z in (-60, 5))
+        return [t for i in range(4) for k in [(i + 1) % 4] for t in (
+            (low[i], high[k], low[k]), (low[i], high[i], high[k]))]
+
+    ground = [(vertex(-40, -40, -60), vertex(40, -40, -60), vertex(40, 40, -60))]
+    deck = [(vertex(-4, -4, 5), vertex(4, -4, 5), vertex(4, 4, 5))]
+    return [tube(40, 1), tube(4, -1), ground, deck], [([0, 2], (0,)), ([1], (1, 2)), ([3], (3,))]
 
 
 class MistTests(unittest.TestCase):
@@ -111,6 +131,57 @@ class MistTests(unittest.TestCase):
             self.assertEqual(len(b.split_by_lightmap(floor)), pieces)
             self.assertEqual(len(b.split_by_lightmap(wall)), 4)
 
+    def test_a_pit_is_emptied_and_its_mist_stands_in_it(self):
+        """the level ends a little under the plane, on no more triangles; under
+        that a room and a pier of mist"""
+        def normal(t):
+            a, b = ([t[i][0][k] - t[1][0][k] for k in range(3)] for i in (2, 3))
+            return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+        b = builder()
+        b.materials.insert(0, (-1, level_mist.MATERIAL_MIST))
+        b.material_tint, b.material_terrain = b.material_tint * 2, b.material_terrain * 2
+        surfaces, clusters = pit()
+        surfaces = [[(1,) + t for t in s] for s in surfaces] + [None]
+        count = level_mist.add(b, clusters, surfaces, PIT)
+        top, bottom = (-20 - 20 * share for share in (level_mist.FIRST, level_mist.LAST))
+        self.assertEqual([len(s) for s in surfaces[:4]], [8, 8, 0, 1])
+        self.assertEqual(min(v[0][2] for s in surfaces[:4] for t in s for v in t[1:]), top)
+        self.assertEqual([c[1] for c in clusters[3:]], [[0, 1, 2]] * 2)
+        room, pier = (surfaces[c[0][0]] for c in clusters[3:])
+        self.assertEqual(len(room) + len(pier), count)
+        self.assertEqual({t[0] for t in room + pier}, {0})
+        # (more than a picture point at 55 units: level_mist.JOIN)
+        self.assertGreater(level_mist.JOIN, 0.2)
+        for part, half, facing, over in ((room, 40, -1, 0), (pier, 4, 1, level_mist.JOIN)):
+            for t in part:
+                middle = [sum(v[0][k] for v in t[1:]) / 3 for k in (0, 1)]
+                n = normal(t)
+                if n[2]:
+                    self.assertGreater(n[2], 0)
+                else:
+                    self.assertGreater((n[0] * middle[0] + n[1] * middle[1]) * facing, 0)
+                for v in t[1:]:
+                    self.assertIn(v[0][2], (top + over, bottom))
+                    self.assertAlmostEqual(max(abs(v[0][0]), abs(v[0][1])) if v[0][:2] != (0, 0) else half, half, 1)
+                    self.assertEqual(v[3], PIT.colour if v[0][2] == bottom else (0.4, 0.4, 0.4))
+
+    def test_a_leaning_wall_is_cut_along_its_steepest_edge(self):
+        """and the wall beside it is moved to the same place: no gap"""
+        foot, near, far, side = vertex(-10, 0, -60), vertex(-20, 0, 5), vertex(20, 0, 5), vertex(20, 30, 5)
+        surfaces = [[(0, foot, far, near)], [(0, foot, side, far)]]
+        crossings, touched = level_mist.empty(builder(), surfaces, -34.0)
+        self.assertEqual(touched, {0, 1})
+        for ((_, *corners),), kept in zip(surfaces, ((far, near), (side, far))):
+            self.assertEqual(tuple(corners[1:]), kept)
+            for a, c in zip(corners[0][0], (-14.0, 0.0, -34.0)):
+                self.assertAlmostEqual(a, c)
+        for a, c in zip(sorted(crossings[0][:2])[0], (-14.0, 0.0)):
+            self.assertAlmostEqual(a, c)
+
+    def test_the_mists_material_is_the_levels(self):
+        self.assertEqual(level_mist.MATERIAL_MIST, level.MATERIAL_MIST)
+
 
 FIELDS = {
     "ScenarioStructureBSP": {"fog planes": 0, "fog palette": 12},
@@ -149,6 +220,8 @@ class ReadTests(unittest.TestCase):
         self.assertEqual((mist.height, mist.density, mist.depth), (0.25, 0.5, 2.0))
         for a, c in zip(mist.colour, (0.2, 0.6, 1.0)):
             self.assertAlmostEqual(a, c, 6)
+        self.assertFalse(mist.fills_pit)
+        self.assertTrue(self.read(name="gephyrophobia").fills_pit)
         self.assertEqual(mist.curve, [round(share * 255) / 255 for share in CURVE])
 
     def test_no_mist_for_other_maps_and_planes(self):
@@ -199,6 +272,28 @@ class WriteTests(unittest.TestCase):
             for colour in self.colours(data):
                 for a, c in zip(colour, light):
                     self.assertAlmostEqual(a, c, delta=1)
+
+    def test_a_pits_mist_is_drawn_first_and_from_everywhere(self):
+        """its material is the level's first, its clusters' and batches' boxes
+        hold every eye; what is over it keeps its own"""
+        surfaces, clusters = pit()
+        for depth in (None, 0):
+            data, stats, _ = self.write(PIT, split_depth=depth, surfaces=surfaces, clusters=list(clusters))
+            materials, cluster_count, batches = struct.unpack_from(">3H", data, 14)
+            _, material_at, cluster_at, batch_at = struct.unpack_from(">4I", data, 20)
+            self.assertEqual([struct.unpack_from(">hH", data, material_at + 4 * i) for i in range(materials)],
+                             [(-1, level.MATERIAL_MIST), (0, 0)])
+            order = []
+            for c in range(cluster_count):
+                *box, first, count, _, _ = struct.unpack_from(">6f4H", data, cluster_at + 32 * c)
+                for b in range(first, first + count):
+                    material, *own = struct.unpack_from(">H10x6h", data, batch_at + 24 * b)
+                    order.append(material)
+                    for each in (box, [v / 64 for v in own]):
+                        self.assertEqual(each == EVERYWHERE, material == 0)
+            self.assertEqual(order, sorted(order, reverse=True))
+            self.assertEqual(order.count(0), 2)
+            self.assertEqual(stats["triangles in the mist"], 3 * level_mist.RING + 2 * level_mist.PIER)
 
     def test_a_custom_edition_map_of_the_same_name_has_none(self):
         mist = level_mist.Mist(1.0, (0.2, 0.6, 1.0), 0.5, 2.0, CURVE)
