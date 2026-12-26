@@ -338,6 +338,8 @@ def main(argv=None):
     converter_tools = [posix(N64_INST / "bin" / (name + (".exe" if sys.platform == "win32" else ""))) for name in ("mksprite", "audioconv64", "mkasset")]
     tool_sources = sorted(posix(p) for p in Path("tools/n64").glob("*.py") if converter_source(p)) + [p8_palette]
     tool_sources += sorted(posix(p) for p in definitions.glob("*.json"))
+    # (the program that makes the levels' far hills: level_horizon.py compiles it)
+    tool_sources.append("tools/n64/level_horizon/horizon.c")
 
     def variant(variant_dir, extra_defines, maps, flags, rom, title, campaign, pc_expansion=False, compression=1,
                 program_only=False):

@@ -51,6 +51,8 @@ from tools.n64.version import VERSION  # noqa: E402
 NAME = "Halo64RomBuilder"
 # (mkasset compresses every cartridge's maps: compress_map.py)
 TOOLS = ("mksprite", "audioconv64", "mkdfs", "n64tool", "ed64romconfig", "mkasset")
+# this repository's own (a level's far hills: level_horizon.py)
+OWN_TOOLS = ("horizon",)
 CONVERTERS = ("convert", "ui", "music", "soundbank", "prune", "pc_prepare", "pc_thumbnails", "paint_masks", "decal_bank",
               "compress_map", "fx_pool", "ce_prepare", "animation_decompress")
 PC_TOOLS = tuple("invader-" + name for name in ("extract", "convert", "refactor", "bludgeon", "edit", "sound", "build")) + ("ffmpeg",)
@@ -151,6 +153,9 @@ def main():
     for name in TOOLS:
         if not (args.tools / f"{name}.exe").is_file():
             parser.error(f"missing libdragon tool: {name}.exe (tools/n64/build_windows_tools.sh)")
+    for name in OWN_TOOLS:
+        if not (args.tools / f"{name}.exe").is_file():
+            parser.error(f"missing tool: {name}.exe (tools/n64/build_windows_tools.sh)")
     palette = args.invader / "src" / "bitmap" / "p8" / "p8_palette"
     if not palette.is_file() or palette.stat().st_size != 1024:
         parser.error("Invader src/bitmap/p8/p8_palette must contain exactly 1024 bytes")
@@ -189,7 +194,7 @@ def main():
         # the payload
         payload = stage / "payload"
         (payload / "bin").mkdir(parents=True)
-        for name in TOOLS:
+        for name in TOOLS + OWN_TOOLS:
             shutil.copy2(args.tools / f"{name}.exe", payload / "bin" / f"{name}.exe")
         for cartridge, folder in programs:
             target = payload / "elf" / cartridge
