@@ -719,6 +719,9 @@ def main():
                         help="a Custom Edition map made an Xbox map (tools/n64/ce_prepare.py) for the custom "
                         "cartridge: its compressed animations decoded, its big static models reduced")
     parser.add_argument("--tags-only", action="store_true", help="the tag image alone (measuring)")
+    parser.add_argument("--sight-tables", type=Path, default=Path(__file__).resolve().parents[2] / "sight_tables",
+                        help="a folder of the levels' sight tables (tools/n64/level_sight.py; default: the repository's "
+                        "sight_tables): those made from the same levels go onto the cartridge")
     args = parser.parse_args()
     if args.custom and (args.campaign or args.pc_expansion):
         parser.error("--custom is a cartridge of its own")
@@ -757,6 +760,9 @@ def main():
         low.custom = args.custom
         low.unlit_chicago = True
         stats = low.write(args.filesystem / "levels" / f"{xmap.name}-low.lvl", xmap.bsps[0][0])
+        # which of both levels' batches are seen from where (level_sight.py)
+        from . import level_sight
+        level_sight.install(args.filesystem, xmap.name, args.sight_tables)
         print(f"{xmap.name} low level: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
         from .models import ModelConverter
         # Firefight's Covenant (imported: merge.py): always their lowest

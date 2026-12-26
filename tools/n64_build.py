@@ -501,6 +501,8 @@ def main(argv=None):
             choices = Path("tools/n64/texture_choices.json")
             if choices.is_file():
                 sources.append(posix(choices))
+            # (the level's sight tables: tools/n64/level_sight.py)
+            sources += [posix(p) for p in sorted(Path("sight_tables").glob("*.vis")) if p.stem in (name, f"{name}-low")]
             n.build(outputs, "convert_map", posix(map_source(name)), implicit=tool_sources + converter_tools + sources,
                     variables={"fsdir": q(fsdir), "map": q(out_map),
                                "map_backup": q(variant_dir / "maps-uncompressed" / f"{name}.map"),
