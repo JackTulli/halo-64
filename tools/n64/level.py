@@ -37,7 +37,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import dither as dithering
-from . import toolpaths
+from . import level_mist, toolpaths
 from .bitmaps import bitmap_images, decode
 
 POSITION_SCALE = 64.0
@@ -85,6 +85,20 @@ MATERIAL_OVERLAY = 512
 # one channel or all wrapped. Halo's own min(1, 2 x texture x light) is kept
 # up to 0.75, 1.5 x texture past it (the brightest texels clip to white)
 DOUBLE_SHADE_LIMIT = 191
+# how near a map's walls and floors come to the brightness of Halo's
+# (LevelBuilder.detail_factor): 1, its own; 0, twice texture x light whatever
+# the shader. That "twice" is a detail map's (double multiply about its grey): a
+# surface without one was twice too bright. 1 but where that hides players: of a
+# player before a wall, 12 to 22 units away (nearer on small maps), 9 to 20
+# points in 100 more were within 12 of the wall's colour in CIE Lab on these
+# four maps, on the others 6.4 at most. They go half way (0.5: the square root
+# of the factor)
+DETAIL_LIGHT = {
+    **dict.fromkeys(("bloodgulch", "carousel", "chillout", "damnation", "dangercanyon", "deathisland", "gephyrophobia",
+                     "hangemhigh", "icefields", "infinity", "longest", "prisoner", "putput", "ratrace",
+                     "timberland"), 1.0),
+    **dict.fromkeys(("beavercreek", "boardingaction", "sidewinder", "wizard"), 0.5),
+}
 
 
 def fit_shade(colour, top):
@@ -109,6 +123,13 @@ MATERIAL_BLEND = 2048
 # natural terrain whose colour map is in tiles of its own (terrain_tiles.py:
 # a tile a batch, the lightmap baked in), the detail map drawn over them
 MATERIAL_TILED = 4096
+# a pit's mist (level_mist.py), drawn before the level and without depth: an
+# untextured material that says "detail", the level's first
+MATERIAL_MIST = MATERIAL_UNTEXTURED | MATERIAL_DETAIL
+# half the side of the box that the mist's clusters and batches get in the
+# file: every eye is in it, and the renderer draws them at any distance (world
+# units: what a batch's coordinates hold)
+EVERYWHERE = 511.0
 # a chicago water's falls (its first map a mask: Damnation's and Timberland's
 # waterfalls; not the campaign's): water drawn at the renderer's FALLS_ALPHA,
 # about 0.70 -- Halo's sheet over its middle, from the shader's data -- in
@@ -624,6 +645,13 @@ class LevelBuilder:
         # Halo's environment shader doubles texture x light; the N64 draws
         # the level in one RDP cycle, so the doubling is in the texture
         self.texture_brightness = 2.0
+        # that doubling by the shader's own detail maps (DETAIL_LIGHT; none for
+        # the campaign's and Custom Edition's maps), the brightness that each
+        # base map's texture was made with, and by shader how many times its
+        # base map's colour a light of 1 shows
+        self.detail_light = DETAIL_LIGHT.get(map_name, 0.0)
+        self.bitmap_brightness = {}
+        self.shader_doubling = {}
         # the level's environment textures in greyscale from the larger
         # original images (grey_texture), the colour left to the lighting
         self.greyscale = False
@@ -702,6 +730,9 @@ class LevelBuilder:
         self.unlit_chicago = False
         # (those soft maps' colours, by texture: their vertices')
         self.unlit_colour = {}
+        # the map's ground mist, baked into the level (level_mist.py; write), or
+        # None
+        self.mist = None
 
     def fields(self, struct_name):
         return {f.name: o for o, f in self.defs.fields(struct_name)}
@@ -1010,6 +1041,9 @@ class LevelBuilder:
                 else:
                     option = "grey-128x64" if self.greyscale and not self.base_needs_colour(base) else "ci4-64x64"
                 dither = choice is not None and choice.dither
+                factor = self.detail_factor(tag, base) if self.detail_light and not self.custom else None
+                if factor is not None:
+                    self.shader_doubling[shader_datum] = [2.0 * k for k in factor]
                 if option.startswith("grey"):
                     texture, shade = self.grey_texture(base, bool(env_flags & 1),
                                                        (bump, bump_scale) if env_flags & 1 else None,
@@ -1021,8 +1055,21 @@ class LevelBuilder:
                             tint = choice.tint or self.grey_tint(base)
                 else:
                     fmt, box = ("RGBA16", (64, 32)) if option == "colour-32x64" else (None, None)
+                    doubled = self.texture_brightness
+                    if factor is not None and not (self.mist and not self.mist.fills_pit):
+                        # (a bright texture is not clipped where Halo's is not. On a
+                        # map with a ground mist in its light it is doubled as
+                        # before: the mist can be brighter than the texture)
+                        self.texture_brightness = self.bitmap_brightness.setdefault(
+                            base, min(doubled, max(1.0, *(2.0 * k for k in factor))))
+                        factor = [2.0 * k / self.texture_brightness for k in factor]
                     texture = (self.environment_texture(base, bump, bump_scale, fmt=fmt, box=box, dither=dither)
                                if env_flags & 1 else self.texture(base, fmt=fmt, box=box, dither=dither))
+                    self.texture_brightness = doubled
+                if factor is not None:
+                    # (a grey texture's stretch is chosen without it, so no
+                    # bitmap becomes two; write keeps the light within it)
+                    tint = [t * k for t, k in zip(tint or (1.0, 1.0, 1.0), factor)]
                 overlay = self.overlay_material(tag, base) if texture >= 0 and not env_flags & 1 else None
                 if overlay is not None:
                     shade /= overlay[1]
@@ -1357,6 +1404,34 @@ class LevelBuilder:
         micro = effect("micro detail map", read("micro detail map function", "<H"))
         primary = primary or secondary or identity
         return primary, secondary or primary, micro or identity
+
+    def detailed(self, tag, colour):
+        """an environment shader's base map colour with its detail maps' average"""
+        shader = Terrain(None, [])
+        shader.tint = self.detail_tint(tag, False)
+        return shader.tinted([*colour, 1.0])
+
+    def detail_factor(self, tag, base):
+        """an environment shader's brightness as Halo has it, over the
+        doubled texture x light of the N64's level, per channel: Halo's
+        detail functions over the maps' mean colours (detail_tint), and a
+        shader without a detail map leaves texture x light as it is. As far
+        as the map takes it (DETAIL_LIGHT); None where the map cannot be read"""
+        f = self.fields("ShaderEnvironment")
+        kind = struct.unpack("<H", self.map.read(tag.address + f["shader environment type"], 2))[0]
+        base_tag = self.map.tag(base)
+        images = bitmap_images(self.map, base_tag, self.defs) if base_tag is not None else []
+        try:
+            img = decode(self.map, images[0], 64).convert("RGBA") if images else None
+        except ValueError:
+            img = None
+        if img is None:
+            return None
+        n = img.width * img.height
+        mean = [max(1.0, sum(channel.getdata()) / n) / 255.0 for channel in img.split()]
+        terrain = Terrain(None, [])
+        terrain.tint = self.detail_tint(tag, kind in (1, 2))
+        return [(max(0.0, c) / m / 2.0) ** self.detail_light for c, m in zip(terrain.tinted(mean), mean)]
 
     def detail_texture(self, bitmap_datum, micro=None):
         """a detail map as an I4 texture with mipmaps, DETAIL_SIZE a side,
@@ -1825,12 +1900,15 @@ class LevelBuilder:
         if depth >= self.split_depth:
             return [triangle]
         split = []
+        seen = 1.0
+        if self.mist and self.mist.holds(triangle):
+            seen -= self.mist.share(sum(v[0][2] for v in triangle) / 3)
         for i in range(3):
             p, q = triangle[i], triangle[(i + 1) % 3]
             key = tuple(sorted((tuple(round(c, 4) for c in p[0]), tuple(round(c, 4) for c in q[0]))))
             decision = self.edge_splits.get(key)
             if decision is None:
-                decision = self.edge_wants_split(p, q)
+                decision = self.edge_wants_split(p, q, seen)
                 self.edge_splits[key] = decision
             split.append(decision)
         if not any(split):
@@ -1862,8 +1940,8 @@ class LevelBuilder:
             out.extend(self.split_by_lightmap(child, depth + 1))
         return out
 
-    def edge_wants_split(self, p, q):
-        return self.lightmap_wants_split(p, q) or self.terrain_wants_split(p, q)
+    def edge_wants_split(self, p, q, seen=1.0):
+        return self.lightmap_wants_split(p, q, seen) or self.terrain_wants_split(p, q)
 
     def terrain_wants_split(self, p, q):
         """a terrain edge across which the base map's colour changes"""
@@ -1876,7 +1954,9 @@ class LevelBuilder:
         middle = terrain.sampler.sample(((p[2][0] + q[2][0]) / 2, (p[2][1] + q[2][1]) / 2))
         return max(abs(m - (x + y) / 2) for m, x, y in zip(middle[:3], a[:3], b[:3])) > TERRAIN_SPLIT_DIFFERENCE
 
-    def lightmap_wants_split(self, p, q):
+    def lightmap_wants_split(self, p, q, seen=1.0):
+        """a level edge across which the light changes; seen, how much of the
+        light shows (less in the map's mist)"""
         if p[4] is None or q[4] is None or p[4][0] is not q[4][0]:
             return False
         page, pu, pv = p[4]
@@ -1887,7 +1967,7 @@ class LevelBuilder:
         middle = self.light(page, (pu + qu) / 2, (pv + qv) / 2)
         if middle is None:
             return False
-        return max(abs(m - (a + b) / 2) for m, a, b in zip(middle, p[3], q[3])) > LIGHTMAP_SPLIT_DIFFERENCE
+        return max(abs(m - (a + b) / 2) for m, a, b in zip(middle, p[3], q[3])) * seen > LIGHTMAP_SPLIT_DIFFERENCE
 
     def midpoint(self, p, q):
         """the vertex halfway along p-q (one per edge and side), lit from the
@@ -2070,7 +2150,13 @@ class LevelBuilder:
         return split(items) if items else []
 
     def write(self, path, bsp_tag):
+        # (not a Custom Edition map that has the name of one of its maps)
+        self.mist = None if self.custom else level_mist.read(self.map, self.defs)
+        if self.mist and self.mist.fills_pit:
+            # (the first material is drawn first)
+            self.add_material(-1, MATERIAL_MIST)
         clusters, surface_info = self.build(bsp_tag)
+        misty = level_mist.add(self, clusters, surface_info, self.mist) if self.mist else 0
         self.fit_detail_scales(surface_info)
         streamed = getattr(self, "streamed", False)
         # natural terrain's tiles: every terrain triangle, for the light
@@ -2114,6 +2200,8 @@ class LevelBuilder:
                             hi[k] = max(hi[k], v[0][k])
             if lo[0] == math.inf:
                 lo = hi = [0.0, 0.0, 0.0]
+            elif self.materials[out_batches[first][0]][1] == MATERIAL_MIST:
+                lo, hi = [-EVERYWHERE] * 3, [EVERYWHERE] * 3
             if streamed:
                 # (the cluster's batches in chunks of near ones: chunk_batches)
                 ordered = self.chunk_batches(out_batches[first:])
@@ -2183,6 +2271,8 @@ class LevelBuilder:
             index_data += strip_chunks(tris)
             lo = [max(-32768, min(32767, int(math.floor(min(v[0][k] for v in verts) * POSITION_SCALE)))) for k in range(3)]
             hi = [max(-32768, min(32767, int(math.ceil(max(v[0][k] for v in verts) * POSITION_SCALE)))) for k in range(3)]
+            if flags == MATERIAL_MIST:
+                lo, hi = [int(-EVERYWHERE * POSITION_SCALE)] * 3, [int(EVERYWHERE * POSITION_SCALE)] * 3
             batch_records.append((material, len(verts), len(tris), pair_offset, index_offset, lo, hi))
 
         # a streamed level (version 5: a campaign level, too big to keep in
@@ -2263,6 +2353,8 @@ class LevelBuilder:
             "batches": len(batch_records), "vertices": len(vertex_data) // 16,
             "triangles": len(index_data) // 3, "bytes": len(out),
         }
+        if misty:
+            stats["triangles in the mist"] = misty
         if tiles is not None:
             for k, v in tiles.write(Path(path).with_suffix(".tiles")).items():
                 stats["terrain " + k] = v

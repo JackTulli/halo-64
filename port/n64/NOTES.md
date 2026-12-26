@@ -147,8 +147,17 @@ running notebook. Paths are relative to `source/`.
   rendered vertices: a compressed normal, then u and v over 32767) samples
   its page of the BSP's lightmap bitmap (r5g6b5), averaging the texels
   within a texel and a half and skipping the fill (pure yellow and pure
-  red) that pads the pages. The level textures stay doubled (Halo's
-  lightmaps are half intensity).
+  red) that pads the pages.
+- Texture x light is doubled only as far as Halo doubles it. In Halo that is the
+  shader's detail maps' work ("double/biased multiply" about their grey), and a
+  wall without one shows texture x light. The converter doubled all of them, so
+  such walls were twice too bright: Wizard's level had 1.76 times Halo's mean
+  brightness, now 1.30. `level.py` DETAIL_LIGHT has each map's share: the whole step
+  on 15 maps, half on the four where players would be hard to see before the darker
+  walls. It changes the vertices' colours and what a texture is multiplied by
+  before its palette is made: no byte more, and the same batches. The mist in
+  Chill Out's light looks as before (level_mist.py). The campaign's and Custom
+  Edition's maps keep the doubling.
 - Triangles are split where the lightmap changes across them (an edge over
   2 texels whose middle differs from its ends by more than 0.06, up to 3
   times; decisions shared per edge so no crack opens): Wizard goes from
@@ -159,6 +168,28 @@ running notebook. Paths are relative to `source/`.
 - Debugging: "debug_spin=x y z [yaw]" stands the first view there, turning
   or facing yaw degrees. Without objects Wizard's centre draws at ~30 fps:
   the objects (first-person models included) are the larger cost.
+
+## Ground mist (December 2026)
+
+- Halo's second fog is a plane with mist under it (the structure's fog
+  planes). What lies under it takes the mist's colour by depth under the
+  plane and by distance. The N64 draws no second fog;
+  tools/n64/level_mist.py puts two maps' mist into the level file.
+- Chill Out (`MAPS`, bake): in the light on the lower floor's vertices. Most
+  of that floor is seen from further than the mist's distance, 2 units, and
+  from there on the share depends on the place alone. Same batches, no more
+  vertices, no code in the renderer.
+- Gephyrophobia (`PITS`, pit): the level ends a little under the plane; the
+  353 triangles wholly below that height are left out. A room of 88 takes
+  their place: walls from the level's colour into the mist's, a floor where
+  the mist is whole, a pier. Its material is the level's first, so
+  draw_level draws it first, untextured, without depth, anti-aliasing and
+  the distance's fog (record_material); its boxes in the file hold every eye,
+  so it is drawn at any distance.
+- Not taken: Battle Creek's lies in low tunnels, where Halo shows the floor
+  at the player's feet without it: in the light it was further from Halo's
+  picture than none. Damnation's fills the bottom of a deep shaft, seen from
+  few places.
 
 ## Sound (October 2026)
 
