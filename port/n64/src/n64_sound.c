@@ -395,6 +395,8 @@ long n64_voice_play(int file, float volume, float pan, float pitch, int priority
 			sound.voices[reuse].wav = wav;
 			sound.voices[reuse].file = old_file;
 			sound.voices[reuse].loop = old_loop;
+			sound.voices[slot].file = file;
+			sound.voices[slot].loop = loop;
 			sound.voices[reuse].generation++;
 		}
 		if (reuse < 0 && sound.voices[slot].wav)
