@@ -640,9 +640,22 @@ boolean collision_test_vector(
 			{
 				real vector_dot = dot_product3d(vector, &collision->plane.n);
 				real step = (vector_dot != 0.0f) ? 0.00024414062f / fabs(vector_dot) : 0.03125f;
+#ifdef HALO_N64
+				short steps = 0;
+#endif
 
 				do
 				{
+#ifdef HALO_N64
+					/* (a hit far inside the ground, a shot fired from inside a
+					slope at a boulder's foot: up to 500,000 steps, seconds.
+					The steps that end in the ground are left out) */
+					if (++steps > 16)
+					{
+						collision->t = n64_bsp3d_skip_solid(global_bsp3d_get(), point, vector, collision->t, step);
+						steps = 0;
+					}
+#endif
 					collision->t = MAX(collision->t - step, 0.0f);
 					COLLISION_POINT_FROM_LINE3D(point, vector, collision->t, &collision->point);
 					scenario_location_from_point(&collision->location, &collision->point);

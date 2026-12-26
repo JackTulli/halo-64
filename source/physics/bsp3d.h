@@ -65,6 +65,9 @@ typedef char bsp3d_node_size_check[
 /* ---------- prototypes/BSP3D.C */
 
 long bsp3d_test_point(struct bsp3d const *bsp, long node_index, union real_point3d const *point);
+#ifdef HALO_N64
+real n64_bsp3d_skip_solid(struct bsp3d const *bsp, union real_point3d const *point, union real_vector3d const *vector, real t, real step);
+#endif
 
 /* ---------- globals */
 
