@@ -1,6 +1,8 @@
 """The sight tables' tool (level_sight/sight_table.c) on made-up levels: two
 rooms with a thick wall between them, with and without a door; a room with a
 thin deck in it."""
+import contextlib
+import io
 import itertools
 import math
 import os
@@ -12,12 +14,15 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
+from . import level_sight
 from .level import (MATERIAL_ALPHA_TEST, MATERIAL_DOUBLE, MATERIAL_FALLS, MATERIAL_MIST, MATERIAL_SLIDE,
                     MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_WATER)
-from .level_sight import (AT_REST, MODEL_SCALE, NO_GROUND, PACKED_STEPS, Level, air_batches, boxes_about, build_tool,
+from .level_sight import (AT_REST, MODEL_SCALE, NO_GROUND, PACKED_STEPS, TOOL, Level, air_batches, boxes_about, build_tool,
                           cover_flags, cropped, fits, ground_squares, item_box, model_boxes, objects_part, packed, packed_rows,
-                          piece_box, table_end)
+                          piece_box, run_tool, table_end)
 from .models import transform_point
 
 ROOM_A, WALL_A, ROOM_B = range(3)
@@ -1024,6 +1029,135 @@ class SightTableTests(RowsTests):
         self.assertEqual({seen for x, seen in above if x > 4}, {True})
         # (but not from farther back)
         self.assertIn(False, {seen for x, seen in above if x < 4})
+
+    def kept(self, data, keep, key="key", rows="255", threads="2"):
+        """the table made with a file of kept cells, and what the tool said"""
+        source, made = Path(self.folder.name) / "in", Path(self.folder.name) / "out"
+        source.write_bytes(data)
+        said = subprocess.run([str(self.program), "--keep", str(keep), key, str(source), str(made), "4", "2", rows, threads],
+                              check=True, capture_output=True, text=True)
+        return made.read_bytes(), said.stderr
+
+    def test_kept_cells(self):
+        """after a stop anywhere the whole records are taken and the table is
+        the same; none are taken with another key, nor a damaged one"""
+        data, keep, record = level(door=True), Path(self.folder.name) / "cells", 4 + 1 + 3 + 4
+        self.rows(data)
+        table = (Path(self.folder.name) / "out.vis").read_bytes()
+        keep.unlink(missing_ok=True)
+        self.assertEqual(self.kept(data, keep), (table, ""))
+        whole = keep.read_bytes()
+        count = (len(whole) - 4) // record
+        self.assertGreater(count, 6)
+        self.assertEqual(len(whole), 4 + count * record)
+        for length, cells in ((0, None), (2, None), (4, 0), (4 + record - 1, 0), (4 + 3 * record, 3), (4 + 5 * record + 7, 5),
+                              (len(whole) - 1, count - 1), (len(whole), count)):
+            for threads in "1", "3":
+                keep.write_bytes(whole[:length])
+                said = "" if cells is None else f"sight_table: goes on from {cells} of {count} cells\n"
+                self.assertEqual(self.kept(data, keep, threads=threads), (table, said))
+                self.assertEqual(sorted(keep.read_bytes()[at:at + record] for at in range(4, len(whole), record)),
+                                 sorted(whole[at:at + record] for at in range(4, len(whole), record)))
+                self.assertEqual(len(keep.read_bytes()), len(whole))
+        keep.write_bytes(whole[:4 + 3 * record + 6] + bytes([whole[4 + 3 * record + 6] ^ 1]) + whole[4 + 3 * record + 7:])
+        self.assertEqual(self.kept(data, keep), (table, f"sight_table: goes on from 3 of {count} cells\n"))
+        self.assertEqual(self.kept(data, keep, key="yek"), (table, ""))
+        self.assertEqual(keep.read_bytes()[:4], b"yek\n")
+        # (the rows' number is no part of a cell)
+        one = self.kept(data, keep, key="yek", rows="1")
+        self.assertIn(f"from {count} of {count} cells", one[1])
+        self.rows(data, limit=1)
+        self.assertEqual(one[0], (Path(self.folder.name) / "out.vis").read_bytes())
+        # (the kept rows are what the table is made from: whole records of the
+        # right key with everything seen make another one)
+        seen = whole[:4]
+        for at in range(4, len(whole), record):
+            row = whole[at:at + 5] + bytes([1, 1, 1])
+            total = 2166136261
+            for byte in row:
+                total = (total ^ byte) * 16777619 & 0xFFFFFFFF
+            seen += row + struct.pack("<I", total)
+        keep.write_bytes(seen)
+        self.assertNotEqual(self.kept(data, keep)[0], table)
+
+    def test_a_key_stands_for_level_tool_and_settings(self):
+        """each has a file of its own, so that none is written over; and the
+        key is of the tool that runs, not of the text as it is by then"""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            source, made, keep, text, compiler, version = (folder / name for name in ("in", "out", "keep", "tool.c", "cc", "version"))
+            text.write_bytes(TOOL.read_bytes())
+            version.write_text("1")
+            compiler.write_text(f'#!/bin/sh\n[ "$1" = --version ] && exec cat "{version}"\nexec {os.environ.get("CC", "cc")} "$@"\n')
+            compiler.chmod(0o755)
+
+            def new(program, data, cell=(4, 2), rows=255, threads=2, *more):
+                """how many files a run adds; its own has the file's whole key"""
+                before = set(keep.glob("*")) if keep.exists() else set()
+                source.write_bytes(data)
+                run_tool(program, source, made, cell, rows, threads, *more, keep=keep, name="level")
+                for path in keep.glob("*"):
+                    self.assertEqual(path.name, f"level-{path.read_bytes()[:16].decode()}.cells")
+                return len(set(keep.glob("*")) - before)
+
+            with mock.patch.object(level_sight, "TOOL", text), mock.patch.dict(os.environ, CC=str(compiler)):
+                program, shut, door = build_tool(folder), level(door=False), level(door=True)
+                self.assertEqual(new(program, shut), 1)
+                self.assertEqual(new(program, shut, rows=1, threads=1), 0)
+                self.assertEqual([new(program, door), new(program, shut, (8, 2)), new(program, shut, (4, 2), 255, 2, 7)], [1, 1, 1])
+                text.write_bytes(TOOL.read_bytes() + b"/* changed */\n")
+                self.assertEqual(new(program, shut), 0)
+                self.assertEqual(new(build_tool(folder), shut), 1)
+                version.write_text("2")
+                self.assertEqual(new(build_tool(folder), shut), 1)
+                self.assertEqual(new(build_tool(folder, "-DVOXEL=.25f"), shut), 1)
+                with mock.patch.object(level_sight, "TOOL_FLAGS", ("-O2", "-ffp-contract=off")):
+                    self.assertEqual(new(build_tool(folder), shut), 1)
+
+    def test_a_maps_tables_with_kept_cells(self):
+        """make and add_objects: the same tables with and without them, whole
+        or cut, and each level and part has a file of its own"""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "levels").mkdir()
+            data = {"m": level(door=True), "m-low": level(door=False)}
+            for name in data:
+                (folder / "levels" / f"{name}.lvl").write_text(name)
+            made = SimpleNamespace(name="m")
+
+            class Made:
+                """a level's file that has only its name"""
+                version, batch_count, check, triangles = 1, 3, (lambda self: 0x1234), (lambda self: ())
+
+                def __init__(self, data):
+                    self.name = data.decode()
+
+            def write_input(xmap, definitions, level, path):
+                Path(path).write_bytes(level if isinstance(level, bytes) else data[level.name])
+                return (4, 2)
+
+            boxes = [(1, 1, 1, 2, 2, 2), (30, 1, 1, 31, 2, 2)]
+            with mock.patch.multiple(level_sight, Level=Made, write_input=write_input, model_boxes=mock.DEFAULT,
+                                     pieces=lambda *_: boxes, item_places=lambda *_: [],
+                                     ObjectsLevel=lambda data, targets: level(door=data == b"m", air=[box for _, box, _ in targets])), \
+                    mock.patch("tools.n64.convert.open_map", lambda path: made), mock.patch("tools.n64.tagdefs.TagDefinitions"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                def tables(keep, **options):
+                    out = Path(tempfile.mkdtemp(dir=folder))
+                    level_sight.make("m.map", folder, out, threads=2, keep=keep, **options)
+                    for low in False, True:
+                        level_sight.add_objects("m.map", folder, out, low=low, threads=2, still=True, keep=keep)
+                    return [(out / f"{name}.vis").read_bytes() for name in data]
+
+                want, keep = tables(None), folder / "keep"
+                self.assertNotEqual(*want)
+                self.assertEqual(tables(keep), want)
+                files = sorted(keep.glob("*"))
+                self.assertEqual(sorted(path.name[:-len("-0123456789abcdef.cells")] for path in files), ["m", "m-low", "m-low-objects", "m-objects"])
+                for path in files:
+                    path.write_bytes(path.read_bytes()[:-20])
+                self.assertEqual(tables(keep), want)
+                self.assertEqual(sorted(keep.glob("*")), files)
 
 
 if __name__ == "__main__":

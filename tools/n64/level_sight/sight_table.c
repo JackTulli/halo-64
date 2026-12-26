@@ -5,7 +5,7 @@ Which batches of a level can be seen from where people get to: a bit a batch
 for each cell (8 x 8 units wide, 2 high) of the level, for load_level_sight
 (port/n64/src/n64_render.c). Made and read by tools/n64/level_sight.py.
 
-	sight_table <in> <out> <cell xy> <cell z> <rows> <threads> [seed [targets]]
+	sight_table [--keep <file> <key>] <in> <out> <cell xy> <cell z> <rows> <threads> [seed [targets]]
 
 A batch is left out of a cell only when it is PROVEN hidden:
 
@@ -31,6 +31,12 @@ With targets, the level's last so many batches are boxes of air
 (level_sight.py ObjectsLevel): only they are looked for, and <out> is then
 no table but, by cell, the bits of those that are not proven hidden
 (write_targets).
+
+With --keep each finished cell goes to <file>, and a start again with the same
+<key> goes on from there. A cell's row depends on nothing but the level and
+the settings (make_row has its own random numbers), so the table is the same
+whether the work was stopped or not. The key stands for all of that: the
+caller makes it (level_sight.py run_tool).
 */
 
 #include <float.h>
@@ -40,6 +46,7 @@ no table but, by cell, the bits of those that are not proven hidden
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define COVER .06
 #define SLACK .07f
@@ -1892,19 +1899,123 @@ static void make_row(
 	free(eyes);
 }
 
+/* ---------- the finished cells in a file: a line with the key, then for each
+its number, whether it is open, its row and a sum of these. What a stop cut
+off, and all after it, is written anew */
+
+#define COUNT_SECONDS 30
+
+static FILE *keep;
+static uint8_t *cell_done;
+static int cells_done;
+static time_t count_said;
+
+static uint32_t record_sum(
+	const uint8_t *record)
+{
+	uint32_t sum = 2166136261u;
+
+	for (int i = 0; i < 5 + batch_count; i++)
+		sum = (sum ^ record[i]) * 16777619u;
+	return sum;
+}
+
+static void open_keep(
+	const char *path,
+	const char *key,
+	size_t total)
+{
+	size_t size = 4 + 1 + batch_count + 4, length = strlen(key) + 1;
+	uint8_t *record = allocate(size > length ? size : length);
+	long good = length;
+
+	keep = fopen(path, "r+b");
+	if (keep && fread(record, 1, length, keep) == length && !memcmp(record, key, length - 1) && record[length - 1] == '\n')
+	{
+		while (fread(record, 1, size, keep) == size)
+		{
+			int32_t cell;
+			uint32_t sum;
+
+			memcpy(&cell, record, 4);
+			memcpy(&sum, record + 5 + batch_count, 4);
+			if (sum != record_sum(record) || cell < 0 || (size_t)cell >= total)
+				break;
+			cells_done += !cell_done[cell];
+			cell_done[cell] = 1;
+			cell_open[cell] = record[4];
+			memcpy(cell_rows + (size_t)cell * batch_count, record + 5, batch_count);
+			good += size;
+		}
+		fprintf(stderr, "sight_table: goes on from %d of %d cells\n", cells_done, cells_listed);
+	}
+	else
+	{
+		if (keep)
+			fclose(keep);
+		keep = fopen(path, "wb");
+		if (keep)
+			fprintf(keep, "%s\n", key);
+	}
+	if (!keep || fflush(keep) || fseek(keep, good, SEEK_SET))
+	{
+		perror(path);
+		exit(1);
+	}
+	free(record);
+}
+
+/* (under next_lock) */
+static void finish_cell(
+	int cell)
+{
+	time_t now = time(NULL);
+
+	if (keep)
+	{
+		size_t size = 4 + 1 + batch_count + 4;
+		uint8_t *record = allocate(size);
+		int32_t number = cell;
+		uint32_t sum;
+
+		memcpy(record, &number, 4);
+		record[4] = cell_open[cell];
+		memcpy(record + 5, cell_rows + (size_t)cell * batch_count, batch_count);
+		sum = record_sum(record);
+		memcpy(record + 5 + batch_count, &sum, 4);
+		if (fwrite(record, 1, size, keep) != size || fflush(keep))
+		{
+			perror("sight_table: no more cells are kept");
+			fclose(keep);
+			keep = NULL;
+		}
+		free(record);
+	}
+	cells_done++;
+	if (now - count_said >= COUNT_SECONDS)
+	{
+		fprintf(stderr, "sight_table: %d of %d cells\n", cells_done, cells_listed);
+		count_said = now;
+	}
+}
+
 static void *make_rows(
 	void *unused)
 {
+	int cell = -1;
+
 	for (;;)
 	{
-		int next;
-
 		pthread_mutex_lock(&next_lock);
-		next = next_cell++;
+		if (cell >= 0)
+			finish_cell(cell);
+		while (next_cell < cells_listed && cell_done[cell_list[next_cell]])
+			next_cell++;
+		cell = next_cell < cells_listed ? cell_list[next_cell++] : -1;
 		pthread_mutex_unlock(&next_lock);
-		if (next >= cells_listed)
+		if (cell < 0)
 			return unused;
-		make_row(cell_list[next]);
+		make_row(cell);
 	}
 }
 
@@ -2204,11 +2315,19 @@ int main(
 {
 	pthread_t threads[16];
 	int limit, thread_count;
+	const char *keep_path = NULL, *key = NULL;
 	size_t total;
 
+	if (argument_count > 3 && !strcmp(arguments[1], "--keep"))
+	{
+		keep_path = arguments[2];
+		key = arguments[3];
+		argument_count -= 3;
+		arguments += 3;
+	}
 	if (argument_count < 7)
 	{
-		fprintf(stderr, "usage: sight_table <in> <out> <cell xy> <cell z> <rows> <threads> [seed [targets]]\n");
+		fprintf(stderr, "usage: sight_table [--keep <file> <key>] <in> <out> <cell xy> <cell z> <rows> <threads> [seed [targets]]\n");
 		return 2;
 	}
 	cell_size[0] = cell_size[1] = atof(arguments[3]);
@@ -2234,6 +2353,10 @@ int main(
 	total = (size_t)cell_count[0] * cell_count[1] * cell_count[2];
 	cell_rows = allocate(total * batch_count);
 	cell_open = allocate(total);
+	cell_done = allocate(total);
+	if (keep_path)
+		open_keep(keep_path, key, total);
+	count_said = time(NULL);
 	for (int i = 0; i < thread_count; i++)
 		pthread_create(&threads[i], NULL, make_rows, NULL);
 	for (int i = 0; i < thread_count; i++)

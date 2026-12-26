@@ -3,7 +3,7 @@ that the game (load_level_sight, port/n64/src/n64_render.c) leaves out those
 that the level itself hides.
 
     python -m tools.n64.level_sight make <map file> <file tree> <tables>
-        [--rows N] [--low-rows N] [--threads N] [--fine]
+        [--rows N] [--low-rows N] [--threads N] [--fine] [--keep <folder>]
 
 makes <tables>/<map>.vis and <map>-low.vis for the converted levels
 <file tree>/levels/<map>.lvl and <map>-low.lvl. Needs a C compiler: the work
@@ -27,16 +27,24 @@ small rooms with doorways, where a cell reaches into the next room; on an open
 one it leaves out hardly more.
 
     python -m tools.n64.level_sight objects <map file> <file tree> <tables>
-        [--low] [--still] [--threads N]
+        [--low] [--still] [--threads N] [--keep <folder>]
 
 adds to the map's table what the level hides of the objects on it
 (object_hidden there): a bit for the box about each piece of its scenery and
 about each place where a weapon or other item lies until it is taken; and one
 for each GROUND x GROUND units of its ground with the air over it, for what
 moves (not with --still). The same tool proves them hidden, as if they were
-batches of the level that hide nothing themselves."""
+batches of the level that hide nothing themselves.
+
+A large open level takes hours. With --keep each finished cell goes to a file
+in <folder> (a few MB a level at most), and the same command goes on from
+there after a stop, to the same table byte for byte. Cells of another level,
+tool or setting are not taken. The files stay until somebody removes the
+folder. With or without it, while it proves the cells, the tool says how many
+are done, at most every 30 seconds."""
 
 import argparse
+import hashlib
 import itertools
 import math
 import os
@@ -205,15 +213,41 @@ def write_input(xmap, definitions, level, path):
     return SMALL_CELL if width < SMALL_LEVEL else CELL
 
 
+TOOL = Path(__file__).parent / "level_sight" / "sight_table.c"
+TOOL_FLAGS = ("-O3", "-ffp-contract=off")
+
+
 def build_tool(folder, *options):
-    source = Path(__file__).parent / "level_sight" / "sight_table.c"
-    made = Path(folder) / "sight_table"
-    subprocess.run([os.environ.get("CC", "cc"), "-O3", "-ffp-contract=off", *options, "-o", str(made), str(source),
-                    "-lm", "-lpthread"], check=True)
+    """the tool, made in the folder from a copy of its text; beside it, in
+    sight_table.key, what it was made from and with (run_tool): the text may
+    change while the tool works"""
+    compiler, made = os.environ.get("CC", "cc"), Path(folder) / "sight_table"
+    source, text = made.with_suffix(".c"), TOOL.read_bytes()
+    source.write_bytes(text)
+    subprocess.run([compiler, *TOOL_FLAGS, *options, "-o", str(made), str(source), "-lm", "-lpthread"], check=True)
+    version = subprocess.run([compiler, "--version"], check=True, capture_output=True).stdout
+    made.with_suffix(".key").write_bytes(repr((compiler, TOOL_FLAGS, options, version)).encode() + text)
     return made
 
 
-def make(map_path, filesystem, tables, rows=255, low_rows=255, threads=3, fine=False):
+def run_tool(program, source, made, cell, rows, threads, *more, keep=None, name=None):
+    """build_tool's program on the file source; with keep its finished cells go
+    to <keep>/<name>-<key>.cells, and it goes on from those that are there. The
+    key is all that a cell's row depends on, so not the rows' number nor the
+    threads'; it is in the file's name so that no two levels, tools or settings
+    write into one file"""
+    command = [str(program)]
+    if keep:
+        Path(keep).mkdir(parents=True, exist_ok=True)
+        key = hashlib.sha256(repr((*cell, *more)).encode())
+        for path in (Path(program).with_suffix(".key"), Path(source)):
+            key.update(hashlib.sha256(path.read_bytes()).digest())
+        key = key.hexdigest()
+        command += ["--keep", str(Path(keep) / f"{name}-{key[:16]}.cells"), key]
+    subprocess.run([*command, *map(str, (source, made, *cell, rows, threads, *more))], check=True)
+
+
+def make(map_path, filesystem, tables, rows=255, low_rows=255, threads=3, fine=False, keep=None):
     from .convert import open_map
     from .tagdefs import TagDefinitions
     xmap, definitions = open_map(map_path), TagDefinitions()
@@ -233,8 +267,7 @@ def make(map_path, filesystem, tables, rows=255, low_rows=255, threads=3, fine=F
             cell = FINE_CELL if fine else cell
             made = Path(work) / f"{name}.vis"
             print(f"{name}: ", end="", flush=True)
-            subprocess.run([str(program), str(Path(work) / "level"), str(made), str(cell[0]), str(cell[1]), str(limit),
-                            str(threads)], check=True)
+            run_tool(program, Path(work) / "level", made, cell, limit, threads, keep=keep, name=name)
             shutil.move(made, tables / made.name)
 
 
@@ -614,7 +647,7 @@ def table_end(table):
     return 48 + cells[0] * cells[1] * cells[2] + rows * row_bytes
 
 
-def add_objects(map_path, filesystem, tables, low=False, threads=3, still=False):
+def add_objects(map_path, filesystem, tables, low=False, threads=3, still=False, keep=None):
     from .convert import open_map
     from .tagdefs import TagDefinitions
     xmap, definitions = open_map(map_path), TagDefinitions()
@@ -637,8 +670,8 @@ def add_objects(map_path, filesystem, tables, low=False, threads=3, still=False)
     with tempfile.TemporaryDirectory() as work:
         write_input(xmap, definitions, ObjectsLevel(data, targets), Path(work) / "level")
         print(f"{name}: ", end="", flush=True)
-        subprocess.run([str(build_tool(work)), str(Path(work) / "level"), str(Path(work) / "rows"), str(cell[0]), str(cell[1]),
-                        "1", str(threads), "1", str(len(targets))], check=True)
+        run_tool(build_tool(work), Path(work) / "level", Path(work) / "rows", cell, 1, threads, 1, len(targets), keep=keep,
+                 name=f"{name}-objects")
         part = objects_part((Path(work) / "rows").read_bytes(), table, boxes, origin, count, ground)
     table = table[:4] + struct.pack(">H", 2) + table[6:]
     path.write_bytes(table + bytes(-len(table) % 4) + part)
@@ -655,6 +688,7 @@ def main():
     command.add_argument("--rows", type=int, default=255, help="1 to 255; 0: no table")
     command.add_argument("--low-rows", type=int, default=255, help="the lighter level's (3 and 4 players)")
     command.add_argument("--threads", type=int, default=3)
+    command.add_argument("--keep", type=Path, help="a folder for the finished cells: a start again goes on from there")
     command.add_argument("--fine", action="store_true", help="small cells: more hidden, more bytes")
     command = commands.add_parser("objects")
     command.add_argument("map", type=Path)
@@ -663,11 +697,12 @@ def main():
     command.add_argument("--low", action="store_true", help="to the lighter level's table")
     command.add_argument("--still", action="store_true", help="no squares of ground: bodies, vehicles and projectiles are never hidden")
     command.add_argument("--threads", type=int, default=3)
+    command.add_argument("--keep", type=Path, help="a folder for the finished cells: a start again goes on from there")
     args = parser.parse_args()
     if args.command == "objects":
-        add_objects(args.map, args.filesystem, args.tables, args.low, args.threads, args.still)
+        add_objects(args.map, args.filesystem, args.tables, args.low, args.threads, args.still, args.keep)
     else:
-        make(args.map, args.filesystem, args.tables, args.rows, args.low_rows, args.threads, args.fine)
+        make(args.map, args.filesystem, args.tables, args.rows, args.low_rows, args.threads, args.fine, args.keep)
 
 
 if __name__ == "__main__":
