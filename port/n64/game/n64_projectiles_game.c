@@ -37,6 +37,7 @@ of the module. Visual only.
 
 #include "../src/n64.h"
 #include "../src/n64_projectiles_module.h"
+#include "n64_vehicle_smooth.h"
 
 #define N64_LOOK_STREAK 1
 #define N64_LOOK_GLOW 2
@@ -166,6 +167,7 @@ int n64_projectiles_hides_model(
 		real_point3d origin;
 		real_point3d const *at = object->object.parent_object_index == NONE ? &object->object.position :
 			object_get_origin(projectile_index, &origin);
+		real_point3d drawn = *at;
 		/* (stuck in a local player's body: its local player + 1 in the key's
 		top bits, so that player's own view leaves it out where it leaves out
 		the model -- the unit on foot, or seated and seen in first person, as
@@ -188,7 +190,11 @@ int n64_projectiles_hides_model(
 			}
 			parent = object_get(parent)->object.parent_object_index;
 		}
-		n64_projectiles_segment_still((const float *)at, look->color | (unsigned long)N64_LOOK_GLOW << 24, look->radius,
+		/* (stuck in a rider of a vehicle drawn moved between its physics
+		steps: moved with him, n64_vehicle_smooth.c) */
+		if (object->object.parent_object_index != NONE)
+			n64_vehicle_smooth_point(projectile_index, &drawn.x);
+		n64_projectiles_segment_still((const float *)&drawn, look->color | (unsigned long)N64_LOOK_GLOW << 24, look->radius,
 			look->parts >> 4, key + (owner << 13));
 	}
 	return 1;
