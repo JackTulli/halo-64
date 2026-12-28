@@ -1866,8 +1866,6 @@ void n64_game_round_begin(
 	if (n64_choice.campaign)
 		return;
 	n64_round_state = n64_choice.firefight ? 2 : 1;
-	if (n64_round_state == 1)
-		n64_input_blocked = 1;
 	n64_sound_hold(1);
 #endif
 }
@@ -1955,15 +1953,10 @@ void n64_game_tick(
 	}
 #endif
 	/* (the round's first ticks: until its vehicles are at rest, or for
-	ROUND_HOLD_TICKS at most; a START pressed meanwhile is forgotten) */
+	ROUND_HOLD_TICKS at most) */
 	if (n64_round_state == 1 && game_time_get() >= 3 &&
 		(!n64_objects_settling || game_time_get() >= ROUND_HOLD_TICKS))
-	{
 		n64_round_state = 2;
-		n64_input_blocked = 0;
-		n64_input_poll();
-		n64_input_clear_pressed();
-	}
 	n64_profile_zone = 0;
 	/* (the audio fed between ticks too: a slow frame runs several) */
 	n64_sound_poll();
