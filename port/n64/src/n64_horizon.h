@@ -171,7 +171,13 @@ static int horizon_give_way(unsigned long bytes)
 	free_horizon_modes();
 	free(level.horizon);
 	level.horizon = NULL;
-	renderer.horizon = 0;
+	/* (this frame's fog is asked for already: n64_render_set_horizon_fog) */
+	if (renderer.horizon)
+	{
+		renderer.horizon = 0;
+		renderer.fog_start = renderer.near_fog_start;
+		renderer.fog_end = renderer.visible_range;
+	}
 	debugf("n64: horizon: given back, the heap is short\n");
 	return 1;
 }
@@ -194,6 +200,7 @@ static __attribute__((cold)) int horizon_open(struct level_horizon *horizon, uns
 	const struct horizon_header *header = (const struct horizon_header *)horizon->file;
 	int count = level.header->batch_count;
 	unsigned long lists;
+	int listed = 0;
 
 	memset(horizon, 0, sizeof(*horizon));
 	if (size < sizeof(*header) || memcmp(header->magic, "H64H", 4) || header->version != 1 || header->batch_count != count ||
@@ -201,9 +208,11 @@ static __attribute__((cold)) int horizon_open(struct level_horizon *horizon, uns
 		return 0;
 	horizon->row_words = (count + 31) / 32;
 	lists = header->rows_offset + HORIZON_ROWS * (unsigned long)horizon->row_words * sizeof(uint32_t);
-	/* (mesh_batches: draw_horizon lists them in the level's table) */
+	/* (each part on 16 bytes, as written. mesh_batches: draw_horizon lists them
+	in the level's table, each once) */
 	if (header->cell_count > HORIZON_CELLS || header->texture_count > HORIZON_TEXTURES || header->mesh_batches > count ||
-		(header->vertices_offset & 15) || (header->pictures_offset & 15) ||
+		((header->cells_offset | header->batches_offset | header->rows_offset | header->textures_offset |
+			header->vertices_offset | header->strips_offset | header->dims_offset | header->pictures_offset) & 15) ||
 		!file_span(size, header->cells_offset, header->cell_count, sizeof(struct horizon_cell)) ||
 		!file_span(size, header->batches_offset, header->mesh_batches, sizeof(struct horizon_batch)) ||
 		!file_span(size, header->rows_offset, HORIZON_ROWS * (unsigned long)horizon->row_words, sizeof(uint32_t)) ||
@@ -224,9 +233,14 @@ static __attribute__((cold)) int horizon_open(struct level_horizon *horizon, uns
 		return 0;
 	horizon->word_place = (const uint8_t *)(horizon->words + horizon->first_word[header->cell_count]);
 	for (int c = 0; c < header->cell_count; c++)
-		if (horizon->first_word[c] > horizon->first_word[c + 1] ||
-			horizon->cells[c].first_batch + horizon->cells[c].batch_count > header->mesh_batches)
+	{
+		const struct horizon_cell *cell = &horizon->cells[c];
+
+		/* (one cell's batches after the other's) */
+		if (horizon->first_word[c] > horizon->first_word[c + 1] || (cell->batch_count && cell->first_batch != listed) ||
+			(listed += cell->batch_count) > header->mesh_batches)
 			return 0;
+	}
 	for (int w = 0; w < horizon->first_word[header->cell_count]; w++)
 		if (horizon->word_place[w] >= horizon->row_words)
 			return 0;
