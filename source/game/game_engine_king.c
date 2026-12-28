@@ -609,6 +609,14 @@ boolean king_engine_initialize_for_new_map(
 	king_globals.hill_previous_controller = NONE;
 	king_globals.hill_state = king_hill_uncontrolled;
 	find_hill();
+#ifdef HALO_N64_CUSTOM_MAPS
+	/* (a custom map's hills may not begin with 0) */
+	if (king_globals.hill_point_count == 0 && king_engine_hill_count > 0)
+	{
+		king_globals.hill_id = king_engine_hills[0];
+		find_hill();
+	}
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\game_engine_king.c",
 		0x154,
@@ -959,6 +967,12 @@ void king_engine_update(
 {
 	if (game_engine_can_score() &&
 		game_engine_get_variant()->game_engine_variant.king.moving_hill &&
+#ifdef HALO_N64_CUSTOM_MAPS
+		/* (a custom map may have no hill, or only one: find_next_hill then
+		returns whatever the register holds, and the loop below may never
+		end) */
+		king_engine_hill_count > 1 &&
+#endif
 		--king_globals.hill_timer == 0)
 	{
 		king_globals.hill_timer = HILL_MOVE_TIME;
