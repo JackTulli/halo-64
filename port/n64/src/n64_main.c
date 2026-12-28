@@ -932,15 +932,16 @@ heap (a stack of its own from the heap, as before, cost all of it and left
 libdragon's 64 KB idle). Filled with a pattern so that its deepest use can
 be reported (n64_stack_used).
 
-112 KB: the deepest use measured in the emulator (ares) is 79 KB, when a
+112 KB: the deepest use measured in the emulator (ares) is 84 KB, when a
 unit leaves a vehicle's seat under the vehicle's physics
-(physics_compute_unit_collisions, a 52 KB frame); most games stay under
-75 KB. The deepest chain of direct calls (a vehicle's collision killing a
-seated unit: vehicle_update, physics_update,
-physics_compute_unit_collisions, unit_died, unit_exit_seat_end,
-biped_fix_position, collision_fix_pill, the BSP's sphere test) is about
-81 KB with what is above it. The size is the deepest known use plus a
-quarter, rounded up to 16 KB. (192 KB, then 160 KB, held collision_fix_pill's
+(physics_compute_unit_collisions, a 52 KB frame). The deepest chain of
+calls, by the frames of the compiled program (a vehicle's collision killing
+a seated unit: vehicle_update, physics_update,
+physics_compute_unit_collisions, object_cause_damage, unit_died,
+unit_exit_seat_end, biped_fix_position, collision_fix_pill,
+collision_get_features_in_sphere, the poses of an object near it), is about
+87 KB with what is above it. The size is that plus a quarter, rounded up to
+16 KB. (192 KB, then 160 KB, held collision_fix_pill's
 43 KB feature list too: collisions.c) */
 #define GAME_STACK_SIZE (112 * 1024)
 #define GAME_STACK_EXTRA (GAME_STACK_SIZE - 64 * 1024)
