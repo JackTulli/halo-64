@@ -161,9 +161,9 @@ static unsigned long horizon_bytes(void)
 	return level.horizon ? malloc_usable_size(level.horizon) : 0;
 }
 
-/* The screen's resolution comes before the hills: a display that is so many
-bytes short of its room, and that their room is enough for, has it (the RSP is
-done with them). The game goes on as in a level without. 1 if given */
+/* The screen's resolution and the models come before the hills: what is so many
+bytes short of its room, and their room is enough for, has it (the RSP is done
+with them). The game goes on as in a level without. 1 if given */
 static int horizon_give_way(unsigned long bytes)
 {
 	if (horizon_bytes() < bytes || !level.horizon)
@@ -172,7 +172,7 @@ static int horizon_give_way(unsigned long bytes)
 	free(level.horizon);
 	level.horizon = NULL;
 	renderer.horizon = 0;
-	debugf("n64: horizon: given back for the display's resolution\n");
+	debugf("n64: horizon: given back, the heap is short\n");
 	return 1;
 }
 

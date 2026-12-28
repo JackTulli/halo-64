@@ -125,6 +125,11 @@ running notebook. Paths are relative to `source/`.
   The screen's resolution comes before them: a display that has too little room
   because of them alone has theirs (`horizon_give_way`). A level without them, or
   with a file of another level, is drawn as before.
+- The models come before them too. A body past the old range loads its model into
+  spare heap only (`FAR_MODEL_MARGIN`), pushes nothing out, and what it loaded does
+  not count in the models' byte budget for anything nearer (`models.far_bytes`): a
+  grenade had found the budget full of vehicles far away. Where something nearer
+  finds no heap all the same, the hills give theirs back at the next frame's start.
 - Marks (bullet holes, scorch, blood) fade out where a view without hills ends:
   past it each is a pixel or two, and a fight leaves dozens.
 - "debug_no_horizon": the level without its hills.

@@ -536,6 +536,11 @@ struct loaded_model
 	+ 1 where one of its textures, or its push-out, found no room in a frame,
 	and ARMS_HOLD_FRAMES on where it is the arms and was pushed out */
 	unsigned long texture_refused;
+	/* the bytes it and the textures it read count for, while only objects
+	past the game's range drew it (models.far_bytes) */
+	unsigned long far_bytes;
+	/* the frame until which it is not asked for again for such an object */
+	unsigned long far_refused;
 	/* its tier (n64.h N64_TIER_*): the highest a view drew it at in the
 	frames in flight, and the frame that set it */
 	unsigned char tier;
@@ -582,6 +587,10 @@ static struct
 	unsigned long *texture_size;
 	unsigned long *texture_allocation;
 	unsigned long texture_bytes;
+	/* how much of loaded_bytes and texture_bytes only objects past the
+	game's range need, before far hills: nothing nearer has less room for
+	it (load_model) */
+	unsigned long far_bytes;
 	/* models that found no room, this frame and the last (drawn as nothing:
 	the FPS counter's) */
 	int missing, missing_last;
@@ -709,6 +718,9 @@ static struct
 	float visible_range, near_fog_start;
 	int horizon;
 	color_t horizon_color;
+	/* something nearer found no heap in this frame: the hills give theirs back
+	at the next one's start */
+	int horizon_unwanted;
 } renderer;
 
 /* the game's last tick, in microseconds (n64_game.c), for the counter */
@@ -2370,6 +2382,8 @@ static void drop_model(int index)
 	for (int b = 0; b < model->far_first + model->far_count; b++)
 		release_texture(models.batches[model->first_batch + b].texture);
 	models.loaded_bytes -= model->vertex_bytes + model->index_bytes;
+	models.far_bytes -= loaded->far_bytes;
+	loaded->far_bytes = 0;
 	loaded->data = NULL;
 	loaded->setups = NULL;
 	loaded->blocks = NULL;
@@ -2844,6 +2858,9 @@ so far freed, the textures its batches took given back (none of it was
 drawn yet), and the model not tried again in this frame */
 /* the model render_object asks for is a projectile's (n64_object.lowest) */
 static int loading_lowest;
+/* ... it stands past the game's range, before far hills: its model takes spare
+room only */
+static int loading_far;
 /* projectile models refused, not asked again for LOWEST_HOLD_FRAMES (half
 a second: for another object, view or frame the answer would most likely be
 the same, and each try may walk the heap or read the model again); items
@@ -2874,6 +2891,30 @@ static int lowest_held(int index)
 	return 0;
 }
 
+/* a model that found no room. For want of heap: the far hills go before
+anything nearer does (n64_render_begin_frame). One past the game's range is not
+missed: without the hills it would not be drawn */
+static void model_missing(int heap)
+{
+	if (loading_far)
+		return;
+	models.missing++;
+	if (heap)
+		renderer.horizon_unwanted = 1;
+}
+
+/* a model load that failed, not tried again at once: in this frame; for a
+projectile, or an object past the game's range, longer, and for those alone */
+static void model_not_tried(int index)
+{
+	if (loading_far)
+		models.loaded[index].far_refused = renderer.frame_index + LOWEST_HOLD_FRAMES;
+	else if (loading_lowest)
+		lowest_hold(index);
+	else
+		models.loaded[index].texture_refused = renderer.frame_index + 1;
+}
+
 static void refuse_model_load(int index, int failed)
 {
 	struct model_record *model = &models.models[index];
@@ -2899,12 +2940,9 @@ static void refuse_model_load(int index, int failed)
 	/* (a projectile's model held back for LOWEST_HOLD_FRAMES as a
 	projectile's only: an item with the same model still asks at its own
 	tier, load_model) */
-	if (!loading_lowest)
-		loaded->texture_refused = renderer.frame_index + 1;
-	else
-		lowest_hold(index);
+	model_not_tried(index);
 	models.loaded_bytes -= model->vertex_bytes + model->index_bytes;
-	models.missing++;
+	model_missing(1);
 	models.texture_refusals++;
 }
 
@@ -3154,6 +3192,7 @@ int n64_render_push_out_for_hud(unsigned long image, int pieces, unsigned long p
 		(n64_projectiles_give_back() && n64_heap_has_pieces(image, pieces, piece)) ||
 		(n64_hud_give_back_markers(pieces && piece > image ? piece : image) && n64_heap_has_pieces(image, pieces, piece)))
 		return 1;
+	renderer.horizon_unwanted = 1;
 #ifdef HALO_N64_PC_EXPANSION
 	int pushed = 0;
 
@@ -3188,6 +3227,8 @@ int n64_render_lowest_refused(void)
 }
 /* the heap a projectile's model leaves free past the models' own margin */
 #define PROJECTILE_MODEL_MARGIN (32 * 1024)
+/* ... and one of an object past the game's range */
+#define FAR_MODEL_MARGIN (64 * 1024)
 
 static int load_model(int index, int tier, int gun_first)
 {
@@ -3204,11 +3245,11 @@ static int load_model(int index, int tier, int gun_first)
 	PUSH_HOLD_FRAMES: after a push-out that found no room, or a piece's
 	search that found no stretch to drop) */
 #ifdef HALO_N64_PC_EXPANSION
-	int tiers = renderer.players <= 2 && renderer.frame_index >= loaded->push_held;
+	int tiers = renderer.players <= 2 && renderer.frame_index >= loaded->push_held && !loading_far;
 #else
 	int tiers = 0;
 #endif
-	unsigned long margin = MODEL_HEAP_MARGIN;
+	unsigned long margin = MODEL_HEAP_MARGIN + (loading_far ? FAR_MODEL_MARGIN : 0);
 	FILE *file;
 	int pushing = 0;
 
@@ -3233,9 +3274,10 @@ static int load_model(int index, int tier, int gun_first)
 	/* (a model refused in this frame -- a texture or its push-out found no
 	room -- is not tried again until the next, the arms once pushed out not
 	for ARMS_HOLD_FRAMES: each try reads the model and its textures again) */
-	if (renderer.frame_index < loaded->texture_refused || (loading_lowest && lowest_held(index)))
+	if (renderer.frame_index < loaded->texture_refused || (loading_lowest && lowest_held(index)) ||
+		(loading_far && renderer.frame_index < loaded->far_refused))
 	{
-		models.missing++;
+		model_missing(0);
 		return 0;
 	}
 #ifdef HALO_N64_CUSTOM_MAPS
@@ -3293,14 +3335,14 @@ static int load_model(int index, int tier, int gun_first)
 	{
 		/* Count each shared texture once, using its actual asset buffer size.
 		Painted-panel subdivisions reuse textures across many batches. */
-		int in_budget = models.loaded_bytes + models.texture_bytes + size <= MODEL_CACHE_BYTES;
+		int in_budget = models.loaded_bytes + models.texture_bytes + size - (loading_far ? 0 : models.far_bytes) <= MODEL_CACHE_BYTES;
 
 		/* (a projectile's model past the byte budget: refused before the
 		heap walks below, as it would be after them) */
 		if (loading_lowest && !in_budget)
 		{
-			lowest_hold(index);
-			models.missing++;
+			model_not_tried(index);
+			model_missing(0);
 			return 0;
 		}
 		unsigned long needed = model_allocation(model, margin + (loading_lowest ? PROJECTILE_MODEL_MARGIN : 0));
@@ -3325,8 +3367,8 @@ static int load_model(int index, int tier, int gun_first)
 		model, a grenade on the ground, still loads at its own tier) */
 		if (loading_lowest)
 		{
-			lowest_hold(index);
-			models.missing++;
+			model_not_tried(index);
+			model_missing(1);
 			return 0;
 		}
 		/* (the projectiles' module given back first, n64_particles.c, then
@@ -3387,7 +3429,7 @@ static int load_model(int index, int tier, int gun_first)
 		int from_flight = oldest < 0 && in_flight >= 0;
 
 		if (from_flight)
-			pushing = 1;
+			pushing = renderer.horizon_unwanted = 1;
 #endif
 		if (oldest < 0)
 			oldest = in_flight;
@@ -3399,10 +3441,10 @@ static int load_model(int index, int tier, int gun_first)
 				/* (not asked again in this frame, for another object or
 				view with this model: the answer would be the same) */
 				loaded->texture_refused = renderer.frame_index + 1;
-				models.missing++;
+				model_missing(1);
 				return 0;
 			}
-			pushing = 1;
+			pushing = renderer.horizon_unwanted = 1;
 			oldest = push_out_choice(index, tier);
 			if (oldest >= 0)
 			{
@@ -3426,7 +3468,7 @@ static int load_model(int index, int tier, int gun_first)
 					loaded->texture_refused = renderer.frame_index + 1;
 					loaded->push_held = renderer.frame_index + PUSH_HOLD_FRAMES;
 				}
-				models.missing++;
+				model_missing(1);
 				return 0;
 			}
 			break;
@@ -3486,15 +3528,13 @@ static int load_model(int index, int tier, int gun_first)
 		/* (not tried again in this frame: the next try would find what this
 		one did -- a projectile's model not for LOWEST_HOLD_FRAMES, and an
 		item with the same model may still ask for it at its own tier) */
-		if (!loading_lowest)
-			loaded->texture_refused = renderer.frame_index + 1;
-		else
-			lowest_hold(index);
-		models.missing++;
+		model_not_tried(index);
+		model_missing(1);
 		return 0;
 	}
 	fclose(file);
 	data_cache_hit_writeback_invalidate(loaded->data, size);
+	unsigned long bytes_before = models.loaded_bytes + models.texture_bytes;
 	models.loaded_bytes += size;
 	models.reads++;
 	unsigned long textures_read = 0;
@@ -3584,6 +3624,8 @@ static int load_model(int index, int tier, int gun_first)
 		}
 		loaded->blocks[b] = rspq_block_end();
 	}
+	loaded->far_bytes = loading_far ? models.loaded_bytes + models.texture_bytes - bytes_before : 0;
+	models.far_bytes += loaded->far_bytes;
 	{
 		unsigned long used = heap_before > n64_heap_free() + textures_read ? heap_before - n64_heap_free() - textures_read : 0;
 
@@ -4483,6 +4525,12 @@ void n64_render_frame_begin(void)
 	tiles.reads_this_frame = 0;
 	models.missing_last = models.missing;
 	models.missing = 0;
+	if (renderer.horizon_unwanted && level.horizon)
+	{
+		rspq_wait();
+		horizon_give_way(0);
+	}
+	renderer.horizon_unwanted = 0;
 	tiles.big_drawn_last = tiles.big_drawn;
 	tiles.waiting_last = tiles.waiting;
 	tiles.big_drawn = tiles.waiting = 0;
@@ -7162,8 +7210,14 @@ static void render_object(const struct n64_object *object)
 	int gun_first = 0;
 #endif
 	loading_lowest = object->lowest;
+	loading_far = object_past_range;
 	int loaded_now = load_model(model - models.models, tier, gun_first);
-	loading_lowest = 0;
+	loading_lowest = loading_far = 0;
+	if (!object_past_range)
+	{
+		models.far_bytes -= models.loaded[model - models.models].far_bytes;
+		models.loaded[model - models.models].far_bytes = 0;
+	}
 	lowest_refused = object->lowest && !loaded_now;
 	if (!loaded_now)
 	{
