@@ -3728,9 +3728,10 @@ static int load_model(int index, int tier, int gun_first)
 		Painted-panel subdivisions reuse textures across many batches. */
 		int in_budget = models.loaded_bytes + models.texture_bytes + size - (loading_far ? 0 : models.far_bytes) <= MODEL_CACHE_BYTES;
 
-		/* (a projectile's model past the byte budget: refused before the
-		heap walks below, as it would be after them) */
-		if (loading_lowest && !in_budget)
+		/* (a projectile's model past the byte budget, or one of an object past
+		the game's range: refused before the heap walks below, as it would be
+		after them) */
+		if ((loading_lowest || loading_far) && !in_budget)
 		{
 			model_not_tried(index);
 			model_missing(0);
@@ -3756,8 +3757,9 @@ static int load_model(int index, int tier, int gun_first)
 		gives way to it: the gun's, the HUD's and the obstacles' room first.
 		Held back for LOWEST_HOLD_FRAMES as a projectile's only (lowest_hold,
 		not texture_refused): an item or a carried weapon with the same
-		model, a grenade on the ground, still loads at its own tier) */
-		if (loading_lowest)
+		model, a grenade on the ground, still loads at its own tier. The same
+		for an object past the game's range: model_not_tried) */
+		if (loading_lowest || loading_far)
 		{
 			model_not_tried(index);
 			model_missing(1);
@@ -3942,12 +3944,13 @@ static int load_model(int index, int tier, int gun_first)
 		/* (where it finds no piece, once more after the projectiles' module
 		is given back, n64_particles.c, and once more after the teammates'
 		markers' sprite, n64_hud.c: a call of acquire_texture each; the heap
-		they gave back is not the model's, cost16) */
+		they gave back is not the model's, cost16. Neither for an object past
+		the game's range) */
 		for (int tries = 0; tries < 3; tries++)
 		{
 			unsigned long before_back;
 
-			if ((sprite = acquire_texture(batch->texture)) || !fresh || tries == 2)
+			if ((sprite = acquire_texture(batch->texture)) || !fresh || loading_far || tries == 2)
 				break;
 			before_back = n64_heap_free();
 			/* (not the teammates' markers' sprite for a projectile's model's
