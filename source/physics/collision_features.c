@@ -23,6 +23,212 @@ COLLISION_FEATURES.C
 
 /* ---------- public code */
 
+#ifdef HALO_N64
+/* Which features a pill's move cannot reach (n64_feature_reach). The move stays
+within a distance of its start, and a feature is left out only where the feature's
+own test (collision_sphere_test_vector and the others below) says no from every
+place there, by far more than its rounding: the list's hits are the same, in the
+same order. A feature left out is counted, so that the list is full at the same
+one (N64_FEATURE_ROOM).
+
+A line's rounding grows with its length: some room more for that, and a line
+longer than N64_LONG_LINE stays. */
+#define N64_LONG_LINE 512.f
+#define N64_LINE_ROOM (1.f/1024.f)
+
+struct n64_feature_reach n64_feature_reach;
+
+#define N64_FEATURE_ROOM(features, type) \
+	((features)->count[type] + n64_feature_reach.left_out[type] < MAXIMUM_COLLISION_FEATURES_PER_TEST)
+
+static boolean n64_feature_sphere_left_out(
+	real x,
+	real y,
+	real z,
+	real radius)
+{
+	real distance = n64_feature_reach.distance;
+
+	if (distance != 0.f)
+	{
+		x -= n64_feature_reach.point.x;
+		y -= n64_feature_reach.point.y;
+		z -= n64_feature_reach.point.z;
+		distance += radius;
+		if (x*x + y*y + z*z > distance*distance)
+		{
+			n64_feature_reach.left_out[_collision_feature_sphere]++;
+			return TRUE;
+		}
+	}
+
+	return FALSE;
+}
+
+/* (by the box around the line: every place of the move is farther from the line
+than its width) */
+static boolean n64_line_out_of_reach(
+	real x,
+	real y,
+	real z,
+	real_vector3d const *vector,
+	real width)
+{
+	real x1;
+	real y1;
+	real z1;
+	real size;
+	real distance;
+
+	x -= n64_feature_reach.point.x;
+	y -= n64_feature_reach.point.y;
+	z -= n64_feature_reach.point.z;
+	x1 = x + vector->i;
+	y1 = y + vector->j;
+	z1 = z + vector->k;
+	size = fabsf(x) + fabsf(y) + fabsf(z) + fabsf(x1) + fabsf(y1) + fabsf(z1);
+	distance = size*N64_LINE_ROOM + width + n64_feature_reach.distance;
+
+	return size < N64_LONG_LINE &&
+		((x > distance && x1 > distance) || (x < -distance && x1 < -distance) ||
+			(y > distance && y1 > distance) || (y < -distance && y1 < -distance) ||
+			(z > distance && z1 > distance) || (z < -distance && z1 < -distance));
+}
+
+static boolean n64_feature_cylinder_left_out(
+	real x,
+	real y,
+	real z,
+	real_vector3d const *vector,
+	real width)
+{
+	if (n64_feature_reach.distance != 0.f && n64_line_out_of_reach(x, y, z, vector, width))
+	{
+		n64_feature_reach.left_out[_collision_feature_cylinder]++;
+		return TRUE;
+	}
+
+	return FALSE;
+}
+
+/* distance: from the prism's plane to the move's start */
+static boolean n64_prism_out_of_reach(
+	real distance,
+	real width)
+{
+	real reach = n64_feature_reach.distance;
+
+	return reach != 0.f && (distance > width + reach || distance < -reach);
+}
+
+static boolean n64_feature_prism_left_out(
+	real distance,
+	real width)
+{
+	if (n64_prism_out_of_reach(distance, width))
+	{
+		n64_feature_reach.left_out[_collision_feature_prism]++;
+		return TRUE;
+	}
+
+	return FALSE;
+}
+
+#define N64_SPHERE_LEFT_OUT n64_feature_sphere_left_out
+#define N64_CYLINDER_LEFT_OUT n64_feature_cylinder_left_out
+#define N64_PRISM_MADE n64_feature_prism_made
+
+/* the list's last prism goes when the whole move is outside one of its sides */
+static void n64_feature_prism_made(
+	struct collision_feature_list *features,
+	struct collision_prism const *prism)
+{
+	real reach = n64_feature_reach.distance;
+
+	if (reach != 0.f)
+	{
+		real_point3d on_plane;
+		real_point2d point;
+		real_point2d const *point0 = &prism->points[prism->point_count - 1];
+		real_point2d const *point1 = prism->points;
+		short point_index;
+
+		point_from_line3d(
+			&n64_feature_reach.point,
+			&prism->plane.n,
+			-plane3d_distance_to_point(&prism->plane, &n64_feature_reach.point),
+			&on_plane);
+		project_point3d(&on_plane, prism->projection_axis, prism->projection_sign, &point);
+		for (point_index = 0; point_index < prism->point_count; point_index++)
+		{
+			real i = point1->x - point0->x;
+			real j = point1->y - point0->y;
+
+			if (i*(point.y - point0->y) - j*(point.x - point0->x) < -((fabsf(i) + fabsf(j))*reach))
+			{
+				features->count[_collision_feature_prism]--;
+				n64_feature_reach.left_out[_collision_feature_prism]++;
+				return;
+			}
+			point0 = point1++;
+		}
+	}
+
+	return;
+}
+
+/* TRUE when all that collision_features_from_point makes is out of reach */
+boolean n64_vertex_out_of_reach(
+	real_point3d const *point,
+	real height,
+	real width)
+{
+	real_vector3d vector;
+
+	vector.i = 0.f;
+	vector.j = 0.f;
+	vector.k = height;
+
+	return n64_line_out_of_reach(point->x, point->y, point->z - height, &vector, width);
+}
+
+/* TRUE when all that collision_features_from_line makes is out of reach (above
+or below a steep line the prisms' sides meet at a sharp point, where their test
+says less clearly no) */
+boolean n64_edge_out_of_reach(
+	real_point3d const *point,
+	real_vector3d const *vector,
+	real height,
+	real width)
+{
+	real x = point->x - n64_feature_reach.point.x;
+	real y = point->y - n64_feature_reach.point.y;
+	real z = point->z - n64_feature_reach.point.z;
+	real x1 = x + vector->i;
+	real y1 = y + vector->j;
+	real z1 = z + vector->k;
+	real size = fabsf(x) + fabsf(y) + fabsf(z) + fabsf(x1) + fabsf(y1) + fabsf(z1);
+	real distance = size*N64_LINE_ROOM + width + n64_feature_reach.distance;
+
+	if (!(size < N64_LONG_LINE))
+		return FALSE;
+	if ((x > distance && x1 > distance) || (x < -distance && x1 < -distance) ||
+		(y > distance && y1 > distance) || (y < -distance && y1 < -distance))
+	{
+		return TRUE;
+	}
+
+	return (fabsf(vector->i) + fabsf(vector->j))*16.f > fabsf(vector->k) &&
+		((z - height > distance && z1 - height > distance) || (z < -distance && z1 < -distance));
+}
+#else
+#define N64_FEATURE_ROOM(features, type) \
+	((features)->count[type] < MAXIMUM_COLLISION_FEATURES_PER_TEST)
+#define N64_SPHERE_LEFT_OUT(x, y, z, radius) FALSE
+#define N64_CYLINDER_LEFT_OUT(x, y, z, vector, width) FALSE
+#define N64_PRISM_MADE(features, prism)
+#endif
+
 void collision_features_new(
 	struct collision_feature_list *features)
 {
@@ -41,7 +247,8 @@ void collision_features_from_point(
 	short material_index,
 	struct collision_feature_list *features)
 {
-	if (features->count[_collision_feature_sphere] < MAXIMUM_COLLISION_FEATURES_PER_TEST)
+	if (N64_FEATURE_ROOM(features, _collision_feature_sphere) &&
+		!N64_SPHERE_LEFT_OUT(point->x, point->y, point->z, width))
 	{
 		struct collision_sphere *sphere = &features->spheres[features->count[_collision_feature_sphere]++];
 		sphere->object_index = object_index;
@@ -56,7 +263,11 @@ void collision_features_from_point(
 	if (height > 0.0f)
 	{
 		real new_height = point->z - height;
-		if (features->count[_collision_feature_sphere] < MAXIMUM_COLLISION_FEATURES_PER_TEST)
+		real_vector3d up;
+
+		set_real_vector3d(&up, 0.0f, 0.0f, height);
+		if (N64_FEATURE_ROOM(features, _collision_feature_sphere) &&
+			!N64_SPHERE_LEFT_OUT(point->x, point->y, new_height, width))
 		{
 			struct collision_sphere *sphere = &features->spheres[features->count[_collision_feature_sphere]++];
 			sphere->object_index = object_index;
@@ -68,7 +279,8 @@ void collision_features_from_point(
 			sphere->radius = width;
 		}
 
-		if (features->count[_collision_feature_cylinder] < MAXIMUM_COLLISION_FEATURES_PER_TEST)
+		if (N64_FEATURE_ROOM(features, _collision_feature_cylinder) &&
+			!N64_CYLINDER_LEFT_OUT(point->x, point->y, new_height, &up, width))
 		{
 			struct collision_cylinder *cylinder = &features->cylinders[features->count[_collision_feature_cylinder]++];
 			cylinder->object_index = object_index;
@@ -77,7 +289,7 @@ void collision_features_from_point(
 			cylinder->breakable_surface_index = breakable_surface_index;
 			cylinder->material_index = material_index;
 			set_real_point3d(&cylinder->base, point->x, point->y, new_height);
-			set_real_vector3d(&cylinder->height, 0.0f, 0.0f, height);
+			cylinder->height = up;
 			cylinder->width = width;
 		}
 	}
@@ -99,7 +311,8 @@ void collision_features_from_line(
 {
 	real_vector2d n;
 
-	if (features->count[_collision_feature_cylinder] < MAXIMUM_COLLISION_FEATURES_PER_TEST)
+	if (N64_FEATURE_ROOM(features, _collision_feature_cylinder) &&
+		!N64_CYLINDER_LEFT_OUT(point->x, point->y, point->z, vector, width))
 	{
 		struct collision_cylinder *cylinder = &features->cylinders[features->count[_collision_feature_cylinder]++];
 		cylinder->object_index = object_index;
@@ -114,7 +327,8 @@ void collision_features_from_line(
 
 	if (height > 0.0f)
 	{
-		if (features->count[_collision_feature_cylinder] < MAXIMUM_COLLISION_FEATURES_PER_TEST)
+		if (N64_FEATURE_ROOM(features, _collision_feature_cylinder) &&
+			!N64_CYLINDER_LEFT_OUT(point->x, point->y, point->z - height, vector, width))
 		{
 			struct collision_cylinder *cylinder = &features->cylinders[features->count[_collision_feature_cylinder]++];
 			cylinder->object_index = object_index;
@@ -134,7 +348,25 @@ void collision_features_from_line(
 			real plane_distance = dot_product2d((real_vector2d const *)point, &n);
 			short point_index;
 			real_point3d points[4];
+			boolean front = TRUE;
+#ifdef HALO_N64
+			boolean back = TRUE;
 
+			if (n64_feature_reach.distance != 0.f)
+			{
+				real distance = dot_product2d((real_vector2d const *)&n64_feature_reach.point, &n) - plane_distance;
+
+				/* (each is counted in its turn below: the list may be full
+				between the two) */
+				front = !n64_prism_out_of_reach(distance, width);
+				back = !n64_prism_out_of_reach(-distance, width);
+				if (!front && !back)
+				{
+					n64_feature_reach.left_out[_collision_feature_prism] += 2;
+					return;
+				}
+			}
+#endif
 			points[0] = *point;
 			add_vectors3d((real_vector3d const *)point, vector, (real_vector3d *)&points[1]);
 			points[2] = points[1];
@@ -142,7 +374,7 @@ void collision_features_from_line(
 			points[3] = *point;
 			points[3].z -= height;
 
-			if (features->count[_collision_feature_prism] < MAXIMUM_COLLISION_FEATURES_PER_TEST)
+			if (front && N64_FEATURE_ROOM(features, _collision_feature_prism))
 			{
 				struct collision_prism *prism = &features->prisms[features->count[_collision_feature_prism]++];
 				prism->object_index = object_index;
@@ -160,7 +392,17 @@ void collision_features_from_line(
 				{
 					project_point3d(&points[point_index], prism->projection_axis, prism->projection_sign, &prism->points[point_index]);
 				}
+				N64_PRISM_MADE(features, prism);
 			}
+#ifdef HALO_N64
+			if (!front)
+				n64_feature_reach.left_out[_collision_feature_prism]++;
+			if (!back)
+			{
+				n64_feature_reach.left_out[_collision_feature_prism]++;
+				return;
+			}
+#endif
 
 			{
 				real_point3d temp = points[1];
@@ -168,7 +410,7 @@ void collision_features_from_line(
 				points[3] = temp;
 			}
 
-			if (features->count[_collision_feature_prism] < MAXIMUM_COLLISION_FEATURES_PER_TEST)
+			if (N64_FEATURE_ROOM(features, _collision_feature_prism))
 			{
 				struct collision_prism *prism = &features->prisms[features->count[_collision_feature_prism]++];
 				prism->object_index = object_index;
@@ -186,6 +428,7 @@ void collision_features_from_line(
 				{
 					project_point3d(&points[point_index], prism->projection_axis, prism->projection_sign, &prism->points[point_index]);
 				}
+				N64_PRISM_MADE(features, prism);
 			}
 		}
 	}
@@ -208,7 +451,7 @@ void collision_features_from_polygon(
 {
 	match_assert("c:\\halo\\SOURCE\\physics\\collision_features.c", 241, point_count<=MAXIMUM_POINTS_PER_COLLISION_PRISM);
 
-	if (features->count[_collision_feature_prism] < MAXIMUM_COLLISION_FEATURES_PER_TEST)
+	if (N64_FEATURE_ROOM(features, _collision_feature_prism))
 	{
 		struct collision_prism *prism = &features->prisms[features->count[_collision_feature_prism]++];
 		short point_index;
@@ -242,6 +485,7 @@ void collision_features_from_polygon(
 				}
 			}
 		}
+		N64_PRISM_MADE(features, prism);
 	}
 
 	return;
@@ -403,17 +647,33 @@ void collision_features_from_surface(
 	long feature_surface_index;
 
 	surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index, struct collision_surface);
-	point_count = collision_surface_polygon(bsp, surface_index, points);
 	bsp3d_get_plane_from_designator(&bsp->bsp3d, surface->plane_designator, &plane);
+	if (matrix)
+	{
+		matrix4x3_transform_plane(matrix, &plane, &plane);
+	}
+#ifdef HALO_N64
+	/* (the prism's plane, as collision_features_from_polygon moves it: the
+	corners of a surface out of reach aren't looked up) */
+	if (n64_feature_reach.distance != 0.f)
+	{
+		real distance = plane3d_distance_to_point(&plane, &n64_feature_reach.point);
 
+		if (height > 0.0f && plane.n.k < 0.0f)
+		{
+			distance += height * plane.n.k;
+		}
+		if (n64_feature_prism_left_out(distance, width))
+			return;
+	}
+#endif
+	point_count = collision_surface_polygon(bsp, surface_index, points);
 	if (matrix)
 	{
 		for (point_index = 0; point_index < point_count; point_index++)
 		{
 			matrix4x3_transform_point(matrix, &points[point_index], &points[point_index]);
 		}
-
-		matrix4x3_transform_plane(matrix, &plane, &plane);
 	}
 
 	feature_surface_index = object_index != NONE ? NONE : surface_index;
@@ -556,7 +816,54 @@ boolean collision_features_test_point(
 	return FALSE;
 }
 
-boolean collision_features_test_vector(
+#ifdef HALO_N64
+/* From here on the small vector functions are in place: a biped's step tests its
+move against dozens of features, and spent as much on these calls as on the
+tests. The same sums in the same order. */
+static __inline__ __attribute__((always_inline)) real n64_dot_product3d(
+	real_vector3d const *a,
+	real_vector3d const *b)
+{
+	return a->i*b->i + a->j*b->j + a->k*b->k;
+}
+
+static __inline__ __attribute__((always_inline)) real n64_magnitude_squared3d(
+	real_vector3d const *v)
+{
+	return v->i*v->i + v->j*v->j + v->k*v->k;
+}
+
+static __inline__ __attribute__((always_inline)) void n64_vector_from_points3d(
+	real_point3d const *a,
+	real_point3d const *b,
+	real_vector3d *result)
+{
+	result->i = b->x-a->x;
+	result->j = b->y-a->y;
+	result->k = b->z-a->z;
+}
+
+static __inline__ __attribute__((always_inline)) void n64_point_from_line3d(
+	real_point3d const *p,
+	real_vector3d const *v,
+	real t,
+	real_point3d *result)
+{
+	result->x = v->i*t + p->x;
+	result->y = v->j*t + p->y;
+	result->z = v->k*t + p->z;
+}
+
+#define dot_product3d n64_dot_product3d
+#define magnitude_squared3d n64_magnitude_squared3d
+#define vector_from_points3d n64_vector_from_points3d
+#define point_from_line3d n64_point_from_line3d
+#define N64_FEATURE_TEST __attribute__((hot, optimize("O2")))
+#else
+#define N64_FEATURE_TEST
+#endif
+
+N64_FEATURE_TEST boolean collision_features_test_vector(
 	struct collision_feature_list const *features,
 	real_point3d const *point,
 	real_vector3d const *vector,
@@ -830,7 +1137,7 @@ boolean collision_prism_test_point(
 	return FALSE;
 }
 
-boolean collision_sphere_test_vector(
+N64_FEATURE_TEST boolean collision_sphere_test_vector(
 	struct collision_sphere const *sphere,
 	real_point3d const *point,
 	real_vector3d const *vector,
@@ -887,7 +1194,7 @@ boolean collision_sphere_test_vector(
 	return result;
 }
 
-boolean collision_cylinder_test_vector(
+N64_FEATURE_TEST boolean collision_cylinder_test_vector(
 	struct collision_cylinder const *cylinder,
 	real_point3d const *point,
 	real_vector3d const *vector,
@@ -998,7 +1305,7 @@ boolean collision_cylinder_test_vector(
 	return TRUE;
 }
 
-boolean collision_prism_test_vector(
+N64_FEATURE_TEST boolean collision_prism_test_vector(
 	struct collision_prism const *prism,
 	real_point3d const *point,
 	real_vector3d const *vector,
@@ -1008,7 +1315,7 @@ boolean collision_prism_test_vector(
 
 	real t_out = 0.0f;
 	real t_in = 1.0f;
-	real d = plane3d_distance_to_point(&prism->plane, point);
+	real d = dot_product3d((real_vector3d const *)point, &prism->plane.n) - prism->plane.d;
 	real vn = prism->plane.n.k*vector->k;
 	vn += prism->plane.n.j*vector->j;
 	vn += prism->plane.n.i*vector->i;
