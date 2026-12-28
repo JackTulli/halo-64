@@ -4644,7 +4644,7 @@ static int object_box(const struct n64_object *object, int model_index, const st
 	float *high)
 {
 	const struct node_box *boxes = boxes_of(model_index);
-	float unit = 0.5f / MODEL_SCALE;
+	float unit = (float)(1 << model->scale_shift) * 0.5f / MODEL_SCALE;
 
 	for (int k = 0; k < 3; k++)
 	{
