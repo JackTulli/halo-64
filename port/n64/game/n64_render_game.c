@@ -1222,9 +1222,21 @@ static boolean scope_clear(
 	{
 		struct frame_object const *entry = &frame_objects[i];
 		float d[3], along, reach = entry->n64.radius + SCOPE_PICTURE * 1.2f;
+		struct n64_motion const *motion;
 
 		for (int k = 0; k < 3; k++)
 			d[k] = entry->n64.center[k] - view->position[k];
+		/* (a vehicle between its physics steps, and what rides it, is drawn
+		moved on, a turret held on its aim less: in doubt all of the way) */
+		if ((motion = n64_vehicle_smooth_motion(entry->motion)) != NULL)
+		{
+			float moved[3];
+
+			n64_motion_point(motion, N64_MOTION_RIDER, entry->n64.center, moved);
+			for (int k = 0; k < 3; k++)
+				moved[k] -= entry->n64.center[k];
+			reach += sqrtf(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]);
+		}
 		/* (nearly all are too far off, whatever they are: no more of them read) */
 		if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > (reach + far + 1.f) * (reach + far + 1.f))
 			continue;
