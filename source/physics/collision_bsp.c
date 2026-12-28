@@ -176,6 +176,25 @@ struct collision_bsp_test_pill_context
 typedef char collision_bsp_test_pill_context_size_assert[
 	sizeof(struct collision_bsp_test_pill_context) == 0x22C ? 1 : -1];
 
+#ifdef HALO_N64
+/* The surfaces that a sphere test met and does not touch. The walk meets a
+surface from each leaf along it and from each leaf that a plane near it has
+cut off. Through 2D references of the surface's own plane the answer is the same
+each time. Nearly all are; but one plane can stand for surfaces that are only
+almost in it, or be named from its other side (482 and 125 times in a30). Seen
+from there the center can be above a surface that it isn't above in its own. */
+enum
+{
+	MAXIMUM_N64_MISSED_SURFACES = 128,
+};
+
+struct n64_missed_surfaces
+{
+	long count;
+	long indices[MAXIMUM_N64_MISSED_SURFACES];
+};
+#endif
+
 struct collision_bsp_test_sphere_context
 {
 	struct collision_bsp const *bsp;
@@ -191,10 +210,16 @@ struct collision_bsp_test_sphere_context
 	boolean projection_sign;
 	byte pad2;
 	real_point2d center2d;
+#ifdef HALO_N64
+	/* the plane that the walk's reference has, and its side */
+	long reference_plane;
+#endif
 };
 
+#ifndef HALO_N64
 typedef char collision_bsp_test_sphere_context_size_assert[
 	sizeof(struct collision_bsp_test_sphere_context) == 0x228 ? 1 : -1];
+#endif
 typedef char collision_bsp_test_sphere_context_plane_stack_offset_assert[
 	offsetof(struct collision_bsp_test_sphere_context, plane_stack) == 0x1C ? 1 : -1];
 typedef char collision_bsp_test_sphere_context_projection_axis_offset_assert[
@@ -325,7 +350,7 @@ static void add_feature(
 	long index);
 #ifdef HALO_N64
 static void n64_feature_hash_begin(
-	void);
+	struct n64_missed_surfaces *missed);
 #endif
 static void collision_surface_test_sphere(
 	struct collision_bsp_test_sphere_context *data,
@@ -1490,6 +1515,9 @@ boolean collision_bsp_test_sphere(
 	struct collision_bsp_test_sphere_result *result)
 {
 	struct collision_bsp_test_sphere_context context;
+#ifdef HALO_N64
+	struct n64_missed_surfaces missed;
+#endif
 	short collision_function = 6 + (bsp == global_collision_bsp);
 
 	collision_log_usage(collision_function);
@@ -1507,7 +1535,8 @@ boolean collision_bsp_test_sphere(
 	result->edge_count = 0;
 	result->vertex_count = 0;
 #ifdef HALO_N64
-	n64_feature_hash_begin();
+	context.reference_plane = NONE;
+	n64_feature_hash_begin(&missed);
 #endif
 
 #ifdef HALO_N64
@@ -1579,16 +1608,20 @@ listed with it, as the same sphere hits them again. The lists come out the
 same, in the same order. */
 enum
 {
-	N64_FEATURE_HASH_BITS = 10, /* the three lists hold 768 at most */
+	N64_FEATURE_HASH_BITS = 10, /* the three lists hold 768 at most, the missed surfaces 128 */
 	N64_FEATURE_HASH_SIZE = 1 << N64_FEATURE_HASH_BITS,
 };
 
 static unsigned long n64_feature_hash[N64_FEATURE_HASH_SIZE]; /* stamp << 16 | position + 1 */
 static unsigned long n64_feature_stamp;
 
+static struct n64_missed_surfaces *n64_missed_surfaces; /* this test's; their entries have positions from 256 */
+
 static void n64_feature_hash_begin(
-	void)
+	struct n64_missed_surfaces *missed)
 {
+	n64_missed_surfaces = missed;
+	missed->count = 0;
 	n64_feature_stamp += 0x10000;
 	if (!n64_feature_stamp)
 	{
@@ -1621,6 +1654,73 @@ static unsigned long *n64_feature_slot(
 		}
 		slot = (slot + 1) & (N64_FEATURE_HASH_SIZE - 1);
 	}
+}
+
+/* n64_feature_slot for a surface, listed or missed */
+static unsigned long *n64_surface_slot(
+	struct collision_bsp_test_sphere_result const *result,
+	long surface_index)
+{
+	unsigned long slot =
+		(((unsigned long)surface_index ^ ((unsigned long)result->surface_indices >> 4)) * 2654435761UL) >>
+		(32 - N64_FEATURE_HASH_BITS);
+
+	for (;;)
+	{
+		unsigned long entry = n64_feature_hash[slot];
+		long position = (long)(entry & 0xFFFF) - 1;
+
+		if ((entry & 0xFFFF0000) != n64_feature_stamp ||
+			(position < 256 ?
+				position < result->surface_count && result->surface_indices[position] == surface_index :
+				n64_missed_surfaces->indices[position - 256] == surface_index))
+		{
+			return &n64_feature_hash[slot];
+		}
+		slot = (slot + 1) & (N64_FEATURE_HASH_SIZE - 1);
+	}
+}
+
+/* whether the walk's reference has the surface's own plane */
+static __inline__ __attribute__((always_inline)) boolean n64_own_plane(
+	struct collision_bsp_test_sphere_context const *data,
+	long surface_index)
+{
+	struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(
+		&data->bsp->surfaces,
+		surface_index,
+		struct collision_surface);
+
+	return surface->plane_designator == data->reference_plane;
+}
+
+/* whether this test has the surface's answer already: it is listed, or it was
+missed and this reference has its own plane, too */
+static boolean n64_surface_known(
+	struct collision_bsp_test_sphere_context const *data,
+	long surface_index)
+{
+	unsigned long const entry = *n64_surface_slot(data->result, surface_index);
+
+	return (entry & 0xFFFF0000) == n64_feature_stamp &&
+		((entry & 0xFFFF) <= 256 || n64_own_plane(data, surface_index));
+}
+
+static void n64_surface_missed(
+	struct collision_bsp_test_sphere_context const *data,
+	long surface_index)
+{
+	struct n64_missed_surfaces *missed = n64_missed_surfaces;
+
+	if (missed->count < MAXIMUM_N64_MISSED_SURFACES && n64_own_plane(data, surface_index))
+	{
+		unsigned long *slot = n64_surface_slot(data->result, surface_index);
+
+		missed->indices[missed->count++] = surface_index;
+		*slot = n64_feature_stamp | (unsigned long)(256 + missed->count);
+	}
+
+	return;
 }
 
 static void add_feature(
@@ -1677,13 +1777,8 @@ static void collision_surface_test_sphere(
 	boolean hit_feature = FALSE;
 
 #ifdef HALO_N64
-	if ((*n64_feature_slot(
-		&data->result->surface_count,
-		data->result->surface_indices,
-		surface_index) & 0xFFFF0000) == n64_feature_stamp)
-	{
+	if (n64_surface_known(data, surface_index))
 		return;
-	}
 #endif
 	if (TEST_FLAG(surface->flags, _collision_surface_breakable_bit))
 	{
@@ -1804,7 +1899,12 @@ static void collision_surface_test_sphere(
 			vector_from_points2d(&data->center2d, &point0, &vector0);
 			vector_from_points2d(&data->center2d, &point1, &vector1);
 			if (cross_product2d(&vector0, &vector1) < 0.f)
+			{
+#ifdef HALO_N64
+				n64_surface_missed(data, surface_index);
+#endif
 				return;
+			}
 
 			edge_index = edge->edge_indices[reverse];
 		}
@@ -2298,6 +2398,13 @@ static void bsp3d_test_sphere_recursive(
 			/* (read once: compared with every plane on the way here) */
 			long const plane_designator = BSP_FLAGGED_INDEX(reference->plane_designator);
 			short stack_index;
+#ifdef HALO_N64
+			long root_index = BSP_FLAGGED_INDEX(reference->root_index);
+
+			data->reference_plane = BSP_FLAGGED_INDEX(reference->plane_designator);
+			if ((root_index & LONG_MIN) && n64_surface_known(data, root_index & LONG_MAX))
+				continue;
+#endif
 
 			for (stack_index = 0; stack_index < data->stack_depth; stack_index++)
 			{
