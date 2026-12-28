@@ -634,11 +634,17 @@ static void gather_frame_objects(
 		n64->center[1] = object->object.bounding_sphere_center.y;
 		n64->center[2] = object->object.bounding_sphere_center.z;
 		n64->radius = object->object.bounding_sphere_radius + (n64->head_node >= 0 ? 0.35f : 0.f);
-		/* (a vehicle between its physics steps, and what rides it: drawn
-		moved on, n64_vehicle_smooth.c) */
-		n64_vehicle_smooth_object(iterator.index, entry->ultimate_parent, &entry->motion, &entry->motion_group);
+		/* (a vehicle between its physics steps, a body between its poses,
+		and what rides or hangs on either: drawn moved on,
+		n64_vehicle_smooth.c. Nothing else is, so it is not asked for) */
+		if (object->object.type == _object_type_biped || object->object.type == _object_type_vehicle || entry->ultimate_parent != iterator.index)
+			n64_vehicle_smooth_object(iterator.index, entry->ultimate_parent, &entry->motion, &entry->motion_group);
 		n64->tint[0] = n64->tint[1] = n64->tint[2] = n64->tint[3] = 0xFF;
 		n64->flare = 0;
+		/* (a beam emitter's own sphere, 50 units, is its base's: its pulse
+		rises 1,089 units, and Halo culls it by its render sphere) */
+		if (n64_render_model_long(n64->model_tag_index))
+			n64->radius = MAX(n64->radius, definition->object.render_bounding_radius);
 		if (shield_flare && object->object.type == _object_type_biped)
 			n64->flare = shield_flare_of(object, definition);
 		tint_unit = object_tint_unit(object);
@@ -671,7 +677,7 @@ static int draw_frame_object(
 	int drawn;
 
 	if (entry->motion)
-		n64_render_set_motion(n64_vehicle_smooth_motion(entry->motion), entry->motion_group);
+		n64_render_find_motion(n64_vehicle_smooth_motion, entry->motion, entry->motion_group);
 	drawn = flare_only ? n64_render_object_flare_only(&entry->n64) : n64_render_object(&entry->n64);
 	if (entry->motion)
 		n64_render_set_motion(NULL, 0);
@@ -1484,6 +1490,7 @@ void render_frame(
 					eye_motion.move[k] = eye_moved[k];
 				}
 				eye_motion.turns = 0;
+				eye_motion.legs = NULL;
 				eye_motion.held_count = 0;
 				first_person_motion = &eye_motion;
 			}

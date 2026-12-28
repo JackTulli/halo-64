@@ -584,7 +584,10 @@ struct model_record
 {
 	uint16_t tag_index;
 	uint8_t node_count, region_count;
-	uint16_t first_region, pad;
+	uint16_t first_region;
+	/* its vertices are stored at 1 / 2^scale_shift of its size (0 but for a few
+	longer than their 16 bits reach: models.py scale_shift) */
+	uint16_t scale_shift;
 	uint16_t first_batch, batch_count;
 	/* the model's vertices, then its indices: rom:/mdl/<data_name>.bin
 	(shared by content) */
@@ -841,6 +844,12 @@ void n64_render_set_clear_color(unsigned long rgb)
 {
 	renderer.clear_color = RGBA32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 0xFF);
 }
+
+/* (long_objects_draw) */
+static void long_objects_draw(void);
+static T3DViewport long_viewport;
+static int long_object_count;
+static int long_drawing;
 
 static void load_models(const char *map_name);
 static void flush_draws(void);
@@ -2857,19 +2866,23 @@ static int tinted_glow(sprite_t *sprite, int flags)
 
 static int model_mode(sprite_t *sprite, int flags, unsigned char opacity)
 {
+	/* (a long glow, a beam emitter's pulse, without the drawn fog, which
+	hides whatever is past its end: Halo's takes a part of a light's strength
+	at most -- Infinity's 0.4 -- and the pulse is seen across the map) */
+	int fog = renderer.fog && !(long_drawing && (flags & MATERIAL_GLOW));
 	int mode = !sprite ? MODEL_MODE_UNTEXTURED : (flags & MATERIAL_BLEND) ? MODEL_MODE_BLEND :
 		(flags & MATERIAL_GLOW) ? MODEL_MODE_GLOW : (flags & MATERIAL_ALPHA_TEST) ? MODEL_MODE_CUTOUT :
 		MODEL_MODE_TEXTURED;
 
 	if (opacity < 255 && !(flags & MATERIAL_SKY))
-		return MODEL_CLOAK_FIRST + (renderer.fog ? MODEL_CLOAK_KINDS : 0) +
+		return MODEL_CLOAK_FIRST + (fog ? MODEL_CLOAK_KINDS : 0) +
 			(!sprite ? MODEL_CLOAK_UNTEXTURED : flags & (MATERIAL_GLOW | MATERIAL_BLEND) ?
 			MODEL_CLOAK_GLOW : MODEL_CLOAK_TEXTURED);
 	if (tinted_glow(sprite, flags))
 		return renderer.fog ? MODEL_TINTED_GLOW_FOG : MODEL_TINTED_GLOW;
 	if (flags & MATERIAL_SKY)
 		mode += MODEL_MODES_WITH_DEPTH;
-	return renderer.fog ? mode + NUMBER_OF_MODEL_MODES : mode;
+	return fog ? mode + NUMBER_OF_MODEL_MODES : mode;
 }
 
 /* each mode not yet recorded; again: every mode recorded again, in its own
@@ -4132,6 +4145,7 @@ static __attribute__((cold)) void load_models(const char *map_name)
 		free(models.texture_allocation);
 		free(models.loaded);
 		free(models.by_tag);
+		t3d_viewport_destroy(&long_viewport);
 		free(models.runs);
 		free(models.boxes);
 		free(models.data);
@@ -4226,6 +4240,19 @@ static __attribute__((cold)) void load_models(const char *map_name)
 	for (int i = 0; i < models.header->model_count; i++)
 		models.by_tag[models.models[i].tag_index] = &models.models[i];
 	mark_batch_runs();
+	/* (one attach a view and size, and one for stand-ins: the views' of the
+	frames in flight and one more; its matrices' memory taken by the maps with
+	a long model alone) */
+	{
+		unsigned long shifts = 0;
+
+		for (int i = 0; i < models.header->model_count; i++)
+			shifts |= 1UL << (models.models[i].scale_shift & 15);
+		shifts &= ~1UL;
+		if (shifts)
+			long_viewport = t3d_viewport_create_buffered(MAXIMUM_VIEWS * (FRAMES_IN_FLIGHT + 1) *
+				(__builtin_popcountl(shifts) + 1));
+	}
 	debugf("n64: %d models, %ld KB of tables\n", models.header->model_count, (long)header.vertices_offset / 1024);
 }
 
@@ -6987,6 +7014,7 @@ void n64_render_view(const struct n64_view *view)
 	renderer.z_far = view->z_far;
 	renderer.local_player = view->local_player_index;
 	renderer.world_particles_drawn = 0;
+	long_object_count = 0;
 	renderer.eye[0] = view->position[0];
 	renderer.eye[1] = view->position[1];
 	renderer.eye[2] = view->position[2];
@@ -7241,6 +7269,7 @@ void n64_render_view_particles(void)
 	if (!renderer.world_particles_drawn)
 	{
 		draw_particles(0);
+		long_objects_draw();
 		renderer.world_particles_drawn = 1;
 	}
 	else if (renderer.first_person)
@@ -7259,6 +7288,7 @@ void n64_render_first_person_begin(void)
 	if (!renderer.world_particles_drawn)
 	{
 		draw_particles(0);
+		long_objects_draw();
 		renderer.world_particles_drawn = 1;
 	}
 	/* the game's first-person near and far planes (rasterizer.c), and the
@@ -7302,6 +7332,7 @@ void n64_render_first_person_begin(void)
 }
 
 static void render_object(const struct n64_object *object);
+static int standin_queue(const struct n64_object *object);
 
 /* the node matrices converted this frame, by object */
 #define CONVERTED_SLOTS 256
@@ -7383,6 +7414,81 @@ void n64_render_sift(const float *first, int stride, int count, unsigned long *k
 /* (render_object's culling passed: the object is in the view) */
 static int object_in_view;
 
+/* The objects whose model is longer than the vertices' 16 bits reach
+(model_record.scale_shift: a beam emitter's pulse, 341 units long, that rises
+1,089 units), kept for the end of the view's world. Their nodes' places pass
+the 512 units a matrix holds and their corners the clip space's 16 bits, so
+they are drawn in a space 1 / 2^scale_shift as large about the eye: the same
+picture, and with the near and far planes as much nearer the same depth */
+#define LONG_OBJECTS 12
+static struct n64_object long_objects[LONG_OBJECTS];
+/* those whose model was pushed out after they were kept and found no room
+again: a bit each (render_object) */
+static unsigned long long_refused;
+
+/* the view's space 1 / 2^shift as large about the eye; 0: as it is */
+static void long_viewport_attach(int shift)
+{
+	T3DMat4FP *buffers = long_viewport._matFP;
+	int index = long_viewport._bufferIdx, buffer_count = long_viewport._bufferCount;
+	float scale = WORLD_SCALE / (float)(1 << shift);
+
+	long_viewport = *renderer.viewport;
+	long_viewport._matFP = buffers;
+	long_viewport._bufferIdx = index;
+	long_viewport._bufferCount = buffer_count;
+	if (shift)
+	{
+		t3d_viewport_set_perspective(&long_viewport, renderer.fov, renderer.aspect, renderer.z_near * scale,
+			renderer.z_far * scale);
+		for (int k = 0; k < 3; k++)
+			long_viewport.matCamera.m[3][k] = 0.f;
+	}
+	t3d_viewport_attach(&long_viewport);
+	if (renderer.fog)
+		t3d_fog_set_range(renderer.fog_start * scale, renderer.fog_end * scale);
+}
+
+static void long_objects_draw(void)
+{
+	int count = long_object_count;
+
+	long_object_count = 0;
+	if (!count || !renderer.viewport)
+		return;
+	flush_draws();
+	long_drawing = 1;
+	long_refused = 0;
+	for (int shift = 1; shift < 16; shift++)
+	{
+		int attached = 0;
+
+		for (int i = 0; i < count; i++)
+		{
+			if (models.by_tag[long_objects[i].model_tag_index]->scale_shift != shift)
+				continue;
+			if (!attached)
+				long_viewport_attach(shift);
+			attached = 1;
+			render_object(&long_objects[i]);
+		}
+		if (attached)
+			flush_draws();
+	}
+	long_drawing = 0;
+	/* (an obstacle is always shown: by its stand-in, in the world's space) */
+	if (long_refused)
+	{
+		long_viewport_attach(0);
+		for (int i = 0; i < count; i++)
+		{
+			if (long_refused & (1UL << i))
+				standin_queue(&long_objects[i]);
+		}
+		flush_draws();
+	}
+}
+
 int n64_render_object(const struct n64_object *object)
 {
 	object_in_view = 0;
@@ -7398,6 +7504,12 @@ int n64_render_object_flare_only(const struct n64_object *object)
 	in_view = n64_render_object(object);
 	flare_only = 0;
 	return in_view;
+}
+
+int n64_render_model_long(int model_tag_index)
+{
+	return models.data && model_tag_index >= 0 && model_tag_index < models.tag_count &&
+		models.by_tag[model_tag_index] && models.by_tag[model_tag_index]->scale_shift;
 }
 
 /* SCREEN CHEAT (n64_render_game.c): the model of what no view draws -- a
@@ -7468,6 +7580,22 @@ mode, texture and colour (skies first): each change of mode or texture
 runs rdpq's RSP code in place of tiny3d's and back, which cost more than
 the batches themselves when every object changed it a few times. */
 #define MAXIMUM_QUEUED_DRAWS 768
+
+/* An object drawn moved as a whole (a body between its poses): its nodes'
+matrices are as the game keeps them, and its motion is one matrix more, just
+before them, which flush_draws puts under them on the RSP's stack. This bit
+in the pointer to the nodes' matrices says so (a matrix starts at 8 bytes) */
+#define MATRICES_MOVED 1u
+
+static inline int matrices_moved(const T3DMat4FP *matrices)
+{
+	return ((uintptr_t)matrices & MATRICES_MOVED) != 0;
+}
+
+static inline T3DMat4FP *matrices_at(T3DMat4FP *matrices)
+{
+	return (T3DMat4FP *)((uintptr_t)matrices & ~(uintptr_t)MATRICES_MOVED);
+}
 
 static struct queued_draw
 {
@@ -8199,10 +8327,69 @@ void n64_motion_point(const struct n64_motion *motion, int group, const float *p
 static const struct n64_motion *object_motion;
 static int object_motion_group;
 
+/* (n64_render_find_motion's, until it is asked for) */
+static const struct n64_motion *(*object_motion_find)(int number);
+static int object_motion_number;
+
 void n64_render_set_motion(const struct n64_motion *motion, int group)
 {
 	object_motion = motion;
 	object_motion_group = group;
+	object_motion_find = NULL;
+}
+
+void n64_render_find_motion(const struct n64_motion *(*find)(int number), int number, int group)
+{
+	object_motion = NULL;
+	object_motion_group = group;
+	object_motion_find = find;
+	object_motion_number = number;
+}
+
+static void object_motion_found(void)
+{
+	if (object_motion_find)
+		object_motion = object_motion_find(object_motion_number);
+	object_motion_find = NULL;
+}
+
+/* a leg's joint gone on by itself, and the bone under it turned as far
+(a small turn: each axis moved by its product with it) */
+static const float *leg_node(const struct n64_leg_motion *legs, int node, const float *m, float *out)
+{
+	int i = 0;
+
+	while (i < N64_LEG_NODES - 1 && legs->node[i] != node)
+		i++;
+	const float *on = legs->on[i], *bend = legs->bend[i];
+
+	out[0] = m[0];
+	for (int axis = 0; axis < 3; axis++)
+	{
+		const float *v = m + 1 + 3 * axis;
+		float x = v[0], y = v[1], z = v[2];
+
+		/* (an ankle has no bone under it: a foot is not turned) */
+		if (i % 3 != 2)
+		{
+			x += bend[1] * v[2] - bend[2] * v[1];
+			y += bend[2] * v[0] - bend[0] * v[2];
+			z += bend[0] * v[1] - bend[1] * v[0];
+		}
+		out[1 + 3 * axis] = x;
+		out[2 + 3 * axis] = y;
+		out[3 + 3 * axis] = z;
+	}
+	for (int k = 0; k < 3; k++)
+		out[10 + k] = m[10 + k] + on[k];
+	return out;
+}
+
+/* whether a motion is one matrix under all of its object's nodes' (a body's:
+the vertical's turn or none, no held turret) */
+static int motion_is_level(const struct n64_motion *motion)
+{
+	return motion && motion->turns != 1 && object_motion_group < 0 && !motion->held_count;
 }
 
 /* node's matrix m as drawn when the object is drawn moved (object_motion:
@@ -8397,6 +8584,8 @@ static void standin_flush(void)
 static void flush_draws(void)
 {
 	T3DMat4FP *current_matrices = NULL;
+	/* (tiny3d's matrix stack, past the camera's) */
+	int stack = 0;
 
 	if (!queued_count)
 	{
@@ -8450,15 +8639,27 @@ static void flush_draws(void)
 			use_setup(loaded, b, batch, draw->color);
 			setup_flash = 0;
 		}
-		if (!current_matrices)
-		{
-			/* the blocks' place on tiny3d's matrix stack, one past the
-			camera's (load_model); the camera's back in force after them */
-			t3d_matrix_push_pos(1);
-		}
 		if (draw->matrices != current_matrices)
 		{
-			t3d_segment_set(SEGMENT_NODE_MATRICES, draw->matrices);
+			/* the blocks' place on tiny3d's matrix stack: one past the
+			camera's (load_model), or past the motion's of an object drawn
+			moved, which goes there; the camera's back in force after them */
+			T3DMat4FP *matrices = matrices_at(draw->matrices);
+
+			if (matrices_moved(draw->matrices))
+			{
+				if (stack != 1)
+					t3d_matrix_push_pos(1 - stack);
+				t3d_matrix_set(matrices - 1, true);
+				t3d_matrix_push_pos(1);
+				stack = 2;
+			}
+			else if (stack != 1)
+			{
+				t3d_matrix_push_pos(1 - stack);
+				stack = 1;
+			}
+			t3d_segment_set(SEGMENT_NODE_MATRICES, matrices);
 			current_matrices = draw->matrices;
 		}
 		/* (an object near a nearer panel: drawn as near as the panel) */
@@ -8472,8 +8673,8 @@ static void flush_draws(void)
 	}
 	if (current_layer)
 		t3d_state_set_depth_offset(0);
-	if (current_matrices)
-		t3d_matrix_pop(1);
+	if (stack)
+		t3d_matrix_pop(stack);
 	/* (the flare's haze took ENV's alpha: white again, as the views set it) */
 	if (flared)
 	{
@@ -8485,22 +8686,81 @@ static void flush_draws(void)
 	standin_flush();
 }
 
+/* (as t3d_mat4_to_fixed_3x4 packs them: the integer halves, then the
+fractions, a row at a time; the last column 0, 0, 0, 1 -- written as words
+that may alias the matrix's halves, which convert_node_matrices' copies of
+matrices[0] read) */
+static inline void fixed_matrix(T3DMat4FP *matrix, float rows[4][3])
+{
+	for (int y = 0; y < 4; y++)
+	{
+		typedef uint64_t __attribute__((may_alias)) fixed_words;
+		uint32_t fixed0 = (uint32_t)(int32_t)rows[y][0];
+		uint32_t fixed1 = (uint32_t)(int32_t)rows[y][1];
+		uint32_t fixed2 = (uint32_t)(int32_t)rows[y][2];
+		uint64_t integers = (fixed0 & 0xFFFF0000) | (fixed1 >> 16);
+		uint64_t fractions = (fixed0 << 16) | (fixed1 & 0xFFFF);
+
+		integers <<= 32;
+		integers |= (fixed2 & 0xFFFF0000) | (y == 3);
+		fractions <<= 32;
+		fractions |= fixed2 << 16;
+		*(fixed_words *)matrix->m[y].i = integers;
+		*(fixed_words *)matrix->m[y].f = fractions;
+	}
+}
+
+/* a level motion (motion_is_level) as the matrix under its object's nodes' */
+static void convert_motion_matrix(const struct n64_motion *motion, T3DMat4FP *matrix)
+{
+	float rows[4][3] = {{65536.f, 0.f, 0.f}, {0.f, 65536.f, 0.f}, {0.f, 0.f, 65536.f},
+		{motion->move[0], motion->move[1], motion->move[2]}};
+
+	if (motion->turns)
+	{
+		/* (the turn as the fixed point has it, so that its pivot, far from
+		the world's middle, stays where it is) */
+		float c = (float)(int32_t)(motion->turn[0] * 65536.f), s = (float)(int32_t)(motion->turn[3] * 65536.f);
+
+		rows[0][0] = rows[1][1] = c;
+		rows[0][1] = s;
+		rows[1][0] = -s;
+		rows[3][0] += motion->pivot[0] - (c * motion->pivot[0] - s * motion->pivot[1]) * (1.f / 65536.f);
+		rows[3][1] += motion->pivot[1] - (s * motion->pivot[0] + c * motion->pivot[1]) * (1.f / 65536.f);
+	}
+	for (int k = 0; k < 3; k++)
+		rows[3][k] *= WORLD_SCALE * 65536.f;
+	fixed_matrix(matrix, rows);
+}
+
 /* an object's node matrices in tiny3d's fixed point; shell: NULL, or the
 flare's shell (render_object) */
 static void convert_node_matrices(const struct n64_object *object, struct model_record *model, T3DMat4FP *matrices,
 	int node_count, const float *shell)
 {
 	/* (an object drawn moved, object_motion: each node's matrix moved here,
-	the game's left as they are; the big head's pivot moved once) */
+	the game's left as they are; the big head's pivot moved once. One that is
+	drawn moved as a whole has its motion before its matrices: only its legs
+	go on here) */
 	float moved[13], moved_head[13];
 	const float *head = NULL;
+	int whole = matrices_moved(matrices);
 
+	matrices = matrices_at(matrices);
+	object_motion_found();
+	const struct n64_leg_motion *legs = whole && object_motion && object_motion_group == N64_MOTION_VEHICLE ?
+		object_motion->legs : NULL;
 	for (int n = 0; n < node_count; n++)
 	{
 		int game_node = object_node_remap ? object_node_remap[n] : n;
 		const float *m = object->node_matrices + game_node * 13;
 
-		if (object_motion)
+		if (whole)
+		{
+			if (legs && (legs->nodes[game_node >> 5] & (1UL << (game_node & 31))))
+				m = leg_node(legs, game_node, m, moved);
+		}
+		else if (object_motion)
 			m = moved_node(game_node, m, moved);
 		/* The matrix in tiny3d's 16.16 fixed point: t3d_mat4_to_fixed_3x4
 		multiplied each number by 65536 before truncating it; here that is in
@@ -8534,7 +8794,7 @@ static void convert_node_matrices(const struct n64_object *object, struct model_
 			if (!head)
 			{
 				head = object->node_matrices + object->head_node * 13;
-				if (object_motion)
+				if (object_motion && !whole)
 					head = moved_node(object->head_node, head, moved_head);
 			}
 			for (int axis = 0; axis < 3; axis++)
@@ -8555,26 +8815,14 @@ static void convert_node_matrices(const struct n64_object *object, struct model_
 				rows[3][k] += shell[1 + k] * (WORLD_SCALE * 65536.0f);
 			}
 		}
-		/* (as t3d_mat4_to_fixed_3x4 packs them: the integer halves, then the
-		fractions, a row at a time; the last column 0, 0, 0, 1 -- written as
-		words that may alias the matrix's halves, which matrices[0]'s copy
-		below reads) */
-		for (int y = 0; y < 4; y++)
+		/* (long_objects_draw's space: smaller about the eye) */
+		if (model->scale_shift && !renderer.first_person)
 		{
-			typedef uint64_t __attribute__((may_alias)) fixed_words;
-			uint32_t fixed0 = (uint32_t)(int32_t)rows[y][0];
-			uint32_t fixed1 = (uint32_t)(int32_t)rows[y][1];
-			uint32_t fixed2 = (uint32_t)(int32_t)rows[y][2];
-			uint64_t integers = (fixed0 & 0xFFFF0000) | (fixed1 >> 16);
-			uint64_t fractions = (fixed0 << 16) | (fixed1 & 0xFFFF);
-
-			integers <<= 32;
-			integers |= (fixed2 & 0xFFFF0000) | (y == 3);
-			fractions <<= 32;
-			fractions |= fixed2 << 16;
-			*(fixed_words *)matrices[n].m[y].i = integers;
-			*(fixed_words *)matrices[n].m[y].f = fractions;
+			for (int k = 0; k < 3; k++)
+				rows[3][k] = (m[10 + k] - renderer.eye[k]) *
+					(WORLD_SCALE * 65536.0f / (float)(1 << model->scale_shift));
 		}
+		fixed_matrix(&matrices[n], rows);
 	}
 	/* nodes the game does not have (a model with more nodes than its
 	animation drives) keep the first node's matrix */
@@ -8625,14 +8873,26 @@ static void flare_prepare(const struct n64_object *object, struct model_record *
 	without a decal; node matrices from the frame's, only while those stay
 	within FLARE_SHELL_SHARE of them, so no other object goes without:
 	else the plain veins) */
-	if (distance > 0.001f && MATRICES_FIT(model->node_count, FLARE_SHELL_SHARE))
+	int moved = matrices_moved(matrices);
+
+	if (distance > 0.001f && MATRICES_FIT(model->node_count + moved, FLARE_SHELL_SHARE))
 	{
 		float value = (float)object->flare * (1.f / 255.f), pull = 0.04f / distance;
 		float shell[4] = {1.f + 0.2f * value * value, (renderer.eye[0] - object->center[0]) * pull,
 			(renderer.eye[1] - object->center[1]) * pull, (renderer.eye[2] - object->center[2]) * pull};
 
 		flare->matrices = renderer.matrices[renderer.frame_index % FRAMES_IN_FLIGHT] + renderer.matrix_count;
-		renderer.matrix_count += model->node_count;
+		renderer.matrix_count += model->node_count + moved;
+		/* (a body without room for its motion is drawn as posed: so is this) */
+		object_motion_found();
+		if (!moved && motion_is_level(object_motion))
+			object_motion = NULL;
+		if (moved)
+		{
+			/* (it goes with its body) */
+			*flare->matrices = matrices_at(matrices)[-1];
+			flare->matrices = (T3DMat4FP *)((uintptr_t)(flare->matrices + 1) | MATRICES_MOVED);
+		}
 		convert_node_matrices(object, model, flare->matrices, node_count, shell);
 		flare->mode = MODEL_FLARE_DEPTH;
 	}
@@ -8899,8 +9159,18 @@ static void render_object(const struct n64_object *object)
 		return;
 	if (!loaded_now)
 	{
-		if (object->obstacle_definition)
+		if (object->obstacle_definition && long_drawing)
+			long_refused |= 1UL << (object - long_objects);
+		else if (object->obstacle_definition)
 			standin_queue(object);
+		return;
+	}
+	/* (kept for the end of the view's world; one more than there is room
+	for is not drawn) */
+	if (model->scale_shift && !long_drawing && !renderer.first_person)
+	{
+		if (long_object_count < LONG_OBJECTS && long_viewport._matFP)
+			long_objects[long_object_count++] = *object;
 		return;
 	}
 	/* (load_model's push-out may have flushed the queued draws, and the
@@ -8911,7 +9181,7 @@ static void render_object(const struct n64_object *object)
 #ifdef HALO_N64_PC_EXPANSION
 	/* (an obstacle whose model the tiers' push-out may yet drop in this
 	frame, load_model) */
-	if (object->obstacle_definition && standins.type_count && renderer.players <= 2)
+	if (object->obstacle_definition && standins.type_count && renderer.players <= 2 && !long_drawing)
 	{
 		standin_pending_add(object, model - models.models);
 		standin_queueing = object;
@@ -8919,7 +9189,7 @@ static void render_object(const struct n64_object *object)
 #endif
 	/* an object seen in an earlier view of this frame has its matrices */
 	matrices = NULL;
-	if (object->key)
+	if (object->key && !long_drawing)
 	{
 		for (int probe = 0; probe < 8; probe++)
 		{
@@ -8935,8 +9205,21 @@ static void render_object(const struct n64_object *object)
 	if (matrices)
 		goto converted_already;
 	matrices = renderer.matrices[renderer.frame_index % FRAMES_IN_FLIGHT] + renderer.matrix_count;
+	object_motion_found();
+	if (motion_is_level(object_motion) && !renderer.first_person)
+	{
+		/* (without room for one matrix more it is drawn where it was posed) */
+		if (MATRICES_FIT(model->node_count + 1, 1))
+		{
+			convert_motion_matrix(object_motion, matrices);
+			matrices = (T3DMat4FP *)((uintptr_t)(matrices + 1) | MATRICES_MOVED);
+			renderer.matrix_count++;
+		}
+		else
+			object_motion = NULL;
+	}
 	renderer.matrix_count += model->node_count;
-	if (object->key)
+	if (object->key && !long_drawing)
 	{
 		for (int probe = 0; probe < 8; probe++)
 		{
