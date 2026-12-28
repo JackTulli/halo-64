@@ -359,7 +359,7 @@ def space_backdrop(xmap, defs, shader_tag, size=SKY_ATLAS, stars=SKY_STARS):
 class UIModels(ModelConverter):
     """the menu's scene: the sky, baked small, and the ring"""
 
-    def shader_texture(self, shader_datum):
+    def shader_texture(self, shader_datum, v_floor=lambda: 0):
         # the sky's star field is its backdrop: drawn whole, not cut out, in
         # windows of a bigger image (texture_windows)
         tag = self.map.tag(shader_datum)
@@ -372,11 +372,11 @@ class UIModels(ModelConverter):
         if tag is not None and tag.name.endswith(RING_HULL):
             return self.hull_texture(tag)
         if tag is not None and tag.name.endswith(RING_INNER):
-            texture, flags, (base, _) = super().shader_texture(shader_datum)
+            texture, flags, (base, _) = super().shader_texture(shader_datum, v_floor)
             image = decode(self.map, bitmap_images(self.map, self.map.tag(base), self.defs)[0], 4096)
             image = image.convert("RGB").resize(RING_ATLAS, Image.LANCZOS)
             return texture, flags, ("ring", image, texture, tag.name)
-        return super().shader_texture(shader_datum)
+        return super().shader_texture(shader_datum, v_floor)
 
     def texture_windows(self, bitmap, vertices, triangles):
         if bitmap is not None and bitmap[0] == "backdrop":
