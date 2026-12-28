@@ -241,8 +241,14 @@ static void n64_fog_for_new_map(
 		unsigned long g = (unsigned long)(PIN(color->green, 0.f, 1.f) * 255.f);
 		unsigned long b = (unsigned long)(PIN(color->blue, 0.f, 1.f) * 255.f);
 
-		/* (a sky without fog has a black colour: the default then) */
+		/* (a black one too: a sky whose fog is black or near black is
+		space -- Derelict's, with no fog at all, and Boarding Action's --
+		whose open sky and windows the default grey filled; the distance
+		fades to it too. Custom Edition keeps v0.8.0's rule: such a sky
+		the default grey, Rainbow Road black by name below) */
+#ifdef HALO_N64_CUSTOM_MAPS
 		if (r + g + b > 48)
+#endif
 			n64_fog.color = (r << 16) | (g << 8) | b;
 		if (sky->outdoor_fog.maximum_density >= 1.f && sky->outdoor_fog.opaque_distance > 1.f)
 			n64_fog.opaque_distance = sky->outdoor_fog.opaque_distance;

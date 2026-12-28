@@ -140,7 +140,9 @@ enum
 	WATER_ALPHA (tools/n64/level.py) */
 	MATERIAL_WATER = 1024,
 	/* a model glow of one emitted colour (a teleporter's energy), drawn
-	translucent at GLOW_ALPHA (tools/n64/models.py glow_texture) */
+	translucent at GLOW_ALPHA (tools/n64/models.py glow_texture); in the
+	level, a teleporter's field: untextured, its colour on its vertices, as
+	water at GLOW_ALPHA (tools/n64/level.py field_colour) */
 	MATERIAL_BLEND = 2048,
 	/* natural terrain whose colour map is in tiles, a batch's own with the
 	light baked in (tools/n64/terrain_tiles.py): drawn tile x (0.5 +
@@ -4646,10 +4648,10 @@ static void record_material(int index)
 	rdpq_mode_fog(renderer.fog ? RDPQ_FOG_STANDARD : 0);
 	/* Halo's environment shader doubles texture x light; the converter
 	doubled the textures, so one combiner cycle does */
-	if (material->flags & MATERIAL_WATER)
+	if (material->flags & (MATERIAL_WATER | MATERIAL_BLEND))
 	{
-		/* water: the vertices' colour at a constant opacity (the shade's
-		alpha is the fog) */
+		/* water, a teleporter's field: the vertices' colour at a constant
+		opacity (the shade's alpha is the fog) */
 		rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, SHADE), (0, 0, 0, ENV)));
 	}
 	else if (tiled)
@@ -4717,8 +4719,9 @@ static void record_material(int index)
 		(material->flags & (MATERIAL_DOUBLE | MATERIAL_DETAIL)))
 		rdpq_mode_blender(RDPQ_BLENDER((IN_RGB, ZERO, IN_RGB, ONE)));
 	rdpq_mode_end();
-	if (material->flags & MATERIAL_WATER)
-		rdpq_set_env_color(RGBA32(255, 255, 255, material->flags & MATERIAL_FALLS ? FALLS_ALPHA : WATER_ALPHA));
+	if (material->flags & (MATERIAL_WATER | MATERIAL_BLEND))
+		rdpq_set_env_color(RGBA32(255, 255, 255, material->flags & MATERIAL_FALLS ? FALLS_ALPHA :
+			material->flags & MATERIAL_BLEND ? GLOW_ALPHA : WATER_ALPHA));
 	else if (textured && (material->flags & MATERIAL_DETAIL))
 		rdpq_set_env_color(RGBA32(128, 128, 128, 255));
 	else if (textured && (material->flags & MATERIAL_DOUBLE))
