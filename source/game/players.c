@@ -419,10 +419,12 @@ struct players_static_data
 	struct player_screen_flash_parameters screen_flash_parameters[2];
 };
 
+#ifndef HALO_N64 /* the N64's sections are shorter (cseries/profile.h) */
 typedef char players_static_data_size_assert[
 	sizeof(struct players_static_data) == 0xC18 ? 1 : -1];
 typedef char players_static_data_screen_flash_offset_assert[
 	offsetof(struct players_static_data, screen_flash_parameters) == 0xBF0 ? 1 : -1];
+#endif
 
 /* ---------- prototypes */
 
