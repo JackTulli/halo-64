@@ -645,7 +645,7 @@ class UIModels(ModelConverter):
     camera_path = ()
     ring_place = (1.0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
 
-    def shader_texture(self, shader_datum):
+    def shader_texture(self, shader_datum, v_floor=lambda: 0):
         tag = self.map.tag(shader_datum)
         if tag is not None and tag.name.endswith("\\space"):
             return self.nebula_texture(tag)
@@ -656,11 +656,11 @@ class UIModels(ModelConverter):
         if tag is not None and tag.name.endswith(RING_HULL):
             return self.hull_texture(tag)
         if tag is not None and tag.name.endswith(RING_INNER):
-            texture, flags, (base, _) = super().shader_texture(shader_datum)
+            texture, flags, (base, _) = super().shader_texture(shader_datum, v_floor)
             image = decode(self.map, bitmap_images(self.map, self.map.tag(base), self.defs)[0], 4096)
             image = image.convert("RGB").resize(RING_ATLAS, Image.LANCZOS)
             return texture, flags, ("ring", image, texture, tag.name)
-        return super().shader_texture(shader_datum)
+        return super().shader_texture(shader_datum, v_floor)
 
     def texture_windows(self, bitmap, vertices, triangles):
         if bitmap is not None and bitmap[0] == "nebula":
