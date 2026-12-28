@@ -465,6 +465,9 @@ void objects_reconnect_to_structure_bsp(void);
 void objects_paparazzi(void);
 void object_export_function_values(long object_index);
 void object_compute_node_matrices(long object_index);
+#ifdef HALO_N64
+void n64_object_poses_forget(void);
+#endif
 void objects_scripting_detach(long parent_object_index, long child_object_index);
 void object_render_debug(long object_index);
 void object_set_position(long object_index, real_point3d const *position, real_vector3d const *forward, real_vector3d const *up);

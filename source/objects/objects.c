@@ -187,6 +187,11 @@ long global_object_marker;
 
 struct cluster_partition noncollideable_object_cluster_partition;
 struct cluster_partition collideable_object_cluster_partition;
+#ifdef HALO_N64
+/* whether any device of this map ever left its pose for later
+(_device_n64_pose_waits_bit) */
+int n64_object_poses_wait;
+#endif
 
 boolean debug_object_garbage_collection;
 
@@ -1123,6 +1128,10 @@ void objects_dispose_from_old_map(
 	widgets_dispose_from_old_map();
 	object_types_dispose_from_old_map();
 	lights_dispose_from_old_map();
+#ifdef HALO_N64
+	n64_object_poses_forget();
+	n64_object_poses_wait = FALSE;
+#endif
 
 	if (object_header_data->valid)
 	{
@@ -1351,6 +1360,46 @@ short object_get_first_cluster(
 		object_get(ultimate_parent_index)->object.first_cluster_reference_index);
 }
 
+#ifdef HALO_N64
+/* A device's parts (a door's leaf, a lamp's mirror, a beam emitter's pulse) are
+where its position and its power put them, by the animations that
+device_preprocess_node_orientations applies, while the device itself stays
+where it is. A tick that moves the parts alone leaves their pose for later
+(n64_object_unmoved): it is made when a view shows the device
+(n64_object_pose_wanted) or when anything asks for its nodes, the functions
+below. Nothing reads the nodes in another way, so everything finds the pose
+that the tick would have made, and a lamp that nobody sees costs none. */
+enum
+{
+	/* (in a device's flags: devices.c has the low ones) */
+	_device_n64_pose_waits_bit = 16,
+};
+
+static void n64_device_pose_make(
+	long object_index,
+	struct device_datum *device);
+
+#define N64_POSE_ASKED(index, datum) \
+	if (n64_object_poses_wait && \
+		TEST_FLAG(_object_mask_device, (datum)->object.type) && \
+		TEST_FLAG(((struct device_datum *)(datum))->device.flags, _device_n64_pose_waits_bit)) \
+	{ \
+		n64_device_pose_make((index), (struct device_datum *)(datum)); \
+	}
+
+/* (for an object that is in the view, or whose entry in n64_last_poses goes) */
+void n64_object_pose_wanted(
+	long object_index)
+{
+	struct object_header_datum *header = object_header_try_and_get(object_index);
+
+	if (header)
+		N64_POSE_ASKED(object_index, header->datum);
+
+	return;
+}
+#endif
+
 real_matrix4x3 *object_get_node_matrices(
 	long object_index)
 {
@@ -1368,6 +1417,7 @@ real_matrix4x3 *object_get_node_matrices(
 	{
 		struct object_datum *object = n64_object_header_lookup(object_index)->datum;
 
+		N64_POSE_ASKED(object_index, object);
 		return (real_matrix4x3 *)((byte *)object + object->object.node_matrices.offset);
 	}
 #else
@@ -1996,6 +2046,9 @@ real_matrix4x3 *object_get_node_matrix(
 	{
 		struct object_datum *object = n64_object_header_lookup(object_index)->datum;
 
+		/* (the root of a device whose pose waits has not moved) */
+		if (node_index != 0)
+			N64_POSE_ASKED(object_index, object);
 		return &((real_matrix4x3 *)((byte *)object + object->object.node_matrices.offset))[node_index];
 	}
 #else
@@ -2016,6 +2069,8 @@ short object_get_marker_by_name(
 #ifdef HALO_N64
 	/* (the same datum, its node matrices: one lookup, not three) */
 	real_matrix4x3 const *matrices = (real_matrix4x3 *)N64_OBJECT_BLOCK(object, node_matrices);
+
+	N64_POSE_ASKED(object_index, object);
 #else
 	struct object_datum *matrix_object = object_get(object_index);
 	real_matrix4x3 const *matrices = (real_matrix4x3 *)object_header_block_get(object_index,
@@ -2538,6 +2593,10 @@ void object_compute_node_matrices(
 		TEST_FLAG(_object_mask_cannot_interpolate, object->object.type) ?
 		cannot_interpolate_node_orientations_storage :
 		(real_orientation *)N64_OBJECT_BLOCK(object, node_orientations);
+
+	/* (this pose waits no longer) */
+	if (TEST_FLAG(_object_mask_device, object->object.type))
+		((struct device_datum *)object)->device.flags &= ~FLAG(_device_n64_pose_waits_bit);
 #else
 	real_matrix4x3 *object_nodes = (real_matrix4x3 *)object_header_block_get(object_index, &object->object.node_matrices);
 	real_orientation *node_orientations =
@@ -4074,6 +4133,76 @@ static boolean n64_far_ai_biped(
 	}
 }
 
+/* each object's place as its pose was last made, or left for later: by the low
+bits of its index */
+static struct n64_last_pose
+{
+	long object_index;
+	real_point3d position;
+	real_vector3d forward, up;
+	real scale;
+	real device_position, device_power;
+	struct animation_state animation;
+} n64_last_poses[256];
+
+/* another map, or a saved game loaded: what is kept here is of the game
+before, and a saved game's devices may have a pose that waits */
+void n64_object_poses_forget(
+	void)
+{
+	csmemset(n64_last_poses, NONE, sizeof(n64_last_poses));
+	n64_object_poses_wait = TRUE;
+
+	return;
+}
+
+static void n64_device_pose_make(
+	long object_index,
+	struct device_datum *device)
+{
+	struct n64_last_pose const *last = &n64_last_poses[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 255];
+	real const position = device->device.position;
+	real const power = device->device.power;
+
+	/* (the pose of the tick that left it: its own update can ask for it when
+	it has moved on already) */
+	if (last->object_index == object_index)
+	{
+		device->device.position = last->device_position;
+		device->device.power = last->device_power;
+	}
+	object_compute_node_matrices(object_index);
+	device->device.position = position;
+	device->device.power = power;
+
+	return;
+}
+
+/* whether an object that n64_object_unmoved finds in its last place is a device
+whose animations have moved it on; *wait: only its parts, so their pose can
+wait. Not where they move the root node: the bounding sphere goes with it */
+static boolean n64_device_parts_moved(
+	struct object_datum const *object,
+	struct object_definition const *object_definition,
+	struct n64_last_pose const *last,
+	boolean *wait)
+{
+	struct device_datum const *device = (struct device_datum const *)object;
+	boolean root_moved;
+
+	*wait = FALSE;
+	if (!TEST_FLAG(_object_mask_device, object->object.type) ||
+		(last->device_position == device->device.position && last->device_power == device->device.power) ||
+		object_definition->object.animation_graph.index == NONE ||
+		!n64_device_animations_move(object_definition->object.animation_graph.index, &root_moved))
+	{
+		return FALSE;
+	}
+	*wait = !root_moved;
+
+	return TRUE;
+}
+
 static boolean n64_object_unmoved(
 	long object_index,
 	struct object_datum *object,
@@ -4091,16 +4220,12 @@ static boolean n64_object_unmoved(
 	if (object->object.type == _object_type_biped)
 		return n64_far_ai_biped(object_index, object);
 
-	static struct
-	{
-		long object_index;
-		real_point3d position;
-		real_vector3d forward, up;
-		real scale;
-		struct animation_state animation;
-	} last[256];
+	struct n64_last_pose *const last = n64_last_poses;
 	short slot = (short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 255);
 	struct object_animation_state const *animation = &object->object.animation;
+	struct device_datum *device = TEST_FLAG(_object_mask_device, object->object.type) ?
+		(struct device_datum *)object : NULL;
+	boolean parts_wait = FALSE;
 	boolean still =
 		!TEST_FLAG(_object_mask_unit | _object_mask_projectile, object->object.type) &&
 		(!TEST_FLAG(_object_mask_item, object->object.type) || TEST_FLAG(object->object.flags, _object_at_rest_bit)) &&
@@ -4142,19 +4267,33 @@ static boolean n64_object_unmoved(
 		last[slot].scale == object->object.scale &&
 		(animation->animation_graph_index == NONE ||
 			(last[slot].animation.index == animation->state.index &&
-				last[slot].animation.frame_index == animation->state.frame_index)))
+				last[slot].animation.frame_index == animation->state.frame_index)) &&
+		(!n64_device_parts_moved(object, object_definition, &last[slot], &parts_wait) || parts_wait))
 	{
+		if (parts_wait)
+		{
+			last[slot].device_position = device->device.position;
+			last[slot].device_power = device->device.power;
+			device->device.flags |= FLAG(_device_n64_pose_waits_bit);
+			n64_object_poses_wait = TRUE;
+		}
 		if (object->object.type == n64_stage_type)
 			n64_unmoved_reasons[3]++;
 		return TRUE;
 	}
 	if (object->object.type == n64_stage_type)
 		n64_unmoved_reasons[2]++;
+	/* (another object's entry until now: if its pose waits, made with what
+	the entry has) */
+	if (last[slot].object_index != object_index && n64_object_poses_wait)
+		n64_object_pose_wanted(last[slot].object_index);
 	last[slot].object_index = object_index;
 	last[slot].position = object->object.position;
 	last[slot].forward = object->object.forward;
 	last[slot].up = object->object.up;
 	last[slot].scale = object->object.scale;
+	last[slot].device_position = device ? device->device.position : 0.f;
+	last[slot].device_power = device ? device->device.power : 0.f;
 	last[slot].animation = animation->state;
 	return FALSE;
 }

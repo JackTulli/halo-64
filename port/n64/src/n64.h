@@ -475,6 +475,11 @@ tree is then drawn as near as the nearest of them, beside a wall panel
 drawn nearer (n64_render.c; nothing is kept on a level without them) */
 void n64_render_object_tree(const struct n64_object *object, unsigned long tree);
 void n64_render_keep_model(int model_tag_index);
+/* devices whose parts moved and whose pose waits until a view shows them
+(source/objects/objects.c): whether the map has had one, and the pose made for
+an object that is in the view (its n64_object.key) */
+extern int n64_object_poses_wait;
+void n64_object_pose_wanted(long object_index);
 /* the model tags of the objects in the world, each once (n64_render_game.c) */
 int n64_render_game_world_models(short *tags, int most);
 /* n64_render_object for an object whose node matrices are in another order:
