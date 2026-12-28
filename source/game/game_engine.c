@@ -1742,8 +1742,8 @@ static long select_players_to_display(
 port after the view's HUD, n64_score_table.h. The views note their alpha
 here (game_engine_rasterize_in_game_score); the table is built when the
 first view draws it, and again only when a score changes; it is on the
-heap only while it shows (freed by game_engine_dispose); without room
-there, on the stack, built each time) */
+heap from then to the map's end (game_engine_dispose_from_old_map);
+without room there, on the stack, built each time) */
 extern int n64_firefight_active(void);
 
 static struct
@@ -3779,9 +3779,6 @@ boolean game_engine_force_single_screen(
 void game_engine_dispose(
 	void)
 {
-#ifdef HALO_N64
-	n64_table_dispose();
-#endif
 	if (game_engine)
 	{
 		if (game_engine->dispose)
@@ -3892,6 +3889,12 @@ static void game_engine_build_lighting(
 void game_engine_dispose_from_old_map(
 	void)
 {
+#ifdef HALO_N64
+	/* (before the map's memory is given back, n64_game_free_map: a block
+	left in the bytes the maps' home lent the heap stops the home growing
+	back, and a larger next map then has no room) */
+	n64_table_dispose();
+#endif
 	if (game_engine && game_engine->dispose_from_old_map)
 		game_engine->dispose_from_old_map();
 
