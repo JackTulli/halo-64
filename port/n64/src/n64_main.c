@@ -1016,7 +1016,15 @@ int main(void)
 	(a "debug_heap_dump" cycle found them between games) */
 	{
 		char text[96];
+		/* (parsing, strtod, only in the test programs: their flags read
+		numbers with sscanf. A release program parses no float, and its
+		strtod would keep newlib's float parsing, about 11 KB, in memory: it
+		prints one of the floats above again) */
+#ifdef N64_STRIP_TEST_FLAGS
+		volatile double parsed = 1234567.875;
+#else
 		volatile double parsed = strtod("12345.678901", NULL) + strtod("0.000012345", NULL);
+#endif
 
 		snprintf(text, sizeof(text), "%f %e %g %f %.3f", 1.5, 1234567.875, 0.000125, 3.0e15, (double)parsed);
 		debugf("halo-n64: floats %s\n", text);
