@@ -1516,7 +1516,7 @@ class LevelBuilder:
         out.save(png)
         white = sum(i * a for i, a in texels[:32 * 32]) / max(1, 255 * sum(a for _, a in texels[:32 * 32]))
         # (its size, to the texture coordinates and the slide: the picture's)
-        self.textures.append(Texture(self.make_sprite(png, "IA16"), 32, 32, (white,) * 3))
+        self.textures.append(Texture(self.make_sprite(png, "IA16"), 32, 32, (white,) * 3, fmt="IA16"))
         if len(texels) > 32 * 32:
             # (at most half under the noise's white: the RDP's first cycle
             # holds up to 1.5 for its second)
