@@ -117,6 +117,9 @@ symbols in this file:
 #include "scenario/fog_definitions.h"
 #include "scenario/scenario.h"
 #include "structures/structure_bsp_definitions.h"
+#ifdef HALO_N64
+#include "structures/cluster_partitions.h"
+#endif
 #include "units/bipeds.h"
 
 #undef REAL_MATH_EXTERNAL_POINT_FROM_LINE3D
@@ -207,6 +210,169 @@ boolean debug_collision_skip_objects = FALSE;
 /* set while a ray asks only whether anything is in the way (the bots' and
 Covenant's sight: n64_bots.c, n64_firefight.c) */
 int n64_collision_any_hit;
+
+/* A vehicle's physics step asks about 30 collision queries around the
+vehicle (each mass point's ground plane, then a ray for each), and each
+query walked every collideable object of the clusters it touches, to drop
+nearly all of them by their bounding spheres: on a level that is one
+cluster (Area 53: 166 objects) each query walked the whole map's objects.
+
+While the step holds a near list, a query whose sphere (or ray, with a
+rounding margin) lies inside the list's sphere walks, in each cluster, only
+the cluster's listed objects, in the cluster's own order. A cluster's list
+is made on its first use: the objects whose bounding spheres reach the
+list's sphere, with a rounding margin, and every object that has a sibling
+or lies beyond N64_NEAR_LIST_LIMIT. Every object it leaves out fails the
+query's own bounding-sphere test, so the query finds the same features and
+hits in the same order. After any reconnect or disconnect of the cluster
+partitions (an object made, removed or moved, as an effect of a query can
+do) the next lookup drops the lists, and they are made again on use. The
+list holds up to 4 clusters with up to 32 listed objects each: further
+clusters, clusters with more listed objects, and queries that fail the
+list's checks walk in full as before.
+
+Marks: an object left out is not marked (object_mark_function) in a
+cluster that uses its list; a cluster walked in full marks it as before. A
+query's marks only stop a second visit within the query. A mark is compared
+only with the current marker, which counts query sessions from the map's
+start (objects_initialize_for_new_map). The list is taken only while the
+marker, read before the query's own session begins, is not negative: in the
+marker's first cycle, sessions 1 to 2^31. So a mark it leaves stale is a
+session number up to 2^31, or the -1 of an object made before the first
+session; the marker meets such a mark again only at session 2^32 - 1 or
+later. Up to there every query is the same as without the list. */
+static struct n64_near_list *n64_near_list;
+
+/* (world units: no list is taken when the sum of its center's absolute
+coordinates and its radius is larger, and an object whose sum is larger is
+always listed: within this, every float product of the queries' sphere tests
+stays finite) */
+#define N64_NEAR_LIST_LIMIT 65536.0f
+
+void n64_collision_near_list_begin(
+	struct n64_near_list *list,
+	real_point3d const *center,
+	real radius)
+{
+	list->center = *center;
+	list->radius = radius;
+	/* (room for the queries' own float rounding, which grows with the
+	coordinates' size) */
+	list->slop = 0.015625f +
+		(ABS(center->x) + ABS(center->y) + ABS(center->z) + radius)*(1.0f/8192.0f);
+	list->partition_changes = n64_cluster_partition_changes;
+	list->cluster_count = 0;
+	n64_near_list = ABS(center->x) + ABS(center->y) + ABS(center->z) + radius <= N64_NEAR_LIST_LIMIT ?
+		list :
+		NULL;
+}
+
+void n64_collision_near_list_end(
+	void)
+{
+	n64_near_list = NULL;
+}
+
+/* TRUE when the sphere lies wholly inside the near list's sphere */
+static boolean n64_near_list_holds_sphere(
+	real_point3d const *center,
+	real radius)
+{
+	struct n64_near_list const *list = n64_near_list;
+	real room;
+
+	if (!list || global_object_marker < 0)
+		return FALSE;
+	room = list->radius - radius;
+	return room >= 0.0f && distance_squared3d(center, &list->center) <= room*room;
+}
+
+/* TRUE when the segment lies wholly inside the near list's sphere */
+static boolean n64_near_list_holds_vector(
+	real_point3d const *point,
+	real_vector3d const *vector)
+{
+	struct n64_near_list const *list = n64_near_list;
+	real_point3d end;
+	real room;
+
+	if (!list || global_object_marker < 0)
+		return FALSE;
+	/* (the ray's own sphere test, fast_vector_intersects_sphere, takes a
+	difference of large squares: it can pass a sphere a little beyond the
+	segment, by a part of the ray's length and of the coordinates' size; the
+	segment must lie that much inside the list's sphere) */
+	room = list->radius - list->slop -
+		(ABS(vector->i) + ABS(vector->j) + ABS(vector->k))*(1.0f/256.0f) -
+		(ABS(point->x) + ABS(point->y) + ABS(point->z))*(1.0f/8192.0f);
+	if (room <= 0.0f)
+		return FALSE;
+	end.x = point->x + vector->i;
+	end.y = point->y + vector->j;
+	end.z = point->z + vector->k;
+	return distance_squared3d(point, &list->center) <= room*room &&
+		distance_squared3d(&end, &list->center) <= room*room;
+}
+
+/* the near list's objects of a cluster (its count in *object_count), made on
+the cluster's first use; NULL: walk the cluster in full */
+static long const *n64_near_list_objects(
+	short cluster_index,
+	short *object_count)
+{
+	struct n64_near_list *list = n64_near_list;
+	long reference_index;
+	long object_index;
+	short entry_index;
+
+	if (list->partition_changes != n64_cluster_partition_changes)
+	{
+		list->partition_changes = n64_cluster_partition_changes;
+		list->cluster_count = 0;
+	}
+	for (entry_index = 0; entry_index < list->cluster_count; entry_index++)
+	{
+		if (list->clusters[entry_index].cluster_index == cluster_index)
+		{
+			*object_count = list->clusters[entry_index].object_count;
+			return *object_count == NONE ? NULL : list->clusters[entry_index].object_indices;
+		}
+	}
+	if (list->cluster_count == N64_NEAR_LIST_CLUSTERS)
+		return NULL;
+
+	entry_index = list->cluster_count++;
+	list->clusters[entry_index].cluster_index = cluster_index;
+	list->clusters[entry_index].object_count = 0;
+	for (object_index = cluster_get_first_collideable_object(&reference_index, cluster_index);
+		object_index != NONE;
+		object_index = cluster_get_next_collideable_object(&reference_index))
+	{
+		struct object_datum const *object = object_header_get(object_index)->datum;
+		real_point3d const *center = &object->object.bounding_sphere_center;
+		real radius = object->object.bounding_sphere_radius;
+		/* (the list's room, and the object's: its own size and place
+		round too) */
+		real reach = radius + list->radius + list->slop +
+			(ABS(center->x) + ABS(center->y) + ABS(center->z) + radius)*(1.0f/8192.0f);
+
+		/* (an object with siblings is listed whatever its place: a query
+		walks them with it; and an object beyond the limit) */
+		if (object->object.next_object_index != NONE ||
+			ABS(center->x) + ABS(center->y) + ABS(center->z) + radius > N64_NEAR_LIST_LIMIT ||
+			distance_squared3d(center, &list->center) <= reach*reach)
+		{
+			if (list->clusters[entry_index].object_count == N64_NEAR_LIST_OBJECTS)
+			{
+				list->clusters[entry_index].object_count = NONE;
+				return NULL;
+			}
+			list->clusters[entry_index].object_indices[list->clusters[entry_index].object_count++] = object_index;
+		}
+	}
+	*object_count = list->clusters[entry_index].object_count;
+	return list->clusters[entry_index].object_indices;
+}
 #endif
 boolean debug_collision_skip_vectors = FALSE;
 
@@ -551,6 +717,9 @@ boolean collision_test_vector(
 		if (test_objects && bsp_result.leaf_count > 0)
 		{
 			long leaf_index;
+#ifdef HALO_N64
+			boolean near_list = n64_near_list_holds_vector(point, vector);
+#endif
 
 			collision_log_usage(_collision_function_vector_objects);
 			collision_log_start_time(&collision_usage_times.vector_objects);
@@ -582,10 +751,27 @@ boolean collision_test_vector(
 				{
 					long reference_index;
 					long object_index;
+#ifdef HALO_N64
+					/* (the near list's objects of the cluster when the ray
+					lies inside its sphere: n64_near_list_objects) */
+					short near_count = 0;
+					short near_index = 0;
+					long const *near_objects = near_list ?
+						n64_near_list_objects(cluster_index, &near_count) :
+						NULL;
 
+					for (object_index = near_objects ?
+							(near_count > 0 ? near_objects[0] : NONE) :
+							cluster_get_first_collideable_object(&reference_index, cluster_index);
+						object_index != NONE;
+						object_index = near_objects ?
+							(++near_index < near_count ? near_objects[near_index] : NONE) :
+							cluster_get_next_collideable_object(&reference_index))
+#else
 					for (object_index = cluster_get_first_collideable_object(&reference_index, cluster_index);
 						object_index != NONE;
 						object_index = cluster_get_next_collideable_object(&reference_index))
+#endif
 					{
 #ifdef HALO_N64
 						/* (a type the ray doesn't test, by the object's header:
@@ -877,6 +1063,9 @@ boolean collision_get_features_in_sphere(
 		if (objects && result.leaf_count > 0)
 		{
 			short leaf_reference_index;
+#ifdef HALO_N64
+			boolean near_list = n64_near_list_holds_sphere(center, radius);
+#endif
 
 			if (!(flags & _collision_test_objects_all_types_flags))
 			{
@@ -899,12 +1088,31 @@ boolean collision_get_features_in_sphere(
 				{
 					long reference_index;
 					long object_index;
+#ifdef HALO_N64
+					/* (the near list's objects of the cluster when the sphere
+					lies inside its sphere: n64_near_list_objects) */
+					short near_count = 0;
+					short near_index = 0;
+					long const *near_objects = near_list ?
+						n64_near_list_objects(leaf->cluster_index, &near_count) :
+						NULL;
 
+					for (object_index = near_objects ?
+							(near_count > 0 ? near_objects[0] : NONE) :
+							cluster_get_first_collideable_object(
+								&reference_index,
+								leaf->cluster_index);
+						object_index != NONE;
+						object_index = near_objects ?
+							(++near_index < near_count ? near_objects[near_index] : NONE) :
+							cluster_get_next_collideable_object(&reference_index))
+#else
 					for (object_index = cluster_get_first_collideable_object(
 							&reference_index,
 							leaf->cluster_index);
 						object_index != NONE;
 						object_index = cluster_get_next_collideable_object(&reference_index))
+#endif
 					{
 						if (object_mark_function(object_index))
 						{

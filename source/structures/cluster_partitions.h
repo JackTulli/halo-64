@@ -69,6 +69,12 @@ long cluster_partition_get_next_cluster(
 
 /* ---------- globals */
 
+#ifdef HALO_N64
+/* counts every reconnect and disconnect: when it has moved, a vehicle
+step's near list (collisions.c) drops its cluster lists at its next lookup */
+extern unsigned long n64_cluster_partition_changes;
+#endif
+
 /* ---------- public code */
 
 #endif // __CLUSTER_PARTITIONS_H
