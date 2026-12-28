@@ -307,8 +307,9 @@ def pack_normal(n):
 
 
 class Texture:
-    def __init__(self, name, width, height, colour=(1.0, 1.0, 1.0), mipmapped=False):
+    def __init__(self, name, width, height, colour=(1.0, 1.0, 1.0), mipmapped=False, fmt=TEXTURE_FORMAT):
         self.name, self.width, self.height = name, width, height
+        self.fmt = fmt
         # the texture's average colour (0..1), for drawing it untextured
         self.colour = colour
         # whether it has mipmaps (a tiled batch's detail map is drawn at its
@@ -338,8 +339,12 @@ LIGHTMAP_SPLIT_DIFFERENCE = 0.1
 # lightmaps are a little green and blue beside Blood Gulch's (red over green
 # 0.94-0.99, blue over green 0.84-0.87; Blood Gulch's 1.0 and 0.79), and its
 # rocks and ground looked cold -- warmed past Blood Gulch's. Every lightmap
-# sample and lighting summary of the map's level takes it (LevelBuilder.light),
-# and so the terrain tiles, which are lit from the vertices
+# sample and lighting summary of the map's natural materials takes it
+# (NATURAL_MATERIAL_TYPES: dirt, sand, stone, snow, wood, leaves, ice;
+# LevelBuilder.light), and so the terrain tiles, which are lit from the
+# vertices. The bases' Forerunner metals keep their lightmaps' own colour:
+# tinted, the blue base's blue light turned grey-violet and the red base's
+# grey metal orange-brown
 LIGHT_TINTS = {"beavercreek": (1.08, 1.0, 0.86)}
 
 
@@ -599,6 +604,13 @@ def is_light_volume(shader_name):
     return any(k in name for k in ("volumelight", "conelight", "light cone", "lightcone", "light volume"))
 
 
+def is_teleporter_field(shader_name):
+    """a teleporter's energy field by its shader's name
+    (scenery\\teleporter_shield\\shaders\\teleporter_shield: the teleporters'
+    models', and level faces' -- Blood Gulch's and Damnation's entrances)"""
+    return shader_name.lower().rsplit("\\", 1)[-1] == "teleporter_shield"
+
+
 class LevelBuilder:
     def __init__(self, xmap, defs, map_name, out_dir, split_depth=None):
         self.map = xmap
@@ -609,10 +621,15 @@ class LevelBuilder:
         self.map_name = map_name
         # the map's light's tint (LIGHT_TINTS), or None
         self.light_tint = LIGHT_TINTS.get(map_name)
+        # (the tint of the material being lit: light_tint on a natural
+        # material, none on the others -- build)
+        self.tint = self.light_tint
         self.out_dir = Path(out_dir)
         self.textures = []
         # the shared textures this map uses (tex/<map>.list)
         self.used_textures = set()
+        # no sprites, only sizes (models.py ModelConverter.trial)
+        self.trial = False
         self.texture_by_bitmap = {}
         self.materials = []
         self.material_by_shader = {}
@@ -650,7 +667,8 @@ class LevelBuilder:
         self.shader_span = {}
         # materials left out (dropped_shader)
         self.dropped = set()
-        # water materials: their colour (MATERIAL_WATER)
+        # water materials: their colour (MATERIAL_WATER); a teleporter's
+        # field's (MATERIAL_BLEND, field_colour)
         self.water_colour = {}
         # natural materials' detail drawn over them: material -> overlay
         self.overlay_detail = False
@@ -833,7 +851,8 @@ class LevelBuilder:
                 box=box, dither=dither) if img is not None else -1
         return self.texture_by_bitmap[key]
 
-    def write_texture(self, img, tag_name, mask=None, fmt=None, cutout=False, box=None, dither=False):
+    def write_texture(self, img, tag_name, mask=None, fmt=None, cutout=False, box=None, dither=False,
+                      used=None):
         """a texture from an image; with a mask (L, the image's size: a
         player's colour change), a CI4 texture's palette is split: entries
         0-7 for the texels outside the mask, 8-15 for those in it (the
@@ -844,7 +863,8 @@ class LevelBuilder:
         (fit_box): the texture picker's full colour 32x64. Dithered (a CI4
         texture: the picker's "more dithering"), each texel's entry is
         chosen with the error spread (dither.py). The size's limit and the
-        box are times texture_scale"""
+        box are times texture_scale. With `used` (a flag for each texel, the
+        size of a CI4 texture), the palette is fitted to those texels"""
         # at most 64 texels a side and 4 KB of TMEM with mipmaps: CI4 64x64
         # is 2 KB, its mipmaps about 0.7 KB more
         fmt = fmt or TEXTURE_FORMAT
@@ -865,13 +885,19 @@ class LevelBuilder:
             r, g, b = (ch.point(lambda v: min(255, int(v * k))) for ch in (r, g, b))
             img = Image.merge("RGBA", (r, g, b, a))
         index = len(self.textures)
+        if self.trial:
+            self.textures.append(Texture("", w2, h2, (0.0, 0.0, 0.0), fmt=fmt))
+            return index
         # made in a directory of the map's own, then shared by content:
         # rom:/tex/<hash>.sprite (every map's weapons are the same)
         work_dir = self.out_dir / "tex" / f".{self.map_name}"
         work_dir.mkdir(parents=True, exist_ok=True)
         png = work_dir / f"{self.texture_prefix}{index:02d}.png"
         dither = dither and fmt == "CI4"
-        if mask is not None and fmt == "CI4" and cutout:
+        if used is not None and fmt == "CI4" and len(used) == w2 * h2:
+            paletted, transparency = dithering.fitted(img, used, mask, CUTOUT_ALPHA if cutout else None)
+            paletted.save(png, **({"transparency": transparency} if transparency else {}))
+        elif mask is not None and fmt == "CI4" and cutout:
             paletted, transparency = dithering.split(img, mask, True, dither)
             paletted.save(png, transparency=transparency)
         elif mask is not None and fmt == "CI4":
@@ -894,7 +920,7 @@ class LevelBuilder:
         alpha = list(img.getchannel("A").getdata()) if img.mode == "RGBA" else None
         pixels = [p for i, p in enumerate(rgb.getdata()) if alpha is None or alpha[i] >= 128] or list(rgb.getdata())
         colour = tuple(sum(p[k] for p in pixels) / len(pixels) / 255.0 for k in range(3))
-        self.textures.append(Texture(name, w2, h2, colour))
+        self.textures.append(Texture(name, w2, h2, colour, fmt=fmt))
         return index
 
     def make_sprite(self, png, fmt, mipmaps=False):
@@ -902,6 +928,9 @@ class LevelBuilder:
         # (no mipmaps but on the detail maps: the renderer's doubling
         # combiner needs both RDP cycles, and interpolated mipmapping would
         # need one of them)
+        if self.trial:
+            png.unlink()
+            return ""
         toolpaths.run([MKSPRITE, "--format", fmt, "--mipmap", "BOX" if mipmaps else "NONE",
                         "--compress", "1", "-o", str(png.parent), str(png)], check=True, capture_output=True)
         png.unlink()
@@ -970,7 +999,7 @@ class LevelBuilder:
         name = self.make_sprite(png, fmt)
         shade = top / 255.0
         mean = sum(grey.getdata()) / (w * h) / 255.0 * shade * self.texture_brightness
-        self.textures.append(Texture(name, w, h, (mean, mean, mean)))
+        self.textures.append(Texture(name, w, h, (mean, mean, mean), fmt=fmt))
         self.grey_by_bitmap[key] = (index, shade)
         return self.grey_by_bitmap[key]
 
@@ -1039,6 +1068,16 @@ class LevelBuilder:
                 # transparent shaders: their first map, blended
                 flags |= MATERIAL_TRANSPARENT
                 if self.dropped_shader(tag):
+                    field = self.field_colour(tag)
+                    if field is not None:
+                        # (a teleporter's field: one colour, translucent, as
+                        # the teleporters' models draw theirs)
+                        colour, two_sided = field
+                        index = self.add_material(-1, flags | MATERIAL_UNTEXTURED | MATERIAL_BLEND |
+                                                  (MATERIAL_TWO_SIDED if two_sided else 0))
+                        self.water_colour[index] = colour
+                        self.material_by_shader[shader_datum] = index
+                        return index
                     index = self.add_material(-1, flags | MATERIAL_UNTEXTURED)
                     self.dropped.add(index)
                     self.material_by_shader[shader_datum] = index
@@ -1157,7 +1196,7 @@ class LevelBuilder:
         png = work_dir / f"{self.texture_prefix}o{index:02d}.png"
         grey.save(png)
         name = self.make_sprite(png, fmt, mipmaps=mipmaps)
-        self.textures.append(Texture(name, size[0], size[1], (1.0, 1.0, 1.0), mipmapped=mipmaps))
+        self.textures.append(Texture(name, size[0], size[1], (1.0, 1.0, 1.0), mipmapped=mipmaps, fmt=fmt))
         return index, (images[0].width, images[0].height), sum(levels) / len(levels) / 255.0
 
     def dropped_shader(self, tag):
@@ -1174,6 +1213,23 @@ class LevelBuilder:
             blend = struct.unpack("<H", self.map.read(tag.address + 44, 2))[0]
             return blend != 0
         return group != "swat"
+
+    def field_colour(self, tag):
+        """a teleporter's field in the level (is_teleporter_field: Blood
+        Gulch's and Damnation's entrances; Halo adds it, so dropped_shader
+        drops it) as the teleporters' models draw theirs (models.py
+        glow_texture): the colour its shader emits, drawn translucent at the
+        renderer's GLOW_ALPHA (MATERIAL_BLEND). (colour, two sided), or None:
+        not a field, a Custom Edition map's, or one that emits no colour (the
+        PC maps' chicago shader)"""
+        if self.custom or tag.group_name != "sotr" or not is_teleporter_field(tag.name):
+            return None
+        emitted = struct.unpack("<3f", self.map.read(tag.address + self.fields("Shader")["color of emitted light"], 12))
+        if max(emitted) - min(emitted) <= 0.2:
+            return None
+        f = self.fields("ShaderTransparentGeneric")
+        two_sided = bool(self.map.read(tag.address + f["shader transparent generic flags"], 1)[0] & 4)
+        return tuple(max(0.0, min(1.0, c)) for c in emitted), two_sided
 
     def campaign_water(self, tag, colour):
         """a water colour as the level has it: a grey one blue in a
@@ -1403,7 +1459,7 @@ class LevelBuilder:
             png = work_dir / f"{self.texture_prefix}d{index:02d}.png"
             grey.save(png)
             name = self.make_sprite(png, "I4", mipmaps=True)
-            self.textures.append(Texture(name, DETAIL_SIZE, DETAIL_SIZE, (0.5, 0.5, 0.5), mipmapped=True))
+            self.textures.append(Texture(name, DETAIL_SIZE, DETAIL_SIZE, (0.5, 0.5, 0.5), mipmapped=True, fmt="I4"))
             result = (index, (images[0].width, images[0].height))
         elif img is not None:
             fmt = "I8" if option.startswith("grain-i8") else "I4"
@@ -1427,7 +1483,7 @@ class LevelBuilder:
             grey.save(png)
             mipmapped = not self.colour_tiles
             name = self.make_sprite(png, fmt, mipmaps=mipmapped)
-            self.textures.append(Texture(name, size[0], size[1], (0.5, 0.5, 0.5), mipmapped=mipmapped))
+            self.textures.append(Texture(name, size[0], size[1], (0.5, 0.5, 0.5), mipmapped=mipmapped, fmt=fmt))
             result = (index, (images[0].width, images[0].height))
         self.detail_by_bitmap[key] = result
         return result
@@ -1652,6 +1708,8 @@ class LevelBuilder:
                 material = self.material(shader_datum)
                 if material in self.dropped:
                     continue
+                # (the map's light tint on its natural materials alone)
+                self.tint = self.light_tint if self.light_tint and self.natural_shader(shader_datum) else None
                 verts = []
                 same_vertex = {}
                 data = x.read(cv_ptr, rv_count * 32)
@@ -1676,8 +1734,8 @@ class LevelBuilder:
                             d = -(n[0] * ld[0] + n[1] * ld[1] + n[2] * ld[2])
                             if d > 0:
                                 color = [c + l * d for c, l in zip(color, lc)]
-                        if self.light_tint:
-                            color = [c * t for c, t in zip(color, self.light_tint)]
+                        if self.tint:
+                            color = [c * t for c, t in zip(color, self.tint)]
                     lightmap = (page, lightmap_uvs[v][0] / 32767.0, lightmap_uvs[v][1] / 32767.0) if lightmap_uvs else None
                     if material in self.water_colour:
                         # water: its flat colour, never split by light
@@ -1704,6 +1762,7 @@ class LevelBuilder:
                     triangles = self.split_by_lightmap((verts[a], verts[c], verts[b]))
                     surface_info[s] = [(self.triangle_material(material, t),) + t for t in triangles]
                 self.split_terrain = None
+                self.tint = self.light_tint
 
         # clusters: their surfaces (surface indices), batched per material
         cluster_count, cluster_ptr = struct.unpack("<iI", x.read(base + bo["clusters"], 8))
@@ -1728,8 +1787,9 @@ class LevelBuilder:
                     seen.add(i)
                     members.append(i)
             listed.append(members)
-        return self.surface_homes(listed, self.cluster_pvs(bsp_tag, bo, cluster_count), surfaces_count,
-                                  surface_info), surface_info
+        # (kept for fix_panels: which views draw a surface)
+        self.pvs = (self.cluster_pvs(bsp_tag, bo, cluster_count), cluster_count)
+        return self.surface_homes(listed, self.pvs[0], surfaces_count, surface_info), surface_info
 
     def cluster_pvs(self, bsp_tag, bo, cluster_count):
         """the BSP's potentially visible sets: visible(eye, cluster), or None"""
@@ -1912,11 +1972,22 @@ class LevelBuilder:
 
     def light(self, page, u, v):
         """the lightmap's colour around (u, v) (sample_lightmap), times the
-        map's light tint (LIGHT_TINTS); None where there is none"""
+        map's light tint on a natural material (LIGHT_TINTS, self.tint); None
+        where there is none"""
         color = sample_lightmap(page, u, v)
-        if color is None or not self.light_tint:
+        if color is None or not self.tint:
             return color
-        return [c * t for c, t in zip(color, self.light_tint)]
+        return [c * t for c, t in zip(color, self.tint)]
+
+    def natural_shader(self, shader_datum):
+        """whether a level shader is an environment shader of a natural
+        material type (NATURAL_MATERIAL_TYPES: dirt, sand, stone, snow, wood,
+        leaves, ice)"""
+        tag = self.map.tag(shader_datum)
+        if tag is None or tag.group_name != "senv":
+            return False
+        f = self.fields("ShaderEnvironment")
+        return struct.unpack("<H", self.map.read(tag.address + f["material type"], 2))[0] in NATURAL_MATERIAL_TYPES
 
     def lightmap_pages(self, bsp_tag, bo):
         """the BSP's lightmap bitmap: each page as (width, height, pixels)"""
@@ -2041,6 +2112,94 @@ class LevelBuilder:
         material = triangles[0][0]
         return [(material,) + tuple(vertices[i][3] for i in face) for face in kept]
 
+    def fix_panels(self, surface_info, bsp_tag, clusters):
+        """the level's panels and their side faces (level_panels.py) in batches of their own,
+        drawn nearer, and the walls cut out under those left as before when CUT_UNDER_PANELS (level_cut.py);
+        returns counts"""
+        from .level_cut import CUT_UNDER_PANELS
+        from .level_eyes import PossibleEyes
+        from .level_panels import CUSTOM_EDITION_PANELS, MATERIAL_NEARER, MATERIAL_NEARER_LAYERS, Panels, draw_nearer
+        # (not a streamed campaign level: its triangles are simplified after
+        # this, decimate_triangles; not a Custom Edition map's unless
+        # CUSTOM_EDITION_PANELS)
+        if getattr(self, "streamed", False) or (self.custom and not CUSTOM_EDITION_PANELS):
+            return {}
+        panels = Panels(surface_info)
+        if not panels.walls:
+            return {}
+        copies = {}
+
+        def nearer_material(material, layer):
+            layer = min(layer, 3)
+            if (material, layer) not in copies:
+                texture, flags = self.materials[material]
+                copies[(material, layer)] = self.add_material(
+                    texture, flags | layer * MATERIAL_NEARER, self.material_shade[material],
+                    self.material_terrain[material], self.material_uv_scale[material], self.material_tint[material])
+            return copies[(material, layer)]
+
+        def can_be_nearer(material):
+            # (opaque or cut out: what is blended -- water, glass, light --
+            # is left as it is: nearer, it would cover what it meets)
+            flags = self.materials[material][1]
+            return not flags & (MATERIAL_TILED | MATERIAL_DETAIL | MATERIAL_OVERLAY | MATERIAL_NEARER_LAYERS |
+                                MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND | MATERIAL_GLOW) and \
+                material not in self.overlay_of and self.material_terrain[material] is None
+        def occludes(material):
+            # (what is drawn without depth -- blended -- hides nothing)
+            return not self.materials[material][1] & (MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND)
+
+        def two_sided(material):
+            return bool(self.materials[material][1] & MATERIAL_TWO_SIDED)
+        # (checked only from where a view can be in a game: level_eyes.py)
+        possible = PossibleEyes(self.map, self.defs, bsp_tag)
+        counts, capped, dropped = draw_nearer(surface_info, panels, list(panels.walls) + list(panels.sides),
+                                              can_be_nearer, nearer_material, occludes, two_sided, possible)
+        stats = {"panel triangles": len(panels.walls), "side triangles": len(panels.sides),
+                 "nearer": sum(counts.values()),
+                 "nearer layer 2+": sum(v for k, v in counts.items() if k > 1),
+                 "capped": len(capped), "not nearer": len(dropped), "eyes": possible.stats}
+        if CUT_UNDER_PANELS:
+            stats.update(self.cut_under_panels(surface_info, clusters, panels, dropped))
+        return stats
+
+    def cut_under_panels(self, surface_info, clusters, panels, dropped):
+        """the walls cut out under the panel triangles left as before
+        (level_cut.py: only when CUT_UNDER_PANELS); returns counts"""
+        from .level_cut import cut_walls
+        from .level_panels import MATERIAL_NEARER_LAYERS
+
+        # (a face that hides all behind it, all of it)
+        def solid(material):
+            return not self.materials[material][1] & (MATERIAL_ALPHA_TEST | MATERIAL_TRANSPARENT | MATERIAL_WATER |
+                                                      MATERIAL_BLEND | MATERIAL_GLOW)
+
+        def can_cut_panel(material):
+            return solid(material) and not self.materials[material][1] & MATERIAL_TWO_SIDED
+
+        def can_cut_wall(material):
+            # (opaque too: the panel pressed onto it closes the cut against it)
+            return solid(material) and not self.materials[material][1] & (MATERIAL_TWO_SIDED | MATERIAL_TILED |
+                                                                          MATERIAL_NEARER_LAYERS)
+        # (a surface is drawn from an eye's BSP cluster when any of its
+        # cluster's owners is in that cluster's potentially visible set
+        # (n64_render.c draw_level); none, or no sets: from everywhere. The
+        # faces that close a cut must be drawn wherever its walls are)
+        visible, cluster_count = getattr(self, "pvs", (None, 0))
+        drawn_from = {}
+        for indices, owned in clusters:
+            eyes = None if not owned or visible is None else \
+                frozenset(e for e in range(cluster_count) if any(visible(e, o) for o in owned))
+            for i in indices:
+                drawn_from[i] = eyes
+
+        def drawn_with(a, b):
+            if a not in drawn_from or b not in drawn_from:
+                return False
+            return drawn_from[a] is None or (drawn_from[b] is not None and drawn_from[b] <= drawn_from[a])
+        cut, left = cut_walls(surface_info, panels, dropped, can_cut_panel, can_cut_wall, solid, drawn_with)
+        return {"cut": cut, "not cut": sorted(set(why for members, why in left))}
+
     def chunk_batches(self, batches, limit=None):
         """a streamed level cluster's batches in chunks of near ones (each
         read when it comes into view): halved across their longest extent
@@ -2072,6 +2231,9 @@ class LevelBuilder:
     def write(self, path, bsp_tag):
         clusters, surface_info = self.build(bsp_tag)
         self.fit_detail_scales(surface_info)
+        # the panels, drawn nearer, or the walls cut out under them
+        # (level_panels.py, level_cut.py)
+        self.panel_stats = self.fix_panels(surface_info, bsp_tag, clusters)
         streamed = getattr(self, "streamed", False)
         # natural terrain's tiles: every terrain triangle, for the light
         # under each tile texel (the batches' own and their neighbours')
@@ -2155,7 +2317,7 @@ class LevelBuilder:
             u0 = round((min(v[2][0] * su for v in verts) + max(v[2][0] * su for v in verts)) / 2)
             v0 = round((min(v[2][1] * sv for v in verts) + max(v[2][1] * sv for v in verts)) / 2)
             if tiled:
-                tiles.make(len(batch_records), terrain, verts, su, sv, u0, v0, tw, shade)
+                tiles.make(len(batch_records), terrain, verts, su, sv, u0, v0, tw, th, shade)
             if len(verts) % 2:
                 verts = verts + [verts[-1]]
             pair_offset = len(vertex_data) // 32

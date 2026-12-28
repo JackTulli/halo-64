@@ -54,7 +54,14 @@ static inline unsigned n64_div255(unsigned x)
 }
 unsigned long n64_heap_describe(char *text, unsigned long size);
 int n64_heap_pieces(unsigned long *sizes, int max, unsigned long least);
+/* up to max whole numbers of text: how many were read, as sscanf's
+"%d %d ..." counts them (n64_cold.c) */
+int n64_read_numbers(const char *text, int *numbers, int max);
 unsigned long n64_heap_top(char **start);
+unsigned long n64_heap_if_freed(void *block, unsigned long *largest);
+unsigned n64_rdram_banks(const void *start, unsigned long size);
+extern unsigned n64_surface_banks;
+int n64_display_home_has(const void *block);
 void *n64_uncached_block(int align, unsigned long size, int reserve);
 /* such a block from the heap (malloc_uncached's too) resized where it is:
 whether it can grow to size bytes there, and the resize (n64_main.c) */
@@ -75,6 +82,9 @@ void n64_heap_dump(const char *tag, const void *start);
 void n64_map_home_reserve(void);
 void *n64_map_home_free_part(unsigned long *size);
 void n64_map_give_back(void);
+/* bytes of the maps' home that the map's image no longer takes, for the
+level's geometry (n64_game.c); NULL if there are not so many */
+void *n64_map_held_take(unsigned long size);
 void n64_map_take_back(int last);
 void *n64_map_given(unsigned long *size);
 void n64_display_set_home(void *start, unsigned long size);
@@ -83,9 +93,15 @@ void n64_display_set_room(void **starts, const unsigned long *sizes, const char 
 void n64_display_lend_room(int on);
 int n64_render_home_in_use(void);
 int n64_render_view_models_hidden(void);
-/* a reserve for libdragon's uncached blocks (n64_main.c) */
+/* a reserve for libdragon's uncached blocks (n64_main.c); the part of it lent
+to a full heap for the HUD's recordings; and the heap's bytes uncached blocks
+took so far */
 #define N64_UNCACHED_RESERVE (64 * 1024)
+#define N64_UNCACHED_RESERVE_LENT (32 * 1024)
 int n64_uncached_reserve_take(void);
+void n64_uncached_reserve_lend(void);
+unsigned long n64_uncached_reserve_bytes(void);
+unsigned long n64_uncached_taken(void);
 void n64_uncached_reserve_release(void);
 void n64_uncached_reserve_settle(void);
 int n64_uncached_reserve_missing(void);
@@ -109,6 +125,7 @@ void n64_file_close(long handle);
 /* ---------- animation frames streamed from the cartridge (n64_anim.c) */
 
 void n64_animation_open(const char *map_name);
+void n64_animation_rests(void);
 void *n64_animation_frame(long data_offset, long data_size, short frame_index, short frame_size);
 
 /* ---------- controllers (n64_input.c) */
@@ -312,6 +329,11 @@ void n64_decal_submit(const struct n64_paint_vertex *vertices, int count, const 
 void n64_paint_update(float dt);
 struct n64_particle_view;
 void n64_paint_draw(const struct n64_particle_view *view);
+/* the depth steps a mark (its centre in world units, its plane's unit
+normal) needs past its own pull when it lies on one of the
+level's nearer panels: they are drawn that much nearer; 0 in a level
+without them, or off them (n64_render.c) */
+int n64_render_level_nearer_steps(const float centre[3], const float normal[3]);
 /* SCREEN CHEAT's shadows on a view, after the decals (its module's, while
 it is loaded; else NULL: port/n64/game/n64_screen_cheat_stub.c) */
 extern void (*n64_screen_cheat_shadows)(const struct n64_particle_view *view);
@@ -347,6 +369,36 @@ struct n64_view
 	short cluster_count;
 	const unsigned long *visible_clusters;
 };
+
+/* An object drawn away from where the game keeps it (n64_vehicle_smooth.c:
+a vehicle between its physics steps, and what rides it). Each node is
+turned by turn (rows; only if turns) about pivot, then moved by move. The
+vehicle's own nodes in held_nodes[g] (a gunned turret, held on its aim)
+are moved by held_move[g] alone. Draw only: the game's matrices stay as
+they are. */
+#define N64_MOTION_GROUPS 4
+struct n64_motion
+{
+	float turn[9], pivot[3], move[3];
+	int turns;
+	int held_count;
+	unsigned long held_nodes[N64_MOTION_GROUPS][2];
+	float held_move[N64_MOTION_GROUPS][3];
+};
+/* a motion's group for one object (n64_render_set_motion): the vehicle
+itself (its held nodes moved alone, the rest turned and moved); a rider
+(every node turned and moved); 0 and up, every node moved by that held
+group's move alone (a gunner on a held turret) */
+#define N64_MOTION_VEHICLE (-1)
+#define N64_MOTION_RIDER (-2)
+/* the objects drawn next (n64_render_object and the others) drawn moved
+by motion, by group's rule, until NULL: set around one object's draw. The
+game's matrices are not changed; its bounding sphere stays the game's (a
+view culls by the game's places and eye, n64_render_view_cull_eye) */
+void n64_render_set_motion(const struct n64_motion *motion, int group);
+/* point p (world units) moved as a rider's point by motion (group: a held
+group's move alone, else turned and moved) */
+void n64_motion_point(const struct n64_motion *motion, int group, const float *p, float *out);
 
 /* an object to draw in the current view: its model (the model tag's index),
 its node matrices as the game keeps them (real_matrix4x3: scale, forward,
@@ -421,10 +473,25 @@ void n64_render_set_players(int count);
 int n64_render_load_level(const char *map_name, int low);
 void n64_render_frame_begin(void);
 void n64_render_view(const struct n64_view *view);
+/* the eye the view's objects are culled from, if not the drawn eye (after
+n64_render_view: n64_render.c) */
+void n64_render_view_cull_eye(const float *eye);
 /* after n64_render_view: objects in that view */
 /* returns whether it is in the view (not culled) */
 int n64_render_object(const struct n64_object *object);
+/* before a frame's views draw its objects, each object of an attachment
+tree -- one that rides, is carried or carries something (a seated unit, a
+held weapon, a vehicle with riders, a body with its weapon) -- with its
+tree, the key of the tree's root (its ultimate parent): every object of the
+tree is then drawn as near as the nearest of them, beside a wall panel
+drawn nearer (n64_render.c; nothing is kept on a level without them) */
+void n64_render_object_tree(const struct n64_object *object, unsigned long tree);
 void n64_render_keep_model(int model_tag_index);
+/* devices whose parts moved and whose pose waits until a view shows them
+(source/objects/objects.c): whether the map has had one, and the pose made for
+an object that is in the view (its n64_object.key) */
+extern int n64_object_poses_wait;
+void n64_object_pose_wanted(long object_index);
 /* the model tags of the objects in the world, each once (n64_render_game.c) */
 int n64_render_game_world_models(short *tags, int most);
 /* n64_render_object for an object whose node matrices are in another order:
@@ -500,6 +567,17 @@ a smaller one (n64_render.c load_model) */
 void n64_render_view_model_arms(int on);
 /* the FPS counter in the corner (off in the menu) */
 void n64_render_show_counter(int on);
+/* the line below the FPS counter's last line at the last frame (0: none
+drawn): the pause screens keep below it */
+int n64_render_counter_bottom(void);
+/* a pause screen covers this frame's picture (n64_hud.c): the line between
+two views, drawn after the HUD, is left out of it */
+void n64_render_pause_covers(void);
+/* whether a pause screen covers this frame, from the game's pause input
+before the views are drawn (n64_game.c): Halo's HUD leaves its messages out
+under it (hud.c hud_draw_screen) */
+void n64_render_set_pause_covered(int on);
+int n64_render_pause_covered(void);
 /* the menu's display, 640x480 interlaced (two buffers and a z-buffer of
 that size), or back to the game's 320x240: the old display's memory freed
 first, the game's buffers where they were before the menu */
@@ -578,6 +656,8 @@ void n64_voice_stop_all(void);
 /* the game's voices silent while the game is paused (they play on
 unheard), and heard again */
 void n64_sound_pause(int paused);
+/* a round's sounds unheard until its first frame is shown (n64_game.c) */
+void n64_sound_hold(int held);
 void n64_sound_statistics(unsigned long *started, unsigned long *stolen, unsigned long *refused);
 
 /* ---------- particles (n64_particles.c): what effects make, simply */
@@ -664,6 +744,10 @@ animations at seconds; rgba the colour where the shader has no look. key
 names the grid in its frame (its vertices are made once a frame) */
 void n64_dynamic_grid(unsigned long key, long shader_index, const float *points, int stride, int columns, int rows,
 	const float *u, const float *v, const short *cells, float seconds, unsigned long rgba);
+/* the grids drawn next are an object's that is drawn moved (its motion and
+group, n64_render_set_motion: a flag's cloth that a rider carries), until
+NULL */
+void n64_dynamic_motion(const struct n64_motion *motion, int group);
 /* the view's camera for that, its fog's colour (RGBA) and the frame's
 number (n64_render.c); 0: no view. n64_render_dynamic_begin then draws the
 view's objects first, before a grid is drawn */
@@ -781,6 +865,11 @@ void n64_render_view_particles(void);
 /* ---------- Halo's fonts (n64_font.c): rom:/fonts/<name>.* from
 tools/n64/ui.py (large, small, interstate) */
 
+/* the pause screens' 240-line font (n64_hud.c) freed: late 1 at the
+pause's end, once the RDP has drawn the frames queued (no wait on the CPU);
+0 at once, after rspq_wait (before the menu) (n64_game.c) */
+void n64_hud_pause_font_release(int late);
+
 struct n64_font;
 struct n64_font *n64_font_load(const char *name);
 void n64_font_free(struct n64_font *font);
@@ -852,6 +941,10 @@ float n64_icon_round(const struct n64_font *font, float x, int top, int h, float
 DOWN", "L / C LEFT", "R (HOLD)", "STICK" ...: n64_fire_button_name, the
 CONTROL STYLE page's), each name as its byte, into out */
 const char *n64_icon_names(const char *text, char *out, int size);
+/* the font's own squeeze across (1, or 3/4 for the pause screens' font for
+the anamorphic picture, n64_hud.c): the letters on the buttons not squeezed
+twice */
+extern float n64_icon_font_squeeze;
 /* the input that looks in a port's scheme, as text with its button: the
 stick, C up and down (GOLDENEYE, GOLDEN STYLE), the C buttons (NORTH), a
 two-controller scheme's LEFT or RIGHT stick; "" for a GameCube
@@ -940,8 +1033,9 @@ void n64_menu_free(void *p);
 void *n64_menu_sprite_load(const char *path);
 void n64_menu_sprite_free(void *p);
 
-/* runs the menu until a game is chosen (after a game, its results first:
-lines of text); the choice keeps what was chosen last time */
+/* runs the menu until a game is chosen (after a Firefight game's end, its
+results page first: lines of text; after any other game's end, its setup);
+the choice keeps what was chosen last time */
 int n64_menu_run(struct n64_menu_choice *choice, const char *const *results, int result_count);
 /* One stable automatic bot roster is shared by lobby previews and spawn. */
 void n64_bots_prepare_lobby(void);
@@ -1035,6 +1129,10 @@ the half-size set */
 void n64_hud_set_wide(int on, unsigned long room);
 /* the views' HUD recordings dropped (the display changed size) */
 void n64_hud_forget_recordings(void);
+/* the room lent for them that is not the models', and the check that ends a
+recording before it can run out of memory (n64_hud.c) */
+unsigned long n64_hud_recordings_room(void);
+void n64_hud_recording_limit(void);
 /* room on the heap for count blocks of size bytes at once, models dropped
 from the cache for it; 0 if it can't be made (n64_render.c; not while
 recording a block) */
@@ -1065,6 +1163,11 @@ void n64_render_set_standins(int on);
 overscan (Settings: HUD INSET; port.json flag "debug_hud_inset=<pixels>") */
 void n64_hud_set_inset(int pixels);
 int n64_hud_inset(void);
+/* the original-style HUD's elements' window across, over all the views, in
+the 320x240 display's units, the views' HUD squeezed by squeeze (0.75 with
+the anamorphic picture); the views' count, 0 without a view (n64_hud_game.c;
+the pause menu's width) */
+int n64_hud_elements_window(float squeeze, float *x0, float *x1);
 void n64_hud_quad(const struct n64_hud_quad *quad);
 /* a teammate's marker (n64_hud.c; n64_hud_game.c n64_hud_game_marker) */
 void n64_hud_marker_quad(const struct n64_hud_quad *quad);
@@ -1073,6 +1176,14 @@ float n64_hud_text_width(const char *text);
 int n64_hud_text_height(void);
 int n64_hud_text_metrics(int *ascent, int *descent, int *top);
 float n64_hud_text_squeezed(int x, int y, unsigned long color, const char *text, float scale);
+/* the controller's button named label (A, B or START) as the pause screens
+draw it (n64_icons.c n64_icon_round: A a blue round button, B a green
+one, START a red one with round ends, its name on it in white), in the
+screen's pixels from x, around the capitals of HUD text whose baseline is at
+y, up to 2 lines over and under them but inside the lines top to bottom;
+alpha (0 to 1) fades it. Its width on the screen; with draw 0, only that (0 without the
+HUD font: no button) */
+float n64_hud_button(float x, int y, int top, int bottom, const char *label, float alpha, int draw);
 void n64_hud_fill(float x0, float y0, float x1, float y1, unsigned long argb);
 int n64_hud_ensure_sprite(int number);
 int n64_hud_ensure_sprite_at(int number, float s, float t);
@@ -1214,6 +1325,9 @@ int n64_hud64_prepare(int views);
 void n64_hud64_scissor(int x0, int y0, int x1, int y1);
 /* a view's HUD, its rectangle in the HUD's pixels (after n64_hud_begin) */
 void n64_hud64_draw(const struct n64_hud64_state *state, int x0, int y0, int x1, int y1, int views);
+/* the style's move of Halo's motion tracker in a view (its rectangle in the
+HUD's pixels, n64_hud_view_rect): whole pixels across and down */
+void n64_hud64_tracker_shift(const int rect[4], int views, int *dx, int *dy);
 /* (HUD STYLE 64's module) the start of Halo's struct unit_hud_state
 (hud_unit.c, which checks that the two match): the view's unit HUD state
 the style reads and sets as Halo's own drawing would -- the shield's value
@@ -1287,12 +1401,19 @@ struct n64_pause_screen
 	const struct n64_score_row *rows;
 	int row_count;
 	int selected; /* 0 Controls, then Color (with 3 options), the last Main Menu */
-	/* (3: the options are Controls, Color and Main Menu, selected 0 to 2,
-	two shown at a time; else 2: Controls and Main Menu) */
+	/* (3: the options are Controls, Color and Main Menu, selected 0 to 2;
+	else 2: Controls and Main Menu) */
 	int options;
+	/* where the rows don't all fit, the first row shown, counted from the
+	row of the first player on a controller (n64_hud_pause keeps it in range
+	and writes it back; N64_PAUSE_ROW_START: as far down as shows that row) */
+	int *row_scroll;
 };
 
-void n64_hud_pause(const struct n64_pause_screen *screen);
+#define N64_PAUSE_ROW_START (-1000)
+
+/* the scoreboard; the rows that did not fit (0: all shown) */
+int n64_hud_pause(const struct n64_pause_screen *screen);
 void n64_hud_pause_controls(const int *ports, int count, const int *selected_rows);
 /* the COLOR page: each player's panel, its colour (a Halo colour) */
 void n64_hud_pause_colours(const int *ports, int count, const signed char *colours);
