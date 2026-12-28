@@ -138,8 +138,11 @@ def main(argv=None):
     os.chdir(ROOT)
     BUILD_DIR = args.build_dir
     from tools.n64.convert import validate_pc_maps, PC_MAPS
+    from tools.n64.pc_prepare import check_recipe
     try:
         pc_maps = validate_pc_maps(args.pc_expansion, args.pc_maps)
+        if pc_maps is not None:
+            check_recipe(pc_maps)
     except (ValueError, OSError) as error:
         parser.error(str(error))
     if args.pc_expansion:

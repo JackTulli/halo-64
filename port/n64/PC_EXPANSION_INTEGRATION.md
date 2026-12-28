@@ -122,7 +122,11 @@ packaging options, input layouts and cleanup behavior.
 The PC normalization recipe uses lossless audio intermediates rather than the
 unsafe external ADPCM encoding path. It does not add or distribute a modified
 external encoder. New normalization requires fresh compatible cache inputs;
-older normalized files are not acceptance evidence for this recipe.
+older normalized files are not acceptance evidence for this recipe, and
+`n64_build.py` refuses a folder whose `manifest.json` names another recipe.
+It also takes the Xbox maps (`pc_prepare --xbox-maps`, by default
+`build/xbox/disc/maps`): four of the HUD's images come from `bloodgulch.map`,
+at the size the Xbox draws them, in place of Halo PC's at twice the size.
 
 Final map compression is lossless and verified by decoding and comparison.
 Shared FX pooling reuses only exact record bodies and preserves logical record
