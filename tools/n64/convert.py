@@ -8,7 +8,7 @@ RAM and relocates (port/n64/src/n64_cache.c):
 
     header (64 bytes, big-endian)
         'H64M', version, name[32], image size, relocation count,
-        tag header offset, BSP header offset, format kind ('MP32'/'CP16'), reserved
+        tag header offset, BSP header offset, format kind ('MP17'/'CP17'), reserved
     image (tag data, big-endian; pointers are image offsets)
     relocations (image offsets of every non-null pointer, u32 each)
 
@@ -26,8 +26,8 @@ from .xboxmap import XboxMap
 
 MAGIC = b"H64M"
 VERSION = 2
-MAP_KIND_MULTIPLAYER = 0x4D503332  # MP32: original collision, native cluster-only leaves
-MAP_KIND_CAMPAIGN = 0x43503136     # CP16: upstream campaign's compact collision
+MAP_KIND_MULTIPLAYER = 0x4D503137  # MP17: 16-bit collision (collision.py), native cluster-only leaves
+MAP_KIND_CAMPAIGN = 0x43503137     # CP17: the campaign's own, 16-bit collision
 # The map image is loaded whole into the heap, so every byte of it the game
 # never reads is heap the model cache could use. Left out of the image:
 # - the blocks of bitmap tags that only shaders, or tags of a group the
@@ -39,11 +39,16 @@ MAP_KIND_CAMPAIGN = 0x43503136     # CP16: upstream campaign's compact collision
 #   not built on the N64.
 # - the names of tags the image leaves out (group NONE): one shared empty
 #   name.
+# - a third of the collision BSPs' bytes, the level's and the objects': their
+#   indices in 16 bits (collision.py compact_rows; not on the campaign's
+#   maps, whose image never had them wider).
 # The bytes left out go in the map's header (image_left_out): the game
 # sizes the maps' home and the map's arena, and makes the map's display and
 # level, for the image as it was, and gives the bytes to the heap after
 # (n64_game.c n64_map_give_back) -- the display's buffers and the HUD's
-# width stay as they were on every map, and the heap gains the bytes.
+# width stay as they were on every map, and the heap gains the bytes. Where
+# the heap has no room for the level's geometry whole, that takes its place in
+# them first (n64_map_held_take).
 SHADER_GROUPS = {"soso", "senv", "schi", "scex", "swat", "sgla", "smet", "spla", "sotr", "shdr"}
 SCRIPT_BLOCKS = {"Scenario.scripts[]", "Scenario.globals[]", "Scenario.references[]", "Scenario.source files[]"}
 PC_MAPS = {"dangercanyon", "deathisland", "gephyrophobia", "icefields", "infinity", "timberland"}
@@ -226,6 +231,17 @@ class N64Policy(Policy):
                         break
             self._coarse = (flags, attachments)
         return self._coarse
+
+    def replace_block(self, tag, path, count, pointer):
+        """the collision BSPs, the level's and the objects', in the compact
+        layout (their tag's blocks, by name)"""
+        level = path.startswith("ScenarioStructureBSP.collision bsp[].")
+        if self.savings and (level or ".bsps[]." in path and tag.group_name == "coll"):
+            from .collision import BLOCK_NAMES, compact_block_from_map
+            field = path.rsplit(".", 1)[1][:-2]
+            if field in BLOCK_NAMES:
+                return compact_block_from_map(self.map, BLOCK_NAMES[field], count, pointer)
+        return None
 
     def override_bytes(self, tag, struct_name, field_name, address):
         if struct_name == "Flag" and field_name in ("width", "height", "cell width", "cell height",
