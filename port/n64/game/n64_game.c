@@ -1263,10 +1263,11 @@ void *n64_map_held_take(unsigned long size)
 }
 
 /* the bytes held that a 640 HUD's surfaces may go in (n64_render.c's
-try_hud_detail) */
+try_hud_detail): none where the level's geometry lies before them
+(n64_map_held_take) */
 unsigned long n64_map_held(void)
 {
-	return n64_map.home && n64_map.image == n64_map.home ? n64_map.held : 0;
+	return n64_map.home && n64_map.image == n64_map.home && !n64_map.level ? n64_map.held : 0;
 }
 
 /* size of them, a multiple of 64, the display's: the first ones, so that they
