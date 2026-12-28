@@ -4637,6 +4637,13 @@ static inline int in_sight(const uint8_t *row, int b)
 /* (world units: more than the fixed point of what is drawn moves it) */
 #define HIDDEN_MARGIN .05f
 
+/* (the object drawn now is drawn moved, n64_render_set_motion) */
+static const struct n64_motion *object_motion;
+static int object_motion_group;
+static void object_motion_found(void);
+static const float *moved_node(int node, const float *m, float *out);
+static const float *leg_node(const struct n64_leg_motion *legs, int node, const float *m, float *out);
+
 /* the box (1/64 world unit) about all that an object's nodes draw, where they
 are drawn; 0 if that is not known. (The game's own sphere does not do: some
 models reach out of theirs, and a pine fills a tenth of its) */
@@ -4655,12 +4662,23 @@ static int object_box(const struct n64_object *object, int model_index, const st
 	{
 		const struct node_box *box = &boxes[n];
 		const float *m = object->node_matrices + n * 13;
-		float middles[3], halves[3];
+		float middles[3], halves[3], moved[13], leg[13];
 
 		if (box->low[0] > box->high[0])
 			continue;
 		if (n >= object->node_count)
 			return 0;
+		/* (looked up here first: the box is asked for before the drawing. A
+		body's legs go on by themselves before the whole is moved) */
+		object_motion_found();
+		if (object_motion)
+		{
+			const struct n64_leg_motion *legs = object_motion_group == N64_MOTION_VEHICLE ? object_motion->legs : NULL;
+
+			if (legs && n < 64 && (legs->nodes[n >> 5] & (1UL << (n & 31))))
+				m = leg_node(legs, n, m, leg);
+			m = moved_node(n, m, moved);
+		}
 		for (int k = 0; k < 3; k++)
 		{
 			middles[k] = (box->high[k] + box->low[k]) * unit * m[0];
