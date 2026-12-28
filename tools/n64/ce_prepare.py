@@ -165,9 +165,10 @@ def map_game_types(path):
     places = [struct.unpack("<hh", xmap.read(first + i * NETGAME_FLAG_SIZE + 16, 4)) for i in range(count)]
     hills = [number for kind, number in places if kind == HILL_MARK]
     types = {"ctf": {(CTF_FLAG, 0), (CTF_FLAG, 1)} <= set(places),
-             # (the game starts with hill 0. One mark is a square around it;
-             # two make a line, which nobody can stand in)
-             "king": hills.count(0) not in (0, 2),
+             # (the game starts with hill 0, or with the map's first. One mark
+             # is a square around it; two make a line, which nobody can stand
+             # in)
+             "king": hills.count(0 if 0 in hills else hills[0] if hills else 0) not in (0, 2),
              "oddball": any(kind == BALL_SPAWN for kind, _ in places),
              "race": sum(1 for kind, _ in places if kind == RACE_TRACK) > 1}
     return [name for name, there in types.items() if there]
