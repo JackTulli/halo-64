@@ -1856,6 +1856,36 @@ void object_cause_damage(
 	return;
 }
 
+#ifdef HALO_N64
+/* The last area damage of this update of the effects, if it reached no object.
+A looping effect with no delay and no duration (the beam emitters', held by a
+placed object) makes the same damage four times a tick, and each scanned every
+object of the clusters its sphere touches. The same damage again, with no
+object connected or disconnected since, reaches none either: no object moves
+while the effects are updated but one that is damaged. The breakable surfaces
+in its reach broke at the first. So the repeat does nothing, and drew no
+random number before. */
+static struct
+{
+	boolean enabled;
+	boolean valid;
+	long definition_index;
+	unsigned long map_connections;
+	struct location location;
+	real_point3d origin;
+	real_point3d epicenter;
+} n64_area_damage_missed;
+
+void n64_area_damage_repeats(
+	boolean enable)
+{
+	n64_area_damage_missed.enabled = enable;
+	n64_area_damage_missed.valid = FALSE;
+
+	return;
+}
+#endif
+
 void area_of_effect_cause_damage(
 	struct damage_data *damage,
 	long unused_object_index)
@@ -1870,6 +1900,18 @@ void area_of_effect_cause_damage(
 	long object_indices[64];
 #endif
 	short object_count;
+
+#ifdef HALO_N64
+	if (n64_area_damage_missed.valid &&
+		n64_area_damage_missed.definition_index == damage->definition_index &&
+		n64_area_damage_missed.map_connections == n64_object_map_connections &&
+		n64_area_damage_missed.location.cluster_index == damage->location.cluster_index &&
+		!csmemcmp(&n64_area_damage_missed.origin, &damage->origin, sizeof(damage->origin)) &&
+		!csmemcmp(&n64_area_damage_missed.epicenter, &damage->epicenter, sizeof(damage->epicenter)))
+	{
+		return;
+	}
+#endif
 
 	object_count = objects_in_sphere(
 		0,
@@ -1893,6 +1935,17 @@ void area_of_effect_cause_damage(
 	}
 
 	breakable_surface_damage_area_of_effect(damage);
+#ifdef HALO_N64
+	n64_area_damage_missed.valid = n64_area_damage_missed.enabled && object_count == 0;
+	if (n64_area_damage_missed.valid)
+	{
+		n64_area_damage_missed.definition_index = damage->definition_index;
+		n64_area_damage_missed.map_connections = n64_object_map_connections;
+		n64_area_damage_missed.location = damage->location;
+		n64_area_damage_missed.origin = damage->origin;
+		n64_area_damage_missed.epicenter = damage->epicenter;
+	}
+#endif
 	return;
 }
 

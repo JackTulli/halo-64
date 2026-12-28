@@ -65,6 +65,12 @@ long cluster_partition_get_first_cluster(
 long cluster_partition_get_next_cluster(
 	struct cluster_partition const *partition,
 	long *reference_index);
+#ifdef HALO_N64
+void n64_cluster_partition_refresh(
+	struct cluster_partition *partition,
+	long datum_index,
+	long first_cluster_reference);
+#endif
 
 
 /* ---------- globals */
