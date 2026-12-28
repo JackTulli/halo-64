@@ -320,6 +320,8 @@ static const char *const camera_path[] = {
 #define CAMERA_PATH_LENGTH ((int)(sizeof(camera_path) / sizeof(camera_path[0])))
 #define CAMERA_INTERVAL (200.f / 30.f)
 #define CAMERA_TRANSITION 13.f
+/* the frames of Halo's intro movie, which plays before its title */
+#define CAMERA_INTRO_FRAMES 481
 
 static struct
 {
@@ -555,21 +557,23 @@ static void rotation_to(const float *forward, const float *up, const float *poin
 	out[2] = (m[1][0] - m[0][1]) / (2.f * s) * angle;
 }
 
+static void camera_step(float dt);
+
 static void update_camera(void)
 {
 	unsigned long long now = get_ticks();
 	const float *point;
-	float dt, since, remaining, turn[3], step[3], angle;
-	int command;
+	float dt;
 
 	if (!menu.point_count)
 		return;
 	if (!camera.started)
 	{
 		/* (testing, port.json flag "debug_title_time=<seconds>": the path
-		from there, the camera at that command's point) */
+		from there, the camera at that command's point, no intro run) */
 		char text[16];
-		float start = n64_debug_text("debug_title_time", text, sizeof(text)) ? (float)atof(text) : 0.f;
+		int test_time = n64_debug_text("debug_title_time", text, sizeof(text));
+		float start = test_time ? (float)atof(text) : 0.f;
 
 		point = camera_point(camera_path[(int)(start / CAMERA_INTERVAL) % CAMERA_PATH_LENGTH]);
 		memset(&camera, 0, sizeof(camera));
@@ -580,11 +584,35 @@ static void update_camera(void)
 		camera.time = start;
 		camera.last_ticks = now;
 		camera.started = 1;
+		if (!test_time)
+		{
+			/* Halo plays its intro movie (bink\intro.bik, 481 frames at
+			about 30 a second) before its title, with ring_loop already
+			running behind it. The N64 has no movie: the camera runs that
+			time here at once, so that the title does not open with the
+			camera standing still at uicam for the script's first 200
+			ticks (6.7 s). The clock is kept, so the camera goes on along
+			its path. (At the movie's end Halo starts the script again,
+			main.c main_menu_load and bink_playback.c bink_playback_stop,
+			and the camera turns back toward uicam; not done here) */
+			for (int i = 0; i < CAMERA_INTRO_FRAMES; i++)
+				camera_step(1.f / 30.f);
+		}
 	}
 	dt = (float)(now - camera.last_ticks) / (float)TICKS_PER_SECOND;
 	camera.last_ticks = now;
 	/* (a long stall, a game in between: no leap) */
 	dt = fminf(fmaxf(dt, 0.f), 0.1f);
+	camera_step(dt);
+}
+
+/* the camera dt seconds further along its path */
+static void camera_step(float dt)
+{
+	const float *point;
+	float since, remaining, turn[3], step[3], angle;
+	int command;
+
 	camera.time += dt;
 	command = (int)(camera.time / CAMERA_INTERVAL);
 	since = camera.time - command * CAMERA_INTERVAL;
