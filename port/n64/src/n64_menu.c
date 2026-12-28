@@ -1803,6 +1803,11 @@ static void draw_title(int item)
 	/* (the release this program is from: tools/n64/version.py) */
 	text_right(menu.small, SAFE_RIGHT, 450, TEXT_DIM, "V" HALO64_VERSION);
 #endif
+#ifdef HALO64_NIGHTLY
+	/* (a nightly build's day above it: on one line the two would run into
+	the text in the middle) */
+	text_right(menu.small, SAFE_RIGHT, 432, TEXT_DIM, "NIGHTLY " HALO64_NIGHTLY);
+#endif
 }
 
 /* text at most width wide, condensed across to fit: from x, centred on
