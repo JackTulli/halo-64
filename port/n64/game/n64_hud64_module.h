@@ -27,6 +27,7 @@ struct n64_hud64_entries
 	void (*game_unit)(long unit_index, struct unit_hud_interface_definition const *definition, long player_index,
 		long script_flags, struct n64_hud64_unit_state *state);
 	void (*game_tracker_clip)(point2d const *center);
+	void (*game_tracker_shift)(int *dx, int *dy);
 	int (*game_prompt)(char const *name, int swap);
 	void (*game_collect)(int what, real alpha);
 	int (*game_collect_string)(wchar_t const *string);

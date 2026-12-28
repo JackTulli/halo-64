@@ -148,6 +148,17 @@ class XboxMap:
             raise KeyError(f"{address:#x}+{size:#x} runs past its region")
         return data[o:o + size]
 
+    def write(self, address, raw):
+        """other bytes in the loaded map (the file stays)"""
+        base, data = self.region(address)
+        o = address - base
+        if o + len(raw) > len(data):
+            raise KeyError(f"{address:#x}+{len(raw):#x} runs past its region")
+        number = next(k for k, region in enumerate(self.regions) if region[0] == base)
+        self.regions[number] = (base, data[:o] + bytes(raw) + data[o + len(raw):])
+        if number == 0:
+            self.tag_data = self.regions[0][1]
+
     def u32(self, address):
         return struct.unpack("<I", self.read(address, 4))[0]
 
