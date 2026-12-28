@@ -9,22 +9,29 @@
 #define PAINT_MARKS 32
 #define PAINT_CELL 32
 #define PAINT_LIFE 30.f
+#define PAINT_UV_ONE 32000.f
 /* A convex twelve-vertex mark can gain one vertex at each of five planes. */
 #define PAINT_CLIP_VERTICES (N64_PAINT_VERTICES + 6)
 static struct paint_mark
 {
-	struct n64_paint_vertex v[N64_PAINT_VERTICES];
+	/* (n64_paint_vertex, its uv in steps of 1/PAINT_UV_ONE: 16 bytes for
+	20. The uv are 0 to 1, but a corner clipped from a large surface can
+	lie a little outside: there is room up to 1.02) */
+	struct { float position[3]; short uv[2]; } v[N64_PAINT_VERTICES];
 	float age;
 	unsigned char count, pattern, color;
 	unsigned char native_slot;
 	float lifetime, fade;
 	unsigned char rgba[4];
 } marks[PAINT_MARKS];
-typedef char decal_mark_size_check[sizeof(struct paint_mark) == 260 ? 1 : -1];
-typedef char decal_mark_native_offset_check[offsetof(struct paint_mark, native_slot) == 247 ? 1 : -1];
-typedef char decal_mark_life_offset_check[offsetof(struct paint_mark, lifetime) == 248 ? 1 : -1];
-typedef char decal_mark_rgba_offset_check[offsetof(struct paint_mark, rgba) == 256 ? 1 : -1];
+typedef char decal_mark_size_check[sizeof(struct paint_mark) == 212 ? 1 : -1];
+typedef char decal_mark_native_offset_check[offsetof(struct paint_mark, native_slot) == 199 ? 1 : -1];
+typedef char decal_mark_life_offset_check[offsetof(struct paint_mark, lifetime) == 200 ? 1 : -1];
+typedef char decal_mark_rgba_offset_check[offsetof(struct paint_mark, rgba) == 208 ? 1 : -1];
 static int next_mark;
+/* each mark's further pull, in depth steps: the nearer panel it lies on or
+meets is drawn that much nearer (n64_render_level_nearer_steps) */
+static unsigned char mark_nearer_steps[PAINT_MARKS];
 static unsigned char masks[3 * PAINT_CELL * PAINT_CELL / 2] __attribute__((aligned(16)));
 static int masks_loaded;
 static int paint_no_depth = -1;
@@ -44,6 +51,30 @@ objects in front of a mark still cover it) */
 #define PAINT_PULL_MINIMUM 0.012f
 #define PAINT_PULL_STEPS 3.f
 
+static unsigned char nearer_steps(const struct n64_paint_vertex *v, int count)
+{
+	/* (its centre, and its plane's normal by Newell's sums: the vertices lie
+	on the surface it hit, in order round it) */
+	float centre[3] = { 0.f, 0.f, 0.f }, normal[3] = { 0.f, 0.f, 0.f }, length;
+
+	for (int i = 0; i < count; i++)
+	{
+		const float *a = v[i].position, *b = v[(i + 1) % count].position;
+
+		for (int k = 0; k < 3; k++)
+			centre[k] += a[k] / count;
+		normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
+		normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
+		normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
+	}
+	length = sqrtf(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+	if (count < 3 || !(length > 1e-6f))
+		return 0;
+	for (int k = 0; k < 3; k++)
+		normal[k] /= length;
+	return (unsigned char)n64_render_level_nearer_steps(centre, normal);
+}
+
 void n64_paint_set_decals(int on)
 {
 	decals_on = on != 0;
@@ -58,13 +89,30 @@ paint's masks have -- then its tint (r, g, b) and whether it darkens. (The
 first bank's were CI4 with one bit of alpha, dithered: blood was a scatter
 of dots, a bullet hole a few black ones.) DECAL_SLOTS of them in memory: a
 plasma shot alone takes three (the burn and its two glows), and with four
-every new kind of mark threw one out with the marks that used it */
-#define DECAL_SLOTS 8
+every new kind of mark threw one out with the marks that used it. Many
+decals share one texture (Multiplayer's 488 have 39): a slot is its
+texture's, whatever the decal, and keeps the names of the two decals that
+used it last, so that these need no search in the bank */
+#define DECAL_SLOTS 9
 #define DECAL_BYTES (PAINT_CELL * PAINT_CELL + 16)
 #define DECAL_BANK_VERSION 2
-static unsigned char decal_textures[DECAL_SLOTS][DECAL_BYTES] __attribute__((aligned(16)));
-static unsigned int decal_keys[DECAL_SLOTS], decal_use[DECAL_SLOTS], decal_clock, map_hash;
-static unsigned char decal_valid[DECAL_SLOTS];
+static struct decal_slot
+{
+	/* (as the bank has them: the last twelve bytes are empty there) */
+	unsigned char texels[PAINT_CELL * PAINT_CELL], tint[4];
+	/* the texture's place in the bank, 0 in a free slot */
+	unsigned int offset, keys[2];
+} decals[DECAL_SLOTS] __attribute__((aligned(16)));
+typedef char decal_slot_size_check[sizeof(struct decal_slot) == DECAL_BYTES ? 1 : -1];
+static unsigned int decal_use[DECAL_SLOTS], decal_clock, map_hash;
+/* The frame in which each slot was last drawn or given to a mark. The RDP
+may still read a texture drawn in the last DECAL_FRAMES frames
+(n64_render.c's FRAMES_IN_FLIGHT). A frame is counted at its first view, and
+only after an update: one not counted makes a slot look younger, never
+older */
+#define DECAL_FRAMES 3
+static unsigned int decal_seen[DECAL_SLOTS], decal_frame;
+static int decal_new_frame;
 /* Diagnostics stay out of the saved game and never affect either RNG. */
 unsigned long n64_decal_cache_misses, n64_decal_cache_replacements, n64_decal_cache_waits;
 static const unsigned char colors[6][3] = {
@@ -79,20 +127,21 @@ const unsigned char *n64_paint_mask(int pattern)
 const unsigned char *n64_paint_color(int color) { return colors[color >= 0 && color < 6 ? color : 0]; }
 int n64_paint_next_color(void) { return next_mark % 6; }
 
-static unsigned int hash_text(unsigned int hash, const char *text)
+static __attribute__((cold, noinline)) unsigned int hash_text(unsigned int hash, const char *text)
 {
 	for (int i = 0; text && text[i] && i < 512; i++) hash = (hash ^ (unsigned char)text[i]) * 16777619u;
 	return hash;
 }
 
-void n64_paint_reset(const char *map_name)
+__attribute__((cold)) void n64_paint_reset(const char *map_name)
 {
 	/* Map transitions can reuse a previously uploaded cache slot too. */
-	for (int i = 0; i < DECAL_SLOTS; i++) if (decal_valid[i]) { rspq_wait(); break; }
+	for (int i = 0; i < DECAL_SLOTS; i++) if (decals[i].offset) { rspq_wait(); break; }
 	memset(marks, 0, sizeof(marks));
 	next_mark = 0;
-	memset(decal_valid, 0, sizeof(decal_valid));
+	memset(decals, 0, sizeof(decals));
 	memset(decal_use, 0, sizeof(decal_use));
+	memset(decal_seen, 0, sizeof(decal_seen));
 	map_hash = (hash_text(2166136261u, map_name) ^ '|') * 16777619u;
 	decal_clock = 0;
 	n64_decal_cache_misses = n64_decal_cache_replacements = n64_decal_cache_waits = 0;
@@ -108,18 +157,30 @@ void n64_paint_reset(const char *map_name)
 	}
 }
 
-void n64_paint_submit(const struct n64_paint_vertex *v, int count, int pattern)
+/* (these run for a new mark only, a few a frame at most: compiled for size) */
+static __attribute__((cold, noinline)) void keep_vertices(struct paint_mark *mark, const struct n64_paint_vertex *v, int count)
+{
+	mark->count = count;
+	for (int i = 0; i < count; i++)
+	{
+		memcpy(mark->v[i].position, v[i].position, sizeof(v[i].position));
+		for (int k = 0; k < 2; k++)
+			mark->v[i].uv[k] = (short)(v[i].uv[k] * PAINT_UV_ONE);
+	}
+}
+
+__attribute__((cold)) void n64_paint_submit(const struct n64_paint_vertex *v, int count, int pattern)
 {
 	struct paint_mark *mark;
 	if (count < 3 || count > N64_PAINT_VERTICES || !n64_paint_enabled()) return;
 	mark = &marks[next_mark];
-	memcpy(mark->v, v, count * sizeof(*v));
-	mark->count = count;
+	keep_vertices(mark, v, count);
 	mark->pattern = pattern >= 0 && pattern < 3 ? pattern : 0;
 	mark->color = next_mark % 6;
 	mark->age = 0.f;
 	mark->lifetime = PAINT_LIFE;
 	mark->fade = 5.f;
+	mark_nearer_steps[next_mark] = nearer_steps(v, count);
 	next_mark = (next_mark + 1) % PAINT_MARKS;
 }
 
@@ -128,16 +189,20 @@ static unsigned int read_be32(const unsigned char *p)
 	return (unsigned int)p[0] << 24 | (unsigned int)p[1] << 16 | (unsigned int)p[2] << 8 | p[3];
 }
 
-static int load_material(unsigned int key)
+static __attribute__((cold, noinline)) int use_slot(int slot)
+{
+	decal_use[slot] = ++decal_clock;
+	decal_seen[slot] = decal_frame;
+	return slot;
+}
+
+static __attribute__((cold, noinline)) int read_material(unsigned int key)
 {
 	unsigned char header[12], record[8];
 	unsigned int count, offset = 0;
 	long size;
 	int slot = 0, found = 0;
 	FILE *file;
-	for (int i = 0; i < DECAL_SLOTS; i++)
-		if (decal_valid[i] && decal_keys[i] == key) { decal_use[i] = ++decal_clock; return i; }
-	n64_decal_cache_misses++;
 	file = fopen("rom:/decals/materials.bank", "rb");
 	if (!file) return -1;
 	/* (without stdio's buffer, as n64_render.c's open_direct: each step of
@@ -159,39 +224,62 @@ static int load_material(unsigned int key)
 	}
 	if (!found || offset < 12u + count * 8u || offset > (unsigned long)size ||
 		(unsigned long)size - offset < DECAL_BYTES) { fclose(file); return -1; }
-	/* a free slot, else the one fewest marks still use (a glow's, gone in a
-	second or two, before a bullet hole's), the least recently used of
-	those */
-	int live[DECAL_SLOTS] = {0};
+	/* (another decal's texture, in memory already) */
+	for (int i = 0; i < DECAL_SLOTS; i++)
+		if (decals[i].offset == offset)
+		{
+			fclose(file);
+			decals[i].keys[1] = decals[i].keys[0];
+			decals[i].keys[0] = key;
+			return use_slot(i);
+		}
+	n64_decal_cache_misses++;
+	/* a free slot, else one not seen lately (no mark in view goes, and
+	nothing has to be waited for), else any: of those the one fewest marks
+	still use (a glow's, gone in a second or two, before a bullet hole's),
+	the least recently used of those */
+	int live[DECAL_SLOTS];
+	for (int i = 0; i < DECAL_SLOTS; i++)
+		live[i] = decal_seen[i] + DECAL_FRAMES < decal_frame ? 0 : PAINT_MARKS + 1;
 	for (int i = 0; i < PAINT_MARKS; i++)
 		if (marks[i].count && marks[i].pattern == 255 && marks[i].native_slot < DECAL_SLOTS)
 			live[marks[i].native_slot]++;
 	for (int i = 0; i < DECAL_SLOTS; i++)
 	{
-		if (!decal_valid[i]) { slot = i; break; }
+		if (!decals[i].offset) { slot = i; break; }
 		if (live[i] < live[slot] || (live[i] == live[slot] && decal_use[i] < decal_use[slot])) slot = i;
 	}
-	/* CPU overwrite must wait for earlier queued texture/palette DMA. A
-	   queued RDP pipe sync alone cannot protect this source RAM. */
-	if (decal_valid[slot])
+	if (decals[slot].offset)
 	{
 		n64_decal_cache_replacements++;
-		n64_decal_cache_waits++;
-		rspq_wait();
+		/* CPU overwrite must wait for earlier queued texture/palette DMA. A
+		   queued RDP pipe sync alone cannot protect this source RAM. (The
+		   wait is for all that is queued, most of a frame's drawing) */
+		if (live[slot] > PAINT_MARKS)
+		{
+			n64_decal_cache_waits++;
+			rspq_wait();
+		}
 		for (int i = 0; i < PAINT_MARKS; i++)
 			if (marks[i].pattern == 255 && marks[i].native_slot == slot) marks[i].count = 0;
 	}
-	decal_valid[slot] = 0;
-	if (fseek(file, offset, SEEK_SET) || fread(decal_textures[slot], 1, DECAL_BYTES, file) != DECAL_BYTES) { fclose(file); return -1; }
+	found = !fseek(file, offset, SEEK_SET) && fread(&decals[slot], 1, DECAL_BYTES, file) == DECAL_BYTES;
 	fclose(file);
-	data_cache_hit_writeback_invalidate(decal_textures[slot], DECAL_BYTES);
-	decal_keys[slot] = key;
-	decal_valid[slot] = 1;
-	decal_use[slot] = ++decal_clock;
-	return slot;
+	data_cache_hit_writeback_invalidate(&decals[slot], DECAL_BYTES);
+	decals[slot].offset = found ? offset : 0;
+	if (!found) return -1;
+	decals[slot].keys[0] = decals[slot].keys[1] = key;
+	return use_slot(slot);
 }
 
-void n64_decal_submit(const struct n64_paint_vertex *v, int count, const char *name,
+static __attribute__((cold)) int load_material(unsigned int key)
+{
+	for (int i = 0; i < DECAL_SLOTS; i++)
+		if (decals[i].offset && (decals[i].keys[0] == key || decals[i].keys[1] == key)) return use_slot(i);
+	return read_material(key);
+}
+
+__attribute__((cold)) void n64_decal_submit(const struct n64_paint_vertex *v, int count, const char *name,
 	float lifetime, float fade, const unsigned char color[4])
 {
 	struct paint_mark *mark;
@@ -200,14 +288,14 @@ void n64_decal_submit(const struct n64_paint_vertex *v, int count, const char *n
 	slot = load_material(hash_text(map_hash, name));
 	if (slot < 0) return;
 	mark = &marks[next_mark];
-	memcpy(mark->v, v, count * sizeof(*v));
-	mark->count = count;
+	keep_vertices(mark, v, count);
 	mark->pattern = 255;
 	mark->native_slot = slot;
 	mark->age = 0.f;
 	mark->lifetime = isfinite(lifetime) && lifetime > 0.f ? n64_min_f(lifetime, PAINT_LIFE) : PAINT_LIFE;
 	mark->fade = isfinite(fade) && fade > 0.f ? n64_min_f(fade, mark->lifetime) : n64_min_f(5.f, mark->lifetime);
 	memcpy(mark->rgba, color, 4);
+	mark_nearer_steps[next_mark] = nearer_steps(v, count);
 	next_mark = (next_mark + 1) % PAINT_MARKS;
 }
 
@@ -215,6 +303,7 @@ void n64_paint_update(float dt)
 {
 	extern void n64_paint_budget_reset(void);
 	n64_paint_budget_reset();
+	decal_new_frame = 1;
 	for (int i = 0; i < PAINT_MARKS; i++)
 		if (marks[i].count && (marks[i].age += dt) >= marks[i].lifetime) marks[i].count = 0;
 }
@@ -281,7 +370,7 @@ void n64_paint_draw(const struct n64_particle_view *view)
 	float m22 = (view->z_far + view->z_near) / (view->z_near - view->z_far);
 	float m32 = -2.f * view->z_far * view->z_near / (view->z_far - view->z_near);
 	/* (the depth buffer's step at distance d is about d^2 times this) */
-	float pull_rate = PAINT_PULL_STEPS / (n64_max_f(view->z_near, 0.001f) * 32768.f);
+	float step_rate = 1.f / (n64_max_f(view->z_near, 0.001f) * 32768.f);
 	/* (the combiner and the texture in force, set again only when a mark
 	wants others: each combiner set waited for the RDP's pipeline and worked
 	the render mode out again, each upload loaded TMEM again -- consecutive
@@ -291,6 +380,9 @@ void n64_paint_draw(const struct n64_particle_view *view)
 	/* Diagnostic only: distinguish depth rejection from missing/offscreen
 	   marks. Production packages forbid all debug flags. */
 	if (paint_no_depth < 0) paint_no_depth = n64_debug_flag("debug_paint_no_depth");
+	/* (a frame's first view) */
+	if (decal_new_frame) decal_frame++;
+	decal_new_frame = 0;
 	rdpq_sync_pipe();
 	/* (one batch of mode changes: the RSP works the render mode out once,
 	every view) */
@@ -304,7 +396,9 @@ void n64_paint_draw(const struct n64_particle_view *view)
 	rdpq_mode_end();
 	for (int i = 0; i < PAINT_MARKS; i++)
 	{
-		const struct paint_mark *mark = &marks[(next_mark + i) % PAINT_MARKS];
+		int index = (next_mark + i) % PAINT_MARKS;
+		const struct paint_mark *mark = &marks[index];
+		float pull_rate = (PAINT_PULL_STEPS + mark_nearer_steps[index]) * step_rate;
 		float camera[N64_PAINT_VERTICES][5], clipped[PAINT_CLIP_VERTICES][5];
 		float projected[PAINT_CLIP_VERTICES][6];
 		float alpha = mark->fade > 0.f && mark->age > mark->lifetime - mark->fade ? (mark->lifetime - mark->age) / mark->fade : 1.f;
@@ -314,7 +408,7 @@ void n64_paint_draw(const struct n64_particle_view *view)
 		if (!mark->count) continue;
 		if (mark->pattern != 255 && (!n64_paint_enabled() || !masks_loaded)) continue;
 		if (mark->pattern == 255 && (!decals_on || mark->native_slot >= DECAL_SLOTS ||
-			!decal_valid[mark->native_slot])) continue;
+			!decals[mark->native_slot].offset)) continue;
 		for (int v = 0; v < mark->count; v++)
 		{
 			float d[3];
@@ -343,7 +437,7 @@ void n64_paint_draw(const struct n64_particle_view *view)
 				pull = n64_max_f(0.5f, (distance - pull) / distance);
 				for (int k = 0; k < 3; k++) camera[v][k] *= pull;
 			}
-			camera[v][3] = mark->v[v].uv[0]; camera[v][4] = mark->v[v].uv[1];
+			camera[v][3] = mark->v[v].uv[0] * (1.f / PAINT_UV_ONE); camera[v][4] = mark->v[v].uv[1] * (1.f / PAINT_UV_ONE);
 			if (camera[v][2] < min_z) min_z = camera[v][2];
 		}
 		if (view->fog_end > 0.f && min_z > view->fog_end) continue;
@@ -368,8 +462,8 @@ void n64_paint_draw(const struct n64_particle_view *view)
 			x the decal's intensity and fade; a darkening decal's (Halo's
 			multiply: the colour fades the texture toward the neutral) has
 			its colour set how strongly */
-			unsigned char *texture = decal_textures[mark->native_slot];
-			const unsigned char *tint = texture + PAINT_CELL * PAINT_CELL;
+			struct decal_slot *decal = &decals[mark->native_slot];
+			const unsigned char *tint = decal->tint;
 			int a = (int)(alpha * mark->rgba[3]);
 			int rgb[3];
 
@@ -381,7 +475,8 @@ void n64_paint_draw(const struct n64_particle_view *view)
 				rdpq_mode_combiner(RDPQ_COMBINER1((TEX0, 0, PRIM, 0), (TEX0, 0, PRIM, 0)));
 			combiner = 1;
 			rdpq_set_prim_color(RGBA32(rgb[0], rgb[1], rgb[2], a));
-			surface = surface_make_linear(texture, FMT_IA8, PAINT_CELL, PAINT_CELL);
+			decal_seen[mark->native_slot] = decal_frame;
+			surface = surface_make_linear(decal->texels, FMT_IA8, PAINT_CELL, PAINT_CELL);
 		}
 		else
 		{
