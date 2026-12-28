@@ -442,17 +442,18 @@ def open_map(path, *, campaign=False, pc_expansion=False, pc_maps=None, custom=F
         decompress_animations(xmap)
     if pc_expansion and xmap.map_type != 1:
         raise ValueError("PC expansion imports require a multiplayer target map")
+    if xmap.map_type == 1 and not custom:
+        from .merge import finish_flamethrower_hud
+        if finish_flamethrower_hud(xmap):
+            print(f"{xmap.name}: the flamethrower's HUD made from the plasma weapons'")
     if pc_folder is not None and xmap.name != "timberland":
-        from .merge import merge_tags, merge_empty_weapon_hud
+        from .merge import merge_tags
         pc_map = XboxMap(pc_folder / "timberland.map")
         imported = merge_tags(xmap, pc_map, [
             ("weap", "weapons\\flamethrower\\flamethrower"),
             ("weap", "weapons\\plasma_cannon\\plasma_cannon"),
             ("vehi", "vehicles\\rwarthog\\rwarthog")])
         print(f"{xmap.name}: {len(imported)} additive PC tags")
-        hud = merge_empty_weapon_hud(xmap, pc_map, r"weapons\flamethrower\flamethrower")
-        if hud is not None:
-            print(f"{xmap.name}: additive PC Flamethrower HUD {hud.name}")
     source = Path(path).parent / f"{FIREFIGHT_SOURCE}.map"
     if (xmap.map_type == 1 and source.exists() and not campaign and
             not (pc_expansion and xmap.name in PC_MAPS)):
