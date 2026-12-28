@@ -1224,6 +1224,20 @@ void hud_render_unit_interface(
 					struct hud_absolute_placement_definition absolute_placement;
 					short draw_flags = 0;
 					point2d corner;
+#ifdef HALO_N64
+					/* (HUD STYLE 64: the tracker at the style's place, its every
+					draw moved by whole pixels -- n64_hud64.c tracker_box) */
+					extern void n64_hud64_game_tracker_shift(int *dx, int *dy);
+					extern void n64_hud_game_shift(int dx, int dy);
+
+					if (n64_hud64_active)
+					{
+						int dx, dy;
+
+						n64_hud64_game_tracker_shift(&dx, &dy);
+						n64_hud_game_shift(dx, dy);
+					}
+#endif
 
 					absolute_placement.corner = _hud_anchor_bottom_left;
 					SET_FLAG(
@@ -1290,6 +1304,10 @@ void hud_render_unit_interface(
 						local_player_index,
 						local_player_count() > 1,
 						&corner);
+#ifdef HALO_N64
+					/* (always: no later draw keeps the tracker's move) */
+					n64_hud_game_shift(0, 0);
+#endif
 				}
 #ifdef HALO_N64
 				/* (HUD STYLE 64: the rest of the panel not drawn, as before) */

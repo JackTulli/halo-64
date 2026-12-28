@@ -2304,7 +2304,15 @@ static void biped_update_jumping(
 		biped->biped.landing != 1)
 	{
 		if (biped->biped.jump_recovery_timer < SCHAR_MAX)
+#ifdef HALO_N64
+			/* (a bot's doubled step, n64_biped_step, stands for two ticks:
+			both count toward its next jump, as two steps of one tick do) */
+			biped->biped.jump_recovery_timer = (char)MIN(
+				SCHAR_MAX,
+				biped->biped.jump_recovery_timer + (long)BIPED_STEP);
+#else
 			++biped->biped.jump_recovery_timer;
+#endif
 
 		if (TEST_FLAG(biped->unit.control_flags, _unit_control_jump_bit) &&
 			biped->biped.jump_recovery_timer > 5)

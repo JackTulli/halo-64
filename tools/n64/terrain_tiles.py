@@ -21,14 +21,15 @@ detail) in two cycles, the detail map's TILE_DETAIL_LEVEL alone, faded out
 by the RDP's LOD fraction where its texels get smaller than the pixels
 (the batch's texture coordinates are in that level's texels).
 
-A tile is addressed with the batch's own detail coordinates, shifted right
-(the RDP's tile shift: one tile texel is 2^k detail texels) and wrapped
-(the tile's mask): the tile texel at coordinate x is stored at x mod the
-tile's width, so a batch whose coordinates span fewer texels than its tile
-(with one more for the filter) needs no offset of its own. Tiles of more
-than TILE_RESIDENT_TEXELS are read from the cartridge as the eye comes
-near; the same tile a quarter a side (TILE_SMALL_SHIFT) stays in memory for
-the distance. The file, levels/<map>.tiles (big-endian):
+A tile is addressed with the batch's own detail coordinates (s in texels of
+the detail map's width, t of its height: the texture picker's grains can be
+64x32 or 32x64), shifted right (the RDP's tile shift: one tile texel is 2^k
+detail texels) and wrapped (the tile's mask): the tile texel at coordinate x
+is stored at x mod the tile's width, so a batch whose coordinates span fewer
+texels than its tile (with one more for the filter) needs no offset of its
+own. Tiles of more than TILE_RESIDENT_TEXELS are read from the cartridge as
+the eye comes near; the same tile a quarter a side (TILE_SMALL_SHIFT) stays
+in memory for the distance. The file, levels/<map>.tiles (big-endian):
 
     header    'H64T', version, entry count, the detail map's level drawn, the
               entries' offset, the resident tiles' offset and size, the big tiles'
@@ -171,16 +172,17 @@ class TerrainTiles:
             self.lights[id(terrain)] = TerrainLight(self.light_tint)
         return self.lights[id(terrain)]
 
-    def make(self, batch, terrain, verts, su, sv, u0, v0, texels, shade):
-        """a batch's tile: its coordinates are (u x su - u0) x texels detail
-        texels (level.py write, quantised as there)"""
-        coords = [(round((v[2][0] * su - u0) * texels * 32) / 32.0,
-                   round((v[2][1] * sv - v0) * texels * 32) / 32.0) for v in verts]
+    def make(self, batch, terrain, verts, su, sv, u0, v0, tw, th, shade):
+        """a batch's tile: its coordinates are ((u x su - u0) x tw,
+        (v x sv - v0) x th) detail texels, the detail map tw x th as drawn
+        (level.py write, quantised as there)"""
+        coords = [(round((v[2][0] * su - u0) * tw * 32) / 32.0,
+                   round((v[2][1] * sv - v0) * th * 32) / 32.0) for v in verts]
         base_w, base_h = terrain.image.size
         # a tile texel no finer than the colour map's, the tile at most
         # TILE_MAX_TEXELS (the longer side coarser)
-        ks = max(0, math.ceil(math.log2(texels * su / base_w) - 1e-6))
-        kt = max(0, math.ceil(math.log2(texels * sv / base_h) - 1e-6))
+        ks = max(0, math.ceil(math.log2(tw * su / base_w) - 1e-6))
+        kt = max(0, math.ceil(math.log2(th * sv / base_h) - 1e-6))
         us = [c[0] for c in coords]
         vs = [c[1] for c in coords]
         ks, xa, w = _fit(us, ks, TILE_MAX_SIDE)
@@ -208,7 +210,7 @@ class TerrainTiles:
             cy0 = min(cy0, sya * fy - fy // 2)
             cx1 = max(cx1, (sxa + sw - 1) * fx + fx // 2 + 1)
             cy1 = max(cy1, (sya + sh - 1) * fy + fy // 2 + 1)
-        canvas = self.canvas(terrain, verts, cx0, cy0, cx1 - cx0, cy1 - cy0, ks, kt, su, sv, u0, v0, texels, shade)
+        canvas = self.canvas(terrain, verts, cx0, cy0, cx1 - cx0, cy1 - cy0, ks, kt, su, sv, u0, v0, tw, th, shade)
 
         def texel(x, y):
             return canvas[(y - cy0) * (cx1 - cx0) + (x - cx0)]
@@ -254,7 +256,7 @@ class TerrainTiles:
             self.tiled_images[key] = (img.convert("RGB"), img.getchannel("A"))
         return self.tiled_images[key]
 
-    def canvas(self, terrain, verts, x0, y0, n, m, ks, kt, su, sv, u0, v0, texels, shade):
+    def canvas(self, terrain, verts, x0, y0, n, m, ks, kt, su, sv, u0, v0, tw, th, shade):
         """the tile texels (x0..x0+n, y0..y0+m): the colour map with its
         detail maps' average (the primary's where its alpha is high, the
         secondary's where low), times the light, held at white (lists of r,
@@ -262,13 +264,13 @@ class TerrainTiles:
         base_w, base_h = terrain.image.size
 
         def uv(x, y):
-            return ((x * (1 << ks) / texels + u0) / su, (y * (1 << kt) / texels + v0) / sv)
+            return ((x * (1 << ks) / tw + u0) / su, (y * (1 << kt) / th + v0) / sv)
 
         # the colour map over the canvas, each texel the average of its
         # footprint (PIL's box filter over the texel's square, about its
         # coordinate)
-        fx = (1 << ks) / texels / su * base_w
-        fy = (1 << kt) / texels / sv * base_h
+        fx = (1 << ks) / tw / su * base_w
+        fy = (1 << kt) / th / sv * base_h
         u_first, v_first = uv(x0, y0)
         left, top = u_first * base_w - 0.5 * fx, v_first * base_h - 0.5 * fy
         ox, oy = math.floor(left / base_w) * base_w, math.floor(top / base_h) * base_h
