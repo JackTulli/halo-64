@@ -138,8 +138,11 @@ def main(argv=None):
     os.chdir(ROOT)
     BUILD_DIR = args.build_dir
     from tools.n64.convert import validate_pc_maps, PC_MAPS
+    from tools.n64.pc_prepare import check_recipe
     try:
         pc_maps = validate_pc_maps(args.pc_expansion, args.pc_maps)
+        if pc_maps is not None:
+            check_recipe(pc_maps)
     except (ValueError, OSError) as error:
         parser.error(str(error))
     if args.pc_expansion:
@@ -191,7 +194,7 @@ def main(argv=None):
            description="N64 MSVC SEMANTICS $out", restat=True)
     n.rule("link",
            command=("cd $root && export N64_INST=$n64inst && $cc -march=vr4300 -mtune=vr4300 -mabi=o64 -g -o $out @$out.rsp "
-                    "-L$libdir $ldlibs -lc -Wl,-L$libdir -Wl,-Tn64.ld -Wl,--gc-sections "
+                    "-L$libdir $ldlibs -lc -Wl,-L$libdir -Wl,-T$ldscript -Wl,--gc-sections "
                     "-Wl,--wrap,__do_global_ctors -Wl,-Map=$out.map $ldflags "
                     "&& $python tools/n64_link_check.py $objlist --check"),
            description="N64 LINK $out", rspfile="$out.rsp", rspfile_content="$in_newline")
@@ -447,10 +450,14 @@ def main(argv=None):
         objlist.write_text("\n".join(objects) + "\n", encoding="utf-8")
         elf = variant_dir / "halo.elf"
         libdir = N64_INST / "mips64-elf" / "lib"
-        link_dependencies = [posix(libdir / name) for name in ("libdragon.a", "libm.a", "libdragonsys.a", "libc.a", "n64.ld", "crt0.o")]
-        link_dependencies += [posix(TINY3D / "build/libt3d.a"), "tools/n64_link_check.py"]
+        # (the linker script: the port's, port.json "linker_script", which lays the program out for the caches, or
+        # libdragon's n64.ld)
+        script = port.get("linker_script")
+        link_dependencies = [posix(libdir / name) for name in ("libdragon.a", "libm.a", "libdragonsys.a", "libc.a", "crt0.o")]
+        link_dependencies += [script or posix(libdir / "n64.ld"), posix(TINY3D / "build/libt3d.a"), "tools/n64_link_check.py"]
         n.build(posix(elf), "link", objects, implicit=link_dependencies + [posix(externs)], variables={
             "libdir": q(libdir),
+            "ldscript": q(script) if script else "n64.ld",
             "objlist": q(objlist),
             "ldlibs": " ".join(port.get("libraries", [])) + f" {q(TINY3D / 'build/libt3d.a')} -ldragon -lm -ldragonsys",
             # (four link-time jobs: each lto1 takes hundreds of MB, and sixteen
@@ -635,7 +642,7 @@ def main(argv=None):
         rom, _, _ = variant(BUILD_DIR / "pc-expansion", pc.get("defines", []), pc.get("maps", []),
                             pc.get("flags", []), pc.get("rom", "halo-pc-expansion.z64"),
                             pc.get("title", "HALO 64 PC EXPANSION"), False, True,
-                            pc.get("rom_elf_compression", 0))
+                            pc.get("rom_elf_compression", 1))
         targets.append(rom)
         n.build("pc-expansion", "phony", posix(rom))
     n.default([escape_path(posix(t)) for t in targets])

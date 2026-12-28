@@ -25,7 +25,9 @@ models' quality (n64_render_set_view_model_quality), the animation rate
 the screen's edges for a television's overscan (n64_hud_set_inset), the FPS
 counter (off unless turned on); the settings and controls are kept in the
 cartridge's EEPROM (settings_load, settings_save). After a
-game, its results first. n64_menu_run returns the choices; the
+game's end, its setup again (the game's own results table showed the
+scores; after Firefight's end, its results page first; the pause menu's
+MAIN MENU goes to the title). n64_menu_run returns the choices; the
 game side (port/n64/game/n64_game.c) makes the game.
 */
 
@@ -54,13 +56,19 @@ int n64_field_of_view = 70;
 #ifdef HALO_N64_CUSTOM_MAPS
 /* the custom cartridge's maps (Custom Edition maps the ROM Builder made Xbox
 maps of: tools/n64/ce_prepare.py), named by its file maps/custom.list, a
-line a map: "<folder>|<NAME>" (tools/n64/rombuilder.py) */
+line a map: "<folder>|<NAME>|<game types>" (tools/n64/rombuilder.py). The
+third part names those of placed_types that the map has the places for; a
+line without it, an earlier ROM Builder's, allows them all */
 #define CUSTOM_MAP_LIMIT 24
 static struct
 {
 	char folder[32], name[24];
 	int picture;
+	int unsupported; /* a bit for each of placed_types */
 } maps[CUSTOM_MAP_LIMIT];
+/* the game types that need places in the map: flags, a hill, a ball, a track */
+static const char *const placed_types[] = {"ctf", "king", "oddball", "race"};
+#define PLACED_TYPE_COUNT ((int)(sizeof(placed_types) / sizeof(placed_types[0])))
 static int custom_map_count = -1;
 
 static int custom_maps(void)
@@ -75,17 +83,22 @@ static int custom_maps(void)
 		n64_fatal("this cartridge has no list of its maps (maps/custom.list)");
 	while (custom_map_count < CUSTOM_MAP_LIMIT && fgets(line, sizeof(line), file))
 	{
-		char *name = strchr(line, '|');
+		char *name = strchr(line, '|'), *types;
 
 		if (!name)
 			continue;
 		*name++ = 0;
 		name[strcspn(name, "\r\n")] = 0;
+		if ((types = strchr(name, '|')))
+			*types++ = 0;
 		if (!line[0] || strlen(line) >= sizeof(maps[0].folder))
 			continue;
-		snprintf(maps[custom_map_count].folder, sizeof(maps[0].folder), "%s", line);
-		snprintf(maps[custom_map_count].name, sizeof(maps[0].name), "%s", name[0] ? name : line);
+		snprintf(maps[custom_map_count].folder, sizeof(maps[0].folder), "%.*s", (int)sizeof(maps[0].folder) - 1, line);
+		snprintf(maps[custom_map_count].name, sizeof(maps[0].name), "%.*s", (int)sizeof(maps[0].name) - 1,
+			name[0] ? name : line);
 		maps[custom_map_count].picture = -1;
+		for (int i = 0; types && i < PLACED_TYPE_COUNT; i++)
+			maps[custom_map_count].unsupported |= !strstr(types, placed_types[i]) << i;
 		custom_map_count++;
 	}
 	fclose(file);
@@ -215,6 +228,29 @@ int n64_menu_map_from_folder(const char *folder)
 	return -1;
 }
 
+/* whether the chosen map has the places for the chosen game type: a Custom
+Edition map may have no flags, hill, ball or race track. A type without them
+stays in the list and cannot be started */
+#ifdef HALO_N64_CUSTOM_MAPS
+static int type_supported(const struct n64_menu_choice *c)
+{
+	for (int i = 0; i < PLACED_TYPE_COUNT && !c->firefight; i++)
+	{
+		if (maps[c->map].unsupported >> i & 1 && strstr(game_types[c->game_type].variant, placed_types[i]))
+			return 0;
+	}
+	return 1;
+}
+static int no_play; /* the setup's chosen game cannot be started: hints() */
+#else
+#define type_supported(c) 1
+#define no_play 0
+#endif
+
+/* (an unsupported game type is gray, and lighter on the chosen row's bright
+bar) */
+#define TEXT_DIM_CHOSEN 0xFFA0ACBCu
+
 /* ---------- the menu's things */
 
 /* the map's or the game type's picture on the screen, read into a place of
@@ -317,6 +353,8 @@ static const char *const camera_path[] = {
 #define CAMERA_PATH_LENGTH ((int)(sizeof(camera_path) / sizeof(camera_path[0])))
 #define CAMERA_INTERVAL (200.f / 30.f)
 #define CAMERA_TRANSITION 13.f
+/* the frames of Halo's intro movie, which plays before its title */
+#define CAMERA_INTRO_FRAMES 481
 
 static struct
 {
@@ -552,21 +590,23 @@ static void rotation_to(const float *forward, const float *up, const float *poin
 	out[2] = (m[1][0] - m[0][1]) / (2.f * s) * angle;
 }
 
+static void camera_step(float dt);
+
 static void update_camera(void)
 {
 	unsigned long long now = get_ticks();
 	const float *point;
-	float dt, since, remaining, turn[3], step[3], angle;
-	int command;
+	float dt;
 
 	if (!menu.point_count)
 		return;
 	if (!camera.started)
 	{
 		/* (testing, port.json flag "debug_title_time=<seconds>": the path
-		from there, the camera at that command's point) */
+		from there, the camera at that command's point, no intro run) */
 		char text[16];
-		float start = n64_debug_text("debug_title_time", text, sizeof(text)) ? (float)atof(text) : 0.f;
+		int test_time = n64_debug_text("debug_title_time", text, sizeof(text));
+		float start = test_time ? (float)atof(text) : 0.f;
 
 		point = camera_point(camera_path[(int)(start / CAMERA_INTERVAL) % CAMERA_PATH_LENGTH]);
 		memset(&camera, 0, sizeof(camera));
@@ -577,11 +617,35 @@ static void update_camera(void)
 		camera.time = start;
 		camera.last_ticks = now;
 		camera.started = 1;
+		if (!test_time)
+		{
+			/* Halo plays its intro movie (bink\intro.bik, 481 frames at
+			about 30 a second) before its title, with ring_loop already
+			running behind it. The N64 has no movie: the camera runs that
+			time here at once, so that the title does not open with the
+			camera standing still at uicam for the script's first 200
+			ticks (6.7 s). The clock is kept, so the camera goes on along
+			its path. (At the movie's end Halo starts the script again,
+			main.c main_menu_load and bink_playback.c bink_playback_stop,
+			and the camera turns back toward uicam; not done here) */
+			for (int i = 0; i < CAMERA_INTRO_FRAMES; i++)
+				camera_step(1.f / 30.f);
+		}
 	}
 	dt = (float)(now - camera.last_ticks) / (float)TICKS_PER_SECOND;
 	camera.last_ticks = now;
 	/* (a long stall, a game in between: no leap) */
 	dt = fminf(fmaxf(dt, 0.f), 0.1f);
+	camera_step(dt);
+}
+
+/* the camera dt seconds further along its path */
+static void camera_step(float dt)
+{
+	const float *point;
+	float since, remaining, turn[3], step[3], angle;
+	int command;
+
 	camera.time += dt;
 	command = (int)(camera.time / CAMERA_INTERVAL);
 	since = camera.time - command * CAMERA_INTERVAL;
@@ -612,25 +676,43 @@ static void update_camera(void)
 		camera.field_of_view = point[9];
 }
 
+/* The scene is drawn about the eye and SCENE_SCALE times larger: the same
+picture. The RSP works in 16.16 fixed point; the ring's node matrix (axes
+of 1/16: WORLD_SCALE / MODEL_SCALE) times the camera's is rounded to 16
+fractional bits each frame, and the ring's vertices lie up to ~19,600 of
+its model units from its centre, so as the camera turned that rounding
+moved them back and forth by up to ~0.9 N64 units: measured in the emulator
+(ares), whose RSP does the N64's arithmetic, up to ~7 pixels at 640x480 for
+the hull close to the eye, while the ring moved under a pixel a frame (the
+title ring's wobble). With
+the eye at the origin the camera has no translation, so every coordinate
+of the view (x, y, z and w alike) scales with the scene's matrices and the
+projected place is unchanged; four times larger, each rounding is four
+times smaller against them (the near hull's steps ~7 -> ~2 pixels, the
+rest near the RSP's own quarter-pixel step). The near and far planes scale
+with it (the same depth and w). Four keeps the ring's far side (~42 units
+from the eye) well inside the RSP's +-32,768 after the projection
+(42 x 64 x 4 x 1.91 = 20,500) and inside the far plane; a power of two
+scales a float exactly */
+#define SCENE_SCALE 4.f
+
 static void draw_scene(void)
 {
 	struct n64_view view;
-	float c[3];
+	float c[3] = {0.f, 0.f, 0.f};
 
 	update_camera();
-	memcpy(c, camera.position, sizeof(c));
 	memset(&view, 0, sizeof(view));
 	for (int k = 0; k < 3; k++)
 	{
-		view.position[k] = camera.position[k];
 		view.forward[k] = camera.forward[k];
 		view.up[k] = camera.up[k];
 	}
 	/* the camera point's field of view is horizontal */
 	view.vertical_field_of_view = camera.field_of_view > 0.1f ?
 		2.f * atanf(tanf(camera.field_of_view * 0.5f) * 0.75f) : 0.9f;
-	view.z_near = 0.02f;
-	view.z_far = 200.f;
+	view.z_near = 0.02f * SCENE_SCALE;
+	view.z_far = 200.f * SCENE_SCALE;
 	/* the whole screen (the menu's 640x480; 320x240 for the loading frame
 	once the game's display is back) */
 	view.x0 = 0;
@@ -644,7 +726,7 @@ static void draw_scene(void)
 	{
 		/* the sky about the eye */
 		static const unsigned char permutations[16];
-		float matrix[13] = {1.f, 1, 0, 0, 0, 1, 0, 0, 0, 1, c[0], c[1], c[2]};
+		float matrix[13] = {SCENE_SCALE, 1, 0, 0, 0, 1, 0, 0, 0, 1, c[0], c[1], c[2]};
 		struct n64_object sky = {
 			.model_tag_index = (short)menu.sky_model, .node_count = 1, .node_matrices = matrix,
 			.region_permutations = permutations, .region_count = 0,
@@ -657,10 +739,20 @@ static void draw_scene(void)
 	if (menu.ring_model >= 0)
 	{
 		static const unsigned char permutations[16];
+		/* (its place from the eye, scaled with the scene; the centre for
+		the culling from the eye, unscaled: the view's frustum is) */
+		float placed[13];
+
+		memcpy(placed, menu.ring, sizeof(placed));
+		placed[0] *= SCENE_SCALE;
+		for (int k = 0; k < 3; k++)
+			placed[10 + k] = (menu.ring[10 + k] - camera.position[k]) * SCENE_SCALE;
 		struct n64_object ring = {
-			.model_tag_index = (short)menu.ring_model, .node_count = 1, .node_matrices = menu.ring,
+			.model_tag_index = (short)menu.ring_model, .node_count = 1, .node_matrices = placed,
 			.region_permutations = permutations, .region_count = 0,
-			.center = {menu.ring[10], menu.ring[11], menu.ring[12]}, .radius = 40.f, .tint = {0xFF, 0xFF, 0xFF, 0xFF},
+			.center = {menu.ring[10] - camera.position[0], menu.ring[11] - camera.position[1],
+				menu.ring[12] - camera.position[2]},
+			.radius = 40.f, .tint = {0xFF, 0xFF, 0xFF, 0xFF},
 			.tier = N64_TIER_DECORATION,
 		};
 
@@ -864,7 +956,8 @@ void hints(const char *text)
 		text += length;
 		while (*text == ' ')
 			text++;
-		if (groups[count][0])
+		/* (no START  PLAY while the chosen game cannot be started) */
+		if (groups[count][0] && !(no_play && strstr(groups[count], "  PLAY")))
 			count++;
 	}
 	for (int i = 0; i < count; i++)
@@ -917,7 +1010,8 @@ static struct pad pads[4];
 
 /* testing (port.json flag "debug_menu=<script>"): a press every 20 frames,
 one character each: u d l r (d-pad), a b z s (A, B, Z, START) on port 1,
-upper case on port 2, '.' none */
+upper case on port 2, '.' none; right after a game, the next press waits
+until the setup has settled (n64_menu_run), so none is lost */
 static char script[64];
 static int script_position = -1;
 
@@ -989,7 +1083,6 @@ static void read_pads(void)
 		pad->left |= direction == 3;
 		pad->right |= direction == 4;
 	}
-	scripted_press();
 }
 
 /* ---------- the screens */
@@ -2250,7 +2343,8 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 		if (r == ROW_START || r == ROW_OPTIONS)
 		{
 			text_centered(menu.large, (x0 + x1) / 2, y + 25,
-				c->player_count ? (selected ? pulsing() : TEXT_COLOR) : TEXT_DIM, labels[r]);
+				c->player_count && (r != ROW_START || type_supported(c)) ? (selected ? pulsing() : TEXT_COLOR) :
+				selected && !type_supported(c) ? TEXT_DIM_CHOSEN : TEXT_DIM, labels[r]);
 			continue;
 		}
 		menu_text(menu.small, x0 + 14, y + 13, selected ? TEXT_COLOR : TEXT_DIM,
@@ -2273,7 +2367,8 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 		else
 			snprintf(value, sizeof(value), "%d %s", game_types[c->game_type].scores[score_index],
 				game_types[c->game_type].unit);
-		text_centered(menu.large, (x0 + x1) / 2, y + 32, selected ? TEXT_BRIGHT : TEXT_COLOR, value);
+		text_centered(menu.large, (x0 + x1) / 2, y + 32, r == ROW_GAME_TYPE && !type_supported(c) ?
+			(selected ? TEXT_DIM_CHOSEN : TEXT_DIM) : selected ? TEXT_BRIGHT : TEXT_COLOR, value);
 		if (selected)
 		{
 			menu_text(menu.large, x0 + 14, y + 32, pulsing(), "<");
@@ -2332,7 +2427,8 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 		else
 			snprintf(line, sizeof(line), "%s   -   %d %s TO WIN", teams ? "TEAMS" : "FREE FOR ALL",
 				game_types[c->game_type].scores[score_index], game_types[c->game_type].unit);
-		text_centered(menu.small, (x0 + x1) / 2, 316, TEXT_COLOR, line);
+		text_centered(menu.small, (x0 + x1) / 2, 316, type_supported(c) ? TEXT_COLOR : TEXT_BRIGHT,
+			type_supported(c) ? line : "UNSUPPORTED GAME TYPE");
 	}
 	draw_player_cards(c, teams, 0);
 	setup_hints(c, row, teams);
@@ -2402,24 +2498,24 @@ static int team_setup_input(struct n64_menu_choice *c, int *screen, int automate
 	return start;
 }
 
+/* Firefight's results page (n64_game.c n64_game_results): the wave reached,
+the score, each player's Covenant. A multiplayer game has none: its results
+table showed the scores before the menu (n64_score_table.h) */
 static void draw_results(const char *const *lines, int count)
 {
-	/* (more than eight players and bots: a taller panel, from higher up) */
-	int top = count > 9 ? 52 : 92, bottom = count > 9 ? 440 : 400;
+	int top = 92, bottom = 400;
 
 	panel(112, top, 528, bottom, 0xC0001028);
 	frame_line(112, top, 528, bottom, FRAME_COLOR);
 	text_centered(menu.large, SCREEN_W / 2, top + 44, TEXT_BRIGHT, "GAME OVER");
 	panel(152, top + 58, 488, top + 58 + LINE, 0x808CC0FF);
-	/* (the winner, then each player and bot: up to twelve) */
-	for (int i = 0; i < count && i < 13; i++)
+	/* (the wave, then the score and each player: up to six lines) */
+	for (int i = 0; i < count && i < 6; i++)
 	{
 		if (i == 0)
 			text_centered(menu.large, SCREEN_W / 2, top + 94, TEXT_BRIGHT, lines[i]);
-		else if (count > 9)
-			text_centered(menu.small, SCREEN_W / 2, top + 108 + i * 20, TEXT_COLOR, lines[i]);
 		else
-			text_centered(menu.small, SCREEN_W / 2, 200 + i * (count > 6 ? 20 : 26), TEXT_COLOR, lines[i]);
+			text_centered(menu.small, SCREEN_W / 2, 200 + i * 26, TEXT_COLOR, lines[i]);
 	}
 	line_fit(menu.small, SCREEN_W / 2, bottom - 12, 2, TEXT_DIM, "PRESS " N64_TEXT_A, SCREEN_W, HINT_BUTTON(menu.small));
 }
@@ -2544,6 +2640,13 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		n64_debug_text("debug_map", cycle_text, sizeof(cycle_text)) ||
 		n64_debug_text("debug_players", cycle_text, sizeof(cycle_text));
 	float cycle_frame = menu.frame;
+	/* (right after a game, on its setup: what a controller pressed while
+	the menu loaded -- the A or START that left the game's results table, one
+	more, a B, Z, R or a push of the stick -- does nothing. A controller's
+	input is taken once the setup has shown for 10 frames, counted from
+	cycle_frame, the menu's first, and that controller's A and START are up.
+	setup_settling has one bit for each controller still settling) */
+	int setup_settling = screen == SCREEN_SETUP ? 0xF : 0;
 	setup_normalize_bots(c, automated_roster);
 
 	if (cycle)
@@ -2562,6 +2665,24 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 
 		menu.frame += 1.f;
 		read_pads();
+		for (int p = 0; p < 4 && setup_settling; p++)
+		{
+			joypad_buttons_t held = joypad_get_buttons(p);
+
+			if (!(setup_settling & (1 << p)))
+				continue;
+			memset(&pads[p].pressed, 0, sizeof(pads[p].pressed));
+			pads[p].up = pads[p].down = pads[p].left = pads[p].right = 0;
+			/* (a stick held meanwhile steps again only once let go) */
+			if (pads[p].stick_held)
+				pads[p].stick_timer = 1 << 30;
+			if (!held.a && !held.start && menu.frame >= cycle_frame + 10.f)
+				setup_settling &= ~(1 << p);
+		}
+		/* (a debug_menu script's press waits until every controller has
+		settled) */
+		if (!setup_settling)
+			scripted_press();
 #ifdef HALO_N64_ONLINE
 		{
 			static enum n64_link_state was;
@@ -3004,6 +3125,16 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		if (screen != previous_screen && (previous_screen == SCREEN_SETTINGS || previous_screen == SCREEN_CONTROLS ||
 			previous_screen == SCREEN_LAYOUT))
 			settings_save();
+#ifdef HALO_N64_CUSTOM_MAPS
+		no_play = !type_supported(c);
+#endif
+		/* (the setup says why) */
+		if (start && !type_supported(c))
+		{
+			start = 0;
+			screen = SCREEN_SETUP;
+			row = ROW_GAME_TYPE;
+		}
 		if (cycle && menu.frame >= cycle_frame + 30.f)
 			start = 1;
 		n64_render_frame_begin();
