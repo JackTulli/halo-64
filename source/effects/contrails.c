@@ -544,6 +544,8 @@ void contrail_owner_collision(
 static void contrail_verify(
 	long contrail_index)
 {
+#ifndef HALO_N64
+	/* (only checks, which are out on the N64) */
 	struct contrail_datum *contrail = contrail_get(contrail_index);
 	struct contrail_definition *definition = contrail_definition_get(contrail->definition_index);
 	short instance_index;
@@ -600,6 +602,7 @@ static void contrail_verify(
 				contrail_point_count));
 	}
 
+#endif
 	return;
 }
 
