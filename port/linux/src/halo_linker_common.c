@@ -102,7 +102,11 @@ HALO_COMMON(director_camera_scripted, 4); /* struct director_scripting_globals *
 HALO_COMMON(dsound_globals, 30924); /* struct dsound_globals dsound_globals */
 HALO_COMMON(effect_data, 4); /* struct data_array *effect_data */
 HALO_COMMON(effect_location_data, 4); /* struct data_array *effect_location_data */
+#ifdef HALO_N64 /* (without the text: cseries/errors.h) */
+HALO_COMMON(error_globals, 8); /* struct error_global_data error_globals */
+#else
 HALO_COMMON(error_globals, 2080); /* struct error_global_data error_globals */
+#endif
 HALO_COMMON(first_object_type_definition, 4); /* struct object_type_definition *first_object_type_definition */
 HALO_COMMON(game_engine_globals, 36); /* struct game_engine_globals game_engine_globals */
 HALO_COMMON(game_variant_global, 112); /* struct game_variant game_variant_global */

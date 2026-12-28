@@ -242,8 +242,14 @@ static void n64_fog_for_new_map(
 		unsigned long g = (unsigned long)(PIN(color->green, 0.f, 1.f) * 255.f);
 		unsigned long b = (unsigned long)(PIN(color->blue, 0.f, 1.f) * 255.f);
 
-		/* (a sky without fog has a black colour: the default then) */
+		/* (a black one too: a sky whose fog is black or near black is
+		space -- Derelict's, with no fog at all, and Boarding Action's --
+		whose open sky and windows the default grey filled; the distance
+		fades to it too. Custom Edition keeps v0.8.0's rule: such a sky
+		the default grey, Rainbow Road black by name below) */
+#ifdef HALO_N64_CUSTOM_MAPS
 		if (r + g + b > 48)
+#endif
 			n64_fog.color = (r << 16) | (g << 8) | b;
 		if (sky->outdoor_fog.maximum_density >= 1.f && sky->outdoor_fog.opaque_distance > 1.f)
 			n64_fog.opaque_distance = sky->outdoor_fog.opaque_distance;
@@ -300,6 +306,13 @@ void render_initialize_for_new_map(
 
 	for (i = 0; i < N64_DOT_COLORS; i++)
 		n64_dot_colors[i].definition = NONE;
+	/* (the round's start, its first ticks before its first picture:
+	n64_game.c) */
+	{
+		extern void n64_game_round_begin(void);
+
+		n64_game_round_begin();
+	}
 	/* (SCREEN CHEAT's module, with the map and before the level's models:
 	n64_screen_cheat_stub.c) */
 	n64_screen_cheat_map_begin();
@@ -556,7 +569,9 @@ static void gather_frame_objects(
 			continue;
 		}
 		n64->node_count = (short)model_definition_get(definition->object.model.index)->nodes.count;
-		n64->node_matrices = (const float *)object_get_node_matrices(iterator.index);
+		/* (not asked for with object_get_node_matrices: a device's pose that
+		waits is made only when a view shows it, n64_object_pose_wanted) */
+		n64->node_matrices = (const float *)((byte *)object + object->object.node_matrices.offset);
 		n64->obstacle_definition = TEST_FLAG(_object_mask_scenery | _object_mask_device, object->object.type) &&
 			definition->object.collision_model.index != NONE ?
 			(unsigned short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(object->definition_index) + 1) : 0;
@@ -634,6 +649,11 @@ static void gather_frame_objects(
 			n64->tint[1] = (unsigned char)PIN(color->green * 255.f, 0.f, 255.f);
 			n64->tint[2] = (unsigned char)PIN(color->blue * 255.f, 0.f, 255.f);
 		}
+		/* (a rider, a gunner, what a unit carries and what they hang on:
+		one tree, drawn as near as the nearest of its objects beside a
+		panel drawn nearer, n64_render_object_tree) */
+		if (object->object.parent_object_index != NONE || object->object.first_child_object_index != NONE)
+			n64_render_object_tree(n64, (unsigned long)entry->ultimate_parent);
 		frame_object_count++;
 	}
 }
@@ -673,6 +693,19 @@ boolean n64_object_recently_seen(
 {
 	return (unsigned short)((unsigned short)render.frame_index -
 		n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (N64_SEEN_SLOTS - 1)]) <= 2;
+}
+
+/* (a new map, objects.c: every object counts as seen just now, as in a
+program's first match. Its first ticks come before its first picture, and
+the marks of the last match's objects told them which of the new ones to
+pose less often) */
+void n64_objects_seen_reset(
+	void)
+{
+	short slot;
+
+	for (slot = 0; slot < N64_SEEN_SLOTS; slot++)
+		n64_object_seen[slot] = (unsigned short)render.frame_index;
 }
 
 /* whether any cluster an object's bounding sphere reaches (Halo's cluster
@@ -1171,6 +1204,13 @@ void render_frame(
 		n64_online_game_frame();
 	}
 #endif
+	{
+		/* START: the pause's input, before the views (their HUD leaves
+		Halo's messages out under a pause screen: n64_game.c) */
+		extern void n64_game_pause_input(void);
+
+		n64_game_pause_input();
+	}
 	render.frame_index++;
 	render.time_delta_since_tick_sec = time_delta_since_tick_sec;
 	{
@@ -1490,7 +1530,10 @@ void render_frame_present(
 	{
 		/* START: the pause menu, over the frame (n64_game.c) */
 		extern void n64_game_pause_frame(void);
+		/* (a round's first frame: n64_game.c) */
+		extern void n64_game_round_frame(void);
 
+		n64_game_round_frame();
 		n64_game_pause_frame();
 	}
 	n64_render_frame_end();
