@@ -73,6 +73,12 @@ short structure_clusters_in_cone(
 	real cosine,
 	short maximum_cluster_count,
 	short *cluster_indices);
+#ifdef HALO_N64
+real n64_cluster_portal_distance(
+	short cluster_index,
+	real_point3d const *position,
+	real radius);
+#endif
 short structure_clusters_in_sphere(
 	short cluster_index,
 	real_point3d const *position,

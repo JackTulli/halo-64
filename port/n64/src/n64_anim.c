@@ -22,6 +22,11 @@ over the chunks of the last requests. A chunk and the chunks it covers are
 used together, and a miss takes the span of chunks whose most recent use is
 the oldest: as in the 16-chunk cache, only chunks used before the last
 requests are read over.
+
+Only the frame that is asked for is waited for (chunk_fill). The rest of its
+chunk is read in the background after the tick (n64_animation_rests), or
+when a frame in it is asked for before. Before, the game stood still for the
+whole chunk, 0.2 ms each time, up to 3 ms in a frame.
 */
 
 #include <libdragon.h>
@@ -51,10 +56,14 @@ first 4 KB chunks needed) */
 struct chunk
 {
 	long start; /* cartridge address of the chunk's first byte, or -1 */
-	long end; /* past the bytes read (a chunk stops where its animation ends), or -1 */
+	long end; /* past the bytes that are there, or -1 */
 	unsigned long last_used;
 	uint8_t *data;
-	short span; /* the chunks of memory it covers: more than 1 for a frame longer than a chunk */
+	/* how many more bytes come after them (a chunk stops where its animation
+	ends); coming: their read is under way (anim.rests_read) */
+	short rest;
+	signed char span; /* the chunks of memory it covers: more than 1 for a frame longer than a chunk */
+	char coming;
 };
 
 static struct
@@ -68,6 +77,11 @@ static struct
 	unsigned long clock;
 	unsigned long misses, requests;
 	int last_hit;
+	/* the chunks begun since the last n64_animation_rests, and the last read
+	that it started (libdragon's ticket) */
+	unsigned char begun[8];
+	int begun_count;
+	uint64_t rests_read;
 } anim;
 
 /* the cache's chunks, in one block made at boot (n64_main.c): made at the
@@ -83,6 +97,9 @@ void n64_animation_reserve(void)
 	block = memalign(16, CHUNK_COUNT * CHUNK_SIZE);
 	if (!block)
 		return;
+	/* (what the CPU's cache still held of the block, written now: from here on
+	only reads from the cartridge write there) */
+	data_cache_hit_writeback_invalidate(block, CHUNK_COUNT * CHUNK_SIZE);
 	for (int i = 0; i < CHUNK_COUNT; i++)
 		anim.chunks[i].data = block + i * CHUNK_SIZE;
 }
@@ -130,10 +147,52 @@ void n64_animation_open(const char *map_name)
 	{
 		anim.chunks[i].start = -1;
 		anim.chunks[i].end = -1;
+		anim.chunks[i].rest = 0;
 		anim.chunks[i].span = 1;
 	}
+	anim.begun_count = 0;
 	debugf("n64: animation frames %s: %ld KB streamed, %d KB cache\n", path, anim.file_size / 1024,
 		CHUNK_COUNT * CHUNK_SIZE / 1024);
+}
+
+/* The chunk's bytes up to this address (of a frame in it) are read, or have
+arrived. The reads are whole cache lines. The CPU's cache drops them when the
+bytes are there, not before the read: code that reads there too early could
+bring the old line in */
+static __attribute__((noinline)) void chunk_fill(struct chunk *chunk, long end)
+{
+	uint8_t *data = chunk->data + (chunk->end - chunk->start);
+	long length = chunk->rest;
+
+	if (chunk->coming)
+		dma_wait_finished(anim.rests_read);
+	else
+	{
+		if (length > ((end - chunk->end + 15) & ~15L))
+			length = (end - chunk->end + 15) & ~15L;
+		dma_read(data, chunk->end, (length + 1) & ~1L);
+	}
+	data_cache_hit_invalidate(data, (length + 15) & ~15L);
+	chunk->end += length;
+	chunk->rest -= (short)length;
+	chunk->coming = 0;
+}
+
+/* After a tick (n64_game.c): the rests of the chunks that it began are read
+in the background. No more than anim.begun holds: a sound's samples wait in
+the same queue; the others' are read when a frame asks for them */
+void n64_animation_rests(void)
+{
+	for (int i = 0; i < anim.begun_count; i++)
+	{
+		struct chunk *chunk = &anim.chunks[anim.begun[i]];
+
+		if (!chunk->rest || chunk->coming)
+			continue;
+		anim.rests_read = dma_read_async(chunk->data + (chunk->end - chunk->start), chunk->end, (chunk->rest + 1) & ~1L);
+		chunk->coming = 1;
+	}
+	anim.begun_count = 0;
 }
 
 /* a frame of a streamed animation: its tag data's file offset and size, the
@@ -157,15 +216,17 @@ void *n64_animation_frame(long data_offset, long data_size, short frame_index, s
 	{
 		struct chunk *c = &anim.chunks[anim.last_hit];
 
-		if (c->start >= 0 && offset >= c->start && offset_end <= c->end)
+		if (c->start >= 0 && offset >= c->start && offset_end <= c->end + c->rest)
 		{
+			if (offset_end > c->end)
+				chunk_fill(c, offset_end);
 			for (int k = 0; k < c->span; k++)
 				c[k].last_used = anim.clock;
 			return c->data + (offset - c->start);
 		}
 	}
-	/* a chunk that holds the whole frame: the first, in the order of the
-	chunks, as before -- only what was read counts: the next animation's
+	/* a chunk that holds the whole frame, or will: the first, in the order of
+	the chunks, as before -- only what it reads counts: the next animation's
 	frames follow in the file, and a chunk read for this one stopped at its
 	end. (The least recently used chunk is looked for only on a miss, in a
 	loop of its own: the same chunk, without its compares in every hit's
@@ -174,8 +235,10 @@ void *n64_animation_frame(long data_offset, long data_size, short frame_index, s
 	{
 		struct chunk *c = &anim.chunks[i];
 
-		if (offset >= c->start && offset_end <= c->end && c->start >= 0)
+		if (offset >= c->start && offset_end <= c->end + c->rest && c->start >= 0)
 		{
+			if (offset_end > c->end)
+				chunk_fill(c, offset_end);
 			chunk = c;
 			anim.last_hit = i;
 			break;
@@ -224,14 +287,16 @@ void *n64_animation_frame(long data_offset, long data_size, short frame_index, s
 			if (anim.chunks[j].span > 1 && j + anim.chunks[j].span > victim)
 			{
 				anim.chunks[j].start = anim.chunks[j].end = -1;
+				anim.chunks[j].rest = 0;
 				anim.chunks[j].span = 1;
 			}
 		for (int j = victim + 1; j < victim + span; j++)
 		{
 			anim.chunks[j].start = anim.chunks[j].end = -1;
+			anim.chunks[j].rest = 0;
 			anim.chunks[j].span = 1;
 		}
-		oldest->span = (short)span;
+		oldest->span = (signed char)span;
 		anim.misses++;
 		chunk = oldest;
 		/* from the frame on, as much of the animation as fits */
@@ -241,10 +306,14 @@ void *n64_animation_frame(long data_offset, long data_size, short frame_index, s
 			length = (long)CHUNK_SIZE * span;
 		if (start + length > base + graph_size)
 			length = base + graph_size - start;
-		data_cache_hit_writeback_invalidate(chunk->data, CHUNK_SIZE * span);
-		dma_read(chunk->data, start, (length + 1) & ~1L);
-		chunk->start = start;
-		chunk->end = start + length;
+		/* (a read still under way for what was there is no danger: the reads
+		are done in their order, and this one is the last) */
+		chunk->start = chunk->end = start;
+		chunk->rest = (short)length;
+		chunk->coming = 0;
+		chunk_fill(chunk, frame_size ? offset_end : start + 1);
+		if (anim.begun_count < (int)sizeof(anim.begun))
+			anim.begun[anim.begun_count++] = (unsigned char)(chunk - anim.chunks);
 		anim.last_hit = (int)(chunk - anim.chunks);
 	}
 	for (int k = 0; k < chunk->span; k++)

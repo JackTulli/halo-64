@@ -1431,7 +1431,7 @@ static void render_debug_bsp(
 				node_index,
 				node->plane_designator,
 				side ? '+' : '-');
-			node_index = node->children[side];
+			node_index = BSP_FLAGGED_INDEX(node->children[side]);
 		}
 
 		if (node_index != NONE)
