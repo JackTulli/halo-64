@@ -295,14 +295,19 @@ run this from the repository's folder (in WSL's file system the repository
 is `\\wsl.localhost\Ubuntu\home\<you>\halo-64`):
 
 ```powershell
-python -m tools.n64.pc_prepare C:\halo-pc\maps --work C:\halo-pc\work --tools C:\halo-pc\tools
+python -m tools.n64.pc_prepare C:\halo-pc\maps --work C:\halo-pc\work --tools C:\halo-pc\tools --xbox-maps build\xbox\disc\maps
 ```
 
-It takes a while (every sound is converted) and writes a new folder
+`--xbox-maps` is the folder of the Xbox maps you copied for the build above:
+four of the HUD's images come from its `bloodgulch.map`, because Halo PC's are
+drawn at twice the size. Without the option the script looks in that same
+folder, and it stops if the map is not there. The script takes a while (every
+sound is converted) and writes a new folder
 `C:\halo-pc\work\pc-prepare-<random>\` with `maps\` (the six maps in the
 Xbox's format) and `ui-tags\ui\shell\bitmaps\mp_map_grafix.bitmap` (the
 menu's pictures of them); `C:\halo-pc\work\result.json` names both. Your
-own files are only read.
+own files are only read. A folder that an older version of the script wrote
+does not work any more: the build says so, and this step makes a new one.
 
 **2. Build the cartridge (WSL).** Point the build at those two (C: is
 `/mnt/c` in WSL):

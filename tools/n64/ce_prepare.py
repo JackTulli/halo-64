@@ -17,8 +17,10 @@ its own:
 3. invader-extract: the Xbox build's menu tags (bloodgulch.map's), the
    map's own tags, those of step 2 (the Xbox maps' first);
 4. the PC maps' normalization (pc_prepare.py): models and chicago shaders
-   made the Xbox's kinds, bludgeoned indices, HUD scales, Vorbis sounds made
-   16-bit PCM (decoded by ogg2wav, tools/n64/invader_lite, or ffmpeg);
+   made the Xbox's kinds, bludgeoned indices, HUD scales (an element drawn
+   from a bitmap of step 2's Xbox tags keeps its scale: the Xbox's art is
+   not Halo PC's at twice the size), Vorbis sounds made 16-bit PCM (decoded
+   by ogg2wav, tools/n64/invader_lite, or ffmpeg);
 5. tags only Custom Edition has: the PC-only vehicles' and weapons' from the
    Xbox tags nearest them (STANDINS), any other bitmap white and any other
    sound silent (the build loop);
@@ -90,6 +92,11 @@ STANDINS = {
     "sound/sfx/weapons/flamethrower/impact.sound": "sound/sfx/impulse/melee/flame_impact.sound",
     "sound/sfx/weapons/flamethrower/empty.sound": "sound/sfx/weapons/weapon_anims/flamethrower_posing.sound",
 }
+# the scenario's block of places for the game types, and the kinds asked for
+# (scenario_definitions.h's netgame flags)
+NETGAME_FLAGS = 0x378
+NETGAME_FLAG_SIZE = 148
+CTF_FLAG, BALL_SPAWN, RACE_TRACK, HILL_MARK = 0, 2, 3, 8
 # names a custom map can't have on the cartridge (the files beside it)
 RESERVED_NAMES = {"ui", "a30", "bitmaps", "sounds", "loc"}
 MAX_NAME = 24
@@ -145,6 +152,25 @@ def read_ce_map(path):
     if hidden or not scenario or scenario[0] != "scnr":
         raise CEPrepareError(f"{path.name}'s author protected it against being taken apart: it can't be converted")
     return name, scenario[1], tags
+
+
+def map_game_types(path):
+    """the game types an Xbox map has the places for, of "ctf", "king",
+    "oddball" and "race" (n64_menu.c's placed_types): its scenario's netgame
+    flags"""
+    from .xboxmap import XboxMap
+    xmap = XboxMap(path)
+    count, first = struct.unpack("<II", xmap.read(xmap.scenario.address + NETGAME_FLAGS, 8))
+    # (a place's type, and its team, hill or number on the track)
+    places = [struct.unpack("<hh", xmap.read(first + i * NETGAME_FLAG_SIZE + 16, 4)) for i in range(count)]
+    hills = [number for kind, number in places if kind == HILL_MARK]
+    types = {"ctf": {(CTF_FLAG, 0), (CTF_FLAG, 1)} <= set(places),
+             # (the game starts with hill 0. One mark is a square around it;
+             # two make a line, which nobody can stand in)
+             "king": hills.count(0) not in (0, 2),
+             "oddball": any(kind == BALL_SPAWN for kind, _ in places),
+             "race": sum(1 for kind, _ in places if kind == RACE_TRACK) > 1}
+    return [name for name, there in types.items() if there]
 
 
 def cartridge_name(text):
@@ -840,7 +866,8 @@ def repair(space, flat, log):
 
 
 def prepare_ce_map(ce_map, xbox_maps, tools, work, name=None, log=print, pc_maps=None):
-    """one Custom Edition map made an Xbox map: {"map", "name", "display"}
+    """one Custom Edition map made an Xbox map: {"map", "name", "display",
+    "source", "game types"}
     (pc_maps: the retail Halo PC maps of PC_ORDER and bitmaps.map, for the
     shared bitmaps no Xbox map has)"""
     ce_map, xbox_maps, work = (Path(p).expanduser().resolve() for p in (ce_map, xbox_maps, work))
@@ -865,9 +892,15 @@ def prepare_ce_map(ce_map, xbox_maps, tools, work, name=None, log=print, pc_maps
             space.invoke("refactor", "-t", space.tags, "-M", "no-move", "-g", old, new)
     for kind in ("invalid-indices", "invalid-enums"):
         space.invoke("bludgeon", "-t", space.tags, "-T", kind, "-b", "*")
-    hud = pc_prepare._normalize_hud(space.tags, space.invoke)
+    # (the shared bitmaps taken from the Xbox maps are the Xbox's HUD art at
+    # its own size: Custom Edition's HUD tags, Halo PC's, flag the elements
+    # drawn from them for Halo PC's art at twice the size, halved)
+    xbox_bitmaps = frozenset(pc_prepare.bitmap_key(name) for group, name in found if group == "bitm")
+    hud = pc_prepare._normalize_hud(space.tags, space.invoke, xbox_bitmaps)
     sounds = pc_prepare._normalize_vorbis(space.tags, space.audio, space.invoke, space.decode_ogg)
-    log(f"normalized: {len(hud)} HUD scales, {len(sounds)} Vorbis sounds made 16-bit PCM")
+    kept = sum(1 for change in hud if change["scale"] == "kept")
+    log(f"normalized: {len(hud)} HUD scales ({kept} kept: the Xbox's art), {len(sounds)} Vorbis sounds made "
+        f"16-bit PCM")
     apply_standins(space)
     keep_one_bsp(space, scenario, log)
     output = build(space, scenario, name, log)
@@ -875,7 +908,8 @@ def prepare_ce_map(ce_map, xbox_maps, tools, work, name=None, log=print, pc_maps
         pc_prepare.validate_xbox_map(output, name)
     except pc_prepare.PCPrepareError as error:
         raise CEPrepareError(str(error)) from error
-    result = {"map": str(output), "name": name, "display": display, "source": ce_map.name}
+    result = {"map": str(output), "name": name, "display": display, "source": ce_map.name,
+              "game types": map_game_types(output)}
     (work / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
 

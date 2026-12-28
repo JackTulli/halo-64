@@ -6,12 +6,16 @@ from Halo's own rows, places and strings (game_engine_rasterize_in_game_score
 and game_engine_post_rasterize_post_game's), and
 port/n64/game/n64_hud_game.c draws it after the view's HUD, both styles:
 
-- while the game ends (postgame state 1), each view's title, place, name
-  and score, its own player's row marked;
-- after it (states 2 and 3), the one view's whole table: place, name,
-  score, kills, deaths, and assists where they fit; in a team game each
-  team's row with its total, its players under it; PRESS A as Halo shows
-  its prompt (hidden until state 3, then fading in as A begins to work).
+- the ending table: while the game ends (postgame state 1, 7 seconds),
+  each view's title, place, name and score, its own player's row marked;
+- the results table: after it (states 2 and 3), the one view's whole
+  table: place, name, score, kills, deaths, and assists where they fit; in
+  a team game each team's row with its total, its players under it; PRESS
+  A as Halo shows its prompt (hidden until state 3, then fading in as A
+  begins to work, the table's sixth second). A player's A or START then
+  (or the table by itself after 20 seconds) goes to the menu's setup
+  screen, the game's choices kept: the menu shows no table of its own
+  after such a game (n64_game.c n64_game_results).
 
 The scores are in the unit the game counts to its score to win: King of
 the Hill and Oddball in whole seconds, from 1000 s on as minutes:seconds
@@ -19,7 +23,7 @@ the Hill and Oddball in whole seconds, from 1000 s on as minutes:seconds
 kills (below 0 too) and flags as they are.
 
 Not in Firefight (a game against the AI, with its own wave, lives and score
-line, and its own results in the menu).
+line, and its own results page in the menu, n64_menu.c draw_results).
 
 The record is on the heap only while a table shows (game_engine.c), built
 again only when a score changes; each view's layout is measured once for

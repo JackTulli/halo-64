@@ -117,6 +117,9 @@ symbols in this file:
 #include "scenario/fog_definitions.h"
 #include "scenario/scenario.h"
 #include "structures/structure_bsp_definitions.h"
+#ifdef HALO_N64
+#include "structures/cluster_partitions.h"
+#endif
 #include "units/bipeds.h"
 
 #undef REAL_MATH_EXTERNAL_POINT_FROM_LINE3D
@@ -207,6 +210,169 @@ boolean debug_collision_skip_objects = FALSE;
 /* set while a ray asks only whether anything is in the way (the bots' and
 Covenant's sight: n64_bots.c, n64_firefight.c) */
 int n64_collision_any_hit;
+
+/* A vehicle's physics step asks about 30 collision queries around the
+vehicle (each mass point's ground plane, then a ray for each), and each
+query walked every collideable object of the clusters it touches, to drop
+nearly all of them by their bounding spheres: on a level that is one
+cluster (Area 53: 166 objects) each query walked the whole map's objects.
+
+While the step holds a near list, a query whose sphere (or ray, with a
+rounding margin) lies inside the list's sphere walks, in each cluster, only
+the cluster's listed objects, in the cluster's own order. A cluster's list
+is made on its first use: the objects whose bounding spheres reach the
+list's sphere, with a rounding margin, and every object that has a sibling
+or lies beyond N64_NEAR_LIST_LIMIT. Every object it leaves out fails the
+query's own bounding-sphere test, so the query finds the same features and
+hits in the same order. After any reconnect or disconnect of the cluster
+partitions (an object made, removed or moved, as an effect of a query can
+do) the next lookup drops the lists, and they are made again on use. The
+list holds up to 4 clusters with up to 32 listed objects each: further
+clusters, clusters with more listed objects, and queries that fail the
+list's checks walk in full as before.
+
+Marks: an object left out is not marked (object_mark_function) in a
+cluster that uses its list; a cluster walked in full marks it as before. A
+query's marks only stop a second visit within the query. A mark is compared
+only with the current marker, which counts query sessions from the map's
+start (objects_initialize_for_new_map). The list is taken only while the
+marker, read before the query's own session begins, is not negative: in the
+marker's first cycle, sessions 1 to 2^31. So a mark it leaves stale is a
+session number up to 2^31, or the -1 of an object made before the first
+session; the marker meets such a mark again only at session 2^32 - 1 or
+later. Up to there every query is the same as without the list. */
+static struct n64_near_list *n64_near_list;
+
+/* (world units: no list is taken when the sum of its center's absolute
+coordinates and its radius is larger, and an object whose sum is larger is
+always listed: within this, every float product of the queries' sphere tests
+stays finite) */
+#define N64_NEAR_LIST_LIMIT 65536.0f
+
+void n64_collision_near_list_begin(
+	struct n64_near_list *list,
+	real_point3d const *center,
+	real radius)
+{
+	list->center = *center;
+	list->radius = radius;
+	/* (room for the queries' own float rounding, which grows with the
+	coordinates' size) */
+	list->slop = 0.015625f +
+		(ABS(center->x) + ABS(center->y) + ABS(center->z) + radius)*(1.0f/8192.0f);
+	list->partition_changes = n64_cluster_partition_changes;
+	list->cluster_count = 0;
+	n64_near_list = ABS(center->x) + ABS(center->y) + ABS(center->z) + radius <= N64_NEAR_LIST_LIMIT ?
+		list :
+		NULL;
+}
+
+void n64_collision_near_list_end(
+	void)
+{
+	n64_near_list = NULL;
+}
+
+/* TRUE when the sphere lies wholly inside the near list's sphere */
+static boolean n64_near_list_holds_sphere(
+	real_point3d const *center,
+	real radius)
+{
+	struct n64_near_list const *list = n64_near_list;
+	real room;
+
+	if (!list || global_object_marker < 0)
+		return FALSE;
+	room = list->radius - radius;
+	return room >= 0.0f && distance_squared3d(center, &list->center) <= room*room;
+}
+
+/* TRUE when the segment lies wholly inside the near list's sphere */
+static boolean n64_near_list_holds_vector(
+	real_point3d const *point,
+	real_vector3d const *vector)
+{
+	struct n64_near_list const *list = n64_near_list;
+	real_point3d end;
+	real room;
+
+	if (!list || global_object_marker < 0)
+		return FALSE;
+	/* (the ray's own sphere test, fast_vector_intersects_sphere, takes a
+	difference of large squares: it can pass a sphere a little beyond the
+	segment, by a part of the ray's length and of the coordinates' size; the
+	segment must lie that much inside the list's sphere) */
+	room = list->radius - list->slop -
+		(ABS(vector->i) + ABS(vector->j) + ABS(vector->k))*(1.0f/256.0f) -
+		(ABS(point->x) + ABS(point->y) + ABS(point->z))*(1.0f/8192.0f);
+	if (room <= 0.0f)
+		return FALSE;
+	end.x = point->x + vector->i;
+	end.y = point->y + vector->j;
+	end.z = point->z + vector->k;
+	return distance_squared3d(point, &list->center) <= room*room &&
+		distance_squared3d(&end, &list->center) <= room*room;
+}
+
+/* the near list's objects of a cluster (its count in *object_count), made on
+the cluster's first use; NULL: walk the cluster in full */
+static long const *n64_near_list_objects(
+	short cluster_index,
+	short *object_count)
+{
+	struct n64_near_list *list = n64_near_list;
+	long reference_index;
+	long object_index;
+	short entry_index;
+
+	if (list->partition_changes != n64_cluster_partition_changes)
+	{
+		list->partition_changes = n64_cluster_partition_changes;
+		list->cluster_count = 0;
+	}
+	for (entry_index = 0; entry_index < list->cluster_count; entry_index++)
+	{
+		if (list->clusters[entry_index].cluster_index == cluster_index)
+		{
+			*object_count = list->clusters[entry_index].object_count;
+			return *object_count == NONE ? NULL : list->clusters[entry_index].object_indices;
+		}
+	}
+	if (list->cluster_count == N64_NEAR_LIST_CLUSTERS)
+		return NULL;
+
+	entry_index = list->cluster_count++;
+	list->clusters[entry_index].cluster_index = cluster_index;
+	list->clusters[entry_index].object_count = 0;
+	for (object_index = cluster_get_first_collideable_object(&reference_index, cluster_index);
+		object_index != NONE;
+		object_index = cluster_get_next_collideable_object(&reference_index))
+	{
+		struct object_datum const *object = object_header_get(object_index)->datum;
+		real_point3d const *center = &object->object.bounding_sphere_center;
+		real radius = object->object.bounding_sphere_radius;
+		/* (the list's room, and the object's: its own size and place
+		round too) */
+		real reach = radius + list->radius + list->slop +
+			(ABS(center->x) + ABS(center->y) + ABS(center->z) + radius)*(1.0f/8192.0f);
+
+		/* (an object with siblings is listed whatever its place: a query
+		walks them with it; and an object beyond the limit) */
+		if (object->object.next_object_index != NONE ||
+			ABS(center->x) + ABS(center->y) + ABS(center->z) + radius > N64_NEAR_LIST_LIMIT ||
+			distance_squared3d(center, &list->center) <= reach*reach)
+		{
+			if (list->clusters[entry_index].object_count == N64_NEAR_LIST_OBJECTS)
+			{
+				list->clusters[entry_index].object_count = NONE;
+				return NULL;
+			}
+			list->clusters[entry_index].object_indices[list->clusters[entry_index].object_count++] = object_index;
+		}
+	}
+	*object_count = list->clusters[entry_index].object_count;
+	return list->clusters[entry_index].object_indices;
+}
 #endif
 boolean debug_collision_skip_vectors = FALSE;
 
@@ -551,6 +717,9 @@ boolean collision_test_vector(
 		if (test_objects && bsp_result.leaf_count > 0)
 		{
 			long leaf_index;
+#ifdef HALO_N64
+			boolean near_list = n64_near_list_holds_vector(point, vector);
+#endif
 
 			collision_log_usage(_collision_function_vector_objects);
 			collision_log_start_time(&collision_usage_times.vector_objects);
@@ -582,10 +751,27 @@ boolean collision_test_vector(
 				{
 					long reference_index;
 					long object_index;
+#ifdef HALO_N64
+					/* (the near list's objects of the cluster when the ray
+					lies inside its sphere: n64_near_list_objects) */
+					short near_count = 0;
+					short near_index = 0;
+					long const *near_objects = near_list ?
+						n64_near_list_objects(cluster_index, &near_count) :
+						NULL;
 
+					for (object_index = near_objects ?
+							(near_count > 0 ? near_objects[0] : NONE) :
+							cluster_get_first_collideable_object(&reference_index, cluster_index);
+						object_index != NONE;
+						object_index = near_objects ?
+							(++near_index < near_count ? near_objects[near_index] : NONE) :
+							cluster_get_next_collideable_object(&reference_index))
+#else
 					for (object_index = cluster_get_first_collideable_object(&reference_index, cluster_index);
 						object_index != NONE;
 						object_index = cluster_get_next_collideable_object(&reference_index))
+#endif
 					{
 #ifdef HALO_N64
 						/* (a type the ray doesn't test, by the object's header:
@@ -596,6 +782,19 @@ boolean collision_test_vector(
 
 						if (!TEST_FLAG(flags, header->type + _collision_test_objects_first_type_bit))
 							continue;
+						/* (its bounding sphere before the rest: most objects of a
+						cluster are out of the ray's way, and their mark, flags
+						and next object lie in other cache lines. An object of a
+						cluster's list has no next object, so object_test_vector
+						would do nothing more) */
+						if (!fast_vector_intersects_sphere(
+							point,
+							vector,
+							&header->datum->object.bounding_sphere_center,
+							header->datum->object.bounding_sphere_radius))
+						{
+							continue;
+						}
 						/* (marked through the header in hand: object_mark_function
 						looked the same object up again) */
 						if (n64_object_mark(header->datum) &&
@@ -640,9 +839,22 @@ boolean collision_test_vector(
 			{
 				real vector_dot = dot_product3d(vector, &collision->plane.n);
 				real step = (vector_dot != 0.0f) ? 0.00024414062f / fabs(vector_dot) : 0.03125f;
+#ifdef HALO_N64
+				short steps = 0;
+#endif
 
 				do
 				{
+#ifdef HALO_N64
+					/* (a hit far inside the ground, a shot fired from inside a
+					slope at a boulder's foot: up to 500,000 steps, seconds.
+					The steps that end in the ground are left out) */
+					if (++steps > 16)
+					{
+						collision->t = n64_bsp3d_skip_solid(global_bsp3d_get(), point, vector, collision->t, step);
+						steps = 0;
+					}
+#endif
 					collision->t = MAX(collision->t - step, 0.0f);
 					COLLISION_POINT_FROM_LINE3D(point, vector, collision->t, &collision->point);
 					scenario_location_from_point(&collision->location, &collision->point);
@@ -877,6 +1089,9 @@ boolean collision_get_features_in_sphere(
 		if (objects && result.leaf_count > 0)
 		{
 			short leaf_reference_index;
+#ifdef HALO_N64
+			boolean near_list = n64_near_list_holds_sphere(center, radius);
+#endif
 
 			if (!(flags & _collision_test_objects_all_types_flags))
 			{
@@ -899,12 +1114,31 @@ boolean collision_get_features_in_sphere(
 				{
 					long reference_index;
 					long object_index;
+#ifdef HALO_N64
+					/* (the near list's objects of the cluster when the sphere
+					lies inside its sphere: n64_near_list_objects) */
+					short near_count = 0;
+					short near_index = 0;
+					long const *near_objects = near_list ?
+						n64_near_list_objects(leaf->cluster_index, &near_count) :
+						NULL;
 
+					for (object_index = near_objects ?
+							(near_count > 0 ? near_objects[0] : NONE) :
+							cluster_get_first_collideable_object(
+								&reference_index,
+								leaf->cluster_index);
+						object_index != NONE;
+						object_index = near_objects ?
+							(++near_index < near_count ? near_objects[near_index] : NONE) :
+							cluster_get_next_collideable_object(&reference_index))
+#else
 					for (object_index = cluster_get_first_collideable_object(
 							&reference_index,
 							leaf->cluster_index);
 						object_index != NONE;
 						object_index = cluster_get_next_collideable_object(&reference_index))
+#endif
 					{
 						if (object_mark_function(object_index))
 						{
@@ -930,6 +1164,16 @@ boolean collision_get_features_in_sphere(
 			collision_usage_times.features.QuadPart);
 	}
 
+#ifdef HALO_N64
+	/* (what a pill's move cannot reach is not in the list) */
+	if (n64_feature_reach.left_out[_collision_feature_sphere] != 0 ||
+		n64_feature_reach.left_out[_collision_feature_cylinder] != 0 ||
+		n64_feature_reach.left_out[_collision_feature_prism] != 0)
+	{
+		return TRUE;
+	}
+
+#endif
 	return features->count[_collision_feature_sphere] != 0 ||
 		features->count[_collision_feature_cylinder] != 0 ||
 		features->count[_collision_feature_prism] != 0;
@@ -1222,6 +1466,70 @@ static void clip_velocity_to_line(
 	return;
 }
 
+#ifdef HALO_N64
+/* Every feature is made again. */
+static void n64_feature_reach_end(
+	void)
+{
+	csmemset(&n64_feature_reach, 0, sizeof(n64_feature_reach));
+
+	return;
+}
+
+/* The features for a pill's move from the position: those that the move cannot
+reach are left out (collision_features.c). A move clipped by what it hits goes on
+with the rest of its way, so it stays as near its start as it is long; but for the
+rounding, which n64_feature_reach_holds asks about. A biped that stands still
+asks only whether anything is there: collision_move_point then tests nothing, and
+its features are made as before. So are those of a move longer than any body's in
+a tick: the tests' own rounding grows with it, past the room here (seen from 92
+units on). */
+#define N64_FEATURE_REACH_ROOM (1.f/32.f)
+#define N64_FEATURE_REACH_LONGEST 16.f
+
+static void n64_feature_reach_begin(
+	real_point3d const *position,
+	real_vector3d const *velocity)
+{
+	real distance;
+
+	if (fabs(velocity->i) < _real_epsilon &&
+		fabs(velocity->j) < _real_epsilon &&
+		fabs(velocity->k) < _real_epsilon)
+	{
+		return;
+	}
+	distance = magnitude3d(velocity);
+	if (!(distance <= N64_FEATURE_REACH_LONGEST))
+		return;
+	n64_feature_reach.point = *position;
+	n64_feature_reach.distance = distance + N64_FEATURE_REACH_ROOM;
+
+	return;
+}
+
+/* TRUE when the rest of the move, from the position, is as near its start as the
+list needs (by half the room; the other half is for the tests' own rounding) */
+static boolean n64_feature_reach_holds(
+	real_point3d const *position,
+	real_vector3d const *velocity)
+{
+	real distance = n64_feature_reach.distance - N64_FEATURE_REACH_ROOM * 0.5f;
+	real x = position->x - n64_feature_reach.point.x;
+	real y = position->y - n64_feature_reach.point.y;
+	real z = position->z - n64_feature_reach.point.z;
+
+	distance *= distance;
+	if (!(x*x + y*y + z*z <= distance))
+		return FALSE;
+	x += velocity->i;
+	y += velocity->j;
+	z += velocity->k;
+
+	return x*x + y*y + z*z <= distance;
+}
+#endif
+
 short collision_move_point(
 	real_point3d const *old_position,
 	real_vector3d const *old_velocity,
@@ -1259,6 +1567,17 @@ short collision_move_point(
 		match_assert_valid_real_point3d("c:\\halo\\SOURCE\\physics\\collisions.c", 0x3C0, &clipped_position);
 		match_assert_valid_real_vector3d("c:\\halo\\SOURCE\\physics\\collisions.c", 0x3C1, &clipped_velocity);
 
+#ifdef HALO_N64
+		/* (collision_move_pill's list has only what is near the move's start:
+		only the hit list is written, which the next try writes again: it asks
+		with all) */
+		if (n64_feature_reach.distance != 0.f && collision_count != 0 &&
+			!n64_feature_reach_holds(&clipped_position, &clipped_velocity))
+		{
+			return NONE;
+		}
+
+#endif
 		if (collision_features_test_vector(features, &clipped_position, &clipped_velocity, collision))
 		{
 			short new_clip_indices[3];
@@ -1559,6 +1878,8 @@ struct n64_pill_cache
 
 static struct n64_pill_cache n64_pill_caches[N64_PILL_CACHES];
 static boolean n64_pill_caches_off;
+/* the last pill's features came from its list */
+static boolean n64_pill_listed;
 
 void n64_pill_caches_reset(
 	void)
@@ -1615,11 +1936,61 @@ static struct n64_pill_cache *n64_pill_cache_get(
 	return oldest;
 }
 
+/* notes a leaf's cluster in the list; more clusters than it has room for are
+counted only */
+static void n64_pill_cache_add_leaf(
+	struct n64_pill_cache *cache,
+	long leaf_index)
+{
+	short cluster_index = TAG_BLOCK_GET_ELEMENT(
+		&global_structure_bsp_get()->leaves,
+		leaf_index & LONG_MAX,
+		struct structure_leaf)->cluster_index;
+	short known;
+
+	for (known = 0; known < MIN(cache->cluster_count, N64_PILL_CACHE_CLUSTERS); known++)
+	{
+		if (cache->cluster_indices[known] == cluster_index)
+			return;
+	}
+	if (cache->cluster_count < N64_PILL_CACHE_CLUSTERS)
+		cache->cluster_indices[known] = cluster_index;
+	cache->cluster_count++;
+
+	return;
+}
+
+/* the list being filled, and the result that its sphere test fills */
+static struct n64_pill_cache *n64_pill_cache_filled;
+static struct collision_bsp_test_sphere_result const *n64_pill_cache_result;
+
+static void n64_pill_cache_add_leaves(
+	void)
+{
+	long index;
+
+	n64_pill_cache_filled->cluster_count = 0;
+	for (index = 0; index < n64_pill_cache_result->leaf_count; index++)
+		n64_pill_cache_add_leaf(n64_pill_cache_filled, n64_pill_cache_result->leaf_indices[index]);
+
+	return;
+}
+
+/* (n64_sphere_test_more_leaves: the listed leaves first, in the walk's order) */
+static void n64_pill_cache_add_more_leaf(
+	long leaf_index)
+{
+	if (n64_pill_cache_filled->cluster_count == NONE)
+		n64_pill_cache_add_leaves();
+	n64_pill_cache_add_leaf(n64_pill_cache_filled, leaf_index);
+
+	return;
+}
+
 /* the list of what the sphere touches; FALSE when it held too much */
 static boolean n64_pill_cache_fill(
 	struct n64_pill_cache *cache,
 	struct collision_bsp const *bsp,
-	struct structure_bsp const *structure_bsp,
 	byte const *breakable_surface_flags,
 	real_point3d const *center,
 	real radius)
@@ -1628,6 +1999,10 @@ static boolean n64_pill_cache_fill(
 	long index;
 
 	cache->bsp = NULL;
+	cache->cluster_count = NONE;
+	n64_pill_cache_filled = cache;
+	n64_pill_cache_result = &result;
+	n64_sphere_test_more_leaves = n64_pill_cache_add_more_leaf;
 	collision_bsp_test_sphere(
 		bsp,
 		MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
@@ -1635,34 +2010,15 @@ static boolean n64_pill_cache_fill(
 		center,
 		radius,
 		&result);
+	n64_sphere_test_more_leaves = NULL;
+	if (cache->cluster_count == NONE)
+		n64_pill_cache_add_leaves();
 	if (result.vertex_count > N64_PILL_CACHE_VERTICES ||
 		result.edge_count > N64_PILL_CACHE_EDGES ||
 		result.surface_count > N64_PILL_CACHE_SURFACES ||
-		result.leaf_count >= 256)
+		cache->cluster_count > N64_PILL_CACHE_CLUSTERS)
 	{
 		return FALSE;
-	}
-
-	cache->cluster_count = 0;
-	for (index = 0; index < result.leaf_count; index++)
-	{
-		short cluster_index = TAG_BLOCK_GET_ELEMENT(
-			&structure_bsp->leaves,
-			result.leaf_indices[index] & LONG_MAX,
-			struct structure_leaf)->cluster_index;
-		short known;
-
-		for (known = 0; known < cache->cluster_count; known++)
-		{
-			if (cache->cluster_indices[known] == cluster_index)
-				break;
-		}
-		if (known == cache->cluster_count)
-		{
-			if (cache->cluster_count == N64_PILL_CACHE_CLUSTERS)
-				return FALSE;
-			cache->cluster_indices[cache->cluster_count++] = cluster_index;
-		}
 	}
 
 	cache->vertex_count = (short)result.vertex_count;
@@ -1727,16 +2083,19 @@ static boolean n64_pill_features_in_sphere(
 	struct collision_feature_list *features)
 {
 	struct collision_bsp const *bsp;
-	struct structure_bsp const *structure_bsp;
 	byte const *breakable_surface_flags;
 	struct n64_pill_cache *cache;
 	long time;
 	real reach;
 	real room;
 	real radius_squared;
+	real center_radius = radius;
+	boolean reached = n64_feature_reach.distance != 0.f;
 	boolean objects;
+	short edges_left_out = 0;
 	short index;
 
+	n64_pill_listed = FALSE;
 	if (n64_pill_caches_off ||
 		ignore_object_index == NONE ||
 		!TEST_FLAG(flags, _collision_test_structure_bit) ||
@@ -1759,7 +2118,6 @@ static boolean n64_pill_features_in_sphere(
 
 	collision_features_new(features);
 	bsp = global_collision_bsp_get();
-	structure_bsp = global_structure_bsp_get();
 	breakable_surface_flags = breakable_surface_flags_get();
 	reach = radius + 0.0625f;
 
@@ -1772,7 +2130,6 @@ static boolean n64_pill_features_in_sphere(
 		if (!n64_pill_cache_fill(
 			cache,
 			bsp,
-			structure_bsp,
 			breakable_surface_flags,
 			center,
 			reach + cache->margin))
@@ -1786,6 +2143,8 @@ static boolean n64_pill_features_in_sphere(
 			return collision_get_features_in_sphere(flags, center, radius, height, width, ignore_object_index, features);
 		}
 	}
+
+	n64_pill_listed = TRUE;
 
 	/* the walk's tests, on the kept list (collision_surface_test_sphere) */
 	radius = reach;
@@ -1802,6 +2161,12 @@ static boolean n64_pill_features_in_sphere(
 
 		if (delta_x * delta_x + delta_y * delta_y + delta_z * delta_z <= radius_squared)
 		{
+			if (reached && height > 0.f && n64_vertex_out_of_reach(&vertex->point, height, width))
+			{
+				n64_feature_reach.left_out[_collision_feature_sphere] += 2;
+				n64_feature_reach.left_out[_collision_feature_cylinder]++;
+				continue;
+			}
 			collision_features_from_vertex(bsp, cache->vertex_indices[index], NULL, height, width, NONE, features);
 		}
 	}
@@ -1824,6 +2189,11 @@ static boolean n64_pill_features_in_sphere(
 		vector_from_points3d(&vertex0->point, &vertex1->point, &edge_vector);
 		if (fast_vector_intersects_sphere(&vertex0->point, &edge_vector, center, radius))
 		{
+			if (reached && n64_edge_out_of_reach(&vertex0->point, &edge_vector, height, width))
+			{
+				edges_left_out++;
+				continue;
+			}
 			collision_features_from_edge(bsp, cache->edge_indices[index], NULL, height, width, NONE, features);
 		}
 	}
@@ -1922,9 +2292,27 @@ static boolean n64_pill_features_in_sphere(
 		object_marker_end();
 	}
 
+	/* (the edges left out whole have two cylinders and two prisms at most) */
+	if (edges_left_out != 0)
+	{
+		if (features->count[_collision_feature_cylinder] + n64_feature_reach.left_out[_collision_feature_cylinder] +
+				edges_left_out * 2 > MAXIMUM_COLLISION_FEATURES_PER_TEST ||
+			features->count[_collision_feature_prism] + n64_feature_reach.left_out[_collision_feature_prism] +
+				edges_left_out * 2 > MAXIMUM_COLLISION_FEATURES_PER_TEST)
+		{
+			n64_feature_reach_end();
+			return n64_pill_features_in_sphere(flags, center, center_radius, height, width, ignore_object_index, features);
+		}
+
+		return TRUE;
+	}
+
 	return features->count[_collision_feature_sphere] != 0 ||
 		features->count[_collision_feature_cylinder] != 0 ||
-		features->count[_collision_feature_prism] != 0;
+		features->count[_collision_feature_prism] != 0 ||
+		n64_feature_reach.left_out[_collision_feature_sphere] != 0 ||
+		n64_feature_reach.left_out[_collision_feature_cylinder] != 0 ||
+		n64_feature_reach.left_out[_collision_feature_prism] != 0;
 }
 #endif
 
@@ -1943,6 +2331,10 @@ short collision_move_pill(
 	short result = FALSE;
 	struct collision_feature_list features;
 	real_point3d center;
+#ifdef HALO_N64
+	boolean left_out;
+	boolean walk = FALSE;
+#endif
 
 	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1214, global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH);
 	global_current_collision_users[global_current_collision_user_depth++] = 7;
@@ -1952,7 +2344,9 @@ short collision_move_pill(
 	center.z = height * 0.5f + (position->z + velocity->k * 0.5f);
 
 #ifdef HALO_N64
-	if (n64_pill_features_in_sphere(
+	n64_feature_reach_begin(position, velocity);
+again:
+	if ((walk ? collision_get_features_in_sphere : n64_pill_features_in_sphere)(
 #else
 	if (collision_get_features_in_sphere(
 #endif
@@ -1981,6 +2375,17 @@ short collision_move_pill(
 			(real_vector3d *)clipped_position);
 		*clipped_velocity = *velocity;
 	}
+#ifdef HALO_N64
+	left_out = n64_feature_reach.distance != 0.f;
+	n64_feature_reach_end();
+	if (left_out && result == NONE)
+	{
+		/* (from the same place: a body that is pushed out of what it stands
+		in meets surfaces that only its list has) */
+		walk = !n64_pill_listed;
+		goto again;
+	}
+#endif
 
 	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1230, global_current_collision_user_depth > 1);
 	--global_current_collision_user_depth;

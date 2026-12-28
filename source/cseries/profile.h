@@ -32,6 +32,12 @@ enum profile_dump_format_mode
 
 /* ---------- macros */
 
+#ifdef HALO_N64
+/* nothing on the N64 can ask for a profile (elsewhere a key of the keyboard
+and the scripts do): no section is timed, and profile.c is not built */
+#define profile_enter(section) ((void)&(section))
+#define profile_exit(section) ((void)&(section))
+#else
 #define profile_enter(section)							\
 if (profile_global_enable && section.active)	\
 {														\
@@ -43,6 +49,8 @@ if (profile_global_enable && section.active)	\
 {														\
 	profile_exit_private(&section);						\
 }														\
+
+#endif
 
 /* ---------- structures */
 
@@ -65,6 +73,7 @@ struct profile_section
 	const char *name;
 	long section_index;
 	boolean active;
+#ifndef HALO_N64 /* (never timed there: above) */
 	short stack_depth;
 	long field_C;
 	unsigned __int64 entry_timebase;
@@ -82,8 +91,10 @@ struct profile_section
 	long peak_call_count;
 	byte reserved5EC[4];
 	__int64 peak_elapsed_timebase;
+#endif
 };
 
+#ifndef HALO_N64
 typedef char profile_section_size_assert[
 	sizeof(struct profile_section) == 0x5F8 ? 1 : -1];
 typedef char profile_section_recent_call_count_offset_assert[
@@ -114,6 +125,7 @@ typedef char profile_section_reserved5EC_offset_assert[
 	offsetof(struct profile_section, reserved5EC) == 0x5EC ? 1 : -1];
 typedef char profile_section_peak_elapsed_timebase_offset_assert[
 	offsetof(struct profile_section, peak_elapsed_timebase) == 0x5F0 ? 1 : -1];
+#endif
 
 /* ---------- prototypes/PROFILE.C */
 

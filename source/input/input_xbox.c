@@ -197,11 +197,13 @@ struct input_globals
 	unsigned char reserved3[2];
 	long keyboard_queue_state;
 	HANDLE keyboard_handle;
+#ifndef HALO_N64 /* no keyboard there */
 	byte key_ticks[NUMBER_OF_KEYS];
 	byte key_latches[NUMBER_OF_KEYS];
 	short buffered_key_read_index;
 	short buffered_key_write_index;
 	struct key_stroke buffered_keys[MAXIMUM_BUFFERED_KEYSTROKES];
+#endif
 };
 
 typedef char verify_raw_gamepad_state_size[
@@ -234,6 +236,7 @@ typedef char verify_input_keyboard_queue_state_offset[
 	offsetof(struct input_globals, keyboard_queue_state) == 0x230 ? 1 : -1];
 typedef char verify_input_keyboard_handle_offset[
 	offsetof(struct input_globals, keyboard_handle) == 0x234 ? 1 : -1];
+#ifndef HALO_N64
 typedef char verify_input_key_ticks_offset[
 	offsetof(struct input_globals, key_ticks) == 0x238 ? 1 : -1];
 typedef char verify_input_key_latches_offset[
@@ -246,6 +249,7 @@ typedef char verify_input_buffered_keys_offset[
 	offsetof(struct input_globals, buffered_keys) == 0x30C ? 1 : -1];
 typedef char verify_input_globals_size[
 	sizeof(struct input_globals) == 0x40C ? 1 : -1];
+#endif
 
 /* ---------- prototypes */
 
@@ -267,7 +271,9 @@ static DWORD WINAPI input_keyboard_thread(
 static struct input_globals input_globals = {0};
 #ifdef HALO_LINUX
 static long gamepad_button_down_times[MAXIMUM_GAMEPADS][NUMBER_OF_GAMEPAD_BUTTONS];
+#ifndef HALO_N64
 static long key_down_times[NUMBER_OF_KEYS];
+#endif
 #endif
 
 static const byte gamepad_analog_button_indices[NUMBER_OF_GAMEPAD_ANALOG_BUTTONS] =
@@ -294,6 +300,7 @@ static const byte gamepad_binary_button_masks[NUMBER_OF_GAMEPAD_BINARY_BUTTONS] 
 	XINPUT_GAMEPAD_RIGHT_THUMB
 };
 
+#ifndef HALO_N64
 static const short virtual_key_to_key_code[NUMBER_OF_VIRTUAL_CODES] =
 {
 	NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE,
@@ -349,6 +356,7 @@ static const short ascii_to_key_code[NUMBER_OF_ASCII_CODES] =
 	_key_p, _key_q, _key_r, _key_s, _key_t, _key_u, _key_v, _key_w,
 	_key_x, _key_y, _key_z, _key_left_bracket, _key_backslash, _key_right_bracket, _key_backquote, _key_delete
 };
+#endif
 
 /* ---------- public code */
 
@@ -401,8 +409,59 @@ static void update_hold_ticks(
 	long *down_time,
 	boolean down)
 {
-	long now = (long)system_milliseconds();
+	long now;
 
+#ifdef HALO_N64
+	/* While a game's clock runs, the N64 counts a held button in the
+	game's ticks: the original game counted reads, one a frame, and a
+	frame ran one tick. In milliseconds the count followed how long the
+	frames took: a 4-tick hold of the action button reached the weapon
+	swap's 7 on slow frames and not on fast ones, so the same input made
+	two different games (on the N64 and in the emulator (ares)). A hold
+	started in ticks keeps -1 - its tick, one started in milliseconds its
+	time (0 or more). A hold that comes from the other clock or from an
+	earlier game is counted on from this read; while held, the count never
+	goes down. */
+	if (game_time_initialized())
+	{
+		long tick = game_time_get();
+
+		if (!down)
+		{
+			*ticks = 0;
+		}
+		else if (*ticks == 0)
+		{
+			*ticks = 1;
+			*down_time = -1 - tick;
+		}
+		else
+		{
+			long held;
+
+			if (*down_time >= 0 || -1 - *down_time > tick)
+			{
+				*down_time = -1 - tick;
+			}
+			held = tick - (-1 - *down_time);
+			held = PIN(1 + held, 2, (long)UNSIGNED_CHAR_MAX);
+			if (held > *ticks)
+			{
+				*ticks = (byte)held;
+			}
+		}
+
+		return;
+	}
+#endif
+	now = (long)system_milliseconds();
+#ifdef HALO_N64
+	if (down && *ticks != 0 && *down_time < 0)
+	{
+		/* (a hold from a game's clock: on from its count) */
+		*down_time = now - ((long)(*ticks - 1) * 1000 + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND;
+	}
+#endif
 	if (!down)
 	{
 		*ticks = 0;
@@ -487,6 +546,7 @@ void input_flush(
 		input_globals.gamepad_states,
 		0,
 		sizeof(input_globals.gamepad_states));
+#ifndef HALO_N64
 	csmemset(
 		input_globals.key_ticks,
 		0,
@@ -501,6 +561,7 @@ void input_flush(
 		input_globals.buffered_keys,
 		0,
 		sizeof(input_globals.buffered_keys));
+#endif
 
 	return;
 }
@@ -572,6 +633,7 @@ boolean input_key_is_down(
 {
 	boolean result = FALSE;
 
+#ifndef HALO_N64
 	if (!input_globals.suppressed)
 	{
 		switch (key_code)
@@ -605,6 +667,7 @@ boolean input_key_is_down(
 			break;
 		}
 	}
+#endif
 
 	return result;
 }
@@ -614,6 +677,7 @@ boolean input_get_key(
 {
 	boolean result = FALSE;
 
+#ifndef HALO_N64
 	if (input_globals.buffered_key_read_index < input_globals.buffered_key_write_index)
 	{
 		match_assert(
@@ -625,6 +689,7 @@ boolean input_get_key(
 		*key = input_globals.buffered_keys[input_globals.buffered_key_read_index++];
 		result = TRUE;
 	}
+#endif
 
 	return result;
 }
@@ -1011,6 +1076,7 @@ static void input_get_device_states(
 static void input_update_keyboard_devices(
 	void)
 {
+#ifndef HALO_N64
 	{
 		unsigned long insertions;
 		unsigned long removals;
@@ -1150,6 +1216,7 @@ static void input_update_keyboard_devices(
 			}
 		}
 	}
+#endif
 
 	return;
 }
