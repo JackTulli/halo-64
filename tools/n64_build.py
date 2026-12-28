@@ -257,17 +257,20 @@ def main(argv=None):
     # online cartridges, whose games have no bots, have none), and SCREEN
     # CHEAT's, rom:/screencheat.dso (the program keeps the mode and the
     # bodies' test, port/n64/game/n64_screen_cheat_stub.c; the campaign
-    # cartridge, whose menu has no game types, has none); no
+    # cartridge, whose menu has no game types, has none), and the main
+    # menu's CONTROLS and CONTROL STYLE pages', rom:/menupages.dso (loaded
+    # while one of them shows: n64_menu.c); no
     # link-time optimisation, no small data
     # (-G0: a module reaches the program's data by address). Each module is
     # linked on its own with its one export
     module_sources = {"port/n64/src/n64_hud64.c": "hud64", "port/n64/game/n64_hud64_game.c": "hud64",
                       "port/n64/src/n64_projectiles.c": "projectiles", "port/n64/game/n64_projectiles_game.c": "projectiles",
                       "port/n64/src/n64_projectiles_full.c": "projectiles_full", "port/n64/game/n64_bots.c": "bots",
-                      "port/n64/game/n64_screen_cheat.c": "screencheat", "port/n64/src/n64_screen_cheat_draw.c": "screencheat"}
+                      "port/n64/game/n64_screen_cheat.c": "screencheat", "port/n64/src/n64_screen_cheat_draw.c": "screencheat",
+                      "port/n64/src/n64_menu_pages.c": "menupages"}
     module_exports = {"hud64": "n64_hud64_entries", "projectiles": "n64_projectiles_entries",
                       "projectiles_full": "n64_projectiles_full_entries", "bots": "n64_bots_entries",
-                      "screencheat": "n64_screen_cheat_entries"}
+                      "screencheat": "n64_screen_cheat_entries", "menupages": "n64_menu_pages_entries"}
 
     def module_flags(cflags):
         flags = [f for f in cflags.split(" ") if f not in ("-flto", "-ffat-lto-objects") and not re.fullmatch(r"-G\d+", f)]
