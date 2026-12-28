@@ -4993,6 +4993,14 @@ void objects_update(
 	boolean dont_update_object = ((game_time_get()&1)!=0) && game_players_are_double_speed();
 
 	profile_enter(section);
+#ifdef HALO_N64
+	/* (counted below: a round's start waits for them, port/n64/game/n64_game.c) */
+	{
+		extern int n64_objects_settling;
+
+		n64_objects_settling = 0;
+	}
+#endif
 
 	object_globals->active_garbage_object_count = 0;
 	
@@ -5087,6 +5095,15 @@ void objects_update(
 					{
 						n64_object_type_time[object_header->type & 15] += n64_ticks() - n64_start;
 						n64_object_type_count[object_header->type & 15]++;
+					}
+					/* (a vehicle not at rest: a round's start waits for it,
+					port/n64/game/n64_game.c) */
+					if (object_header->type == _object_type_vehicle &&
+						!TEST_FLAG(((struct object_datum *)object_header->datum)->object.flags, _object_at_rest_bit))
+					{
+						extern int n64_objects_settling;
+
+						n64_objects_settling++;
 					}
 #else
 					object_update(object_index);

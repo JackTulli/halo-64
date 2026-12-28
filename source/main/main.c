@@ -3438,6 +3438,15 @@ void main_loop(
 						render_frame = main_globals.main_menu_scenario_loaded || main_globals.halt_time_scale;
 #endif
 					render_frame &= !game_engine_running() || game_time_get()>=3;
+#ifdef HALO_N64
+					/* (and a round's first ticks, before its first picture:
+					port/n64/game/n64_game.c) */
+					{
+						extern boolean n64_game_round_held(void);
+
+						render_frame &= !n64_game_round_held();
+					}
+#endif
 
 					collision_log_continue_period(1);
 					director_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);
