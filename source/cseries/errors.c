@@ -111,11 +111,13 @@ void errors_overflow_suppression_enable(
 	return;
 }
 
+#ifndef HALO_N64
 char *error_get(
 	void)
 {
 	return error_globals.message_buffer;
 }
+#endif
 
 #ifdef HALO_LINUX
 /* The native builds keep the log open and flush each line: opening and
@@ -294,8 +296,10 @@ void error(
 	...)
 {
 	char string[1024];
+#ifndef HALO_N64
 	char *newline;
 	long new_size;
+#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\cseries\\errors.c",
@@ -347,6 +351,7 @@ void error(
 			}
 			write_to_error_file(string, TRUE);
 
+#ifndef HALO_N64 /* the log has it; no page shows it again (errors.h) */
 			new_size = csstrlen(string);
 			if (error_globals.message_buffer_size+new_size >= ERROR_MESSAGE_BUFFER_MAXIMUM_SIZE)
 			{
@@ -401,6 +406,7 @@ void error(
 					string);
 				error_globals.message_buffer_size += (short)new_size;
 			}
+#endif
 		}
 
 		if (priority == _error_immediate)

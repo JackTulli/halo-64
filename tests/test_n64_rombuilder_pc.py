@@ -111,6 +111,9 @@ class BuilderTests(unittest.TestCase):
         with patch("tools.n64.pc_prepare.validate_tools", return_value=self.tools):
             outputs = builder.run()
         self.assertEqual([p.name for p in outputs], ["halo-pc-expansion.z64"])
+        # (the PC maps' preparation takes the Xbox HUD images from the staged Xbox maps)
+        preparation = next(a for m, a in builder.calls if m == "pc_prepare")
+        self.assertEqual(Path(preparation[preparation.index("--xbox-maps") + 1]), builder.input_stage / "xbox")
         conversions = [a for m, a in builder.calls if m == "convert"]
         self.assertEqual(len(conversions), 19)
         for args in conversions:

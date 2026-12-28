@@ -145,6 +145,10 @@ void verify_item_location(
 	return;
 }
 
+#ifdef HALO_N64
+boolean n64_item_scales_stand;
+#endif
+
 boolean item_new(
 	long item_index)
 {
@@ -154,6 +158,9 @@ boolean item_new(
 		FLAG(_object_static_lighting_recompute_bit);
 	item->item.last_owned_time = game_time_get();
 	item->item.ignore_object_index = NONE;
+#ifdef HALO_N64
+	n64_item_scales_stand = FALSE;
+#endif
 
 	return TRUE;
 }
@@ -180,6 +187,9 @@ void item_in_unit_inventory(
 {
 	struct item_datum *item = item_get(item_index);
 
+#ifdef HALO_N64
+	n64_item_scales_stand = FALSE;
+#endif
 	if (owner_unit_index != NONE)
 	{
 		struct unit_datum *unit = unit_get(owner_unit_index);
@@ -746,10 +756,13 @@ boolean item_update(
 							0.05f,
 							&new_position);
 					}
+#ifndef HALO_N64
+					/* (its answer is never used) */
 					collision_test_point(
 						ITEM_UPDATE_COLLISION_TEST_FLAGS,
 						&new_position,
 						item_index);
+#endif
 				}
 			}
 

@@ -285,15 +285,8 @@ symbols in this file:
 enum
 {
 	MAXIMUM_PROFILE_SECTIONS = 256,
-#ifdef HALO_N64
-	/* (a frame's ticks past these are counted in the last: the N64 runs at
-	most seven a frame, and the 150 timers of the nine frames kept were 32
-	KB of the 40 the profiler's globals took) */
-	MAXIMUM_GAME_TICKS_PER_FRAME = 8,
-#else
 	MAXIMUM_GAME_TICKS_PER_FRAME = 150,
-#endif
-#if defined(HALO_XBOX) || defined(HALO_N64)
+#ifdef HALO_XBOX
 	/* the console's memory: a short history (every index is taken modulo
 	this, and the dump looks three frames back) */
 	MAXIMUM_PROFILE_FRAMES = 8,
@@ -1530,14 +1523,6 @@ void profile_frame_end(
 	}
 #endif
 
-#ifdef HALO_N64
-	/* (the history is read by the frame dumps alone on the N64 -- the
-	profile's displays, the graph and the stalls, are left out with the
-	scripts that could turn them on -- so a frame goes into it only while a
-	dump may read it: otherwise a copy of 984 bytes a frame, most of it into
-	cache lines the copy had to read first) */
-	if (profile_dump_frames || profile_dump_lost_frames)
-#endif
 	profile_globals.frames[profile_globals.current_frame_history_index] = profile_globals.current_frame;
 
 	profile_globals.current_frame_history_count = MAX(profile_globals.current_frame_history_count, profile_globals.current_frame_history_index+1);
