@@ -49,7 +49,6 @@ enum
 
 enum
 {
-	_object_function2_active_bit = 2,
 	_object_runtime_unit_cannot_open_doors_automatically_bit = 14,
 };
 
@@ -250,7 +249,7 @@ boolean machine_update(
 				struct unit_definition *unit_definition = unit_definition_get(unit->definition_index);
 				boolean can_open = TRUE;
 
-				if (TEST_FLAG(*((byte *)unit + 0xb6), _object_function2_active_bit) ||
+				if (TEST_FLAG(unit->object.damage_flags, _object_dead_bit) ||
 					TEST_FLAG(*(unsigned long *)((byte *)unit_definition + 0x17c), _object_runtime_unit_cannot_open_doors_automatically_bit))
 				{
 					can_open = FALSE;
