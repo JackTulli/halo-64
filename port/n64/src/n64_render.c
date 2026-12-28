@@ -725,6 +725,8 @@ void n64_render_set_clear_color(unsigned long rgb)
 static void load_models(const char *map_name);
 static void load_level_horizon(const char *level_path);
 static void free_horizon_modes(void);
+static unsigned long horizon_bytes(void);
+static int horizon_give_way(unsigned long bytes);
 static void flush_draws(void);
 static void standin_load(const char *map_name);
 static void standin_unload(void);
@@ -1597,8 +1599,10 @@ static int display_fits(int width, int height, int count)
 	int fits = 1;
 
 	count = count < 4 ? count : 4;
-	if (n64_heap_free() + display_own_blocks() < (unsigned long)count * (size + 8) + hud_detail_models_room() +
-		(height > 240 ? INTERLACED_HEADROOM : 0))
+	unsigned long free_bytes = n64_heap_free() + display_own_blocks(),
+		need = (unsigned long)count * (size + 8) + hud_detail_models_room() + (height > 240 ? INTERLACED_HEADROOM : 0);
+
+	if (free_bytes < need && !horizon_give_way(need - free_bytes))
 		return 0;
 	for (int i = 0; i < count && fits; i++)
 		fits = (blocks[i] = memalign(64, size)) != NULL;
@@ -1712,7 +1716,7 @@ static int try_hud_detail(void)
 			else
 				on_heap += sizes[i] + 8;
 		}
-		if (free_bytes < on_heap + need)
+		if (free_bytes < on_heap + need && !horizon_give_way(on_heap + need - free_bytes))
 		{
 			debugf("n64: no room for the HUD at 640x240 on this map: it would leave the models %lu KB, they need %lu KB\n",
 				free_bytes > on_heap ? (free_bytes - on_heap) / 1024 : 0, need / 1024);
@@ -1777,7 +1781,7 @@ static int hud_detail_may_fit(void)
 
 	n64_map_home_free_part(&home_size);
 	return n64_heap_free() + display_own_blocks() + models.loaded_bytes + models.texture_bytes + (home_in_use ? 0 : GAME_DISPLAY_BYTES) +
-		home_size >= needed;
+		horizon_bytes() + home_size >= needed;
 }
 
 /* The game's display in more detail, the first of these the map leaves

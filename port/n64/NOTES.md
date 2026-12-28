@@ -122,7 +122,9 @@ running notebook. Paths are relative to `source/`.
 - Three and four players get the hills only on a machine that draws faster than
   the N64 (`n64_render_slow`), four not at 640 pixels across.
 - The hills are loaded only where the models keep 256 KB (`HORIZON_HEAP_MARGIN`).
-  A level without them, or with a file of another level, is drawn as before.
+  The screen's resolution comes before them: a display that has too little room
+  because of them alone has theirs (`horizon_give_way`). A level without them, or
+  with a file of another level, is drawn as before.
 - Marks (bullet holes, scorch, blood) fade out where a view without hills ends:
   past it each is a pixel or two, and a fight leaves dozens.
 - "debug_no_horizon": the level without its hills.

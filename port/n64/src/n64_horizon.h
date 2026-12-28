@@ -154,6 +154,27 @@ static void free_horizon_modes(void)
 	}
 }
 
+/* the heap that the hills hold */
+static unsigned long horizon_bytes(void)
+{
+	return level.horizon ? malloc_usable_size(level.horizon) : 0;
+}
+
+/* The screen's resolution comes before the hills: a display that is so many
+bytes short of its room, and that their room is enough for, has it (the RSP is
+done with them). The game goes on as in a level without. 1 if given */
+static int horizon_give_way(unsigned long bytes)
+{
+	if (horizon_bytes() < bytes || !level.horizon)
+		return 0;
+	free_horizon_modes();
+	free(level.horizon);
+	level.horizon = NULL;
+	renderer.horizon = 0;
+	debugf("n64: horizon: given back for the display's resolution\n");
+	return 1;
+}
+
 /* tools/n64/level_horizon.py Surfaces.check: FNV-1a over the batch table */
 static uint32_t horizon_level_check(void)
 {
