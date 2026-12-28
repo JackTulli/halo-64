@@ -73,6 +73,14 @@ static int round_even(float v)
 	return r;
 }
 
+/* the design's margin from a screen edge (n64_hud64_draw): 3% of the canvas
+plus HUD INSET, in the canvas's pixels (design: the inset's canvas, 320
+across or 240 down) */
+static int design_margin(int size, int inset, float design)
+{
+	return round_even(size * 0.03f + inset * size / design);
+}
+
 /* ---------- the texture groups */
 
 #define HUD64_CONTEXTS 16
@@ -654,16 +662,17 @@ static int ticks_drawn(int n, float value)
 	return k;
 }
 
-/* a texture drawn shorter by dx texels and h texels tall (its top rows):
-its columns to the seam, then its right end moved left by dx (a panel or a
-plate whose middle only its length changes, hud64_gen.py) */
-HOT static void draw_ref_short(const struct hud64_ref *ref, int x, int y, uint32_t prim, int alpha, int dx, int cut, int h)
+/* a texture's texel rows t0 to t0 + h drawn shorter by dx texels, at their
+own place under y: its columns to the seam, then its right end moved left by
+dx (a panel or a plate whose middle only its length changes, hud64_gen.py) */
+HOT static void draw_ref_rows(const struct hud64_ref *ref, int x, int y, uint32_t prim, int alpha, int dx, int cut,
+	int t0, int h)
 {
 	const surface_t *t = texture(ref->tex);
 
-	if (!t)
+	if (!t || h <= 0)
 		return;
-	if (dx == 0 && h == t->height)
+	if (dx == 0 && t0 == 0 && h == t->height)
 	{
 		draw_ref(ref, x, y, prim, 0, 0, alpha, 0, 0);
 		return;
@@ -673,13 +682,20 @@ HOT static void draw_ref_short(const struct hud64_ref *ref, int x, int y, uint32
 	else
 		set_rdp_mode(ia_mode(t, alpha)), set_colours(prim, alpha, prim);
 	upload(t);
+	y += t0 * ref->scale;
 	if (dx == 0)
 	{
-		rectangle(x, y, 0, 0, t->width, h, ref->scale, 0, 0);
+		rectangle(x, y, 0, t0, t->width, h, ref->scale, 0, 0);
 		return;
 	}
-	rectangle(x, y, 0, 0, cut, h, ref->scale, 0, 0);
-	rectangle(x + cut * ref->scale, y, cut + dx, 0, t->width - cut - dx, h, ref->scale, 0, 0);
+	rectangle(x, y, 0, t0, cut, h, ref->scale, 0, 0);
+	rectangle(x + cut * ref->scale, y, cut + dx, t0, t->width - cut - dx, h, ref->scale, 0, 0);
+}
+
+/* (its top h rows) */
+HOT static void draw_ref_short(const struct hud64_ref *ref, int x, int y, uint32_t prim, int alpha, int dx, int cut, int h)
+{
+	draw_ref_rows(ref, x, y, prim, alpha, dx, cut, 0, h);
 }
 
 /* the plate under a round grid, sized to the slots the magazine draws (a
@@ -689,18 +705,36 @@ that leaves the design's margin past the grid's last column, the margin;
 texels.
 The full plate's top rows, a row of ticks fewer each a pitch down fewer;
 under one row's worth, its left part to the seam and its right end moved
-left by the unused columns */
+left by the unused columns. A last row the magazine fills only in part
+(12 rounds on a grid of 10 a row) has its own band of the plate only as
+long as its slots: the plate never reaches past the magazine's last round,
+so no backing reads as a round the weapon does not hold: the whole rows'
+plate as for a magazine of whole rows, then the texel rows below them -- the
+last row's band -- shortened to its slots */
 static void draw_plate(int key, const int16_t *g, int x, int y, int slots)
 {
 	const struct hud64_ref *ref = &draw.m.set->ref[key];
 	const surface_t *t = texture(ref->tex);
-	int cols, rows;
+	int cols, rows, full, part, h, split;
 
 	if (!t || slots <= 0)
 		return;
 	cols = slots < g[1] ? slots : g[1];
 	rows = (slots + g[1] - 1) / g[1];
-	draw_ref_short(ref, x, y, HUD64_PLATE, 255, g[6] + (g[1] - cols) * g[3], g[5], t->height - (g[2] - rows) * g[4]);
+	full = slots / g[1];
+	part = slots - full * g[1];
+	h = t->height - (g[2] - rows) * g[4];
+	if (full == 0 || part == 0)
+	{
+		draw_ref_short(ref, x, y, HUD64_PLATE, 255, g[6] + (g[1] - cols) * g[3], g[5], h);
+		return;
+	}
+	split = t->height - (g[2] - full) * g[4];
+	draw_ref_rows(ref, x, y, HUD64_PLATE, 255, g[6], g[5], 0, split);
+	/* (the last row's seam a texel further left for each row above it, as the band leans:
+	the first row's seam would keep texels past a short band's end) */
+	draw_ref_rows(ref, x, y, HUD64_PLATE, 255, g[6] + (g[1] - part) * g[3], g[5] - full > 0 ? g[5] - full : 0, split,
+		h - split);
 }
 
 /* ---------- text */
@@ -1467,7 +1501,10 @@ static void ammo_full(const struct n64_hud64_state *st, int L, int Tp)
 {
 	const struct hud64_set *set = draw.m.set;
 	const struct hud64_layout *ly = &set->layout;
-	int ny = Tp + ly->full_num_dy, x, gx;
+	/* (px: the round grid's plate -- and a battery's or a vehicle gun's bar
+	on it -- under the panel's bottom corners, moved left by the panel's lean
+	(hud64_gen.py full_pip_lean), so that it continues the panel's slant) */
+	int ny = Tp + ly->full_num_dy, x, gx, px = L - ly->full_pip_lean;
 
 	if (st->show_ammo && st->ammo_infinite)
 	{
@@ -1476,10 +1513,10 @@ static void ammo_full(const struct n64_hud64_state *st, int L, int Tp)
 
 		glyph(FACE_N8, '~', L + ly->full_num_dx, ny, HUD64_NUMBER, 255);
 		if (st->ammo_kind == N64_HUD64_BATTERY && st->show_heat)
-			card_bar(HUD64_METER_HEAT, HUD64_REF_PLATE, ly->full_plate, ly->full_heat, L, Tp + ly->full_ticks_dy, card_w,
+			card_bar(HUD64_METER_HEAT, HUD64_REF_PLATE, ly->full_plate, ly->full_heat, px, Tp + ly->full_ticks_dy, card_w,
 				st, 0);
 		else if (st->show_cooldown)
-			card_bar(HUD64_METER_HEAT, HUD64_REF_PLATE, ly->full_plate, ly->full_heat, L, Tp + ly->full_ticks_dy, card_w,
+			card_bar(HUD64_METER_HEAT, HUD64_REF_PLATE, ly->full_plate, ly->full_heat, px, Tp + ly->full_ticks_dy, card_w,
 				st, 1);
 	}
 	else if (st->show_ammo)
@@ -1502,9 +1539,9 @@ static void ammo_full(const struct n64_hud64_state *st, int L, int Tp)
 		}
 		/* (a battery: its percent alone, no round grid) */
 		if (st->ammo_kind == N64_HUD64_ROUNDS)
-			round_grid(HUD64_METER_TICKS, HUD64_REF_PLATE, ly->full_plate, L, ty, st);
+			round_grid(HUD64_METER_TICKS, HUD64_REF_PLATE, ly->full_plate, px, ty, st);
 		else if (st->show_heat)
-			heat_bar(HUD64_METER_HEAT, HUD64_REF_PLATE, ly->full_plate, ly->full_heat, L, ty, st);
+			heat_bar(HUD64_METER_HEAT, HUD64_REF_PLATE, ly->full_plate, ly->full_heat, px, ty, st);
 	}
 	gx = L + ly->full_gren_dx;
 	if (!st->show_grenades)
@@ -1522,7 +1559,8 @@ static void ammo_split(const struct n64_hud64_state *st, int L, int Tp, int R)
 {
 	const struct hud64_set *set = draw.m.set;
 	const struct hud64_layout *ly = &set->layout;
-	int ny = Tp + ly->split_num_dy, gx;
+	/* (px: as ammo_full's, with split_pip_lean) */
+	int ny = Tp + ly->split_num_dy, gx, px = L - ly->split_pip_lean;
 	/* (the ammunition count a unit clear of the frag icon, the grenade
 	panel a unit wider -- unless that brings it closer to the shield panel
 	than the panels' gap, in a view narrower than split_gren_room (HUD
@@ -1536,10 +1574,10 @@ static void ammo_split(const struct n64_hud64_state *st, int L, int Tp, int R)
 
 		glyph(FACE_N7, '~', L + ly->split_num_dx, ny, HUD64_NUMBER, 255);
 		if (st->ammo_kind == N64_HUD64_BATTERY && st->show_heat)
-			card_bar(HUD64_METER_HEAT4, HUD64_REF_PLATE4, ly->split_plate, ly->split_heat, L, Tp + ly->split_ticks_dy,
+			card_bar(HUD64_METER_HEAT4, HUD64_REF_PLATE4, ly->split_plate, ly->split_heat, px, Tp + ly->split_ticks_dy,
 				card_w, st, 0);
 		else if (st->show_cooldown)
-			card_bar(HUD64_METER_HEAT4, HUD64_REF_PLATE4, ly->split_plate, ly->split_heat, L, Tp + ly->split_ticks_dy,
+			card_bar(HUD64_METER_HEAT4, HUD64_REF_PLATE4, ly->split_plate, ly->split_heat, px, Tp + ly->split_ticks_dy,
 				card_w, st, 1);
 	}
 	else if (st->show_ammo)
@@ -1555,9 +1593,9 @@ static void ammo_split(const struct n64_hud64_state *st, int L, int Tp, int R)
 		if (st->ammo_kind == N64_HUD64_BATTERY)
 			glyph(FACE_N7, '%', x + ly->split_num_gap, ny, HUD64_NUMBER, 255);
 		if (st->ammo_kind == N64_HUD64_ROUNDS)
-			round_grid(HUD64_METER_TICKS4, HUD64_REF_PLATE4, ly->split_plate, L, ty, st);
+			round_grid(HUD64_METER_TICKS4, HUD64_REF_PLATE4, ly->split_plate, px, ty, st);
 		else if (st->show_heat)
-			heat_bar(HUD64_METER_HEAT4, HUD64_REF_PLATE4, ly->split_plate, ly->split_heat, L, ty, st);
+			heat_bar(HUD64_METER_HEAT4, HUD64_REF_PLATE4, ly->split_plate, ly->split_heat, px, ty, st);
 	}
 	gx = L + ly->split_gren_dx;
 	if (!st->show_grenades)
@@ -1683,25 +1721,25 @@ static void shield(const struct n64_hud64_state *st, int R, int Tp, int split)
 }
 
 /* Halo's motion tracker, which Halo draws with either style (ORIGINAL's
-tracker art, which the player knows), its box in the canvas's
-pixels as the port places Halo's HUD (hud64_gen.py trk_*): its corner a
-fixed distance in from the view's edges (more from a screen edge) and
-HUD INSET, its size Halo's (smaller from 2 players), squeezed to 0.75
-about the view's middle in WIDESCREEN. The design's parts keep out of it */
-static void tracker_box(int x0, int y0, int x1, int y1, int views, int inset, int box[4])
+tracker art, which the player knows): Halo's place for its box, in the
+canvas's pixels as the port places Halo's HUD (hud64_gen.py trk_*): its
+corner a fixed distance in from the view's edges (more from a screen edge)
+and HUD INSET, its size Halo's (smaller from 2 players), squeezed to 0.75
+about the view's middle in WIDESCREEN. lr: the box's left and right; *left:
+its left without the squeeze */
+static void halo_tracker(int x0, int x1, int y1, int views, int inset, float lr[2], float *left, int *bottom)
 {
 	const struct hud64_set *set = draw.m.set;
 	const struct hud64_layout *ly = &set->layout;
 	int size = ly->trk_size[views > 1], s = set->s;
-	int left = x0 + (x0 == 0 ? ly->trk_edge[0] : ly->trk_edge[1]) + inset * s;
-	int bottom = y1 - (y1 >= draw.m.canvas_h ? ly->trk_edge[2] : ly->trk_edge[3]) - inset * s;
-	float l = (float)left, r = (float)(left + size);
+	int edge = x0 + (x0 == 0 ? ly->trk_edge[0] : ly->trk_edge[1]) + inset * s;
+	float l = (float)edge, r = (float)(edge + size);
 	/* the canvas against the set's design width: below 1 in a narrow frame
 	(ULTRA's 512x480, HIGH DETAIL's 520- and 480-wide fallbacks, which take
 	the 75%-wide sets) */
 	float k = (float)draw.m.canvas_w / (320.f * s), squeeze = n64_render_hud_squeeze();
 
-	(void)y0;
+	*bottom = y1 - (y1 >= draw.m.canvas_h ? ly->trk_edge[2] : ly->trk_edge[3]) - inset * s;
 	/* as Halo places its HUD (n64_hud_game.c hud_x): scaled across with the
 	frame from its left edge -- in a narrow frame -- then, WIDESCREEN,
 	squeezed about the view's middle (a narrow frame squeezed instead of
@@ -1711,6 +1749,7 @@ static void tracker_box(int x0, int y0, int x1, int y1, int views, int inset, in
 		l = x0 + (l - x0) * k;
 		r = l + size * k;
 	}
+	*left = l;
 	if (squeeze != 1.f)
 	{
 		float c = (x0 + x1) * 0.5f;
@@ -1718,11 +1757,117 @@ static void tracker_box(int x0, int y0, int x1, int y1, int views, int inset, in
 		l = c + (l - c) * squeeze;
 		r = c + (r - c) * squeeze;
 	}
-	draw.trk_l = l, draw.trk_r = r;
-	box[0] = (int)floorf(l + 0.5f);
-	box[2] = (int)ceilf(r);
-	box[3] = bottom;
-	box[1] = bottom - size;
+	lr[0] = l, lr[1] = r;
+}
+
+HOT static int label_place(const int box[4], int views, int vx0, int vy0, int vx1, int vy1, int *x, int *top, int *mdx,
+	int *mdy);
+
+/* the style's place for Halo's tracker, as for its own corner parts: the
+design's parts are not drawn in toward the view's middle in WIDESCREEN, so
+neither is the tracker -- its squeezed box (round on the wide screen) keeps
+the left edge it has without the squeeze -- and at 1-2 players its lowest
+row (the box's, or the range label's where the label hangs below the box)
+is level with the score's lowest row (its bar's), as if the score were
+shown; at 3-4 players the score is drawn on the tracker's line. The game's
+HUD draws Halo's tracker moved by the difference, whole screen pixels
+(n64_hud64_game_tracker_shift): dx across, dy down. Its box in the
+canvas's pixels, and at 1-2 players the range label's place for it
+(label_place, which ran every frame before); kept for each view until
+the layout changes (the mode, the players, HUD INSET, WIDESCREEN, the
+view's rectangle). The design's parts keep out of it */
+struct tracker_place
+{
+	int key[11], box[4], dx, dy;
+	float l, r;
+	/* (label_place's answer for the box: the label's left and top, 1 if
+	clear of the circle) */
+	int label_x, label_top, label_clear;
+};
+
+static const struct tracker_place *tracker_box(int x0, int y0, int x1, int y1, int views, int inset)
+{
+	static struct tracker_place places[4];
+	static int next;
+	const struct hud64_set *set = draw.m.set;
+	const struct hud64_layout *ly = &set->layout;
+	const struct hud64_arrangement *ar = &hud64_arrangements[views < 1 ? 1 : views > 4 ? 4 : views];
+	int key[11] = {draw.m.set_index, draw.m.canvas_w, draw.m.canvas_h, draw.m.xs, views, inset,
+		(int)(n64_render_hud_squeeze() * 1000.f), x0, y0, x1, y1};
+	int i, bottom, size = ly->trk_size[views > 1], xs = draw.m.xs;
+	float lr[2], unsqueezed, move;
+	struct tracker_place *p;
+
+	for (i = 0; i < 4 && memcmp(places[i].key, key, sizeof(key)); i++)
+		;
+	if (i < 4)
+	{
+		p = &places[i];
+		draw.trk_l = p->l, draw.trk_r = p->r;
+		return p;
+	}
+	p = &places[next];
+	next = (next + 1) & 3;
+	memset(p, 0, sizeof(*p));
+	memcpy(p->key, key, sizeof(key));
+	halo_tracker(x0, x1, y1, views, inset, lr, &unsqueezed, &bottom);
+	/* (across, whole screen pixels: Halo's art drawn as it is, moved) */
+	move = (float)(int)floorf((unsqueezed - lr[0]) * xs + 0.5f) / xs;
+	p->dx = (int)(move * xs);
+	p->l = lr[0] + move, p->r = lr[1] + move;
+	p->box[0] = (int)floorf(p->l + 0.5f);
+	p->box[2] = (int)ceilf(p->r);
+	p->box[3] = bottom;
+	p->box[1] = bottom - size;
+	draw.trk_l = p->l, draw.trk_r = p->r;
+	if (!ar->split)
+	{
+		/* (the score's lowest row: score() draws its last bar score_bar_dy
+		under its baseline, score_base_dy over the design's bottom, the
+		outer edge's HUD INSET in it; the bar's height from the tables, not
+		its texture, which may not be loaded yet -- label_halo runs before
+		the context loads) */
+		int my = design_margin(draw.m.canvas_h, inset, 240.f);
+		int B = y1 >= draw.m.canvas_h ? draw.m.canvas_h - my : y1 - ly->gap;
+		const int16_t *ink = xs > 1 ? ly->lbl_wink : ly->lbl_ink;
+		int target = B - ly->score_base_dy + ly->score_bar_dy + ly->score_bar_h, low, last = -1, mdx, mdy;
+		int label = ar->sensor_label && face(FACE_LBL, 0);
+
+		/* (the label's last row of ink: label_clear's rows) */
+		for (int k = 0; k < ink[1]; k++)
+			if (ink[2 + 2 * k] <= ink[3 + 2 * k])
+				last = ink[0] + k;
+		/* (the label's place depends on the box's -- the view's edges: at
+		most a few passes) */
+		for (int pass = 0; pass < 3; pass++)
+		{
+			low = p->box[3];
+			if (label)
+				p->label_clear = label_place(p->box, views, x0, y0, x1, y1, &p->label_x, &p->label_top, &mdx, &mdy);
+			if (p->label_clear && last >= 0 && p->label_top + last + 1 > low)
+				low = p->label_top + last + 1;
+			if (low == target)
+				break;
+			p->dy += target - low;
+			p->box[1] += target - low;
+			p->box[3] += target - low;
+			/* (the label for the box as it now is, if no pass follows) */
+			if (label && pass == 2)
+				p->label_clear = label_place(p->box, views, x0, y0, x1, y1, &p->label_x, &p->label_top, &mdx, &mdy);
+		}
+	}
+	return p;
+}
+
+/* (n64_hud64_game.c, before Halo's tracker: the style's move of it -- the
+view's HUD rectangle, n64_hud_view_rect, in the display's pixels) */
+void n64_hud64_tracker_shift(const int rect[4], int views, int *dx, int *dy)
+{
+	const struct tracker_place *p;
+
+	current_mode(&draw.m);
+	p = tracker_box(rect[0] / draw.m.xs, rect[1], rect[2] / draw.m.xs, rect[3], views, n64_hud_inset());
+	*dx = p->dx, *dy = p->dy;
 }
 
 /* the tracker's range label, at Halo's place but never over the tracker's
@@ -1756,7 +1901,8 @@ HOT static int label_clear(const int16_t *ink, int X, int Y, const float c[4], c
 	return 1;
 }
 
-HOT static int label_place(const int box[4], int views, int vx0, int vy0, int vx1, int vy1, int *x, int *top, int *mdx, int *mdy)
+HOT static int label_place(const int box[4], int views, int vx0, int vy0, int vx1, int vy1, int *x, int *top, int *mdx,
+	int *mdy)
 {
 	const struct hud64_set *set = draw.m.set;
 	const struct hud64_layout *ly = &set->layout;
@@ -1828,23 +1974,22 @@ HOT static int label_halo(int views)
 		return result;
 	for (int v = 0; v < views && !result; v++)
 	{
-		int y0 = v * m.canvas_h / views, y1 = (v + 1) * m.canvas_h / views, box[4], x, top, dx, dy;
+		int y0 = v * m.canvas_h / views, y1 = (v + 1) * m.canvas_h / views;
 
-		tracker_box(0, y0, m.canvas_w, y1, views, inset, box);
-		result = !label_place(box, views, 0, y0, m.canvas_w, y1, &x, &top, &dx, &dy);
+		result = !tracker_box(0, y0, m.canvas_w, y1, views, inset)->label_clear;
 	}
 	return result;
 }
 
-HOT static void range_label(const int box[4], int views, int vx0, int vy0, int vx1, int vy1)
+HOT static void range_label(const struct tracker_place *p)
 {
 	static const char text[] = "15m";
 	const struct hud64_face *f = face(FACE_LBL, 0);
-	int x, top, dx, dy;
+	/* (label_place's answer, kept with the tracker's place) */
+	int x = p->label_x, top = p->label_top;
 
 	if (!f)
 		return;
-	label_place(box, views, vx0, vy0, vx1, vy1, &x, &top, &dx, &dy);
 	for (int i = 0; text[i]; i++)
 	{
 		const struct hud64_glyph *g = glyph_of(f, text[i]);
@@ -2404,7 +2549,8 @@ void n64_hud64_draw(const struct n64_hud64_state *st, int x0, int y0, int x1, in
 	const struct hud64_set *set;
 	const struct hud64_layout *ly;
 	const struct hud64_face *f;
-	int W, H, inset = n64_hud_inset(), mx, my, L, Tp, R, B, n, box[4];
+	int W, H, inset = n64_hud_inset(), mx, my, L, Tp, R, B, n;
+	const struct tracker_place *trk;
 
 	current_mode(&draw.m);
 	draw.rdp_mode = MODE_NONE;
@@ -2423,14 +2569,14 @@ void n64_hud64_draw(const struct n64_hud64_state *st, int x0, int y0, int x1, in
 	x1 /= draw.m.xs;
 	/* the design's rectangle: 3% from the screen's edges plus HUD INSET at
 	the outer edges only, 5 pixels (240 lines) from the inner ones */
-	mx = round_even(W * 0.03f + inset * W / 320.f);
-	my = round_even(H * 0.03f + inset * H / 240.f);
+	mx = design_margin(W, inset, 320.f);
+	my = design_margin(H, inset, 240.f);
 	L = x0 == 0 ? mx : x0 + ly->gap;
 	Tp = y0 == 0 ? my : y0 + ly->gap;
 	R = x1 >= W ? W - mx : x1 - ly->gap;
 	B = y1 >= H ? H - my : y1 - ly->gap;
-	/* Halo's motion tracker (Halo draws it) */
-	tracker_box(x0, y0, x1, y1, views, inset, box);
+	/* Halo's motion tracker (Halo draws it, at the style's place) */
+	trk = tracker_box(x0, y0, x1, y1, views, inset);
 	rdpq_sync_pipe();
 	if (!ar->split)
 	{
@@ -2447,7 +2593,7 @@ void n64_hud64_draw(const struct n64_hud64_state *st, int x0, int y0, int x1, in
 			shield(st, R, Tp, 0);
 		/* (not where the frame shows Halo's own -- label_halo) */
 		if (st->show_sensor && ar->sensor_label && !n64_hud64_label_halo)
-			range_label(box, views, x0, y0, x1, y1);
+			range_label(trk);
 		/* (the messages keep their place without the score) */
 		sc_w = column;
 		if (ar->score_words)
@@ -2463,7 +2609,7 @@ void n64_hud64_draw(const struct n64_hud64_state *st, int x0, int y0, int x1, in
 		}
 		if (st->show_score)
 			score(st, R, B, ar->score_words, column);
-		tx = box[2] + ly->full_msg_dx;
+		tx = trk->box[2] + ly->full_msg_dx;
 		n = view_lines(st, msgs, lines, R - sc_w - ly->full_msg_gap - tx, ar, ar->message_lines);
 		/* (a word wider than the room stops short of the score; with no
 		score shown, nowhere, as in v0.7.0) */
@@ -2477,8 +2623,8 @@ void n64_hud64_draw(const struct n64_hud64_state *st, int x0, int y0, int x1, in
 		aim zone (the view's reticle box, 16% of its height, and 8 lines of
 		240 under it: no message over the aim), at most the arrangement's
 		(the tracker and the score kept low, where ORIGINAL has them) */
-		int bottom = box[3], vy = (y0 + y1) / 2, clear = vy + (int)lroundf((y1 - y0) * 0.08f) + ly->aim_clear;
-		int top = bottom - ly->msg_base_dy - f->cap - set->s, keep = 0, tx = box[2] + ly->full_msg_dx, sc_w;
+		int bottom = trk->box[3], vy = (y0 + y1) / 2, clear = vy + (int)lroundf((y1 - y0) * 0.08f) + ly->aim_clear;
+		int top = bottom - ly->msg_base_dy - f->cap - set->s, keep = 0, tx = trk->box[2] + ly->full_msg_dx, sc_w;
 
 		while (keep < ar->message_lines && top - keep * ly->pitch >= clear)
 			keep++;

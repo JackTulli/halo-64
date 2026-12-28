@@ -44,6 +44,11 @@ struct n64_meter_parameters
 	real gradient;
 };
 
+/* (HUD STYLE 64: Halo's motion tracker moved to the style's place, whole
+pixels across and down, while hud_unit.c draws it -- n64_hud_game_shift;
+else 0) */
+static real shift_x, shift_y;
+
 /* the game's 640x480 layout in the N64's pixels (half, at 320x240): across,
 squeezed about the view's middle with the anamorphic picture
 (n64_render_hud_squeeze); without it, the same scaling as before to the bit */
@@ -55,15 +60,27 @@ static real hud_x(
 	real middle;
 
 	if (squeeze == 1.f)
-		return x * scale;
+		return x * scale + shift_x;
 	middle = (render.camera.viewport_bounds.x0 + render.camera.viewport_bounds.x1) * 0.5f * scale;
-	return middle + (x * scale - middle) * squeeze;
+	return middle + (x * scale - middle) * squeeze + shift_x;
 }
 
 static real hud_y(
 	real y)
 {
-	return y * n64_render_layout_scale_y();
+	return y * n64_render_layout_scale_y() + shift_y;
+}
+
+/* (hud_unit.c) the next draws moved by whole pixels of the view's HUD --
+Halo's motion tracker at HUD STYLE 64's place (n64_hud64_game_tracker_shift);
+0, 0 after it */
+void n64_hud_game_shift(
+	int dx,
+	int dy)
+{
+	shift_x = (real)dx;
+	shift_y = (real)dy;
+	return;
 }
 
 void *_texture_cache_bitmap_get_hardware_format(
