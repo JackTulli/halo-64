@@ -2993,6 +2993,13 @@ void main_framerate_render(
 void halt_and_catch_fire(
 	void)
 {
+#ifdef HALO_N64
+	/* the crash screen, with the backtrace (port/n64/src/n64_main.c): what
+	would draw the page below is left out of the N64 build */
+	extern void n64_fatal(const char *text);
+
+	n64_fatal("the game stopped (see the log above)");
+#else
 	short gamepad_index;
 	long font_tag_index;
 	struct scenario *scenario;
@@ -3105,6 +3112,7 @@ void halt_and_catch_fire(
 	}
 
 	exit(0);
+#endif
 	return;
 }
 
@@ -3450,6 +3458,15 @@ void main_loop(
 						render_frame = main_globals.main_menu_scenario_loaded || main_globals.halt_time_scale;
 #endif
 					render_frame &= !game_engine_running() || game_time_get()>=3;
+#ifdef HALO_N64
+					/* (and a round's first ticks, before its first picture:
+					port/n64/game/n64_game.c) */
+					{
+						extern boolean n64_game_round_held(void);
+
+						render_frame &= !n64_game_round_held();
+					}
+#endif
 
 					collision_log_continue_period(1);
 					director_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);

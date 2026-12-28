@@ -192,6 +192,9 @@ static game_state_before_load_proc before_load_procs[] =
 
 static game_state_after_load_proc after_load_procs[] =
 {
+#ifdef HALO_N64
+	n64_objects_of_type_make,
+#endif
 	scenario_reload_structure_bsp_if_necessary,
 	sound_stop_all,
 	game_sound_restore,
@@ -201,9 +204,15 @@ static game_state_after_load_proc after_load_procs[] =
 	recorded_animations_clear_debug_storage,
 	ai_debug_initialize_for_new_map,
 	structure_detail_objects_flush,
+#ifdef HALO_N64
+	n64_object_poses_forget,
+#endif
 	game_state_set_revert_time,
 	player_control_fix_for_loaded_game_state,
 	director_initialize_for_saved_game,
+#ifdef HALO_N64
+	n64_still_objects_forget,
+#endif
 	scripted_hud_messages_clear
 };
 

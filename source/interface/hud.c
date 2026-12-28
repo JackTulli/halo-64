@@ -991,6 +991,8 @@ void hud_autosave(
 (n64_render_game.c) */
 extern void n64_render_frustum_needed(void);
 extern float n64_render_hud_squeeze(void);
+/* (N64) a pause screen covers this frame (n64_render.c) */
+extern int n64_render_pause_covered(void);
 /* (N64) 0 where a sphere is certainly not in the view (n64_render_game.c) */
 extern int n64_render_view_may_see(real_point3d const *center, real radius);
 
@@ -1401,7 +1403,13 @@ void hud_n64_draw_players(
 			continue;
 		if (!mate->sphere_known)
 		{
+			/* (a teammate in a vehicle drawn moved between its physics steps:
+			his marker, and the sphere it is culled by, moved with him --
+			port/n64/game/n64_vehicle_smooth.c) */
+			extern void n64_vehicle_smooth_point(long object_index, float *point);
+
 			object_get_bounding_sphere(mate->unit_index, &mate->center, &mate->radius);
+			n64_vehicle_smooth_point(mate->unit_index, &mate->center.x);
 			mate->sphere_known = TRUE;
 		}
 		if (!n64_render_view_may_see(&mate->center, mate->radius + 1.0f))
@@ -1409,7 +1417,10 @@ void hud_n64_draw_players(
 		n64_render_frustum_needed();
 		if (!mate->head_known)
 		{
+			extern void n64_vehicle_smooth_point(long object_index, float *point);
+
 			unit_get_head_position(mate->unit_index, &mate->head);
+			n64_vehicle_smooth_point(mate->unit_index, &mate->head.x);
 			mate->head.z += 0.30000001f;
 			mate->head_known = TRUE;
 		}
@@ -1501,6 +1512,11 @@ void hud_draw_screen(
 			hud_play_unit_sounds(player, FALSE);
 		}
 
+#ifdef HALO_N64
+		/* (N64) not under the pause screens (n64_hud.c): their panels are
+		translucent, and a message would show through their text */
+		if (!n64_render_pause_covered())
+#endif
 		hud_messaging_update(render.local_player_index);
 	}
 

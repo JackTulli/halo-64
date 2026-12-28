@@ -260,6 +260,17 @@ void n64_look_speed(int local_player_index, float *yaw, float *pitch)
 	*pitch = scheme == N64_SCHEME_NORTH || scheme == N64_SCHEME_GOLDENEYE ? c_speed : scheme == N64_SCHEME_GOLDEN_STYLE ? c_speed / C_LOOK_SPEED : stick_speed;
 }
 
+/* (as n64_look_speed uses them; GOLDEN STYLE's free aim, n64_golden.c, the
+stick's and the C buttons' too) */
+int n64_look_speed_acts(int port, int c_buttons)
+{
+	int scheme = n64_controls_scheme(port);
+
+	if (c_buttons)
+		return scheme == N64_SCHEME_NORTH || scheme == N64_SCHEME_GOLDENEYE || scheme == N64_SCHEME_GOLDEN_STYLE;
+	return scheme != N64_SCHEME_NORTH;
+}
+
 int n64_golden_selected(int local)
 {
 	return local >= 0 && local < 4 && n64_controls_scheme(n64_gamepad_ports[local] & 3) == N64_SCHEME_GOLDEN_STYLE;

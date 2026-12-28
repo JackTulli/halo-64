@@ -331,7 +331,7 @@ def conventions(bsp, samples=400, seed=1):
     return stats
 
 
-# ---------- the campaign cartridge's compact collision (HALO_N64_CAMPAIGN:
+# ---------- the cartridges' compact collision: 16-bit indices (HALO_N64:
 # source/physics/bsp3d.h, collision_bsp_definitions.h, collision_bsp.c)
 
 # the blocks of a ModelCollisionGeometryBSP by their tag definition names
@@ -355,6 +355,22 @@ def flagged16(value):
     return value
 
 
+# a 3D node's child is stored this much below itself: a node from 0 up, NONE
+# (solid) -1, a leaf from -2 down (bsp3d.h BSP_CHILD_BIAS)
+CHILD_BIAS = 0x3000
+
+
+def child16(value):
+    """a 3D node's child (a node; a leaf, bit 31 set; NONE) in 16 bits, signed"""
+    value = signed(value)
+    if value < 0 and value != NONE:
+        value = -2 - (value & 0x7FFFFFFF)
+    value -= CHILD_BIAS
+    if not -0x8000 <= value < 0x8000:
+        raise ValueError(f"collision: a 3D node's child ({value + CHILD_BIAS}) past 16 bits")
+    return value
+
+
 def short16(value):
     value = signed(value)
     if value != NONE and not 0 <= value < 0x8000:
@@ -364,19 +380,24 @@ def short16(value):
 
 def compact_rows(name, rows):
     """a block's rows (CollisionBSP's tuples) in the compact layout:
-    (count, big-endian bytes)"""
+    (count, big-endian bytes). ValueError where a number does not fit (no map
+    tried is near: 45,056 nodes, 20,479 leaves, 32,767 edges)"""
     out = bytearray()
     if name == "nodes":
         for plane, back, front in rows:
-            out += struct.pack(">hHH", short16(plane), flagged16(back), flagged16(front))
+            out += struct.pack(">3h", short16(plane), child16(back), child16(front))
     elif name == "planes":
         for row in rows:
             out += struct.pack(">4f", *row)
     elif name == "leaves":
         for flags, count, first in rows:
-            if count > 255 or first > 0xFFFF:
+            # (a leaf with no references names none: the walks read count
+            # of them from first)
+            if count == 0:
+                first = 0
+            if not 0 <= flags <= 0xFF or not 0 <= count <= 0xFF or not 0 <= first <= 0xFFFF:
                 raise ValueError(f"a leaf's references ({count} from {first}) past the compact layout")
-            out += struct.pack(">BBH", flags & 0xFF, count, first)
+            out += struct.pack(">BBH", flags, count, first)
     elif name == "references":
         for designator, root in rows:
             out += struct.pack(">HH", flagged16(designator), flagged16(root))
