@@ -6777,7 +6777,9 @@ margin of a unit, far more than the floats' rounding */
 void n64_render_sift(const float *first, int stride, int count, unsigned long *kept)
 {
 	float planes[6][4];
-	float const eye_x = renderer.eye[0], eye_y = renderer.eye[1], eye_z = renderer.eye[2];
+	/* (as render_object: from the eye the objects are culled from, and with the
+	drawn eye's shift at the frustum, which is the drawn eye's) */
+	float const eye_x = renderer.cull_eye[0], eye_y = renderer.cull_eye[1], eye_z = renderer.cull_eye[2];
 	float const range = renderer.fog ? renderer.fog_end + 1.f : 1e9f;
 	/* (how many times its radius an object is away when it is that small) */
 	float const reach = 2.0f * renderer.pixels_per_unit * (renderer.view_total > 2 ? 0.6f : 1.f) / 1.5f;
@@ -6795,7 +6797,8 @@ void n64_render_sift(const float *first, int stride, int count, unsigned long *k
 		planes[p][0] = plane[0];
 		planes[p][1] = plane[1];
 		planes[p][2] = plane[2];
-		planes[p][3] = (plane[3] + 8.0f) / WORLD_SCALE + 1.f;
+		planes[p][3] = plane[0] * renderer.cull_shift[0] + plane[1] * renderer.cull_shift[1] + plane[2] * renderer.cull_shift[2] +
+			(plane[3] + 8.0f) / WORLD_SCALE + 1.f;
 	}
 	for (int i = 0; i < count; i++, first = (const float *)((const char *)first + stride))
 	{

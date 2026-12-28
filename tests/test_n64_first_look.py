@@ -20,7 +20,7 @@ PRELUDE = r'''
 #define FAR_PIXELS 24.0f
 typedef struct { float v[3]; } T3DVec3; typedef struct { float v[4]; } T3DVec4; typedef struct { T3DVec4 planes[6]; } T3DFrustum;
 struct viewport { T3DFrustum viewFrustum; };
-/* (the last two: not used by this source. Pull request 98 culls from them; merged with it, the first look must use them too) */
+/* (the last two: the eye that objects are culled from, when a view is drawn from one moved with a vehicle, and the drawn eye minus it) */
 static struct { struct viewport *viewport; float eye[3], pixels_per_unit, fog_end; int fog, view_total, first_person; float cull_eye[3], cull_shift[3]; } renderer;
 struct n64_object { float center[3], radius; char rest[48]; };
 struct model_record { int far_count; };
@@ -124,6 +124,8 @@ class FirstLookTests(unittest.TestCase):
 
     def test_faults_are_found(self):
         for right, wrong in (
+                ('renderer.cull_eye[0], eye_y = renderer.cull_eye[1], eye_z = renderer.cull_eye[2]', 'renderer.eye[0], eye_y = renderer.eye[1], eye_z = renderer.eye[2]'),
+                ('plane[0] * renderer.cull_shift[0] + plane[1] * renderer.cull_shift[1] + plane[2] * renderer.cull_shift[2] +', ''),
                 ('/ WORLD_SCALE + 1.f;', '/ WORLD_SCALE - 0.5f;'),
                 ('+ planes[p][3] + radius < 0.f', '+ planes[p][3] < 0.f'),
                 ('renderer.fog_end + 1.f', 'renderer.fog_end - 1.f'),
