@@ -95,6 +95,11 @@ GROUP_BUDGETS = {"bipd": 600, "vehi": 600, "weap": 250, "eqip": 250, "garb": 250
 # and roof are machines): they keep this share of their triangles (not a
 # prop's budget) and have no far version
 STATIC_GROUPS = ("scen", "mach", "ctrl", "lifi", "plac", "ssce")
+# Halo's material type of an energy shield's collision surfaces ("jackal
+# energy shield": a Covenant shield stand's shield, a Jackal's, a light
+# bridge's top): a model whose object collides with such a surface keeps its
+# glow parts in its far version (object_models, convert_far)
+ENERGY_SHIELD_MATERIAL = "jackal energy shield"
 BIG_STATIC_TRIANGLES = 2000
 BIG_STATIC_SHARE = 0.12
 # a part the simplifier left above this many times its target is simplified
@@ -313,6 +318,20 @@ class ModelConverter:
     def block(self, address):
         return struct.unpack("<iI", self.map.read(address, 8))
 
+    def collides_as_shield(self, tag, shield_type):
+        """whether an object's collision model has a material of an energy
+        shield's type (ENERGY_SHIELD_MATERIAL): it stops shots and players
+        there, so that part must show at every distance"""
+        datum = struct.unpack("<I", self.map.read(tag.address + self.f("Object")["collision model"] + 12, 4))[0]
+        collision = self.map.tag(datum)
+        if collision is None or collision.group_name != "coll":
+            return False
+        cf, mf = self.f("ModelCollisionGeometry"), self.f("ModelCollisionGeometryMaterial")
+        size = self.defs.size("ModelCollisionGeometryMaterial")
+        count, pointer = self.block(collision.address + cf["materials"])
+        return any(struct.unpack("<H", self.map.read(pointer + i * size + mf["material type"], 2))[0] == shield_type
+                   for i in range(max(count, 0)))
+
     def object_models(self):
         """the model tags the map's objects use"""
         of = self.f("Object")
@@ -325,6 +344,10 @@ class ModelConverter:
         # models a unit (a player) uses keep their textures at any distance
         # (a player's colour)
         self.units = set()
+        # models of objects with an energy shield's collision surfaces
+        # (ENERGY_SHIELD_MATERIAL): their glow parts in the far version too
+        self.shield_models = set()
+        shield_type = self.defs.enums["MaterialType"]["options"].index(ENERGY_SHIELD_MATERIAL)
         for tag in self.map.tags:
             if tag.group_name not in OBJECT_GROUPS:
                 continue
@@ -340,6 +363,8 @@ class ModelConverter:
                     self.units.add(model.index)
                 if tag.group_name in STATIC_GROUPS:
                     self.static.add(model.index)
+                if self.collides_as_shield(tag, shield_type):
+                    self.shield_models.add(model.index)
         # the first-person views: each weapon's model, and the hands
         wf = self.f("Weapon")
         for tag in self.map.tags:
@@ -837,13 +862,17 @@ class ModelConverter:
             self.build_batches(vertices, group_triangles, group_texture, flags, st_of, batches, vertex_data, index_data)
 
     def convert_far(self, address, gc, gp, nodes_inverse, u_scale, v_scale, shaders, budget, batches, vertex_data,
-                    index_data):
+                    index_data, keep_glow=False):
         """the model's far version: every region's first permutation at its
         lowest level of detail, one untextured mesh coloured with each part's
         texture's average colour, simplified to a quarter of the budget. Cut
         out (alpha-tested) parts keep their texture, each its share of the
         triangles (a snow pine's needles: untextured, their cards were
-        solid green slabs); decals are left out"""
+        solid green slabs); decals are left out, and glows unless keep_glow
+        (a model whose object collides as an energy shield, shield_models:
+        kept as the cut-out parts are -- a Covenant shield stand's shield
+        was not drawn where its far version was, at 3-4 views from ~3
+        units, and stopped shots there all the same)"""
         rf, pf, gf = self.f("ModelRegion"), self.f("ModelRegionPermutation"), self.f("ModelGeometry")
         rsize, psize, gsize = (self.defs.size(s) for s in ("ModelRegion", "ModelRegionPermutation", "ModelGeometry"))
         part_size = self.defs.size("ModelGeometryPart")
@@ -867,9 +896,9 @@ class ModelConverter:
             for p in range(parts_count):
                 part_vertices, part_triangles, texture, flags = self.part_mesh(parts + p * part_size, nodes_inverse,
                                                                               u_scale, v_scale, shaders)
-                if not part_triangles or flags & (MATERIAL_GLOW | DECAL):
+                if not part_triangles or flags & DECAL or (flags & MATERIAL_GLOW and not keep_glow):
                     continue
-                if flags & MATERIAL_ALPHA_TEST and texture is not None and texture >= 0:
+                if flags & (MATERIAL_ALPHA_TEST | MATERIAL_GLOW) and texture is not None and texture >= 0:
                     cut_parts.append((part_vertices, part_triangles, texture, flags))
                     continue
                 colour = self.textures.textures[texture].colour if texture is not None and texture >= 0 else (0.6, 0.6, 0.6)
@@ -1282,7 +1311,8 @@ class ModelConverter:
             far_first = len(batches)
             if tag.index not in self.first_person and tag.index not in self.units and tag.index not in self.no_far:
                 marks = len(vertex_data), len(index_data)
-                self.convert_far(a, gc, gp, nodes_inverse, u_scale, v_scale, shaders, budget, batches, vertex_data, index_data)
+                self.convert_far(a, gc, gp, nodes_inverse, u_scale, v_scale, shaders, budget, batches, vertex_data, index_data,
+                                 keep_glow=tag.index in self.shield_models)
                 # a far version with textured cut-out parts no lighter than
                 # the near one (a snow pine's needles are cards the simplifier
                 # cannot merge) is only the model's data twice over
