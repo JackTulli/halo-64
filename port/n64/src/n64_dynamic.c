@@ -367,6 +367,29 @@ int n64_dynamic_in_view(const float *low, const float *high)
 	return n64_render_dynamic_view(&view, &fog_rgba, &frame) && !box_outside(&view, low, high);
 }
 
+/* the object whose grids are drawn next is drawn moved (n64.h
+n64_dynamic_motion): its points moved as its nodes are, so that a flag's
+cloth stays on its pole when a rider carries it -- each point as it is
+read, so a grid of any size moves and no copy of it is kept */
+static const struct n64_motion *grid_motion;
+static int grid_motion_group;
+
+void n64_dynamic_motion(const struct n64_motion *motion, int group)
+{
+	grid_motion = motion;
+	grid_motion_group = group;
+}
+
+/* a grid's point p (x y z floats) as drawn: moved with its object into
+out, else p itself */
+static inline const float *grid_point(const uint8_t *p, float *out)
+{
+	if (!grid_motion)
+		return (const float *)p;
+	n64_motion_point(grid_motion, grid_motion_group, (const float *)p, out);
+	return out;
+}
+
 SMALL void n64_dynamic_grid(unsigned long key, long shader_index, const float *points, int stride, int columns, int rows,
 	const float *u, const float *v, const short *cells, float seconds, unsigned long rgba)
 {
@@ -415,7 +438,8 @@ SMALL void n64_dynamic_grid(unsigned long key, long shader_index, const float *p
 			}
 			for (int i = 0; i < columns * rows; i++, point += stride)
 			{
-				const float *p = (const float *)point;
+				float moved[3];
+				const float *p = grid_point(point, moved);
 
 				/* (a NaN fails this too) */
 				if (!(fabsf(p[0]) < 500.f && fabsf(p[1]) < 500.f && fabsf(p[2]) < 500.f))
@@ -472,7 +496,8 @@ SMALL void n64_dynamic_grid(unsigned long key, long shader_index, const float *p
 
 		for (int i = 0; i < columns * rows; i++, point += stride)
 		{
-			const float *p = (const float *)point;
+			float moved[3];
+			const float *p = grid_point(point, moved);
 			float z = (p[0] - view.eye[0]) * view.forward[0] + (p[1] - view.eye[1]) * view.forward[1] +
 				(p[2] - view.eye[2]) * view.forward[2];
 
@@ -512,6 +537,7 @@ SMALL void n64_dynamic_grid(unsigned long key, long shader_index, const float *p
 		{
 			const uint8_t *column = (const uint8_t *)points + (size_t)stride * rows * c;
 			int index = first + c * column_vertices;
+			float moved[3];
 
 			if (repeating)
 			{
@@ -521,17 +547,17 @@ SMALL void n64_dynamic_grid(unsigned long key, long shader_index, const float *p
 
 				for (int r = 0; r < rows; r++)
 				{
-					pack(index + r, (const float *)(column + (size_t)stride * r), s0 - base, v[r] * height);
-					pack(index + rows + r, (const float *)(column + (size_t)stride * (rows + r)), s1 - base,
+					pack(index + r, grid_point(column + (size_t)stride * r, moved), s0 - base, v[r] * height);
+					pack(index + rows + r, grid_point(column + (size_t)stride * (rows + r), moved), s1 - base,
 						v[r] * height);
 				}
 			}
 			else
 			{
 				for (int r = 0; r < rows; r++)
-					pack(index + r, (const float *)(column + (size_t)stride * r), u[c] * width, v[r] * height);
+					pack(index + r, grid_point(column + (size_t)stride * r, moved), u[c] * width, v[r] * height);
 				if (rows & 1)
-					pack(index + rows, (const float *)(column + (size_t)stride * (rows - 1)), u[c] * width,
+					pack(index + rows, grid_point(column + (size_t)stride * (rows - 1), moved), u[c] * width,
 						v[rows - 1] * height);
 			}
 		}

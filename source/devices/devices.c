@@ -413,6 +413,54 @@ void device_preprocess_node_orientations(
 	return;
 }
 
+#ifdef HALO_N64
+/* whether a device's position and power move any of its nodes (by the
+animations applied above), and whether they move the root node (objects.c,
+n64_device_parts_moved) */
+boolean n64_device_animations_move(
+	long animation_graph_index,
+	boolean *root_moved)
+{
+	struct animation_graph const *graph = animation_graph_definition_get(animation_graph_index);
+	boolean moved = FALSE;
+
+	*root_moved = FALSE;
+	if (graph->device_animations.count > 0)
+	{
+		struct tag_block const *animations = &TAG_BLOCK_GET_ELEMENT(
+			&graph->device_animations,
+			0,
+			struct animation_graph_device_animations)->animations;
+		short index;
+
+		for (index = _device_animation_position;
+			index <= _device_animation_power && index < animations->count;
+			index++)
+		{
+			short animation_index = animation_graph_animation_index_get(animations)[index].animation_index;
+
+			if (animation_index != NONE)
+			{
+				struct animation const *animation = TAG_BLOCK_GET_ELEMENT(
+					&graph->animations,
+					animation_index,
+					struct animation);
+
+				moved = TRUE;
+				if ((animation->nodes_with_translation_flags[0] |
+					animation->nodes_with_rotation_flags[0] |
+					animation->nodes_with_scale_flags[0]) & 1)
+				{
+					*root_moved = TRUE;
+				}
+			}
+		}
+	}
+
+	return moved;
+}
+#endif
+
 boolean device_update(
 	long device_index)
 {

@@ -167,11 +167,7 @@ void console_printf(
 		terminal_clear();
 	}
 	
-#ifdef HALO_N64
-	vsnprintf(buffer, sizeof(buffer), format, arglist);
-#else
 	vsprintf(buffer, format, arglist);
-#endif
 	buffer[255] = '\0';
 	
 	terminal_printf(0, "%s", buffer);
@@ -196,11 +192,7 @@ void console_warning(
 	va_start(arglist, format);
 
 
-#ifdef HALO_N64
-	vsnprintf(buffer, sizeof(buffer), format, arglist);
-#else
 	vsprintf(buffer, format, arglist);
-#endif
 	buffer[255] = '\0';
 
 	terminal_printf(global_real_argb_red, "%s", buffer);

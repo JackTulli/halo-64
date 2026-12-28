@@ -33,16 +33,21 @@
     "source/cache/physical_memory_map.c",
     "source/cache/xbox_sound_cache.c",
     "source/cache/xbox_texture_cache.c",
+    "source/cseries/profile.c",
     "source/cseries/stack_walk_windows.c",
+    "source/game/cheats.c",
     "source/interface/attract_mode.c",
     "source/interface/marketing_and_strategic_business_development.c",
     "source/interface/progress_bar.c",
+    "source/interface/terminal.c",
     "source/interface/ui_widget.c",
     "source/interface/ui_widget_event_handler_functions.c",
     "source/interface/ui_widget_game_data_input_functions.c",
     "source/interface/ui_widget_group.c",
     "source/interface/ui_widget_text_search_and_replace_functions.c",
     "source/interface/virtual_keyboard.c",
+    "source/main/console.c",
+    "source/main/debug_keys.c",
     "source/structures/structure_detail_objects.c",
     "source/structures/structure_visibility.c",
     "source/structures/structure_render.c"
@@ -53,7 +58,10 @@
   ],
   "libraries": [],
   "source_flags": {
-    "source/shell/shell_xbox.c": "-Dmain=halo_shell_main"
+    "source/shell/shell_xbox.c": "-Dmain=halo_shell_main",
+    "port/n64/src/n64_menu.c": "-Os",
+    "port/n64/src/n64_module.c": "-Os",
+    "port/n64/src/n64_menu_memory.c": "-Os"
   },
   "extra_game_sources": [
     "source/saved games/game_state.c",
@@ -133,12 +141,14 @@
     ],
     "defines": ["HALO_N64_PC_EXPANSION"],
     "rom": "halo-pc-expansion.z64",
-    "rom_elf_compression": 0,
+    "rom_elf_compression": 1,
     "title": "HALO 64 PC EXPANSION",
     "flags": []
   },
   "ldflags": ["-Wl,--wrap,malloc_uncached", "-Wl,--wrap,malloc_uncached_aligned", "-Wl,--wrap,free_uncached",
-    "-Wl,--wrap,console_init", "-Wl,--wrap,rspq_wait"],
+    "-Wl,--wrap,console_init", "-Wl,--wrap,rspq_wait", "-Wl,--wrap,printf", "-Wl,--wrap,fprintf", "-Wl,--wrap,vprintf",
+    "-Wl,--wrap,vfprintf", "-Wl,--wrap,mallinfo"],
+  "linker_script": "port/n64/halo64.ld",
   "lto": true,
   "small_data": 8
 }
