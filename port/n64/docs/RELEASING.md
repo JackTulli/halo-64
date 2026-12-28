@@ -1,0 +1,82 @@
+# Versions and releases
+
+## The three kinds
+
+- **Nightly**, `0.9.0-nightly.20261228`: the next stable number and the day
+  (UTC). It is made at night (09:23 UTC), only when `main` has changed. Code
+  builds and tests it; nobody has played it. On GitHub it is a pre-release, so
+  "Latest" stays the stable version. A second one on the same day ends in `.2`.
+- **Stable**, `0.9.0`: a nightly that has proven itself. It is the same code
+  with the stable number. A nightly has proven itself when
+  1. a test round on an N64 has passed,
+  2. some days have gone by without a new report of a serious fault,
+  3. no known crash is open.
+- **Repair**, `0.9.1`: repairs to the last stable version, no new features.
+
+**The next stable number** is the minor version after `VERSION`
+(`tools/n64/version.py`) or the last stable tag, whichever is higher: with
+0.8.0 it is 0.9.0, and once 0.9.0 is out, the nightlies are
+`0.10.0-nightly...`. A nightly needs no change of `VERSION`. For another number,
+such as 1.0.0, raise `VERSION` on `main`: the nightlies lead to it from then on.
+
+A nightly's tag is one commit on top of `main`'s that only stamps the version.
+`main` itself is not changed.
+
+## The notes
+
+`tools/release/notes.py` writes them from the merged pull requests. Each gives
+one line with its link: what its text says after `Players notice:`, else its
+title. The lines are grouped by a label with a group's name (Performance,
+Authenticity, Bots, HUD and menus, Maps, Campaign, Online, Fixes, Tools; `bug`
+counts as Fixes), or by the text's `Area:` line, else under Other. A nightly
+lists what is new since the last nightly, then everything since the last stable
+version. A stable version lists everything since the last one.
+
+## A nightly becomes stable
+
+1. Choose the nightly and check the three points above.
+2. Make a branch from its code. `~1` leaves out the stamp:
+
+   ```sh
+   git fetch --tags
+   git switch -c release-0.9 v0.9.0-nightly.20261228~1
+   ```
+3. Raise `VERSION` to `0.9.0`, write the entry in `port/n64/HISTORY.md`, commit
+   both and push the branch. Change nothing else.
+4. On GitHub: Actions, **Release builds**, **Run workflow**, with `stable`, the
+   version `0.9.0` and the commit `release-0.9`. It makes a draft release.
+5. The draft's notes must say "The same code as the nightly build ..." with the
+   nightly from step 1. If they do not, something else has changed: stop.
+6. Edit the notes and publish the draft. That makes the tag `v0.9.0`.
+7. Bring the commit of step 3 to `main` too, with a pull request.
+
+A release made by hand, as `README.md` describes, works as well. The next
+nightly counts from its tag.
+
+## A repair, when main already has newer work
+
+1. Merge the repair into `main` as always, so that the nightlies have it.
+2. Take it over to the stable version's branch, with its merge commit:
+
+   ```sh
+   git switch release-0.9        # or: git switch -c release-0.9 v0.9.0
+   git cherry-pick -x -m 1 <merge commit>
+   ```
+3. Go on as above from step 3, with `0.9.1`. The notes list only the repairs
+   and name no nightly. Do the test round with the draft's package, before
+   you publish it.
+
+## A bad version
+
+**A nightly:**
+
+1. Hide it: `gh release edit v0.9.0-nightly.20261228 --draft`. Keep its tag.
+   Without the tag, the next night builds the same code again.
+2. Repair `main`, or revert the pull request. The next night makes a good one.
+   `nightly` by hand (Run workflow) makes it at once.
+3. If the repair takes longer, stop the nightlies until then: Actions,
+   **Release builds**, **...**, **Disable workflow**.
+
+**A stable version:** make a repair. Until it is out, point players to the one
+before: `gh release edit v0.8.0 --latest`, and say why in the notes of the bad
+one. Never move a tag or use it again.

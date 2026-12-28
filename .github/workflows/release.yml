@@ -1,0 +1,238 @@
+name: Release builds
+
+# Builds Halo64RomBuilder.zip from main, without any Halo data:
+#
+# - every night at 09:23 UTC, if main has changed: a nightly, published as a
+#   pre-release (v0.9.0-nightly.20261228), so "Latest" stays the last release;
+# - by hand (Actions, Release builds, Run workflow): a nightly at once, or
+#   "stable": a draft release of VERSION (tools/n64/version.py) with its notes,
+#   to edit and publish by hand; with "Publish it" off, a trial of either;
+# - for a pull request that changes how a release is made: the same build,
+#   kept as an artifact and not published.
+#
+# Nothing is published when a test, a build or a check fails. To stop it:
+# Actions, Release builds, "...", Disable workflow. The versions' rules and how
+# a nightly becomes stable: port/n64/docs/RELEASING.md. The steps are scripts
+# that run on a PC too: tools/release/README.md.
+
+on:
+  schedule:
+    - cron: "23 9 * * *"
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: What to make
+        type: choice
+        options: [nightly, stable]
+        default: nightly
+      version:
+        description: "stable: its version, as in tools/n64/version.py"
+        type: string
+        default: ""
+      commit:
+        description: The branch, tag or commit to build (empty, main's last)
+        type: string
+        default: ""
+      publish:
+        description: Publish it (off, a trial - the package and its notes stay with the run)
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - tools/release/**
+      - tools/n64_build.py
+      - tools/n64/package_rombuilder.py
+      - tools/n64/rombuilder_unix.py
+      - tools/n64/build_windows_tools.sh
+      - tools/n64/invader_lite/**
+      - port/n64/devtools/libdragon-*.patch
+
+permissions:
+  contents: read
+
+# (one at a time, and none is cut short)
+concurrency:
+  group: release-${{ github.event.pull_request.number || 'main' }}
+
+env:
+  KIND: ${{ inputs.kind || 'nightly' }}
+
+jobs:
+  plan:
+    # (a fork's copy does nothing by itself)
+    if: github.event_name != 'schedule' || github.repository == 'JackTulli/halo-64'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      version: ${{ steps.plan.outputs.version }}
+      commit: ${{ steps.plan.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 tools/release/versions.py plan "$KIND" --version "$VERSION" >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - run: tools/release/container.sh tests
+
+  programs:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - run: python3 tools/release/versions.py stamp "$VERSION"
+      # (the toolchain with libdragon and tiny3d built: made again only when
+      # what makes them changes, and still there when libdragon replaces the
+      # toolchain's file)
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/release/sdk
+          key: sdk-${{ hashFiles('tools/release/sources.sh', 'tools/release/programs.sh', 'tools/n64/rombuilder_unix.py', 'port/n64/devtools/libdragon-rspq-buffer.patch') }}
+      - run: tools/release/container.sh programs build/release/programs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs
+          path: build/release/programs
+          retention-days: 7
+
+  tools:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      # (built again only when what makes them changes)
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/release/tools
+          key: tools-${{ hashFiles('tools/release/sources.sh', 'tools/release/windows_tools.sh', 'tools/n64/build_windows_tools.sh', 'tools/n64/invader_lite/**', 'tools/n64/rombuilder_unix.py') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: tools/release/container.sh tools build/release/tools
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tools
+          path: build/release/tools
+          retention-days: 7
+
+  package:
+    needs: [plan, programs, tools]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      # (the files as the repository has them: the package's port.json is compared with it)
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.6"
+      - run: python tools/release/versions.py stamp $env:VERSION
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+          path: build/release/programs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tools
+          path: build/release/tools
+      - run: tools/release/package_windows.ps1 build/release/programs build/release/tools build/release/package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: build/release/package/Halo64RomBuilder.zip
+          compression-level: 0
+          retention-days: 7
+
+  check:
+    needs: [plan, tests, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: build/release
+      # (a pull request's notes are main's, without its own merge)
+      - name: The notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.pull_request.base.sha || needs.plan.outputs.commit }}
+        run: |
+          python3 tools/release/notes.py "$KIND" "$VERSION" --commit "$COMMIT" \
+            --zip build/release/package/Halo64RomBuilder.zip > build/release/notes.md
+          cat build/release/notes.md >> "$GITHUB_STEP_SUMMARY"
+      - name: The package
+        run: |
+          python3 tools/release/versions.py stamp "$VERSION"
+          python3 tools/release/check_package.py build/release/package/Halo64RomBuilder.zip build/release/programs "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: build/release/notes.md
+          retention-days: 7
+
+  publish:
+    needs: [plan, check]
+    if: github.event_name == 'schedule' || inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # (the only job that may write: the release and a nightly's tag)
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: build/release/package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: build/release
+      - run: tools/release/publish.sh "$KIND" "$VERSION" build/release/package/Halo64RomBuilder.zip build/release/notes.md

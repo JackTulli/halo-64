@@ -1,0 +1,352 @@
+"""The nightly builds' and releases' scripts (tools/release), on a small
+repository made here: its versions, notes, publishing (gh is a stub) and the
+check of a package. Nothing is downloaded or built."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tools" / "release"))
+import check_package  # noqa: E402
+import notes  # noqa: E402
+import versions  # noqa: E402
+
+VERSION_PY = (REPO / "tools" / "n64" / "version.py").read_bytes().decode("utf-8")
+
+
+class Repository(unittest.TestCase):
+    """main: the release v0.8.0, then pull requests 1 (merged), 2 (squashed) and a commit without one"""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name) / "repo"
+        (self.repo / "tools" / "n64").mkdir(parents=True)
+        self.version_file = self.repo / "tools" / "n64" / "version.py"
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "A Tester")
+        self.git("config", "user.email", "tester@example.com")
+        self.git("config", "core.autocrlf", "false")
+        self.write_version("0.8.0")
+        self.commit("version 0.8.0")
+        self.git("tag", "v0.8.0")
+        self.git("checkout", "-q", "-b", "one")
+        self.commit("work on one")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "one", "-m", "Merge pull request #1 from someone/one", "-m", "N64: first title")
+        self.commit("N64 bots: second title (#2)")
+        self.commit("a commit of its own")
+
+    def git(self, *arguments):
+        return versions.git(*arguments, repo=self.repo)
+
+    def write_version(self, version):
+        self.version_file.write_bytes(versions.VERSION_LINE.sub(f'VERSION = "{version}"', VERSION_PY).encode("utf-8"))
+        self.git("add", ".")
+
+    def commit(self, message, *more):
+        (self.repo / f"{len(list(self.repo.iterdir()))}.txt").write_text(message)
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", message, *more)
+
+    def commit_version(self, version):
+        """a release's own commit: the version and its history"""
+        self.write_version(version)
+        history = self.repo / "port" / "n64" / "HISTORY.md"
+        history.parent.mkdir(parents=True, exist_ok=True)
+        history.write_text(version)
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", f"version {version}")
+
+    def release(self, version, start):
+        """a stable version on a branch from a commit, tagged, as port/n64/docs/RELEASING.md says"""
+        self.git("checkout", "-q", "-B", "release", start)
+        self.commit_version(version)
+        plan = versions.plan("stable", version=version, repo=self.repo)
+        self.git("tag", "v" + version)
+        self.git("checkout", "-q", "main")
+        return plan
+
+    def nightly(self, day, commit="HEAD"):
+        """a nightly published as tools/release/publish.sh does: a stamp on top of main's commit, tagged"""
+        build, version, commit = versions.plan("nightly", commit, day=day, repo=self.repo)
+        self.git("checkout", "-q", "--detach", commit)
+        versions.stamp(version, self.repo)
+        self.git("commit", "-q", "-a", "-m", version)
+        self.git("tag", "v" + version)
+        self.git("checkout", "-q", "main")
+        return build, version
+
+
+class VersionTests(Repository):
+    def test_a_nightly_leads_to_the_next_minor_version(self):
+        build, version, commit = versions.plan("nightly", day="20261228", repo=self.repo)
+        self.assertEqual((build, version), (True, "0.9.0-nightly.20261228"))
+        self.assertEqual(commit, self.git("rev-parse", "main"))
+
+    def test_a_nightly_leads_to_a_raised_version_without_a_tag(self):
+        self.commit_version("1.0.0")
+        self.assertEqual(versions.plan("nightly", day="20261228", repo=self.repo)[1], "1.0.0-nightly.20261228")
+
+    def test_the_next_stable_number(self):
+        tags = ["v0.8.0", "v0.9.0", "v0.10.0-nightly.20270101"]
+        for version, more, number in (("0.8.0", [], "0.10.0"), ("0.9.0", [], "0.10.0"), ("0.9.0", ["v0.9.1"], "0.10.0"),
+                                      ("0.9.1", [], "0.10.0"), ("0.10.0", [], "0.10.0"), ("1.0.0", [], "1.0.0"),
+                                      ("1.0.0", ["v1.0.0"], "1.1.0")):
+            self.assertEqual(versions.next_stable(version, tags + more), number, (version, more))
+
+    def test_a_nightly_becomes_stable_while_main_goes_on(self):
+        self.nightly("20261228")
+        self.commit("newer work")
+        build, version, commit = self.release("0.9.0", "v0.9.0-nightly.20261228~1")
+        self.assertEqual((build, version), (True, "0.9.0"))
+        tags = self.git("tag").split()
+        self.assertEqual(versions.nightly_of(commit, tags, self.repo), "v0.9.0-nightly.20261228")
+        self.assertIsNone(versions.nightly_of("main", tags, self.repo))
+        self.assertEqual(self.nightly("20261230"), (True, "0.10.0-nightly.20261230"))
+
+    def test_no_nightly_without_a_change(self):
+        self.assertEqual(self.nightly("20261228"), (True, "0.9.0-nightly.20261228"))
+        self.assertFalse(versions.plan("nightly", day="20261229", repo=self.repo)[0])
+        self.commit("another")
+        self.assertTrue(versions.plan("nightly", day="20261229", repo=self.repo)[0])
+
+    def test_no_nightly_of_a_release(self):
+        self.release("0.9.0", "main")
+        self.assertFalse(versions.plan("nightly", repo=self.repo)[0])
+        self.commit_version("0.9.0")
+        self.assertFalse(versions.plan("nightly", repo=self.repo)[0])
+
+    def test_a_second_nightly_on_a_day(self):
+        self.nightly("20261228")
+        self.commit("another")
+        self.assertEqual(self.nightly("20261228"), (True, "0.9.0-nightly.20261228.2"))
+        self.assertEqual(versions.last_tag(versions.NIGHTLY_TAG, self.git("tag").split()), "v0.9.0-nightly.20261228.2")
+
+    def test_the_last_tag_goes_by_number(self):
+        tags = ["v0.9.0", "v0.10.0", "v0.2.0", "v0.11.0-nightly.20270101", "something"]
+        self.assertEqual(versions.last_tag(versions.STABLE_TAG, tags), "v0.10.0")
+        self.assertIsNone(versions.last_tag(versions.NIGHTLY_TAG, ["v0.9.0"]))
+
+    def test_a_release_is_version_and_new(self):
+        with self.assertRaisesRegex(SystemExit, "raise it first"):
+            versions.plan("stable", version="0.9.0", repo=self.repo)
+        with self.assertRaisesRegex(SystemExit, "already"):
+            versions.plan("stable", version="0.8.0", repo=self.repo)
+        self.commit_version("0.9.0")
+        self.assertEqual(versions.plan("stable", version="0.9.0", repo=self.repo)[:2], (True, "0.9.0"))
+
+    def test_the_stamp_changes_the_version_alone(self):
+        versions.stamp("0.9.0-nightly.20261228", self.repo)
+        self.assertEqual(self.version_file.read_bytes().decode("utf-8"),
+                         VERSION_PY.replace(f'VERSION = "{versions.VERSION_LINE.search(VERSION_PY)[1]}"',
+                                            'VERSION = "0.9.0-nightly.20261228"'))
+
+
+class NotesTests(Repository):
+    def setUp(self):
+        super().setUp()
+        patch.object(notes, "git", self.git).start()
+        patch.object(notes, "main_commit", lambda tag: versions.main_commit(tag, self.repo)).start()
+        patch.object(notes, "nightly_of", lambda commit, tags: versions.nightly_of(commit, tags, self.repo)).start()
+        self.addCleanup(patch.stopall)
+
+    @staticmethod
+    def pull(number, title, body="", *labels):
+        return {number: {"number": number, "title": title, "body": body, "labels": [{"name": name} for name in labels]}}
+
+    def test_the_history_alone(self):
+        text = notes.notes("nightly", "0.9.0-nightly.20261228", pulls={})
+        self.assertIn("## New since v0.8.0\n\n### Other\n\n- First title ([#1](", text)
+        self.assertIn("- Second title ([#2](", text)
+        self.assertRegex(text, r"- A commit of its own \(\[[0-9a-f]{8}\]\(")
+        self.assertNotIn("work on one", text)
+        self.assertNotIn("<details>", text)
+
+    def test_notices_labels_and_areas(self):
+        pulls = {**self.pull(1, "N64: a title", "Text.\r\n\r\n**Players notice:** bots aim better, says @someone.\r\n", "bots"),
+                 **self.pull(2, "N64: another title", "Players notice: nothing\nArea: Performance\n")}
+        text = notes.notes("stable", "0.9.0", pulls=pulls)
+        self.assertLess(text.index("### Performance\n\n- Another title ([#2]("),
+                        text.index("### Bots\n\n- Bots aim better, says @\u200bsomeone ([#1]("))
+        self.assertLess(text.index("### Bots"), text.index("### Other"))
+
+    def test_the_template_left_as_it_is_says_nothing(self):
+        template = (REPO / ".github" / "pull_request_template.md").read_text("utf-8")
+        text = notes.notes("stable", "0.9.0", pulls=self.pull(1, "N64: a title", template))
+        self.assertIn("### Other\n\n- A title ([#1](", text)
+
+    def test_a_nightly_lists_the_new_then_everything(self):
+        self.nightly("20261228")
+        self.commit("the newest")
+        text = notes.notes("nightly", "0.9.0-nightly.20261229", pulls={})
+        new, everything = text.split("<details>")
+        self.assertIn("## New since v0.9.0-nightly.20261228", new)
+        self.assertIn("The newest", new)
+        self.assertNotIn("First title", new)
+        self.assertIn("Everything since v0.8.0</b> (4 changes)", everything)
+        self.assertIn("First title", everything)
+
+    def test_after_a_release_no_older_nightly_counts(self):
+        self.nightly("20261228")
+        self.release("0.9.0", "main")
+        self.commit("the newest")
+        text = notes.notes("nightly", "0.10.0-nightly.20261230", pulls={})
+        self.assertIn("## New since v0.9.0\n", text)
+        self.assertNotIn("First title", text)
+
+    def test_a_release_names_the_nightly_with_its_code(self):
+        self.nightly("20261228")
+        self.commit("newer work")
+        self.release("0.9.0", "v0.9.0-nightly.20261228~1")
+        text = notes.notes("stable", "0.9.0", "v0.9.0", pulls={})
+        self.assertIn("The same code as the nightly build [v0.9.0-nightly.20261228](", text)
+        self.assertIn("First title", text)
+        self.assertNotIn("Newer work", text)
+        self.assertNotIn("The same code", notes.notes("stable", "0.9.0", "main", pulls={}))
+
+    def test_a_repair_of_a_release(self):
+        self.release("0.9.0", "main")
+        self.commit("newer work")
+        self.commit("Merge pull request #7 from someone/repair", "-m", "N64: the repair")
+        repair = self.git("rev-parse", "main")
+        self.git("checkout", "-q", "release")
+        self.git("cherry-pick", "-x", repair)
+        self.release("0.9.1", "release")
+        text = notes.notes("stable", "0.9.1", "v0.9.1", pulls={})
+        self.assertIn("The repair ([#7](", text)
+        self.assertNotIn("Newer work", text)
+        self.assertNotIn("First title", text)
+        # (main's own copy of the repair is not new in the next nightly)
+        text = notes.notes("nightly", "0.10.0-nightly.20261230", "main", pulls={})
+        self.assertIn("## New since v0.9.1\n", text)
+        self.assertIn("Newer work", text)
+        self.assertNotIn("The repair", text)
+
+
+@unittest.skipIf(sys.platform == "win32", "publish.sh runs on Linux and macOS")
+class PublishTests(Repository):
+    def publish(self, kind, version, gh_code=0):
+        """publish.sh in the repository, with a remote beside it and a gh that writes down its arguments"""
+        origin = self.repo.parent / "origin.git"
+        self.git("clone", "-q", "--bare", ".", str(origin))
+        self.git("remote", "add", "origin", str(origin))
+        shutil.copytree(REPO / "tools" / "release", self.repo / "tools" / "release",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        programs = self.repo.parent / "bin"
+        programs.mkdir()
+        gh = programs / "gh"
+        gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.repo.parent}/gh"\nexit {gh_code}\n')
+        gh.chmod(0o755)
+        code = subprocess.run(["bash", str(self.repo / "tools" / "release" / "publish.sh"), kind, version, "a.zip", "notes.md"],
+                              env={**os.environ, "PATH": f"{programs}:{os.environ['PATH']}"}, capture_output=True).returncode
+        tags = versions.git("tag", repo=origin).split()
+        return code, (self.repo.parent / "gh").read_text().split("\n"), tags, origin
+
+    def test_a_nightly_is_a_pre_release_of_a_stamped_tag(self):
+        main = self.git("rev-parse", "main")
+        code, gh, tags, origin = self.publish("nightly", "0.9.0-nightly.20261228")
+        self.assertEqual(code, 0)
+        self.assertIn("--prerelease", gh)
+        self.assertNotIn("--draft", gh)
+        self.assertIn("v0.9.0-nightly.20261228", tags)
+        self.assertEqual(versions.main_commit("v0.9.0-nightly.20261228", origin), main)
+        self.assertEqual(versions.version_at("v0.9.0-nightly.20261228", origin), "0.9.0-nightly.20261228")
+        self.assertEqual(versions.git("rev-parse", "main", repo=origin), main)
+        self.assertEqual(versions.git("diff", "--name-only", main, "v0.9.0-nightly.20261228", repo=origin),
+                         versions.VERSION_FILE)
+
+    def test_a_failed_nightly_leaves_no_tag(self):
+        code, _, tags, _ = self.publish("nightly", "0.9.0-nightly.20261228", gh_code=1)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(tags, ["v0.8.0"])
+
+    def test_a_release_is_a_draft_without_a_tag(self):
+        code, gh, tags, _ = self.publish("stable", "0.9.0")
+        self.assertEqual(code, 0)
+        self.assertIn("--draft", gh)
+        self.assertIn(self.git("rev-parse", "main"), gh)
+        self.assertEqual(tags, ["v0.8.0"])
+
+
+class ProgramsTests(unittest.TestCase):
+    def graph(self, version):
+        """the build's ninja file for the programs alone, of a version"""
+        with tempfile.TemporaryDirectory() as folder:
+            code = (f"import sys; sys.path.insert(0, {str(REPO)!r}); import tools.n64.version as v; v.VERSION = {version!r}; "
+                    f"from tools import n64_build; n64_build.main(['--release', '--programs-only', '--build-dir', {folder!r}])")
+            subprocess.run([sys.executable, "-B", "-c", code], check=True, capture_output=True,
+                           env={**os.environ, "N64_INST": "/nowhere/toolchain", "TINY3D": "/nowhere/tiny3d"})
+            return " ".join((Path(folder) / "build.ninja").read_text("utf-8").replace("$\n", " ").split())
+
+    def test_the_programs_need_no_maps(self):
+        graph = self.graph("0.9.0")
+        for rule in ("convert_map", "z64", "mkdfs"):
+            self.assertNotIn(f": {rule} ", graph)
+        self.assertEqual(graph.count(": program "), 4)
+
+    def test_a_nightly_shows_its_version_and_its_day(self):
+        self.assertIn("-DHALO64_VERSION='\"0.9.0\"'", self.graph("0.9.0"))
+        self.assertNotIn("HALO64_NIGHTLY", self.graph("0.9.0"))
+        nightly = self.graph("0.9.0-nightly.20261228")
+        self.assertIn("-DHALO64_VERSION='\"0.9.0\"' -DHALO64_NIGHTLY='\"20261228\"'", nightly)
+
+
+class PackageTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.programs = self.folder / "programs"
+        self.files = {name: b"MZ a tool" for name in check_package.NEEDED}
+        payload = "_internal/payload/"
+        for cartridge, place in check_package.PROGRAMS.items():
+            (self.programs / place).mkdir(parents=True, exist_ok=True)
+            for name in ("halo.elf", "halo.elf.stripped", "halo.elf.sym", "halo.msym", "bots.dso"):
+                data = f"{cartridge} {name}".encode()
+                (self.programs / place / name).write_bytes(data)
+                if name != "halo.elf":
+                    self.files[f"{payload}elf/{cartridge}/{name}"] = data
+        self.files[payload + "port.json"] = (REPO / "port" / "n64" / "port.json").read_bytes()
+        self.version = check_package.unix.VERSION
+        self.files[payload + "version.txt"] = self.version.encode() + b"\n"
+
+    def check(self, version=None):
+        path = self.folder / "Halo64RomBuilder.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, data in self.files.items():
+                archive.writestr(f"Halo64RomBuilder/{name}", data)
+        return check_package.check(path, self.programs, version or self.version)
+
+    def test_a_right_package(self):
+        self.assertEqual(self.check(), [])
+
+    def test_halo_data_is_found_by_name_and_by_content(self):
+        self.files["_internal/payload/maps/bloodgulch.map"] = b"cut"
+        self.files["_internal/payload/art/picture.bin"] = b"daeh and a map"
+        self.assertEqual(len(self.check()), 2)
+
+    def test_another_program_version_or_port_json(self):
+        self.files["_internal/payload/elf/online/halo.elf.sym"] = b"another"
+        self.assertIn("the online program", self.check()[0])
+        self.files["_internal/payload/version.txt"] = b"0.1.0\n"
+        self.assertIn("0.1.0", self.check()[1])
+        self.files["_internal/payload/version.txt"] = self.version.encode() + b"\n"
+        self.files["_internal/payload/port.json"] += b"\n"
+        self.assertIn("port.json", self.check()[1])
+        self.assertIn("not 9.9.9", self.check("9.9.9")[2])
+
+    def test_a_missing_tool(self):
+        del self.files["_internal/payload/bin/mkasset.exe"]
+        self.assertEqual(self.check(), ["no _internal/payload/bin/mkasset.exe"])
+
+
+if __name__ == "__main__":
+    unittest.main()
