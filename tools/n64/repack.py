@@ -111,6 +111,12 @@ class Policy:
         any size instead of the map's, or None"""
         return None
 
+    def share_key(self, tag, path):
+        """None for a table that keeps a copy of its own; else what an equal
+        table must have in common with it, besides its bytes and pointers,
+        for the two to be one table of the image"""
+        return None
+
     def custom_tag(self, tag):
         """the bytes of a kept tag the N64 keeps in a form of its own (no
         pointers), or None to repack it"""
@@ -125,6 +131,7 @@ class Repacker:
         self.policy = policy
         self.image = Image()
         self.names = {}
+        self.tables = {}  # the tables that may be shared: key -> image offset
         self.stats = {}
 
     def name_offset(self, text):
@@ -150,12 +157,32 @@ class Repacker:
             self.count(tag, len(custom))
             return offset
         size = self.defs.size(name)
+        start, relocs = len(self.image.data), len(self.image.relocs)
         offset = self.image.alloc(size * count)
         self.count(tag, size * count)
         raw = self.map.read(address, size * count)
         for i in range(count):
             self.struct_into(tag, address + i * size, raw[i * size:(i + 1) * size], name, offset + i * size, path)
-        return offset
+        key = self.policy.share_key(tag, path)
+        if key is None:
+            return offset
+        return self.shared((key, name, count), tag, offset, size * count, start, relocs)
+
+    def shared(self, key, tag, offset, size, start, relocs):
+        """the finished table at offset, or an equal one made before it, this
+        one taken back (start, relocs: the image's lengths before it). Equal:
+        the same bytes, the pointers in them and their places too. The tables
+        below it are finished first, so equal ones are one table by now, and
+        two tables that point to them are equal too"""
+        image = self.image
+        places = tuple(r - offset for r in image.relocs[relocs:] if offset <= r < offset + size)
+        old = self.tables.setdefault((key, bytes(image.data[offset:offset + size]), places), offset)
+        # (something of its own after it, a name or a blob, is not taken back)
+        if old == offset or len(image.data) != offset + size:
+            return offset
+        del image.data[start:], image.relocs[relocs:]
+        self.count(tag, -size)
+        return old
 
     def struct_into(self, tag, address, raw, name, out, path):
         for o, f in self.defs.fields(name):
@@ -191,9 +218,13 @@ class Repacker:
                         keep, blob = made
                         target = None
                         if keep > 0:
+                            start, relocs = len(self.image.data), len(self.image.relocs)
                             target = self.image.alloc(len(blob), 8)
                             self.image.put(target, blob)
                             self.count(tag, len(blob))
+                            key = self.policy.share_key(tag, sub)
+                            if key is not None:
+                                target = self.shared((key, "made anew", keep), tag, target, len(blob), start, relocs)
                         self.image.put_u32(dst + i * 12, keep)
                         self.image.put_pointer(dst + i * 12 + 4, target)
                         self.image.put_u32(dst + i * 12 + 8, 0)

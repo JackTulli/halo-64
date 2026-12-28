@@ -505,6 +505,12 @@ static boolean ctf_engine_initialize_for_new_map(
 
 	ctf_globals.score_to_win = game_engine_get_variant()->universal_variant.score_to_win;
 
+#ifdef HALO_N64_CUSTOM_MAPS
+	/* (a custom map may have no place for one of the flags, and so none that
+	a start place could be too close to) */
+	if (!ctf_globals.flags[_team_red] || !ctf_globals.flags[_team_blue])
+		return TRUE;
+#endif
 	starting_location_count = player_get_starting_location_count();
 	for (starting_location_index = 0;
 		starting_location_index < starting_location_count;
@@ -697,7 +703,12 @@ static void ctf_engine_weapon_update(
 		NONE,
 		other_team_index,
 		carrier_player_index);
-	if (carrier_player_index != NONE)
+	if (carrier_player_index != NONE
+#ifdef HALO_N64_CUSTOM_MAPS
+		/* (a custom map may have no place for the carrier's own flag) */
+		&& ctf_globals.flags[other_team_index]
+#endif
+		)
 	{
 		position = ctf_globals.flags[other_team_index]->position;
 		position.y += 0.5f;
@@ -1088,7 +1099,12 @@ static real ctf_engine_starting_location_rating(
 {
 	real rating = 1.0f;
 
-	if (game_engine_get_variant()->game_engine_variant.ctf.assault)
+	if (game_engine_get_variant()->game_engine_variant.ctf.assault
+#ifdef HALO_N64_CUSTOM_MAPS
+		/* (a custom map may have no place for one of the flags) */
+		&& ctf_globals.flags[_team_red] && ctf_globals.flags[_team_blue]
+#endif
+		)
 	{
 		struct player_datum *player = player_get(player_index);
 		struct scenario_netgame_flag *flag = ctf_globals.flags[(player->team_index + 1) % 2];
