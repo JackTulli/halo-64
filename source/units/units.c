@@ -3031,12 +3031,82 @@ void unit_get_facing_vector(
 	return;
 }
 
+#ifdef HALO_N64
+/* The place of a unit's "body" marker, as object_get_marker_by_name finds
+it, without its search by name and the marker's whole matrix: every needle
+asks for its target's each tick of its flight. The marker's index is kept
+and its name read again each time. FALSE: no such marker. */
+static boolean n64_unit_body_marker_position(
+	struct object_datum const *object,
+	real_point3d *position)
+{
+	static short body_marker_index = NONE;
+	long const model_index = object_definition_get(object->definition_index)->object.model.index;
+	struct model const *model;
+	struct model_marker const *marker = NULL;
+	short instance_index;
+
+	if (model_index == NONE)
+		return FALSE;
+	model = model_definition_get(model_index);
+	if (body_marker_index != NONE && body_marker_index < model->markers.count)
+	{
+		marker = TAG_BLOCK_GET_ELEMENT(&model->markers, body_marker_index, struct model_marker);
+		if (marker->name[0] != 'b' || marker->name[1] != 'o' || marker->name[2] != 'd' ||
+			marker->name[3] != 'y' || marker->name[4] != '\0')
+		{
+			marker = NULL;
+		}
+	}
+	if (!marker)
+	{
+		body_marker_index = model_find_marker(model_index, "body");
+		if (body_marker_index == NONE)
+			return FALSE;
+		marker = TAG_BLOCK_GET_ELEMENT(&model->markers, body_marker_index, struct model_marker);
+	}
+
+	for (instance_index = 0; instance_index < marker->instances.count; instance_index++)
+	{
+		struct model_marker_instance const *instance = TAG_BLOCK_GET_ELEMENT(
+			&marker->instances,
+			instance_index,
+			struct model_marker_instance);
+
+		if (object->object.region_permutations[instance->region_index] == instance->permutation_index)
+		{
+			real_matrix4x3 const *node_matrix = (real_matrix4x3 const *)((byte const *)object +
+				object->object.node_matrices.offset) + instance->node_index;
+			real const x = instance->translation.x;
+			real const y = instance->translation.y;
+			real const z = instance->translation.z;
+
+			/* (matrix4x3_multiply's position, to the bit) */
+			position->x = (x * node_matrix->forward.i + y * node_matrix->left.i + z * node_matrix->up.i) *
+				node_matrix->scale + node_matrix->position.x;
+			position->y = (x * node_matrix->forward.j + y * node_matrix->left.j + z * node_matrix->up.j) *
+				node_matrix->scale + node_matrix->position.y;
+			position->z = (x * node_matrix->forward.k + y * node_matrix->left.k + z * node_matrix->up.k) *
+				node_matrix->scale + node_matrix->position.z;
+
+			return TRUE;
+		}
+	}
+
+	return FALSE;
+}
+#endif
+
 void unit_get_center_of_mass(
 	long unit_index,
 	real_point3d *center_of_mass)
 {
 	struct object_marker body_marker;
 
+#ifdef HALO_N64
+	if (n64_unit_body_marker_position(object_get(unit_index), center_of_mass))
+		return;
+#endif
 	object_get_marker_by_name(unit_index, "body", &body_marker, 1);
 	*center_of_mass = body_marker.matrix.position;
 

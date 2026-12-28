@@ -51,6 +51,14 @@ void cluster_partition_disconnect(
 	struct cluster_partition *partition,
 	long datum_index,
 	long *first_cluster_reference);
+#ifdef HALO_N64
+boolean n64_cluster_partition_reconnect_in_place(
+	struct cluster_partition *partition,
+	long datum_index,
+	long first_cluster_reference,
+	short const *cluster_indices,
+	short cluster_count);
+#endif
 long cluster_partition_get_first_datum(
 	struct cluster_partition const *partition,
 	long *reference_index,
