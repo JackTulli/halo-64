@@ -186,25 +186,6 @@ def split_painted_faces(vertices, triangles, atlas_size, span=WINDOW - 2):
     return out
 
 
-def weld_nodes(vertices, world, nodes_inverse):
-    """the vertices at one position all on the node most of them have (each
-    vertex is on one node: two at a point on different nodes part as the
-    model moves, a crack, and the simplifier must leave them be)"""
-    by_position = {}
-    for i, p in enumerate(world):
-        by_position.setdefault(tuple(round(c, 5) for c in p), []).append(i)
-    out = list(vertices)
-    for members in by_position.values():
-        nodes = [vertices[i][0] for i in members]
-        if len(set(nodes)) < 2:
-            continue
-        node = max(set(nodes), key=nodes.count)
-        for i in members:
-            v = vertices[i]
-            out[i] = (node, transform_point(nodes_inverse[node], world[i])) + tuple(v[2:])
-    return out
-
-
 def strip_triangles(indices):
     """a Direct3D triangle strip as triangles, degenerate ones dropped,
     each wound as the strip's first (clockwise front faces)"""
@@ -225,6 +206,9 @@ def vertex_node(n0, n1, weight, node_count):
     zero influence, while Xbox rigid vertices usually mark node1 absent.
     Dividing by 65535 attached nearly all PC meshes to that zero-weight
     second bone, freezing turrets and stretching animated player meshes.
+
+    Each vertex keeps its own, also where another lies on it at rest: parts
+    of a weapon part as they move (a magazine and its gun), as in Halo.
     """
     decoded = (weight & 0x7FFF) / 32767.0 - (1.0 if weight & 0x8000 else 0.0)
     decoded = min(1.0, max(0.0, decoded))
@@ -795,7 +779,7 @@ class ModelConverter:
         flags |= self.current_flags
 
         vertices = []
-        world = []
+        places = []  # (at rest, in the model)
         for v in range(vertex_count):
             px, py, pz, normal, binormal, tangent, tu, tv, n0, n1, w0 = struct.unpack_from("<3fIIIhhbbH", data, v * 32)
             node = vertex_node(n0, n1, w0, len(nodes_inverse))
@@ -804,8 +788,7 @@ class ModelConverter:
             light = max(0.0, n[0] * SKY_LIGHT[0] + n[1] * SKY_LIGHT[1] + n[2] * SKY_LIGHT[2])
             shade = min(1.0, 0.5 + 0.5 * light)
             vertices.append((node, local, (tu / 32767.0 * u_scale, tv / 32767.0 * v_scale), shade, n))
-            world.append((px, py, pz))
-        vertices = weld_nodes(vertices, world, nodes_inverse)
+            places.append((px, py, pz))
 
         # tiny3d winds front faces counter-clockwise
         triangles = [(a, c, b) for a, b, c in strip_triangles(indices)
@@ -820,7 +803,8 @@ class ModelConverter:
             if (self.reduce_open_shapes and not hands and len(simplified) > OPEN_EDGE_RETRY * target and
                     len(triangles) >= 64):
                 again = decimate(vertices, triangles, target, cross_nodes=not detail,
-                                 max_deviation=deviation, open_edges=True, new_vertices=True)
+                                 max_deviation=deviation, open_edges=True, new_vertices=True,
+                                 places=places)
                 if len(again) < len(simplified):
                     simplified = again
             triangles = simplified
@@ -912,7 +896,6 @@ class ModelConverter:
         data = self.map.read(vertex_pointer, vertex_count * 32)
         indices = struct.unpack(f"<{triangle_count + 2}H", self.map.read(triangle_pointer, 2 * (triangle_count + 2)))
         vertices = []
-        world = []
         for v in range(vertex_count):
             px, py, pz, normal, binormal, tangent, tu, tv, n0, n1, w0 = struct.unpack_from("<3fIIIhhbbH", data, v * 32)
             node = vertex_node(n0, n1, w0, len(nodes_inverse))
@@ -920,8 +903,6 @@ class ModelConverter:
             light = max(0.0, n[0] * SKY_LIGHT[0] + n[1] * SKY_LIGHT[1] + n[2] * SKY_LIGHT[2])
             vertices.append((node, transform_point(nodes_inverse[node], (px, py, pz)),
                              (tu / 32767.0 * u_scale, tv / 32767.0 * v_scale), min(1.0, 0.5 + 0.5 * light), n))
-            world.append((px, py, pz))
-        vertices = weld_nodes(vertices, world, nodes_inverse)
         triangles = [(a, c, b) for a, b, c in strip_triangles(indices)
                      if a < vertex_count and b < vertex_count and c < vertex_count]
         return vertices, triangles, texture, flags
