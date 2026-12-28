@@ -64,10 +64,10 @@ pass of its batch's pixels: the batch is drawn darker by its mean instead */
 unit), or its zoom has changed */
 #define HORIZON_STEP (WORLD_SCALE / 2)
 /* a cell that has batches of the level drawn in it (one reaches over all the
-cells that it lies in) is drawn farther from the eye than it is, so many world
-units where the mesh begins, and larger by as much: the same picture, but the
-level stands before it (it is up to .45 unit off, and showed on the level as
-patches). Not the others: a player close behind them would show */
+cells that it lies in) is drawn deeper than it is, so many world units where
+the mesh begins: the same picture, but the level stands before it (it is up to
+.45 unit off, and showed on the level as patches). Not the others: a player close
+behind them would show */
 #define HORIZON_BEHIND .3f
 /* the heap that must be left past it, the models' */
 #define HORIZON_HEAP_MARGIN (256 * 1024)
@@ -116,8 +116,9 @@ struct level_horizon
 		uint8_t cells[HORIZON_CELLS];
 		int count, beside; /* the first so many: HORIZON_BEHIND */
 	} choices[MAXIMUM_VIEWS];
-	/* (HORIZON_BEHIND) by frame in flight and view */
-	T3DMat4FP behind[FRAMES_IN_FLIGHT][MAXIMUM_VIEWS] __attribute__((aligned(16)));
+	/* by frame in flight and view its projection, and the one for
+	HORIZON_BEHIND */
+	T3DMat4FP projections[FRAMES_IN_FLIGHT][MAXIMUM_VIEWS][2] __attribute__((aligned(16)));
 	uint8_t file[] __attribute__((aligned(16)));
 };
 
@@ -554,16 +555,24 @@ static void draw_horizon_dimmed(struct level_horizon *horizon)
 	}
 }
 
+/* another projection for the view's own matrix, the stack's */
+static void horizon_project(const T3DMat4FP *projection)
+{
+	t3d_matrix_set_proj(projection);
+	t3d_matrix_push_pos(1);
+	t3d_matrix_pop(1);
+}
+
 /* the view's hills after the level's opaque materials, which stand before them:
 its cells in view, a surface at a time */
-static void draw_horizon(struct level_horizon *horizon, const T3DFrustum *frustum)
+static void draw_horizon(struct level_horizon *horizon, const T3DViewport *viewport)
 {
 	const struct horizon_header *header = horizon->header;
 	const struct horizon_choice *choice = &horizon->choices[renderer.view_count - 1];
 	uint32_t surfaces = 0;
 	/* (the view's batches are in level.sorted by now: this table is free) */
 	uint16_t *list = level.visible;
-	T3DMat4FP *matrix = &horizon->behind[renderer.frame_index % FRAMES_IN_FLIGHT][renderer.view_count - 1];
+	T3DMat4FP *projections = horizon->projections[renderer.frame_index % FRAMES_IN_FLIGHT][renderer.view_count - 1];
 	int count = 0, beside = 0;
 
 	draw_horizon_dimmed(horizon);
@@ -571,7 +580,7 @@ static void draw_horizon(struct level_horizon *horizon, const T3DFrustum *frustu
 	{
 		const struct horizon_cell *cell = &horizon->cells[choice->cells[i]];
 
-		if (!batch_in_frustum(frustum, cell->minimum, cell->maximum, 0))
+		if (!batch_in_frustum(&viewport->viewFrustum, cell->minimum, cell->maximum, 0))
 			continue;
 		for (int b = cell->first_batch; b < cell->first_batch + cell->batch_count; b++)
 		{
@@ -583,11 +592,15 @@ static void draw_horizon(struct level_horizon *horizon, const T3DFrustum *frustu
 	}
 	if (beside)
 	{
-		float behind = HORIZON_BEHIND / horizon_from(), scale = 1.f + behind, move = -behind * WORLD_SCALE;
+		/* (in the depth alone. With a matrix that also moved them, the
+		corners of two cells side by side could round to different pixels,
+		and the sky showed between them) */
+		T3DMat4 projection = viewport->matProj;
 
-		t3d_mat4fp_from_srt_euler(matrix, (float[3]){scale, scale, scale}, (float[3]){0.f, 0.f, 0.f},
-			(float[3]){move * renderer.eye[0], move * renderer.eye[1], move * renderer.eye[2]});
-		data_cache_hit_writeback(matrix, sizeof(*matrix));
+		t3d_mat4_to_fixed(&projections[0], &projection);
+		projection.m[3][2] /= 1.f + HORIZON_BEHIND / horizon_from();
+		t3d_mat4_to_fixed(&projections[1], &projection);
+		data_cache_hit_writeback(projections, 2 * sizeof(*projections));
 	}
 	for (int surface = 0; surface < 2 + header->texture_count; surface++)
 	{
@@ -601,13 +614,13 @@ static void draw_horizon(struct level_horizon *horizon, const T3DFrustum *frustu
 		}
 		rspq_block_run(horizon->modes[surface]);
 		if (beside)
-			t3d_matrix_push(matrix);
+			horizon_project(&projections[1]);
 		for (int i = 0; i < count; i++)
 		{
 			const struct horizon_batch *batch = &horizon->batches[list[i]];
 
 			if (beside && i == beside)
-				t3d_matrix_pop(1);
+				horizon_project(&projections[0]);
 			if (batch->surface != surface)
 				continue;
 			draw_vertices_and_strips(horizon->vertices + batch->vertex_pair, batch->vertex_count,
@@ -616,7 +629,7 @@ static void draw_horizon(struct level_horizon *horizon, const T3DFrustum *frustu
 			renderer.batches++;
 		}
 		if (beside && beside == count)
-			t3d_matrix_pop(1);
+			horizon_project(&projections[0]);
 	}
 }
 

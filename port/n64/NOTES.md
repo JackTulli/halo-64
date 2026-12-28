@@ -109,8 +109,8 @@ running notebook. Paths are relative to `source/`.
   with two views, and nearer with fewer pixels a unit, never under 21.6). The
   mesh is cut into cells; a batch is drawn until every cell that it lies in is far
   enough, so a piece changes whole and no gap opens. Side by side both are drawn:
-  there the mesh is .3 unit farther from the eye and as much larger, so that the
-  level stands before it.
+  there the mesh has .3 unit more depth and the same place on the screen, so that
+  the level stands before it.
 - From 20 units on (12 with two views) an overlay is left out, a second pass over
   its batch's pixels: the batch is drawn darker by its mean instead.
 - The game does not know of it. `n64_render_visible_range` and the objects that

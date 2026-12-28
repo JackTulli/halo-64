@@ -5455,7 +5455,7 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	for (int pass = 0; pass < 3; pass++)
 	{
 		if (pass == 1 && renderer.horizon)
-			draw_horizon(level.horizon, &viewport->viewFrustum);
+			draw_horizon(level.horizon, viewport);
 		for (int m = 0; m < material_count; m++)
 		{
 			int first = m ? level.material_starts[m - 1] : 0;
