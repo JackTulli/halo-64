@@ -481,6 +481,51 @@ class CampaignPolicy(N64Policy):
         return super().data(tag, path, parent, raw)
 
 
+# the flamethrower's flame, and the response of a projectile that is gone when it hits
+FLAME = r"weapons\flamethrower\flame"
+RESPONSE_DISAPPEAR = 0
+# the Xbox game's multiplayer maps: the ones that have an unfinished flame
+XBOX_MULTIPLAYER = ("beavercreek", "bloodgulch", "boardingaction", "carousel", "chillout", "damnation", "hangemhigh",
+                    "longest", "prisoner", "putput", "ratrace", "sidewinder", "wizard")
+
+
+def flame_hurts(xmap, defs):
+    """The Xbox's multiplayer maps have an unfinished flamethrower (Derelict lays one out): its flame has no impact
+    damage and disappears on all it hits; only a flame that hits nothing explodes, 2.5 units away. The explosion's
+    damage effect becomes the flame's impact damage too, in the loaded map: the game gives it to the object that is
+    hit, as a bullet's (projectiles.c), and the flame still disappears. Whether it was written"""
+    if xmap.name not in XBOX_MULTIPLAYER:
+        return False
+
+    def at(struct_name, field):
+        return next(o for o, f in defs.fields(struct_name) if f.name == field)
+
+    def reference(address):
+        return xmap.tag(xmap.u32(address + 12))
+
+    def rows(address, struct_name, field, row):
+        count, first = struct.unpack("<iI", xmap.read(address + at(struct_name, field), 8))
+        return [first + k * defs.size(row) for k in range(max(count, 0))]
+
+    flame = next((t for t in xmap.tags if t.group_name == "proj" and t.name == FLAME), None)
+    if flame is None:
+        return False
+    impact = flame.address + at("Projectile", "impact damage")
+    effect = reference(flame.address + at("Projectile", "effect"))
+    if reference(impact) is not None or effect is None or any(
+            struct.unpack("<h", xmap.read(row + at("ProjectileMaterialResponse", field), 2))[0] != RESPONSE_DISAPPEAR
+            for row in rows(flame.address, "Projectile", "projectile material response", "ProjectileMaterialResponse")
+            for field in ("default response", "potential response")):
+        return False
+    damage = [t for event in rows(effect.address, "Effect", "events", "EffectEvent")
+              for part in rows(event, "EffectEvent", "parts", "EffectPart")
+              if (t := reference(part + at("EffectPart", "type"))) is not None and t.group_name == "jpt!"]
+    if len(damage) != 1:
+        return False
+    xmap.write(impact + 12, struct.pack("<I", damage[0].datum & 0xFFFFFFFF))
+    return True
+
+
 def open_map(path, *, campaign=False, pc_expansion=False, pc_maps=None, custom=False):
     """Load a map and its explicitly selected additive content for exporters."""
     pc_folder = validate_pc_maps(pc_expansion, pc_maps, campaign)
@@ -598,6 +643,9 @@ def convert(path, output, filesystem=None, campaign=False, pc_expansion=False, p
         repacker.policy.placements = closure.placements
         repacker.policy.model_collision = models
     else:
+        # (not a map author's flame, nor the PC maps', which has its own)
+        if xmap.map_type == 1 and not custom and flame_hurts(xmap, repacker.defs):
+            print(f"{xmap.name}: the unfinished flame hurts what it hits")
         repacker.policy = N64Policy(xmap, repacker.defs)
     repacker.policy.savings = savings
     if filesystem is not None:
