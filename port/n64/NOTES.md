@@ -176,8 +176,11 @@ running notebook. Paths are relative to `source/`.
   times, a quarter at 2 times, or half of that), but only while nothing
   stands in that narrow view up to there: the level by its collision tree
   (`n64_collision_bsp_clear`, which says no in doubt), objects by their spheres.
-  What the level shows but nobody can touch is not asked: a teleporter's field,
-  King of the Hill's band.
+- tiny3d has no near clip (it cuts at the eye): what is nearer than the plane is
+  drawn with depth 0, in front of the rest. So the question is about two things
+  there, not about one: a surface that nobody can touch and that the collision
+  tree does not have (a teleporter's field, Damnation's waterfall, King of the
+  Hill's band) shows as before with the plane beyond it. Tested in ares.
 - Effects before the plane are drawn as before, in front of everything
   (`z_least`; a sniper's trail in two parts), and marks and glows as far nearer
   than their surface as without the scope (`depth_pull`).

@@ -1189,7 +1189,11 @@ out to where the view is SCOPE_PICTURE units from its middle to a corner -- 1
 unit off at 8 times, .25 at 2 times -- or half as far (a wall or a rail beside
 the eye). "Nothing" is the whole of the view up to there, the eye and the four
 corners (a tenth farther off), and is never answered yes where it is in doubt:
-n64_collision_bsp_clear for the level, the frame's objects by their spheres */
+n64_collision_bsp_clear for the level, the frame's objects by their spheres.
+What is nearer than the plane is not cut (tiny3d cuts at the eye only): it is
+drawn with depth 0, in front of the rest, so only two things there could show
+in the wrong order. The one surface nobody can touch that may stand there -- a
+teleporter's field, a waterfall, King of the Hill's band -- shows as before */
 #define SCOPE_PICTURE .11f
 
 static boolean scope_clear(
