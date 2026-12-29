@@ -53,12 +53,32 @@ class RecordingBuilder(rb.RomBuilder):
             folder.mkdir()
             folder.with_name(folder.name + ".fx-pool.json").write_text(json.dumps({"source_unchanged": True}))
         elif module == "music":
-            (Path(arguments[arguments.index("--filesystem") + 1]) / "music").mkdir()
+            folder = Path(arguments[arguments.index("--filesystem") + 1]) / "music"
+            folder.mkdir()
+            (folder / "title.wav64").write_bytes(bytes(1000))
 
     def run_tool(self, text, command):
         self.calls.append(("tool", list(command)))
         if "--output" in command:
-            Path(command[command.index("--output") + 1]).write_bytes(b"ROM-FIXTURE")
+            parts = command[command.index("--align") + 2:]
+            Path(command[command.index("--output") + 1]).write_bytes(
+                b"ROM-FIXTURE" + b"".join(Path(part).read_bytes() for part in parts))
+        elif command[0] == "mkdfs":
+            Path(command[1]).write_bytes(file_system(Path(command[2])))
+
+
+def file_system(folder):
+    """a folder's files with their list and their names at the end, as mkdfs
+    writes them (without the folders' own entries)"""
+    data, entries, names = bytearray(12), [], b""
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        content, name = path.read_bytes(), path.relative_to(folder).as_posix().encode() + b"\0"
+        entries.append(struct.pack(">4I", 0, len(name) << 20 | len(names), len(data), len(content)))
+        data += content
+        names += name + bytes(len(name) % 2)
+    listing = struct.pack(">2I", len(entries), len(data) + 8 + 16 * len(entries)) + b"".join(entries)
+    struct.pack_into(">3I", data, 0, len(listing), 0, len(data))
+    return bytes(data) + listing + names
 
 
 class BuilderTests(unittest.TestCase):
@@ -193,6 +213,61 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(other.read_bytes(), b"unrelated pre-existing temporary")
         self.assertEqual(list(builder.output.glob("halo-n64-*.tmp")), [])
         self.assertFalse(builder.input_stage.exists())
+
+    def cut(self, builder, which, lost):
+        """the tool named leaves out the last bytes of its file and reports
+        success, as mkdfs and n64tool do on a full disk"""
+        original_tool = builder.run_tool
+        def short(text, command):
+            original_tool(text, command)
+            if command[0] == which:
+                made = Path(command[1] if which == "mkdfs" else command[command.index("--output") + 1])
+                with made.open("r+b") as stream:
+                    stream.truncate(max(0, made.stat().st_size - lost))
+        builder.run_tool = short
+
+    def test_full_disk_stops_the_build_and_keeps_the_previous_rom(self):
+        for which, name in (("mkdfs", "halo.dfs"), ("n64tool", "halo-campaign.z64")):
+            for lost in (2, 60, 600, 1 << 30):  # (names, the list, a file's data, everything)
+                with self.subTest(tool=which, lost=lost):
+                    builder = self.builder(["campaign"])
+                    builder.output.mkdir(exist_ok=True)
+                    final = builder.output / "halo-campaign.z64"
+                    final.write_bytes(b"previous known ROM")
+                    self.cut(builder, which, lost)
+                    with self.assertRaisesRegex(rb.BuildError, f"^{name} is not complete .*the disk is probably full. "
+                                                               r"\d+ MB are free for .*build again"):
+                        builder.run()
+                    self.assertEqual(final.read_bytes(), b"previous known ROM")
+                    self.assertEqual(list(builder.output.glob("halo-campaign-*.tmp")), [])
+                    self.assertFalse(builder.input_stage.exists())
+
+    def test_file_system_whole_only_with_its_last_name(self):
+        folder, made = self.root / "files", self.root / "halo.dfs"
+        folder.mkdir()
+        (folder / "a.sprite").write_bytes(bytes(40))
+        (folder / "b.map").write_bytes(bytes(100))
+        whole = file_system(folder)
+        for size in range(len(whole) + 1):
+            made.write_bytes(whole[:size])
+            self.assertEqual(rb.file_system_whole(made), size == len(whole), size)
+
+    def test_rom_with_a_gap_in_a_part_is_not_whole(self):
+        program, symbols, files = (bytes((i * step + i // 251) % 256 for i in range(9000)) for step in (3, 7, 11))
+        parts = []
+        for name, content in (("elf", program), ("sym", symbols), ("dfs", files)):
+            parts.append(self.root / ("part." + name))
+            parts[-1].write_bytes(content)
+        rom, head, end = self.root / "halo.z64", b"head", bytes(16)
+        for content, whole in ((head + program + end + symbols + end + files + end, True),
+                               (head + program + symbols + files, True),
+                               (head + program[:4000] + program[5000:] + symbols + files, False),
+                               (head + program + symbols[1:] + files, False),
+                               (head + program + symbols + files[:4000] + files[5000:], False),
+                               (head + program + symbols + files[:-1], False),
+                               (head + program + files + symbols, False), (b"", False)):
+            rom.write_bytes(content)
+            self.assertEqual(rb.rom_holds(rom, parts), whole)
 
     def test_exact_64mib_boundary_can_publish(self):
         builder = self.builder(["multiplayer"])
