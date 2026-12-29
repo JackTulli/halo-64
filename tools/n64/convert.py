@@ -489,6 +489,19 @@ XBOX_MULTIPLAYER = ("beavercreek", "bloodgulch", "boardingaction", "carousel", "
                     "longest", "prisoner", "putput", "ratrace", "sidewinder", "wizard")
 
 
+def tag_reader(xmap, defs):
+    """at(struct, field): the field's place in the struct. rows(address, struct, field, row): the addresses of the rows
+    of the block that is the field of the struct at the address"""
+    def at(struct_name, field):
+        return next(o for o, f in defs.fields(struct_name) if f.name == field)
+
+    def rows(address, struct_name, field, row):
+        count, first = struct.unpack("<iI", xmap.read(address + at(struct_name, field), 8))
+        return [first + k * defs.size(row) for k in range(max(count, 0))]
+
+    return at, rows
+
+
 def flame_hurts(xmap, defs):
     """The Xbox's multiplayer maps have an unfinished flamethrower (Derelict lays one out): its flame has no impact
     damage and disappears on all it hits; only a flame that hits nothing explodes, 2.5 units away. The explosion's
@@ -497,15 +510,10 @@ def flame_hurts(xmap, defs):
     if xmap.name not in XBOX_MULTIPLAYER:
         return False
 
-    def at(struct_name, field):
-        return next(o for o, f in defs.fields(struct_name) if f.name == field)
+    at, rows = tag_reader(xmap, defs)
 
     def reference(address):
         return xmap.tag(xmap.u32(address + 12))
-
-    def rows(address, struct_name, field, row):
-        count, first = struct.unpack("<iI", xmap.read(address + at(struct_name, field), 8))
-        return [first + k * defs.size(row) for k in range(max(count, 0))]
 
     flame = next((t for t in xmap.tags if t.group_name == "proj" and t.name == FLAME), None)
     if flame is None:
@@ -524,6 +532,71 @@ def flame_hurts(xmap, defs):
         return False
     xmap.write(impact + 12, struct.pack("<I", damage[0].datum & 0xFFFFFFFF))
     return True
+
+
+# the flamethrower, the player's animations, and in them the class of weapons and the type that are the flamethrower's
+FLAMETHROWER = r"weapons\flamethrower\flamethrower"
+PLAYER_ANIMATIONS = r"characters\cyborg\cyborg"
+FLAMETHROWER_CLASS = ("support", "ft")
+# the class and type that lend it their lists: with the rifle's the gun follows the look up and down and lies in both
+# hands when the player crouches, with the rocket launcher's neither. The sniper rifle's type has a reload and a melee
+# attack and no recoil, as the finished flamethrower of the PC maps
+LENDING_CLASS = ("rifle", "sr")
+# the flamethrower's own markers: the player's left hand, and the place in the right hand, which is a Flood's too
+FLAMETHROWER_LEFT_HAND, FLAMETHROWER_RIGHT_HAND = "cyborg left hand", "flood right hand"
+
+
+def flamethrower_is_carried(xmap, defs):
+    """The Xbox's multiplayer maps have no animations for a player with the flamethrower: the body keeps its last pose
+    and glides, and it stays upright when the player crouches. The flamethrower's class gets the rifle's lists, in the
+    loaded map. The rifle's hands would point the gun at the sky: its first node is turned, no other gun's is. So the
+    class names the marker by which the hand holds the gun, as the turrets' classes do, and that marker becomes
+    straight; no animation of these maps names it, and the gun's model stays. Whether it was written"""
+    if xmap.name not in XBOX_MULTIPLAYER:
+        return False
+
+    at, rows = tag_reader(xmap, defs)
+
+    def named(name, group):
+        return next((t for t in xmap.tags if t.group_name == group and t.name == name), None)
+
+    graph, model = named(PLAYER_ANIMATIONS, "antr"), named(FLAMETHROWER, "mode")
+    if graph is None or model is None:
+        return False
+    seat_row, class_row, type_row, hand_row = (
+        "ModelAnimationsAnimationGraph" + row for row in ("UnitSeat", "Weapon", "WeaponType", "UnitSeatikPoint"))
+    # (the aim's range and, behind it, the list)
+    aim = at(class_row, "right yaw per frame")
+    lent = at(class_row, "animations") + 12 - aim
+    written = False
+    for seat in rows(graph.address, "ModelAnimations", "units", seat_row):
+        found = []
+        for class_name, type_name in (FLAMETHROWER_CLASS, LENDING_CLASS):
+            of_class = [a for a in rows(seat, seat_row, "weapons", class_row) if xmap.cstring(a) == class_name]
+            found.append(next(((a, b) for a in of_class for b in rows(a, class_row, "weapon types", type_row)
+                               if xmap.cstring(b) == type_name), None))
+        if None in found:
+            continue
+        (ours, our_type), (theirs, their_type) = found
+        first = xmap.u32(ours + at(class_row, "animations") + 4)
+        if xmap.read(first, 2) != b"\xff\xff":
+            # (an animation for standing still: a finished class)
+            continue
+        xmap.write(ours + aim, xmap.read(theirs + aim, lent))
+        our_list, their_list = (a + at(type_row, "animations") for a in (our_type, their_type))
+        if xmap.u32(our_list) == xmap.u32(their_list):
+            # (on foot: a passenger's has no melee attack)
+            xmap.write(our_list, xmap.read(their_list, 12))
+        xmap.write(ours + at(class_row, "grip marker"), FLAMETHROWER_RIGHT_HAND.encode().ljust(32, b"\0"))
+        for hand in rows(ours, class_row, "ik point", hand_row):
+            # (crouching it names the other guns' marker)
+            xmap.write(hand + at(hand_row, "attach to marker"), FLAMETHROWER_LEFT_HAND.encode().ljust(32, b"\0"))
+        written = True
+    for marker in rows(model.address, "Model", "markers", "ModelMarker") if written else ():
+        if xmap.cstring(marker) == FLAMETHROWER_RIGHT_HAND:
+            for place in rows(marker, "ModelMarker", "instances", "ModelMarkerInstance"):
+                xmap.write(place + at("ModelMarkerInstance", "rotation"), struct.pack("<4f", 0.0, 0.0, 0.0, 1.0))
+    return written
 
 
 def open_map(path, *, campaign=False, pc_expansion=False, pc_maps=None, custom=False):
@@ -647,6 +720,8 @@ def convert(path, output, filesystem=None, campaign=False, pc_expansion=False, p
         # (not a map author's flame, nor the PC maps', which has its own)
         if xmap.map_type == 1 and not custom and flame_hurts(xmap, repacker.defs):
             print(f"{xmap.name}: the unfinished flame hurts what it hits")
+        if xmap.map_type == 1 and not custom and flamethrower_is_carried(xmap, repacker.defs):
+            print(f"{xmap.name}: the unfinished flamethrower's carrier walks")
         repacker.policy = N64Policy(xmap, repacker.defs)
     repacker.policy.savings = savings
     if filesystem is not None:
