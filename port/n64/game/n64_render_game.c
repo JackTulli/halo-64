@@ -1186,7 +1186,8 @@ teleporter's frame, lit green, through its back). A scope's view is so narrow
 that hardly anything stands in it close by: where nothing does, the plane moves
 out to where the view is SCOPE_PICTURE units from its middle to a corner -- 1.15
 unit off at 8 times, .28 at 2 times -- or half as far (a wall or a rail beside
-the eye) or a quarter.
+the eye) or a quarter, but only where that is still more than twice Halo's
+plane: at 2 times no quarter, and with two players (.19) no half.
 tiny3d does not cut at its near plane. A corner that is nearer has depth 0, and
 a triangle with one gets a wrong depth all over: it is drawn too far off, and
 what stands behind it shows through. Corners are drawn as far out as the guard

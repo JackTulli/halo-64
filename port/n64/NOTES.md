@@ -173,11 +173,13 @@ running notebook. Paths are relative to `source/`.
   makes it large enough to see: Blood Gulch's teleporters showed the green
   inside of their frame through its back.
 - A scope's view now has its near plane farther out (`scope_near`: 1.15 units at
-  8 times, .28 at 2 times, or a half or a quarter of that), but only while
-  nothing stands in that narrow view up to there: objects by their spheres,
-  King of the Hill's band, the level by its triangles as they are drawn
-  (`n64_render_level_clear`, which says no in doubt). Not by the collision tree:
-  that does not have what nobody can touch (water, a lamp's glow).
+  8 times, or .58 or .29; .28 at 2 times, or .14; .19 at 2 times with two
+  players), but only while nothing stands in that narrow view up to there:
+  objects by their spheres, King of the Hill's band, the level by its triangles
+  as they are drawn (`n64_render_level_clear`, which says no in doubt: a level
+  read as it is drawn has a batch that is not in memory by its box only). Not by
+  the collision tree: that does not have what nobody can touch (water, a lamp's
+  glow).
 - tiny3d has no near clip, it cuts at the eye. A corner nearer than the plane
   gets depth 0, and its triangle a wrong depth all over, too far off: with the
   plane beyond a part of King of the Hill's band, a stripe of the band was
