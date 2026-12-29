@@ -124,9 +124,10 @@ def elf_files(cartridge):
 # HUD STYLE 64's (rom:/hud64.dso), the projectiles' tracers, trails and
 # glows (rom:/projectiles.dso), PROJECTILES FULL's long contrails
 # (rom:/projectiles_full.dso), the bots' (rom:/bots.dso), SCREEN CHEAT's
-# (rom:/screencheat.dso) and the main menu's CONTROLS and CONTROL STYLE pages'
-# (rom:/menupages.dso)
-MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "screencheat.dso", "menupages.dso")
+# (rom:/screencheat.dso), the main menu's CONTROLS and CONTROL STYLE pages'
+# (rom:/menupages.dso) and the title's stars' (rom:/titlestars.dso)
+MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "screencheat.dso", "menupages.dso",
+           "titlestars.dso")
 
 
 def module_files(cartridge):

@@ -2533,6 +2533,16 @@ static struct
 	unsigned long long start_ticks;
 	int period, good, installed;
 } menu_pace;
+/* The title's sky (MATERIAL_SKY batches: tools/n64/ui.py, the title only)
+drawn with the RDP's ordered dither: its nebula is dark (no channel over 84
+of 255), and the menu's 16-bit picture keeps 32 levels a channel, so without
+dither its shades fell into a few flat steps with hard edges; dithered, the
+shades between are a fine pattern. Bayer's, or the magic square where the
+menu's display has the VI's dedither filter (Settings: DEDITHER), which
+rebuilds the colour from it (the N64's programming manual's advice,
+gDPSetColorDither). Colour only; chosen as the menu's display opens, with
+its filters (use_setup) */
+static rdpq_dither_t sky_dither = DITHER_BAYER_NONE;
 
 static void menu_pace_field(void *unused)
 {
@@ -2639,6 +2649,7 @@ void n64_render_set_menu_display(int on)
 		menu_pace.period = 0;
 		menu_pace.held = NULL;
 		menu_pace.fit_us = (get_tv_type() == TV_PAL ? 2 * 20000 : 2 * 16683) - 5000;
+		sky_dither = want_dedither ? DITHER_SQUARE_NONE : DITHER_BAYER_NONE;
 		vi_install_vblank_handler(menu_pace_field, NULL);
 		menu_pace.installed = 1;
 		display_init((resolution_t){.width = 640, .height = 480, .interlaced = INTERLACE_FULL}, DEPTH_16_BPP, 2,
@@ -3797,6 +3808,19 @@ static void record_model_modes(int again)
 				rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, TEX0), (TEX0, 0, PRIM, 0)));
 			else
 				rdpq_mode_combiner(RDPQ_COMBINER1((TEX0, 0, SHADE, 0), (TEX0, 0, PRIM, 0)));
+			rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+		}
+		else if (kind == MODEL_MODE_GLOW && !depth)
+		{
+			/* (a sky's glow: the title's galaxy band, MATERIAL_SKY being
+			the title's alone; tools/n64/ui.py) Halo adds it to what is
+			behind it. Its texture is the band's intensity, I: the blend's
+			alpha, the colour on a ramp from the vertices' colour, where
+			the band is dim, to white, by the same intensity: out = colour
+			x I + behind x (1 - I). The RDP's additive blend would wrap
+			where the bright core and a star pass white; this one cannot
+			overflow */
+			rdpq_mode_combiner(RDPQ_COMBINER1((ONE, SHADE, TEX0, SHADE), (0, 0, 0, TEX0)));
 			rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
 		}
 		else if (kind == MODEL_MODE_GLOW)
@@ -7638,6 +7662,12 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	if (mode != current_model_mode)
 	{
 		rspq_block_run(model_modes[mode]);
+		/* (the title's sky, its textured batches and its galaxy: sky_dither;
+		the mode is the sky's alone, and the next mode's block sets the
+		dither again) */
+		if ((batch->flags & MATERIAL_SKY) && mode < MODEL_CLOAK_FIRST &&
+			(mode % MODEL_MODES_WITH_DEPTH == MODEL_MODE_TEXTURED || mode % MODEL_MODES_WITH_DEPTH == MODEL_MODE_GLOW))
+			rdpq_mode_dithering(sky_dither);
 		current_model_mode = mode;
 		current_model_opacity = -1;
 		current_glow_alpha = GLOW_ALPHA;
