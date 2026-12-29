@@ -238,6 +238,60 @@ running notebook. Paths are relative to `source/`.
   or facing yaw degrees. Without objects Wizard's centre draws at ~30 fps:
   the objects (first-person models included) are the larger cost.
 
+## Ground mist (December 2026)
+
+- Halo's second fog is a plane with mist under it (the structure's fog
+  planes). What lies under it takes the mist's colour by depth under the
+  plane and by distance. The N64 draws no second fog;
+  tools/n64/level_mist.py puts a map's mist into the level file.
+- Chill Out (`MAPS`, lay): the lower floor has a material of its own
+  (MATERIAL_MISTY | MATERIAL_SLIDE, record_mist_floor): one pass of two cycles
+  over the same pixels, Halo's texture x light, then toward the mist's colour
+  by a second texture, the mist's share. Most of that floor is seen from
+  further than the mist's distance, 2 units, and from there on Halo's share
+  depends on the place alone. Halo's is even and stands still; drawn so it
+  looked like paint. So the share is a soft pattern that drifts and that moves
+  with the eye, as a layer over the floor does. Its place goes by the eye and
+  the game's tick alone (slide_mist): it stands still in a pause. Near the eye
+  the share is even (MIST_NEAR); the pattern begins by the RDP's level of
+  detail, at 1.1 to 1.6 units, because this floor's coordinates are twice
+  finer than its texels (FINER; else at 1.6 to 2.2). The floor and
+  the walls' feet take no distance fog. That begins at 27.5 units with one
+  view, 22.5 with two and 16 with three or four; the longest line of sight to
+  that floor is about 18.5.
+- What stands in that mist (cut): a wall is cut at the mist's top, and the part
+  under it has a misty copy of its material, whose vertices' alpha is what is
+  left of the wall: the distance's fog blend, in the mist's colour
+  (set_mist_fog). The level file of 3-4 player games has the floor alone; a
+  slope has the mist in its vertices' light there (bake).
+  A corner within one step of the file (1/64) of the mist's top is on it, for
+  each triangle that has it, and a cut's point goes by the corners' places in
+  the file: so neighbours keep the edge that they share (side_of). Else the
+  background shows through between them, a pale line on a ramp.
+- What moves in that mist (draw_mist_feet, MIST_ON_FEET): in games of one and
+  two players the feet and shins of a body take its colour, half of it at the
+  sole and none at the knee, about as in Halo. The first-person weapon takes
+  none, and neither does a body in camouflage or one that Screen Cheat hides:
+  the mist would show the place. In an online game no body takes it: they come
+  over the network, not marked as bipeds (n64_object.biped). A body's own
+  triangles are drawn a second time over themselves, in the mist's colour. The
+  same corners under the same matrices give the same depth. A depth step nearer
+  (more near the eye, where the z-buffer is coarser) they pass over what they
+  have drawn, but not over a floor, wall or ramp before them. (The decal test
+  lets more through: a line of the floor before a sole that is a little in it.)
+  At the first body in the mist mist_feet_record takes these triangles out of
+  the loaded model, 86 of them (43 a leg), into 2 KB and three recorded blocks
+  (about 2 KB more), once a level and only in such a mist. Each corner's alpha
+  is the mist at its height in a body at rest (the model's pose at rest is in
+  its tag), so no corner is worked out in a frame; a foot that is lifted makes
+  its whole leg's share smaller.
+- All of it is left out of the Custom Edition's and the campaign's programs
+  (LEVEL_MISTS): none of their maps has such a mist.
+- Not taken: Battle Creek's lies in low tunnels, where Halo shows the floor
+  at the player's feet without it: in the light it was further from Halo's
+  picture than none. Damnation's fills the bottom of a deep shaft, seen from
+  few places.
+
 ## Sound (October 2026)
 
 - Xbox ADPCM is IMA ADPCM in 36-byte blocks a channel: a 4-byte header

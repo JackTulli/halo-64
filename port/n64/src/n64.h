@@ -388,6 +388,9 @@ struct n64_view
 	set: a bit per cluster), or NULL for all of them */
 	short cluster_count;
 	const unsigned long *visible_clusters;
+	/* the game's time in ticks: a ground mist drifts by it, so that it stands
+	still when the game does */
+	long tick;
 	/* the drawn eye and all about it that the near plane may cut is open air
 	(only asked for with a level that has a sight table:
 	n64_render_level_has_sight): the table holds from there */
@@ -483,6 +486,9 @@ struct n64_object
 	loaded only into room no other model and no margin uses, never by
 	dropping another model (n64_render.c load_model) */
 	unsigned char lowest : 1;
+	/* a biped: its feet show the ground mist it stands in (n64_render.c
+	draw_mist_feet) */
+	unsigned char biped : 1;
 	/* scenery, a device, or a weapon, equipment or garbage that nobody holds:
 	alone what the sight table's pieces may hide (n64_render.c object_hidden).
 	0 where that is not known: in an online game, in the menu */
@@ -879,6 +885,13 @@ int n64_render_shield_flare(void);
 /* the colour (0xRRGGBB) of the next object's flare, before
 n64_render_object */
 void n64_render_set_flare_color(unsigned long rgb);
+/* (the game's: of a body's left and right leg the shin's node and the foot's,
+for the mist on them; -1: none; up: a place p in the node is up[0] x p.x +
+up[1] x p.y + up[2] x p.z + up[3] high in the model at rest; key: its
+n64_object.key) */
+struct n64_foot_node { short node; float up[4]; };
+void n64_render_body_feet(unsigned long key, struct n64_foot_node nodes[2][2]);
+
 /* (the game's: a Covenant shield's colour now, 0xRRGGBB, asked for where a
 view draws one; object_index: n64_object.key) */
 unsigned long n64_shield_color(unsigned long object_index);

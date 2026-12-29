@@ -151,11 +151,12 @@ enum
 	detail), with MATERIAL_DETAIL's texture its detail map */
 	MATERIAL_TILED = 4096,
 	/* a chicago water's falls (Damnation's and Timberland's waterfalls):
-	MATERIAL_WATER drawn at FALLS_ALPHA (tools/n64/level.py) */
+	MATERIAL_WATER drawn at FALLS_ALPHA (tools/n64/level.py); without
+	MATERIAL_WATER, what a ground mist lies on (MATERIAL_MISTY) */
 	MATERIAL_FALLS = 8192,
 	/* a texture that slides, at its rate in the file's slide table (Halo's
 	map animation "slide": a teleporter's field, the falls' streaks, a
-	shield's noise; slide_tile) */
+	shield's noise; slide_tile), or the pattern of a ground mist (slide_mist) */
 	MATERIAL_SLIDE = 16384,
 	/* a model glow that is a shield's energy (a stand's, a Jackal's): drawn in
 	the object's shield colour (n64_shield_color), its texture's alpha its
@@ -185,6 +186,23 @@ MATERIAL_CHANGE_COLOR and MATERIAL_GLOW, model flags no level material has */
 1/64 to 1/16 unit out, a fifth of a step 18 units away; each vertex's
 depth is rounded to a whole step, so one step was not always enough */
 #define NEARER_STEPS 2
+
+/* what a map's ground mist lies on (tools/n64/level_mist.py lay: Chill Out's;
+no map of the other two cartridges has one): MATERIAL_FALLS on an opaque
+material. It is the foot of what stands in the mist: its vertices' alpha is
+how much of it is seen, the rest the mist (the distance's fog blend, in the
+mist's colour, set_mist_fog). With MATERIAL_SLIDE it is the floor
+(record_mist_floor): its texture is followed by the pattern of the mist's
+share */
+#if !defined(HALO_N64_CUSTOM_MAPS) && !defined(HALO_N64_CAMPAIGN)
+#define LEVEL_MISTS 1
+#else
+#define LEVEL_MISTS 0
+#endif
+/* the mist on the feet of the bodies that stand in it (draw_mist_feet), in
+games of one and two players: 0 leaves it out of the program */
+#define MIST_ON_FEET (LEVEL_MISTS && 1)
+#define MATERIAL_MISTY(flags) (LEVEL_MISTS && ((flags) & (MATERIAL_FALLS | MATERIAL_WATER)) == MATERIAL_FALLS)
 
 /* the water's opacity (MATERIAL_WATER) */
 #define WATER_ALPHA 128
@@ -216,6 +234,9 @@ struct level_header
 	uint16_t owner_total, slide_count;
 	/* (version 5, a streamed level: its chunks, level_chunk) */
 	uint32_t stream_offset;
+	/* (only in the file of a level with a ground mist, MATERIAL_MISTY: its
+	colour) */
+	uint8_t unused, mist[3];
 };
 
 /* A streamed level (version 5: a campaign level, too big to keep in memory
@@ -338,6 +359,12 @@ static struct
 	frame a table was full in */
 	struct nearer_trees *nearer_trees;
 	unsigned long nearer_trees_frame, nearer_trees_full;
+#if LEVEL_MISTS
+	/* its floor in a mist (MATERIAL_MISTY): its material, or -1; its height
+	(world units) */
+	int mist_material;
+	float mist_floor;
+#endif
 	/* each material's render mode and texture, recorded once without fog
 	and once with (set_material) */
 	rspq_block_t **material_blocks[2];
@@ -455,6 +482,9 @@ struct nearer_trees
 #define NEARER_MARKED(trees, key) (((trees)->marked[((key) >> 5) & 7] >> ((key) & 31)) & 1)
 
 static void link_nearer_materials(void);
+#if LEVEL_MISTS
+static void find_mist(void);
+#endif
 
 struct level_group
 {
@@ -857,6 +887,10 @@ static struct
 	int unstretched;
 	/* the current view's width over its height */
 	float aspect;
+#if LEVEL_MISTS
+	/* the game's tick (n64_view.tick) */
+	long tick;
+#endif
 	/* the views this frame (n64_render_set_view_count) */
 	int view_total;
 	/* the next frame's views in the game's 640x480 layout
@@ -5297,6 +5331,10 @@ static __attribute__((cold)) void load_models(const char *map_name)
 	debugf("n64: %d models, %ld KB of tables\n", models.header->model_count, (long)header.vertices_offset / 1024);
 }
 
+#if MIST_ON_FEET
+static void mist_feet_free(void);
+#endif
+
 __attribute__((cold)) void n64_render_unload_level(void)
 {
 	standin_unload();
@@ -5314,6 +5352,9 @@ __attribute__((cold)) void n64_render_unload_level(void)
 			}
 			free(level.material_blocks[fog]);
 		}
+#if MIST_ON_FEET
+		mist_feet_free();
+#endif
 		free(level.visible);
 		free(level.sorted);
 		free(level.material_starts);
@@ -6312,6 +6353,9 @@ __attribute__((cold)) int n64_render_load_level(const char *map_name, int low)
 		snprintf(path, sizeof(path), "rom:/tex/%.24s.sprite", level.textures[i].name);
 		level.sprites[i] = sprite_load(path);
 	}
+#if LEVEL_MISTS
+	find_mist();
+#endif
 	/* the objects' models (with low, their lighter set): the set made with
 	the view models' quality first, the plain one if there is none */
 	{
@@ -6602,6 +6646,149 @@ void n64_render_frame_begin(void)
 
 static void record_material(int index);
 
+/* An object drawn moved as a whole (a body between its poses): its nodes'
+matrices are as the game keeps them, and its motion is one matrix more, just
+before them, which flush_draws puts under them on the RSP's stack. This bit
+in the pointer to the nodes' matrices says so (a matrix starts at 8 bytes) */
+#define MATRICES_MOVED 1u
+
+static inline int matrices_moved(const T3DMat4FP *matrices)
+{
+	return ((uintptr_t)matrices & MATRICES_MOVED) != 0;
+}
+
+static inline T3DMat4FP *matrices_at(T3DMat4FP *matrices)
+{
+	return (T3DMat4FP *)((uintptr_t)matrices & ~(uintptr_t)MATRICES_MOVED);
+}
+
+#if MIST_ON_FEET
+/* the bodies that stand in the ground mist in the current view, noted as they
+are drawn (render_object) for draw_mist_feet: a body's matrices as it is drawn
+with them, MATRICES_MOVED or not, how far away it is (squared), and its place
+near a nearer panel (object_nearer_layer). room: for how many, 0 where none is
+to be noted.
+Their feet and shins as mist_feet_record made them of their model (its tag
+index; -1: none yet): each leg's block, or NULL; its foot's node, and how high
+that is over the floor in a body at rest */
+#define MAXIMUM_FEET 24
+static struct
+{
+	short count, room;
+	int model;
+	short nodes[2];
+	float rest[2];
+	rspq_block_t *mode, *legs[2];
+	T3DVertPacked *corners;
+	struct mist_body
+	{
+		T3DMat4FP *matrices;
+		float distance_squared;
+		int layer;
+	} at[MAXIMUM_FEET];
+} feet;
+#endif
+
+#if LEVEL_MISTS
+/* a level's material that is its floor in a mist */
+#define MIST_FLOOR(material) (level.mist_material >= 0 && !debug_untextured && MATERIAL_MISTY((material)->flags) && \
+	((material)->flags & MATERIAL_SLIDE))
+
+/* The mist on a floor. Halo's is the same everywhere on it and stands still;
+near the eye there is none. Here its share is a soft pattern that drifts, and
+that moves with the eye by MIST_MOVES of the eye's way, as a layer over the
+floor does (0.1 over it for a player who stands there, 0.2 for one on the next
+floor): so it reads as mist and not as paint. All in the floor's own two
+cycles: no pixel more. The same share from every height: a share that became
+less with the height would move the pattern by the eye's whole way from the
+level's zero times that change, and the mist would rush in every jump. So the
+pattern's place goes by the eye's and the game's tick alone: it stands still
+in a pause, and one view of one match is one picture */
+#define MIST_MOVES 0.2f
+/* its drift, world units a second (30 ticks, n64_view.tick), and how much of
+it across */
+#define MIST_DRIFT 0.2f
+#define MIST_DRIFT_ACROSS 0.45f
+/* the pattern's texels in a world unit, and how many steps coarser they are
+than the grain's (level_mist.py PATTERN_STEP; Halo's floor repeats its 64
+texels 0.885 times in a unit) */
+#define MIST_TEXELS 7.08f
+#define MIST_STEP 3
+/* how many steps finer than the grain's texels the floor's coordinates are
+(level_mist.py FINER) */
+#define MIST_FINER 1
+/* its share at the player's feet: more than Halo's there, so that the floor
+near the eye is not another one than the floor around it */
+#define MIST_NEAR 0.38f
+
+/* The floor's material: its colour (texel x light: the light doubled on the
+vertices), then toward the mist's by the share: the pattern's texel (TILE1),
+MIST_NEAR near the eye. Between the two goes the grain's (TILE0) LOD fraction,
+as for the tiled terrain's detail (record_material). It goes by the
+coordinates, so with MIST_FINER 0 is where one of its texels covers two pixels
+or more, 1 where it covers one: about 1.1 and 1.6 units from a player's eye */
+static void record_mist_floor(const struct level_material *material)
+{
+	surface_t grain = sprite_get_pixels(level.sprites[material->texture]);
+	surface_t pattern = sprite_get_pixels(level.sprites[material->texture + 1]);
+	rdpq_texparms_t parms = {.s.repeats = REPEAT_INFINITE, .t.repeats = REPEAT_INFINITE};
+	const uint8_t *mist = level.header->mist;
+
+	rdpq_sync_pipe();
+	rdpq_sync_tile();
+	rdpq_mode_begin();
+	rdpq_set_mode_standard();
+	rdpq_mode_zbuf(true, true);
+	rdpq_mode_persp(true);
+	rdpq_mode_filter(FILTER_BILINEAR);
+	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
+	rdpq_mode_combiner(RDPQ_COMBINER2((TEX0, 0, SHADE, 0), (TEX1, PRIM, LOD_FRAC, PRIM),
+		(PRIM, COMBINED, COMBINED_ALPHA, COMBINED), (0, 0, 0, 1)));
+	rdpq_mode_mipmap(MIPMAP_NONE, 0);
+	__rdpq_mode_change_som(SOMX_NUMLODS_MASK, 1ULL << SOMX_NUMLODS_SHIFT);
+	if (want_antialias)
+		rdpq_mode_antialias(AA_STANDARD);
+	rdpq_mode_end();
+	rdpq_set_prim_color(RGBA32(mist[0], mist[1], mist[2], (int)(255.f * MIST_NEAR)));
+	rdpq_tex_multi_begin();
+	parms.s.scale_log = parms.t.scale_log = MIST_FINER;
+	rdpq_tex_upload(TILE0, &grain, &parms);
+	parms.s.scale_log = parms.t.scale_log = MIST_FINER + MIST_STEP;
+	rdpq_tex_upload(TILE1, &pattern, &parms);
+	rdpq_tex_multi_end();
+	t3d_state_set_drawflags(T3D_FLAG_SHADED | T3D_FLAG_DEPTH | T3D_FLAG_TEXTURED |
+		(debug_cull_front ? T3D_FLAG_CULL_FRONT : T3D_FLAG_CULL_BACK));
+}
+
+static void slide_mist(const struct level_material *material)
+{
+	/* the tile's origin in its 10.2 fixed point, with 16 bits more. Its sides
+	are powers of two, so the drift goes on for ever without a jump: what
+	leaves the 32 bits is whole patterns */
+	const float unit = 4.f * MIST_TEXELS * 65536.f;
+	const uint32_t drift_s = (uint32_t)(MIST_DRIFT / 30.f * unit + 0.5f);
+	const uint32_t drift_t = (uint32_t)(MIST_DRIFT / 30.f * MIST_DRIFT_ACROSS * unit + 0.5f);
+	int width = level.textures[material->texture + 1].width * 4, height = level.textures[material->texture + 1].height * 4;
+	uint32_t tick = (uint32_t)renderer.tick;
+	int s = (int)((-(uint32_t)(int32_t)(renderer.eye[0] * (MIST_MOVES * unit)) - tick * drift_s) >> 16) & (width - 1);
+	int t = (int)(((uint32_t)(int32_t)(renderer.eye[1] * (MIST_MOVES * unit)) + tick * drift_t) >> 16) & (height - 1);
+
+	rdpq_set_tile_size_fx(TILE1, s, t, s + width, t + height);
+}
+
+/* the fog blend for the materials in the mist (their vertices' own alpha),
+and back */
+static void set_mist_fog(int misty)
+{
+	const uint8_t *mist = level.header->mist;
+
+	if (renderer.fog)
+		t3d_fog_set_enabled(!misty);
+	rdpq_sync_pipe();
+	rdpq_set_fog_color(misty ? RGBA32(mist[0], mist[1], mist[2], 255) : renderer.fog_color);
+}
+#endif
+
 /* a sliding texture (MATERIAL_SLIDE) after its setup -- a material's or a
 model batch's recorded block, which uploaded it with its tile (a shield's
 noise: TILE1) at 0: the tile's origin at its rates (texture_slide, 1/32 texel
@@ -6629,10 +6816,18 @@ static void slide_tile(rdpq_tile_t tile, const struct texture_slide *slides, int
 	}
 }
 
-/* (a level material's: its texture drawn, MATERIAL_SLIDE) */
+/* (a level material's: its texture drawn, MATERIAL_SLIDE; a ground mist's
+floor: the mist's pattern) */
 __attribute__((cold, noinline))
 static void slide_level_material(int index)
 {
+#if LEVEL_MISTS
+	if (MIST_FLOOR(&level.materials[index]))
+	{
+		slide_mist(&level.materials[index]);
+		return;
+	}
+#endif
 	int texture = level.materials[index].texture;
 
 	if (texture >= 0 && level.sprites[texture] && !debug_untextured)
@@ -6788,7 +6983,16 @@ static void record_material(int index)
 	int textured = tiled || (material->texture >= 0 && level.sprites[material->texture] && !debug_untextured &&
 		/* (TERRAIN DETAIL low: the terrain's colour alone) */
 		!(terrain_detail == TERRAIN_LOW && (material->flags & MATERIAL_DETAIL)));
+	/* (the feet of what stands in a ground mist: always the fog's blend) */
+	int fog = renderer.fog || MATERIAL_MISTY(material->flags);
 
+#if LEVEL_MISTS
+	if (MIST_FLOOR(material))
+	{
+		record_mist_floor(material);
+		return;
+	}
+#endif
 	if (material->flags & MATERIAL_OVERLAY)
 	{
 		if (textured)
@@ -6805,7 +7009,7 @@ static void record_material(int index)
 	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
 	/* (rdpq keeps the shade's alpha, the fog, out of the standard
 	combiners' alpha) */
-	rdpq_mode_fog(renderer.fog ? RDPQ_FOG_STANDARD : 0);
+	rdpq_mode_fog(fog ? RDPQ_FOG_STANDARD : 0);
 	/* Halo's environment shader doubles texture x light; the converter
 	doubled the textures, so one combiner cycle does */
 	if (material->flags & (MATERIAL_WATER | MATERIAL_BLEND))
@@ -6883,7 +7087,7 @@ static void record_material(int index)
 
 	if (antialias)
 		rdpq_mode_antialias(AA_STANDARD);
-	else if (renderer.fog && textured && !(material->flags & MATERIAL_TRANSPARENT) &&
+	else if (fog && textured && !(material->flags & MATERIAL_TRANSPARENT) &&
 		(material->flags & (MATERIAL_DOUBLE | MATERIAL_DETAIL)))
 		rdpq_mode_blender(RDPQ_BLENDER((IN_RGB, ZERO, IN_RGB, ONE)));
 	rdpq_mode_end();
@@ -7467,6 +7671,32 @@ static __attribute__((noinline)) int batch_in_frustum(const T3DFrustum *frustum,
 	}
 	return 1;
 }
+
+#if LEVEL_MISTS
+/* the level's floor in a mist, if it has one */
+static void find_mist(void)
+{
+	level.mist_material = -1;
+	level.mist_floor = 1000.f;
+#if MIST_ON_FEET
+	feet.model = -1;
+#endif
+	for (int m = level.header->material_count - 1; m >= 0 && level.mist_material < 0; m--)
+	{
+		int flags = level.materials[m].flags, texture = level.materials[m].texture;
+
+		if (MATERIAL_MISTY(flags) && (flags & MATERIAL_SLIDE) && texture + 1 < level.header->texture_count &&
+			level.sprites[texture] && level.sprites[texture + 1])
+			level.mist_material = m;
+	}
+	for (int b = 0; level.mist_material >= 0 && b < level.header->batch_count; b++)
+	{
+		/* (a batch's box is rounded outward: a level floor's top is its height) */
+		if (level.batches[b].material == level.mist_material && level.batches[b].maximum[2] / WORLD_SCALE < level.mist_floor)
+			level.mist_floor = level.batches[b].maximum[2] / WORLD_SCALE;
+	}
+}
+#endif
 
 /* A nearer panel's material (MATERIAL_NEARER) is drawn right after the
 material it copies -- the same texture and mode, so no change of material
@@ -8229,6 +8459,9 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	world's place: loaded under the camera's matrix as the viewport left it
 	(an identity pushed on it made the same numbers on the RSP, its 16.16
 	product by 1 and 0 exact, at a matrix push and pop a view) */
+#if LEVEL_MISTS
+	int misty = 0;
+#endif
 	for (int pass = 0; pass < 3; pass++)
 	{
 		for (int m = 0; m < material_count; m++)
@@ -8249,6 +8482,10 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				!level.sprites[level.materials[m].texture] || n64_debug_flag("debug_no_overlay") ||
 				terrain_detail == TERRAIN_MEDIUM || terrain_detail == TERRAIN_LOW))
 				continue;
+#if LEVEL_MISTS
+			if (level.mist_material >= 0 && MATERIAL_MISTY(flags) != misty)
+				set_mist_fog(misty = MATERIAL_MISTY(flags));
+#endif
 			set_material(m);
 			tiled = material_tiled(&level.materials[m]);
 			draw_material_batches(m, tiled);
@@ -8256,6 +8493,10 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				draw_material_batches(c, tiled);
 		}
 	}
+#if LEVEL_MISTS
+	if (misty)
+		set_mist_fog(0);
+#endif
 }
 
 /* the current view as the particles and the paint project (n64_particles.c,
@@ -8407,6 +8648,9 @@ void n64_render_view(const struct n64_view *view)
 	renderer.z_near = view->z_near;
 	renderer.z_far = view->z_far;
 	renderer.local_player = view->local_player_index;
+#if LEVEL_MISTS
+	renderer.tick = view->tick;
+#endif
 	renderer.world_particles_drawn = 0;
 	long_object_count = 0;
 	renderer.eye[0] = view->position[0];
@@ -8438,6 +8682,12 @@ void n64_render_view(const struct n64_view *view)
 		renderer.cull_eye[k] = renderer.eye[k];
 		renderer.cull_shift[k] = 0.f;
 	}
+#if MIST_ON_FEET
+	/* (level.mist_material: only with a level. With three or four views legs
+	are a few pixels long: the floor's mist alone) */
+	feet.count = 0;
+	feet.room = level.data && level.mist_material >= 0 && renderer.view_total < 3 ? MAXIMUM_FEET : 0;
+#endif
 	{
 		/* the frustum's far plane from the eye and its direction: tiny3d
 		takes it as the difference of two projection rows that agree to
@@ -8678,6 +8928,252 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	}
 }
 
+#if MIST_ON_FEET
+/* What a body's feet get of the ground mist: their own triangles, and their
+shins', a second time over themselves in the mist's colour. The same corners
+under the same matrices are the same pixels at the same depth: a step nearer
+they pass over what they have drawn, and over nothing that is before it: no
+floor, no wall, no ramp. (The decal test, with no step, lets more through: on
+a floor seen flat, a line of it before a sole that is a little in it.)
+FOOT_SHARE of the mist's colour at the sole and less with the height, none from
+FOOT_TOP on (where the mist ends on what stands in it: level_mist.py TOP), as
+Halo's; near the eye less, as Halo's, but not none: the floor beside it has its
+mist there too.
+The height is a corner's in a body at rest, once for all: what a step or a
+ramp lifts a foot by makes the whole leg's colour weaker. Up to FOOT_NODE the
+ankle is over the floor of one that stands; from there on, less, and none from
+twice that.
+Only bodies in the current view that are in the mist are noted, in games of
+one and two players, and not where FOOT_TOP is under FOOT_LEAST pixels: on a
+level without a mist, one test */
+#define FOOT_TOP 0.225f
+#define FOOT_SHARE 0.5f
+#define FOOT_CLEAR 2.f
+#define FOOT_NODE 0.1f
+#define FOOT_LEAST 3.f
+
+static void mist_feet_free(void)
+{
+	for (int k = 0; k < 2; k++)
+	{
+		if (feet.legs[k])
+			rspq_block_free(feet.legs[k]);
+		feet.legs[k] = NULL;
+	}
+	if (feet.mode)
+		rspq_block_free(feet.mode);
+	feet.mode = NULL;
+	if (feet.corners)
+		free_uncached(feet.corners);
+	feet.corners = NULL;
+	feet.model = -1;
+}
+
+/* The two legs of a body's model, from its loaded data: of the triangles that
+lie wholly on a shin and its foot, the corners -- one each, where the model has
+one for each texture place and normal --, their alpha the mist at their height
+at rest, and a block that draws them. Once a level, at the first body in its
+mist: the games' bodies are all of one model */
+#define LEG_CORNERS 32
+#define LEG_TRIANGLES 64
+
+static __attribute__((noinline, cold)) void mist_feet_record(const struct n64_object *object, struct model_record *model)
+{
+	const struct loaded_model *loaded = &models.loaded[model - models.models];
+	/* (a leg's corners by node: the shin's, then the foot's, where in the
+	vertex cache each goes; its triangles by them) */
+	struct { int16_t at[2][LEG_CORNERS][3]; int count[2], triangles; uint8_t corners[LEG_TRIANGLES][3]; } leg;
+	struct n64_foot_node nodes[2][2];
+
+	feet.model = object->model_tag_index;
+	n64_render_body_feet(object->key, nodes);
+	rspq_block_begin();
+	rdpq_mode_begin();
+	rdpq_set_mode_standard();
+	/* (with a blender, the depth test of see-through things: only what is
+	nearer passes, without the tolerance that solid ones have) */
+	rdpq_mode_zbuf(true, false);
+	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
+	rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, PRIM), (PRIM, 0, SHADE, 0)));
+	rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+	rdpq_mode_end();
+	t3d_state_set_drawflags(T3D_FLAG_SHADED | T3D_FLAG_DEPTH | T3D_FLAG_CULL_BACK);
+	/* (it would put its own alpha into the corners') */
+	t3d_fog_set_enabled(false);
+	feet.mode = rspq_block_end();
+	/* (zero: the texture places and normals, which nothing here uses, and the
+	second half of an odd last pair) */
+	feet.corners = malloc_uncached(sizeof(T3DVertPacked) * 2 * LEG_CORNERS);
+	if (feet.corners)
+		memset(feet.corners, 0, sizeof(T3DVertPacked) * 2 * LEG_CORNERS);
+	for (int k = 0; k < 2 && feet.corners; k++)
+	{
+		T3DVertPacked *pairs = feet.corners + k * LEG_CORNERS;
+		float sole = 1000.f;
+
+		leg.count[0] = leg.count[1] = leg.triangles = 0;
+		if (nodes[k][0].node < 0 || nodes[k][1].node < 0)
+			continue;
+		for (int b = model->first_batch; b < model->first_batch + model->far_first; b++)
+		{
+			const struct model_batch *batch = &models.batches[b];
+			const uint8_t *index = loaded->data + model->vertex_bytes + batch->index_offset;
+
+			for (int i = 0; i < batch->triangle_count * 3; i += 3)
+			{
+				uint8_t corner[3];
+				int found = 0;
+
+				for (; found < 3; found++)
+				{
+					const struct model_segment *segment = &models.segments[batch->first_segment];
+					const struct model_segment *end = segment + batch->segment_count;
+					int part, slot = index[i + found], at;
+					const int16_t *place;
+
+					while (segment < end && (slot < segment->slot || slot >= segment->slot + segment->count))
+						segment++;
+					if (segment == end || (segment->node != nodes[k][0].node && segment->node != nodes[k][1].node))
+						break;
+					part = segment->node == nodes[k][1].node;
+					slot -= segment->slot;
+					place = (const int16_t *)((const T3DVertPacked *)loaded->data + segment->vertex_pair_offset + slot / 2) + (slot & 1) * 4;
+					for (at = 0; at < leg.count[part] && memcmp(leg.at[part][at], place, sizeof(leg.at[part][at])); at++)
+						;
+					if (at == LEG_CORNERS)
+						break;
+					if (at == leg.count[part])
+						memcpy(leg.at[part][leg.count[part]++], place, sizeof(leg.at[part][at]));
+					corner[found] = (uint8_t)(part << 7 | at);
+				}
+				if (found == 3 && leg.triangles < LEG_TRIANGLES)
+					memcpy(leg.corners[leg.triangles++], corner, 3);
+			}
+		}
+		if (!leg.triangles)
+			continue;
+#define LEG_HEIGHT(part, at) (nodes[k][part].up[3] + (leg.at[part][at][0] * nodes[k][part].up[0] + \
+	leg.at[part][at][1] * nodes[k][part].up[1] + leg.at[part][at][2] * nodes[k][part].up[2]) * (1.f / MODEL_SCALE))
+		for (int at = 0; at < leg.count[1]; at++)
+			sole = n64_min_f(sole, LEG_HEIGHT(1, at));
+		for (int part = 0; part < 2; part++)
+		{
+			for (int at = 0; at < leg.count[part]; at++)
+			{
+				T3DVertPacked *pair = pairs + (part ? (leg.count[0] + 1) / 2 : 0) + at / 2;
+				float share = 1.f - (LEG_HEIGHT(part, at) - sole) * (1.f / FOOT_TOP);
+				uint32_t color = 0xFFFFFF00 | (int)(n64_max_f(0.f, n64_min_f(share, 1.f)) * 255.f);
+
+				memcpy(at & 1 ? pair->posB : pair->posA, leg.at[part][at], sizeof(pair->posA));
+				if (at & 1)
+					pair->rgbaB = color;
+				else
+					pair->rgbaA = color;
+			}
+		}
+		feet.nodes[k] = nodes[k][1].node;
+		feet.rest[k] = nodes[k][1].up[3] - sole;
+		rspq_block_begin();
+		for (int part = 0, slot = 0; part < 2; part++)
+		{
+			t3d_matrix_set(t3d_segment_address(SEGMENT_NODE_MATRICES, (void *)(nodes[k][part].node * sizeof(T3DMat4FP))), true);
+			t3d_vert_load(pairs + slot / 2, slot, (leg.count[part] + 1) & ~1);
+			slot += (leg.count[part] + 1) & ~1;
+		}
+		for (int i = 0; i < leg.triangles; i++)
+		{
+			int slots[3];
+
+			for (int c = 0; c < 3; c++)
+				slots[c] = (leg.corners[i][c] & 127) + (leg.corners[i][c] >> 7 ? (leg.count[0] + 1) & ~1 : 0);
+			t3d_tri_draw(slots[0], slots[1], slots[2]);
+		}
+		t3d_tri_sync();
+		feet.legs[k] = rspq_block_end();
+	}
+}
+
+/* how high a node is, world units (two reads: the matrices are not in the
+cache) */
+static inline float matrix_height(const T3DMat4FP *matrix)
+{
+	int32_t up = (int32_t)(*(const volatile uint16_t *)&matrix->m[3].i[2] << 16 | *(const volatile uint16_t *)&matrix->m[3].f[2]);
+
+	return (float)up * (1.f / (65536.f * WORLD_SCALE));
+}
+
+/* (on its own: grown into its caller it moved what is in every frame off its
+place in the program) */
+static __attribute__((noinline, cold)) void draw_mist_feet(void)
+{
+	uint32_t mist = (uint32_t)level.header->mist[0] << 24 | (uint32_t)level.header->mist[1] << 16 | (uint32_t)level.header->mist[2] << 8;
+	/* (tiny3d's matrix stack, past the camera's, and its depth offset: as
+	flush_draws has them) */
+	int stack = 0, current_offset = 0;
+
+	rspq_block_run(feet.mode);
+	for (const struct mist_body *body = feet.at, *end = body + feet.count; body < end; body++)
+	{
+		T3DMat4FP *matrices = matrices_at(body->matrices);
+		int moved = matrices_moved(body->matrices), offset = 1, set = 0;
+		float much = FOOT_SHARE * 255.f, near = body->distance_squared * (1.f / (FOOT_CLEAR * FOOT_CLEAR));
+
+		if (near < 1.f)
+			much *= n64_max_f(0.4f, near * (3.f - 2.f * sqrtf(near)));
+		/* (the steps: the depths in the z-buffer are rounded, to a step at 16
+		times the near plane's distance and to twice as much at half of it;
+		from twice that far on one step, for a foot is nearer than its body) */
+		for (float far = 1024.f * renderer.z_near * renderer.z_near; body->distance_squared < far && offset < 8; far *= 0.25f)
+			offset *= 2;
+		offset += NEARER_STEPS * body->layer;
+		for (int k = 0; k < 2; k++)
+		{
+			float up, alpha = much;
+
+			if (!feet.legs[k])
+				continue;
+			up = matrix_height(matrices + feet.nodes[k]) - level.mist_floor;
+			if (moved)
+				up += matrix_height(matrices - 1);
+			if (up > feet.rest[k])
+				alpha *= 1.f - (up - feet.rest[k]) * (1.f / FOOT_TOP);
+			if (up > FOOT_NODE)
+				alpha *= 2.f - up * (1.f / FOOT_NODE);
+			if (up >= 2.f * FOOT_NODE || alpha < 1.f)
+				continue;
+			if (!set)
+			{
+				if (stack != 1)
+					t3d_matrix_push_pos(1 - stack);
+				stack = 1;
+				if (moved)
+				{
+					t3d_matrix_set(matrices - 1, true);
+					t3d_matrix_push_pos(1);
+					stack = 2;
+				}
+				t3d_segment_set(SEGMENT_NODE_MATRICES, matrices);
+				if (offset != current_offset)
+				{
+					current_offset = offset;
+					t3d_state_set_depth_offset((int16_t)-offset);
+				}
+				set = 1;
+			}
+			rdpq_set_prim_color(color_from_packed32(mist | (int)alpha));
+			rspq_block_run(feet.legs[k]);
+		}
+	}
+	if (current_offset)
+		t3d_state_set_depth_offset(0);
+	if (stack)
+		t3d_matrix_pop(stack);
+	if (renderer.fog)
+		t3d_fog_set_enabled(true);
+	feet.count = 0;
+}
+#endif
+
 /* the current view's particles: the world's (with the world's projection,
 after its objects) or the first-person ones (after the weapon) */
 static void draw_particles(int first_person)
@@ -8687,6 +9183,10 @@ static void draw_particles(int first_person)
 	if (!renderer.view_count)
 		return;
 	particle_view(&view, first_person);
+#if MIST_ON_FEET
+	if (feet.count && !first_person)
+		draw_mist_feet();
+#endif
 	n64_particles_draw(&view);
 	/* (their mode and TMEM -- the whole of it, the palettes' half too --
 	are the models' no longer) */
@@ -9037,22 +9537,6 @@ mode, texture and colour (skies first): each change of mode or texture
 runs rdpq's RSP code in place of tiny3d's and back, which cost more than
 the batches themselves when every object changed it a few times. */
 #define MAXIMUM_QUEUED_DRAWS 768
-
-/* An object drawn moved as a whole (a body between its poses): its nodes'
-matrices are as the game keeps them, and its motion is one matrix more, just
-before them, which flush_draws puts under them on the RSP's stack. This bit
-in the pointer to the nodes' matrices says so (a matrix starts at 8 bytes) */
-#define MATRICES_MOVED 1u
-
-static inline int matrices_moved(const T3DMat4FP *matrices)
-{
-	return ((uintptr_t)matrices & MATRICES_MOVED) != 0;
-}
-
-static inline T3DMat4FP *matrices_at(T3DMat4FP *matrices)
-{
-	return (T3DMat4FP *)((uintptr_t)matrices & ~(uintptr_t)MATRICES_MOVED);
-}
 
 static struct queued_draw
 {
@@ -10719,6 +11203,23 @@ converted_already:
 
 	/* (its draws and its flare's, in this view: the panel's depth offset) */
 	queued_layer = object_nearer_layer(object);
+#if MIST_ON_FEET
+	/* a body in the ground mist, for draw_mist_feet. Not one in camouflage, or
+	with its flare alone: the mist would show the place. (In an online game the
+	bodies come over the network, not marked as bipeds: none for them) */
+	if (object->biped && feet.room && !renderer.first_person && object->tint[3] == 255 && !flare_only && !far &&
+		object->center[2] - object->radius <= level.mist_floor + FOOT_NODE && object->center[2] >= level.mist_floor &&
+		flare_distance_squared * (FOOT_LEAST * FOOT_LEAST) < renderer.pixels_per_unit * renderer.pixels_per_unit * (FOOT_TOP * FOOT_TOP))
+	{
+		if (__builtin_expect(feet.model < 0, 0))
+			mist_feet_record(object, model);
+		if (object->model_tag_index == feet.model)
+		{
+			feet.at[feet.count++] = (struct mist_body){matrices, flare_distance_squared, queued_layer};
+			feet.room--;
+		}
+	}
+#endif
 	/* (a run of batches alike drawn as one: its first's block holds them
 	all, mark_batch_runs) */
 	if (far)

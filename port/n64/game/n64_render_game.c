@@ -557,6 +557,42 @@ int n64_render_game_world_models(
 	return count;
 }
 
+/* (n64_render.c mist_feet_record: a body's shins and feet and what is up in them
+at rest, from the model's pose at rest; -1: it has none. key: its
+n64_object.key. Asked for once a level) */
+void n64_render_body_feet(
+	unsigned long key,
+	struct n64_foot_node nodes[2][2])
+{
+	struct model *model = model_definition_get(object_definition_get(object_get((long)key)->definition_index)->object.model.index);
+	short n, side, part;
+
+	for (side = 0; side < 2; side++)
+	{
+		nodes[side][0].node = nodes[side][1].node = -1;
+		for (n = 0; n < model->nodes.count; n++)
+		{
+			struct model_node const *foot = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node);
+
+			if (!strcmp(foot->name, side ? "bip01 r foot" : "bip01 l foot") && foot->parent_node_index != NONE)
+			{
+				nodes[side][0].node = foot->parent_node_index;
+				nodes[side][1].node = n;
+			}
+		}
+		for (part = 0; part < 2 && nodes[side][1].node != -1; part++)
+		{
+			/* (from the model at rest into the node: turned back, up is its
+			third axis) */
+			real_matrix4x3 const *rest = &TAG_BLOCK_GET_ELEMENT(&model->nodes, nodes[side][part].node, struct model_node)->runtime_default_inverse_matrix;
+			float *up = nodes[side][part].up;
+
+			up[0] = rest->up.i, up[1] = rest->up.j, up[2] = rest->up.k;
+			up[3] = -(rest->position.x * up[0] + rest->position.y * up[1] + rest->position.z * up[2]);
+		}
+	}
+}
+
 static void gather_frame_objects(
 	void)
 {
@@ -623,6 +659,7 @@ static void gather_frame_objects(
 		rest and the projectiles (a rocket, a needle, a grenade in flight: their
 		models lose to every other, n64_object.lowest) */
 		n64->lowest = object->object.type == _object_type_projectile;
+		n64->biped = object->object.type == _object_type_biped;
 		switch (object->object.type)
 		{
 		case _object_type_biped:
@@ -1048,6 +1085,7 @@ void n64_first_person_model_draw(
 	n64.key = 0;
 	n64.obstacle_definition = 0;
 	n64.lowest = 0;
+	n64.biped = 0;
 	n64.still = 0;
 	n64.flare = 0;
 	n64.region_permutations = no_permutations;
@@ -1525,6 +1563,7 @@ void render_frame(
 			view.y1 = (short)(camera->viewport_bounds.y1 * scale_y);
 		}
 		view.local_player_index = window->local_player_index;
+		view.tick = game_time_get();
 		view.visible_clusters = NULL;
 		view.cluster_count = 0;
 		if (window_index == 0 && n64_debug_flag("debug_chase"))
