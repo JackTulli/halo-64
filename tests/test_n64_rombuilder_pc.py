@@ -88,6 +88,13 @@ class BuilderTests(unittest.TestCase):
         return RecordingBuilder(self.xbox, self.root / "out", selections,
                                 work=self.root / "work", jobs=1, log=lambda _: None, **kwargs)
 
+    def test_every_conversion_gets_the_package_s_sight_tables(self):
+        with patch.object(rb, "sight_tables", return_value=["--sight-tables", "tables"]):
+            builder = self.builder(["multiplayer", "campaign"], pc_source=self.root / "missing")
+            builder.run()
+        for arguments in [a for m, a in builder.calls if m == "convert"]:
+            self.assertEqual(arguments[arguments.index("--sight-tables") + 1], "tables")
+
     def test_vanilla_default_sources_have_no_pc_requirement_or_flags(self):
         builder = self.builder(["multiplayer", "campaign"], pc_source=self.root / "missing")
         with patch("tools.n64.pc_prepare.validate_tools", side_effect=AssertionError("PC was touched")):
@@ -111,6 +118,9 @@ class BuilderTests(unittest.TestCase):
         with patch("tools.n64.pc_prepare.validate_tools", return_value=self.tools):
             outputs = builder.run()
         self.assertEqual([p.name for p in outputs], ["halo-pc-expansion.z64"])
+        # (the PC maps' preparation takes the Xbox HUD images from the staged Xbox maps)
+        preparation = next(a for m, a in builder.calls if m == "pc_prepare")
+        self.assertEqual(Path(preparation[preparation.index("--xbox-maps") + 1]), builder.input_stage / "xbox")
         conversions = [a for m, a in builder.calls if m == "convert"]
         self.assertEqual(len(conversions), 19)
         for args in conversions:

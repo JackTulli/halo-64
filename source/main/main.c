@@ -828,9 +828,11 @@ static void create_local_players(
 				(gamepad_index>=0) && (gamepad_index<MAXIMUM_GAMEPADS));
 #ifdef HALO_N64
 			/* the players the N64's menu set up (port/n64/game/n64_game.c):
-			named after their controller ports, in their colours and teams */
+			named after their controller ports or by the names they chose, in
+			their colours and teams */
 			{
 				extern void n64_game_local_player(long index, short *port, short *color, short *team);
+				extern void n64_game_local_player_name(long index, wchar_t *name);
 				struct network_player n64_player;
 				short port, color, team;
 				short c;
@@ -840,6 +842,8 @@ static void create_local_players(
 				for (c = 0; c < 8; c++)
 					n64_player.name[c] = (wchar_t)"Player 1"[c];
 				n64_player.name[7] = (wchar_t)('1' + port);
+				/* (the name its player chose on the setup page, if any) */
+				n64_game_local_player_name(i, n64_player.name);
 				n64_player.primary_color_index = color;
 				n64_player.machine_index = 0;
 				n64_player.controller_index = (char)gamepad_index;
@@ -2993,6 +2997,13 @@ void main_framerate_render(
 void halt_and_catch_fire(
 	void)
 {
+#ifdef HALO_N64
+	/* the crash screen, with the backtrace (port/n64/src/n64_main.c): what
+	would draw the page below is left out of the N64 build */
+	extern void n64_fatal(const char *text);
+
+	n64_fatal("the game stopped (see the log above)");
+#else
 	short gamepad_index;
 	long font_tag_index;
 	struct scenario *scenario;
@@ -3105,6 +3116,7 @@ void halt_and_catch_fire(
 	}
 
 	exit(0);
+#endif
 	return;
 }
 
@@ -3348,6 +3360,18 @@ void main_loop(
 			main_reset_map_private();
 		}
 
+#ifdef HALO_N64
+		/* A frame done early waits here, before the controllers are read;
+		main_update_time below, which waited after they were, then finds
+		nothing left to wait for. What is pressed during the wait is in this
+		frame's ticks instead of the next one's. */
+		{
+			long milliseconds_elapsed = (long)(system_milliseconds() - main_globals.frame_start_milliseconds);
+
+			if (global_frame_rate_throttle && milliseconds_elapsed >= 0 && milliseconds_elapsed < 33)
+				Sleep(33 - milliseconds_elapsed);
+		}
+#endif
 		profile_frame_start();
 		input_frame_begin();
 		input_update();
@@ -3438,6 +3462,15 @@ void main_loop(
 						render_frame = main_globals.main_menu_scenario_loaded || main_globals.halt_time_scale;
 #endif
 					render_frame &= !game_engine_running() || game_time_get()>=3;
+#ifdef HALO_N64
+					/* (and a round's first ticks, before its first picture:
+					port/n64/game/n64_game.c) */
+					{
+						extern boolean n64_game_round_held(void);
+
+						render_frame &= !n64_game_round_held();
+					}
+#endif
 
 					collision_log_continue_period(1);
 					director_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);

@@ -101,6 +101,19 @@ struct collision_plane
 	short material_index;
 };
 
+#ifdef HALO_N64
+/* The move that a pill's features are made for (collision_move_pill). A feature
+that the move cannot reach is counted, not made: most of those around a pill.
+distance: how far from the point the move can come, 0: every feature is made */
+struct n64_feature_reach
+{
+	real_point3d point;
+	real distance;
+	short left_out[NUMBER_OF_COLLISION_FEATURE_TYPES];
+};
+extern struct n64_feature_reach n64_feature_reach;
+#endif
+
 typedef char collision_feature_size_assert[
 	sizeof(struct collision_feature) == 0x0C ? 1 : -1];
 typedef char collision_sphere_size_assert[
@@ -116,7 +129,29 @@ typedef char collision_feature_list_cylinders_offset_assert[
 typedef char collision_feature_list_prisms_offset_assert[
 	offsetof(struct collision_feature_list, prisms) == 0x4408 ? 1 : -1];
 
+#ifdef HALO_N64
+/* (on the N64: a feature list is 43 KB. One serves both collision_fix_pill
+(collisions.c), which had its list on the stack, and the limp body's
+relaxation (biped_limp_noodle.c), which had a list of its own: each fills
+and reads it within one call, and neither runs inside the other. Busy while
+one of them uses it; collision_fix_pill takes a list of its own when it is) */
+extern struct collision_feature_list collision_shared_features;
+extern boolean collision_shared_features_busy;
+#endif
+
 /* ---------- prototypes/COLLISION_FEATURES.C */
+
+#ifdef HALO_N64
+boolean n64_vertex_out_of_reach(
+	real_point3d const *point,
+	real height,
+	real width);
+boolean n64_edge_out_of_reach(
+	real_point3d const *point,
+	real_vector3d const *vector,
+	real height,
+	real width);
+#endif
 
 void collision_features_new(
 	struct collision_feature_list *features);

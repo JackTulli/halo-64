@@ -565,6 +565,14 @@ static short n64_biped_movement_step(long biped_index, int interval, long now)
 	held->skipped = FALSE;
 	return step;
 }
+/* whether a body did not move on its last tick (port/n64/game/n64_body_smooth.c) */
+int n64_biped_movement_held(long biped_index)
+{
+	struct n64_biped_held_movement const *held =
+		&n64_biped_held[DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index) & (HALO_PORT_MAXIMUM_OBJECTS_PER_MAP - 1)];
+
+	return held->biped_index == biped_index && held->skipped;
+}
 #define BIPED_STEP n64_biped_step
 #else
 #define BIPED_STEP 1.f
@@ -2304,7 +2312,15 @@ static void biped_update_jumping(
 		biped->biped.landing != 1)
 	{
 		if (biped->biped.jump_recovery_timer < SCHAR_MAX)
+#ifdef HALO_N64
+			/* (a bot's doubled step, n64_biped_step, stands for two ticks:
+			both count toward its next jump, as two steps of one tick do) */
+			biped->biped.jump_recovery_timer = (char)MIN(
+				SCHAR_MAX,
+				biped->biped.jump_recovery_timer + (long)BIPED_STEP);
+#else
 			++biped->biped.jump_recovery_timer;
+#endif
 
 		if (TEST_FLAG(biped->unit.control_flags, _unit_control_jump_bit) &&
 			biped->biped.jump_recovery_timer > 5)

@@ -467,9 +467,13 @@ static int fx_bank_validate(FILE *file, uint32_t identity, uint32_t *minimum, ui
     uint32_t bytes, crc = 0xffffffffu;
     if (!fx_file_bytes(file, &bytes) || !fx_read_at(file, 0, header, sizeof(header)) ||
         !n64_fx_bank_header(header, bytes, identity, minimum, maximum)) return 0;
-    for (uint32_t offset = *minimum; offset < *maximum;) {
+    for (uint32_t offset = *minimum, reads = 0; offset < *maximum; reads++) {
         uint32_t count = *maximum - offset;
         if (count > sizeof(scratch)) count = sizeof(scratch);
+        /* (the loading screen moves through the bank's check, 64 KB a step:
+        half a second on Infinity in the emulator (ares); n64_loading.c) */
+        if ((reads & 255) == 255)
+            n64_loading_step(0.67f + 0.02f * (float)(offset - *minimum) / (float)(*maximum - *minimum));
         if (fread(scratch, 1, count, file) != count) return 0;
         crc = n64_fx_crc32_update(crc, scratch, count);
         offset += count;
@@ -500,7 +504,7 @@ static int fx_file_record(FILE *file, uint32_t offset, uint32_t bytes)
     return previous == emitters;
 }
 
-void n64_particles_load(const char *map_name)
+__attribute__((cold)) void n64_particles_load(const char *map_name)
 {
     char path[48];
     uint8_t header[32], colours[CELLS][4], explosions[MAXIMUM_EXPLOSION_EFFECTS][4];
@@ -1180,7 +1184,7 @@ static void draw_pops(const struct n64_particle_view *view, float m22, float m32
 		{
 			float across, least = picture->minimum * 0.5f, radius;
 
-			if (z < view->z_near * 2.f || (view->fog_end > 0.f && z > view->fog_end))
+			if (z < view->z_least || (view->fog_end > 0.f && z > view->fog_end))
 				continue;
 			radius = p->radius * (1.f + (p->end_scale - 1.f) * (p->age / p->life));
 			texel = 2.f * radius / picture->size;
@@ -1206,7 +1210,7 @@ static void draw_pops(const struct n64_particle_view *view, float m22, float m32
 				alpha *= (p->color & 0xFF) * (1.f / 255.f);
 			if (alpha < 0.02f)
 				continue;
-			depth = (-m22 + m32 / (z * 0.995f)) * 0.5f + 0.5f;
+			depth = (-m22 + m32 / (z * 0.995f)) * 0.5f + 0.5f - view->depth_pull;
 		}
 		if (rect)
 		{
@@ -1255,7 +1259,7 @@ static void draw_pops(const struct n64_particle_view *view, float m22, float m32
 				for (int k = 0; k < 3; k++)
 					rel[k] = p->position[k] - view->eye[k] + d[k] * u;
 				end[e][2] = rel[0] * view->forward[0] + rel[1] * view->forward[1] + rel[2] * view->forward[2];
-				if (end[e][2] < view->z_near * 2.f)
+				if (end[e][2] < view->z_least)
 					break;
 				end[e][0] = rel[0] * view->right[0] + rel[1] * view->right[1] + rel[2] * view->right[2];
 				end[e][1] = rel[0] * view->up[0] + rel[1] * view->up[1] + rel[2] * view->up[2];
@@ -1264,7 +1268,7 @@ static void draw_pops(const struct n64_particle_view *view, float m22, float m32
 				screen[e][0] = view->center_x + end[e][0] * px / end[e][2];
 				screen[e][1] = view->center_y - end[e][1] * py / end[e][2];
 			}
-			if (end[0][2] < view->z_near * 2.f || end[1][2] < view->z_near * 2.f ||
+			if (end[0][2] < view->z_least || end[1][2] < view->z_least ||
 				(screen[0][0] < view->x0 - tallest && screen[1][0] < view->x0 - tallest) ||
 				(screen[0][0] > view->x1 + tallest && screen[1][0] > view->x1 + tallest) ||
 				(screen[0][1] < view->y0 - tallest && screen[1][1] < view->y0 - tallest) ||
@@ -1413,7 +1417,7 @@ static void draw_particles(const struct n64_particle_view *view)
 			y = dx * view->up[0] + dy * view->up[1] + dz * view->up[2];
 			z = dx * view->forward[0] + dy * view->forward[1] + dz * view->forward[2];
 		}
-		if (z < view->z_near * 2.f || (view->fog_end > 0.f && z > view->fog_end))
+		if (z < view->z_least || (view->fog_end > 0.f && z > view->fog_end))
 			continue;
 		/* (half again Halo's size: fewer, larger particles) */
 		radius = p->radius * 1.5f * (1.f + (p->end_scale - 1.f) * (p->age / p->life));
@@ -1446,7 +1450,7 @@ static void draw_particles(const struct n64_particle_view *view)
 		if (alpha < 0.02f)
 			continue;
 		/* (a hair nearer than the surface it sits on) */
-		depth = (-m22 + m32 / (z * 0.995f)) * 0.5f + 0.5f;
+		depth = (-m22 + m32 / (z * 0.995f)) * 0.5f + 0.5f - view->depth_pull;
 		if (depth < 0.f)
 			depth = 0.f;
 		d->depth = depth >= 1.f ? 0x7FFF : (uint16_t)(depth * 0x7FFF);
@@ -1706,7 +1710,7 @@ static void draw_explosions(const struct n64_particle_view *view)
 			x = dx * view->right[0] + dy * view->right[1] + dz * view->right[2];
 			y = dx * view->up[0] + dy * view->up[1] + dz * view->up[2];
 			z = dx * view->forward[0] + dy * view->forward[1] + dz * view->forward[2];
-			if (z < view->z_near * 2.f || (view->fog_end > 0.f && z > view->fog_end))
+			if (z < view->z_least || (view->fog_end > 0.f && z > view->fog_end))
 				continue;
 			x *= view->x_scale;
 			scale = view->pixels_per_unit / z;
@@ -1726,7 +1730,7 @@ static void draw_explosions(const struct n64_particle_view *view)
 			p->prim[3] = (uint8_t)(n64_min_f(alpha, 1.f) * 255.f);
 			/* (its depth a little nearer than its middle: the ground it sits
 			on does not cut it in half) */
-			depth = n64_max_f(z - radius / scale * 0.6f, view->z_near * 2.f);
+			depth = n64_max_f(z - radius / scale * 0.6f, view->z_least);
 			depth = (-m22 + m32 / depth) * 0.5f + 0.5f;
 			p->depth = depth >= 1.f ? 0x7FFF : depth <= 0.f ? 0 : (uint16_t)(depth * 0x7FFF);
 			if (view->chunky)
@@ -1795,16 +1799,19 @@ static void draw_explosions(const struct n64_particle_view *view)
 static void draw_sniper_ribbons(const struct n64_particle_view *view)
 {
     int started = 0;
-    for (int i = 0; i < N64_SNIPER_RIBBONS; i++)
+    /* (in a scope whose near plane is farther out twice: what is before it, then the rest) */
+    int parts = view->z_near > view->z_least * 0.5f ? 2 : 1;
+    for (int part = 0; part < parts * N64_SNIPER_RIBBONS; part++)
     {
         float projected[N64_SNIPER_CLIP][6];
+        int i = part / parts;
         float age = sniper_ribbons[i].age;
         if (age >= N64_SNIPER_LIFE) continue;
         /* (how far it has faded: 0 held, 1 gone; Halo's width 0.044 world
         units held, 0.0875 gone -- its first 0.025 is under a pixel here) */
         float fade = age < N64_SNIPER_HOLD ? 0.f : (age - N64_SNIPER_HOLD) * (1.f / (N64_SNIPER_LIFE - N64_SNIPER_HOLD));
         int count = sniper_ribbon_geometry(view, sniper_ribbons[i].start, sniper_ribbons[i].end, 0.022f + 0.0215f * fade,
-            projected);
+            projected, parts == 2 && !(part & 1));
         if (count < 3) continue;
         if (!started)
         {
@@ -1859,7 +1866,7 @@ static void draw_projectiles(const struct n64_particle_view *view)
 		for (int k = 0; k < 3; k++)
 			d[k] = position[k] - view->eye[k];
 		z = d[0] * view->forward[0] + d[1] * view->forward[1] + d[2] * view->forward[2];
-		if (!(z > view->z_near * 2.f) || (view->fog_end > 0.f && z >= view->fog_end))
+		if (!(z > view->z_least) || (view->fog_end > 0.f && z >= view->fog_end))
 			continue;
 		per_z = 1.f / z;
 		s = view->pixels_per_unit * per_z;
@@ -1873,7 +1880,7 @@ static void draw_projectiles(const struct n64_particle_view *view)
 		module's own the same) */
 		if (!mode)
 		{
-			depth_a = (view->z_far + view->z_near) / (view->z_far - view->z_near) * 0.5f + 0.5f;
+			depth_a = (view->z_far + view->z_near) / (view->z_far - view->z_near) * 0.5f + 0.5f - view->depth_pull;
 			depth_b = view->z_far * view->z_near / (view->z_far - view->z_near) / 0.995f;
 			fog_per = view->fog_end > view->fog_start ? 1.f / (view->fog_end - view->fog_start) : 0.f;
 			rdpq_sync_pipe();

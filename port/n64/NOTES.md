@@ -98,6 +98,68 @@ running notebook. Paths are relative to `source/`.
   pointers once the HUD's allocations reached that far). The game now runs
   on its own 256 KB stack.
 
+## Far hills (December 2026)
+
+- `levels/<map>.hzn` is a level's horizon (`tools/n64/level_horizon.py`, which
+  has the file's format): the same level simplified for the distance. With it a
+  view shows all of the level, in Halo's own fog and not in ours. The converter
+  makes it with the map, for the maps of `LEVELS`; without a C compiler, or where
+  the program that makes the mesh fails, it says why and the level has none. The
+  game's side is `port/n64/src/n64_horizon.h`.
+- The mesh's triangles are joined within .45 unit of the level (.08 for
+  structures), and then the ground sinks wherever it lies above the level's, which
+  would hide who stands there. So .45 does not bound the finished mesh: in Blood
+  Gulch its ground is .22 units off on the mean and 1.09 at most, its rock .06 and
+  1.09, its structures .01 and .70.
+- The level's own batches are drawn near the eye, the mesh from 30 units on (21.6
+  with two views, and nearer with fewer pixels a unit, never under 21.6). The
+  mesh is cut into cells; a batch is drawn until every cell that it lies in is far
+  enough, so a piece changes whole and no gap opens. Side by side both are drawn:
+  there the mesh has .3 unit more depth and the same place on the screen, so that
+  the level stands before it.
+- From 20 units on (12 with two views) an overlay is left out, a second pass over
+  its batch's pixels: the batch is drawn darker by its mean instead.
+- The game does not know of it. `n64_render_visible_range` and the objects that
+  count as seen are those of the fog without hills; what is drawn past that is only
+  drawn (`n64_render_object_far`): players to 90 units (45 with two
+  views), as Halo's own cutoff in pixels has it; vehicles from 2.5 pixels (5 with
+  two views); scenery and items from 5. A body there is never drawn narrower than
+  a pixel: half a pixel wide it came and went as it moved.
+- Three and four players get the hills only on a machine that draws faster than
+  the N64 (`n64_render_slow`), four not at 640 pixels across.
+- The hills are loaded only where 256 KB of the heap stay free past them
+  (`HORIZON_HEAP_MARGIN`). That is asked right after the level's geometry, before
+  its textures and the models are loaded, so it does not say what the models have in
+  the match: the rules below do.
+- The screen's resolution comes before them: a display that has too little room
+  because of them alone has theirs (`horizon_give_way`). That goes by the heap's
+  total. Where the display then finds no piece large enough, and the game keeps its
+  320x240, the hills are loaded again (`display_hills`); where a smaller one of the
+  high detail modes is made instead, they stay away for the match. A level without
+  them, or with a file of another level, is drawn as before.
+- The models come before them too. A body past the old range loads its model into
+  spare heap only (`FAR_MODEL_MARGIN`), pushes nothing out, and what it loaded does
+  not count in the models' byte budget for anything nearer (`models.far_bytes`): a
+  grenade had found the budget full of vehicles far away. Where something nearer
+  finds no heap all the same, the hills give theirs back at the next frame's start,
+  and what was held back for want of room is asked for again: the arms, pushed out
+  in between, else stayed away for `ARMS_HOLD_FRAMES`.
+- An object past the old range has its node matrices in a room of the hills' own
+  (`HORIZON_MATRICES`, in their block), not in the frame's 640. Those are for all
+  views and are given in the order of drawing: with the far objects among them they
+  could run out, and an object that finds none is left out whole, a player beside
+  the eye or the gun in the hand of the second view. When the hills' room is full
+  the far object is left out. In the other tables of a frame, too, nothing far
+  keeps a place from anything near: `converted`, `long_objects`,
+  `standin_pending`.
+- A sight table (`level_sight.py`) and the hills work together: the table leaves
+  out batches and objects of the level, never a cell of the mesh, which goes by the
+  distance alone. The level's file is the same with hills and without, so the
+  table's check takes it.
+- Marks (bullet holes, scorch, blood) fade out where a view without hills ends:
+  past it each is a pixel or two, and a fight leaves dozens.
+- "debug_no_horizon": the level without its hills.
+
 ## Simplified models (October 2026)
 
 - Each part of a model (one per shader: glove, hand, gun body...) is
@@ -108,9 +170,86 @@ running notebook. Paths are relative to `source/`.
   is also refused when it turns a triangle more than 60 degrees (a fold
   faces away and is culled) or breaks the link condition. Checked with a
   script that counts open edges and same-direction edges per model.
+- The first-person models are simplified whole instead, over the poses of
+  their animations (first_person.py): with 37 nodes nearly every vertex of
+  the hands was locked here. A model without animations still goes part by
+  part, and so do some of a Custom Edition map's:
+- Custom Edition weapons are made of many open shapes, and some came out
+  worse that way at the same number of triangles (a needler left 1,437
+  pixels open, not 1,004). So on those maps each model is tried both
+  ways first (first_person_choices, in converters of their own): the new
+  one may leave at most half a pixel more open (the mean of every 8th
+  frame of the weapon's animations, of 320x240) on a 4:3 and on a wide
+  screen (of the triangles alone, on 240x135 points: a texture's
+  transparent texels count as solid), need no more memory as the game
+  counts it (data, textures, 768 bytes a batch for the recorded
+  commands), and have at most an eighth, or one, more batches. The hands
+  come last and are compared in the whole view, with each weapon: alone
+  they looked better with a pair of SMGs, but the part-by-part hands had
+  their holes behind the weapon and the view had more. Where the hands
+  stay part by part, a weapon that opens a hole beside them goes back
+  too. The overlays' own poses (walking, sway, recoil: small moves of
+  the idle one) are not looked at: the idle pose counts once more for
+  each of their frames, or it weighs too little. The number of triangles
+  goes up or down for all that, seven tries a search at most (the hands
+  are searched again after a weapon went back); else a model goes part
+  by part. 5 to 8 minutes of processor time a map; Halo's own maps do
+  not need that comparison (all six sets of each were compared), but in
+  Infinity's sets for 3-4 players, with their smaller first-person
+  textures, a model that would need more memory stays part by part
+  (first_person_checked: the skull at LOW, 558 bytes).
+- A weapon is looked at without the hands too, as ARMS on AUTO shows it
+  on the N64 (close_gaps, every map): held still, in four frames of its
+  idle animation, the largest gap in it may be 5 pixels larger (of
+  320x240) than part by part. A gap is background within the source's
+  outline that the model closes round, or closes with the screen's sides
+  and bottom (gaps). The mean of all frames hides one: the fuel rod
+  gun's handle opened by 142 pixels at LOW for 3-4 players. More
+  triangles do not close it (the skull had 26 to 34 pixels from 316 to
+  640 triangles): the edges beside a gap show few pixels, so their
+  collapse is cheap. The source's triangles that cover the gap are held
+  as they are instead (Shape.hold), on top of the number of triangles
+  (within it the fuel rod gun lost the knob at its front), and the model
+  is made again, six times at most; part by part where that does not
+  help or needs more memory. Two more faults count as gaps and are closed
+  the same way. A light behind its cover (light_spot): the fuel rod gun
+  showed 35 to 62 green pixels beside its handle, the glowing rod behind
+  opaque triangles that were gone; only what glows (MATERIAL_GLOW) is
+  looked at, for a dark part behind a dark one does not show. And a piece
+  of the outline that the model made part by part has and this one lacks
+  (lump), 5 pixels thick and over 100 in all: the fuel rod gun's knob, the
+  rocket launcher's front grip on Custom Edition maps.
 - Model shaders can be two-sided (shader_model flags bit 1; transparent
   shaders bit 2, meters bit 1): those batches draw without back-face
   culling. In Wizard only the needler's core is.
+- The near models are Halo's low level, which Halo draws only when small on
+  the screen. The Warthogs' low level folds the air intake on the hood to a
+  spike (one front corner for two), so that piece alone is the medium
+  level's (unfold.py: 3 triangles more, in the lighter set too).
+
+## A scope's depth (December 2026)
+
+- tiny3d rounds each corner's depth to a whole step, distance^2 / (32768 x the
+  near plane's distance): .4 unit at 30 with Halo's plane, .0625 unit off. So
+  far off a thin wall shares a step with what stands behind it, and a scope
+  makes it large enough to see: Blood Gulch's teleporters showed the green
+  inside of their frame through its back.
+- A scope's view now has its near plane farther out (`scope_near`: 1.15 units at
+  8 times, or .58 or .29; .28 at 2 times, or .14; .19 at 2 times with two
+  players), but only while nothing stands in that narrow view up to there:
+  objects by their spheres, King of the Hill's band, the level by its triangles
+  as they are drawn (`n64_render_level_clear`, which says no in doubt: a level
+  read as it is drawn has a batch that is not in memory by its box only). Not by
+  the collision tree: that does not have what nobody can touch (water, a lamp's
+  glow).
+- tiny3d has no near clip, it cuts at the eye. A corner nearer than the plane
+  gets depth 0, and its triangle a wrong depth all over, too far off: with the
+  plane beyond a part of King of the Hill's band, a stripe of the band was
+  missing on a body behind it. Corners are drawn as far out as the guard band
+  (`N64_GUARD_BAND`, twice the picture), so the question is as wide as that.
+- Effects before the plane are drawn as before, in front of everything
+  (`z_least`; a sniper's trail in two parts), and marks and glows as far nearer
+  than their surface as without the scope (`depth_pull`).
 
 ## First-person textures (October 2026)
 
@@ -118,6 +257,7 @@ running notebook. Paths are relative to `source/`.
   64x64 CI4 texture it turned to coloured noise. First-person parts are now
   cut into windows of the atlas at 256x256 (models.py texture_windows),
   each its own 64x64-or-smaller CI4 texture with its own palette.
+  first_person.py packs the pieces in use into fewer windows.
 - The simplifier must not move a vertex on a texture seam either: a
   triangle could take its corner's texture coordinate from another island
   of the atlas.
@@ -147,8 +287,29 @@ running notebook. Paths are relative to `source/`.
   rendered vertices: a compressed normal, then u and v over 32767) samples
   its page of the BSP's lightmap bitmap (r5g6b5), averaging the texels
   within a texel and a half and skipping the fill (pure yellow and pure
-  red) that pads the pages. The level textures stay doubled (Halo's
-  lightmaps are half intensity).
+  red) that pads the pages.
+- Texture x light is doubled only as far as Halo doubles it. There that is the
+  shader's detail maps' work ("double/biased multiply" about their grey), and a
+  wall without one shows texture x light. The converter doubled all of them, so
+  such walls were twice too bright: Wizard's level 1.87 times Halo's mean
+  brightness, now 1.34. `level.py` DETAIL_LIGHT has each map's share: the whole
+  step on 16 maps, half on the three where players would be hard to see before the
+  darker walls. It changes the vertices' colours and what a texture is multiplied
+  by before its palette is made: no byte more, and as many batches. (Chill Out's
+  whole level alone has other triangles: the cut at its mist's height joins
+  neighbours by their light, level_mist.py Cut. So its sight table is made after
+  this.) The mist in Chill Out's light looks as before. The campaign's and Custom
+  Edition's maps keep the doubling.
+- Two more parts of Halo's light are on the vertices (`level_light.py`, a switch
+  each), as the Xbox's renderer has them (rasterizer_xbox_environment.c and its
+  shaders). DIRECTION: a lightmap's vertex has the vector of its light, and what is
+  lit from the side is darker than its lightmap: Blood Gulch by about a sixth.
+  REFLECTION: a shader's cube map, its mean over the
+  ways to see the surface, for the N64 draws one texture a surface: Damnation's
+  and Chill Out's violet. It does not move with the view as Halo's does, so the
+  bright sheet on Blood Gulch's bases is not there. With both the walls are .90 to
+  1.04 times as bright as Halo's on the 16 maps of the whole step (v0.8.0: 1.09 to
+  1.95; computed from the map's own data for 48 views from the starts).
 - Triangles are split where the lightmap changes across them (an edge over
   2 texels whose middle differs from its ends by more than 0.06, up to 3
   times; decisions shared per edge so no crack opens): Wizard goes from
@@ -159,6 +320,68 @@ running notebook. Paths are relative to `source/`.
 - Debugging: "debug_spin=x y z [yaw]" stands the first view there, turning
   or facing yaw degrees. Without objects Wizard's centre draws at ~30 fps:
   the objects (first-person models included) are the larger cost.
+
+## Ground mist (December 2026)
+
+- Halo's second fog is a plane with mist under it (the structure's fog
+  planes). What lies under it takes the mist's colour by depth under the
+  plane and by distance. The N64 draws no second fog;
+  tools/n64/level_mist.py puts two maps' mist into the level file.
+- Chill Out (`MAPS`, lay): the lower floor has a material of its own
+  (MATERIAL_MISTY | MATERIAL_SLIDE, record_mist_floor): one pass of two cycles
+  over the same pixels, Halo's texture x light, then toward the mist's colour
+  by a second texture, the mist's share. Most of that floor is seen from
+  further than the mist's distance, 2 units, and from there on Halo's share
+  depends on the place alone. Halo's is even and stands still; drawn so it
+  looked like paint. So the share is a soft pattern that drifts and that moves
+  with the eye, as a layer over the floor does. Its place goes by the eye and
+  the game's tick alone (slide_mist): it stands still in a pause. Near the eye
+  the share is even (MIST_NEAR); the pattern begins by the RDP's level of
+  detail, at 1.1 to 1.6 units, because this floor's coordinates are twice
+  finer than its texels (FINER; else at 1.6 to 2.2). The floor and
+  the walls' feet take no distance fog. That begins at 27.5 units with one
+  view, 22.5 with two and 16 with three or four; the longest line of sight to
+  that floor is about 18.5.
+- What stands in that mist (cut): a wall is cut at the mist's top, and the part
+  under it has a misty copy of its material, whose vertices' alpha is what is
+  left of the wall: the distance's fog blend, in the mist's colour
+  (set_mist_fog). The level file of 3-4 player games has the floor alone; a
+  slope has the mist in its vertices' light there (bake).
+  A corner within one step of the file (1/64) of the mist's top is on it, for
+  each triangle that has it, and a cut's point goes by the corners' places in
+  the file: so neighbours keep the edge that they share (side_of). Else the
+  background shows through between them, a pale line on a ramp.
+- What moves in that mist (draw_mist_feet, MIST_ON_FEET): in games of one and
+  two players the feet and shins of a body take its colour, half of it at the
+  sole and none at the knee, about as in Halo. The first-person weapon takes
+  none, and neither does a body in camouflage or one that Screen Cheat hides:
+  the mist would show the place. In an online game no body takes it: they come
+  over the network, not marked as bipeds (n64_object.biped). A body's own
+  triangles are drawn a second time over themselves, in the mist's colour. The
+  same corners under the same matrices give the same depth. A depth step nearer
+  (more near the eye, where the z-buffer is coarser) they pass over what they
+  have drawn, but not over a floor, wall or ramp before them. (The decal test
+  lets more through: a line of the floor before a sole that is a little in it.)
+  At the first body in the mist mist_feet_record takes these triangles out of
+  the loaded model, 86 of them (43 a leg), into 2 KB and three recorded blocks
+  (about 2 KB more), once a level and only in such a mist. Each corner's alpha
+  is the mist at its height in a body at rest (the model's pose at rest is in
+  its tag), so no corner is worked out in a frame; a foot that is lifted makes
+  its whole leg's share smaller.
+- All of it is left out of the Custom Edition's and the campaign's programs
+  (LEVEL_MISTS): none of their maps has such a mist.
+- Gephyrophobia (`PITS`, pit): the level ends a little under the plane; the
+  353 triangles wholly below that height are left out. A room of 88 takes
+  their place: walls from the level's colour into the mist's, a floor where
+  the mist is whole, a pier. Its material is the level's first, so
+  draw_level draws it first, untextured, without depth, anti-aliasing and
+  the distance's fog (record_material); its boxes in the file hold every eye,
+  so it is drawn at any distance. For a sight table and the panels it covers
+  nothing and is no ground (level.py is_mist).
+- Not taken: Battle Creek's lies in low tunnels, where Halo shows the floor
+  at the player's feet without it: in the light it was further from Halo's
+  picture than none. Damnation's fills the bottom of a deep shaft, seen from
+  few places.
 
 ## Sound (October 2026)
 
@@ -183,6 +406,71 @@ running notebook. Paths are relative to `source/`.
 - The Covenant's dialogue tags are 4 KB each (209 vocalization
   references); their animation graphs reference dialogue too (sleeping,
   retreating), which merge.py follows.
+
+## Sight tables (December 2026)
+
+Halo's own visible clusters leave much of an open level in view: its BSP
+has few clusters outdoors, and a hill hides nothing. A sight table
+(`rom:/levels/<map>.vis`) has a bit a batch for each cell of 8 x 8 x 2 units
+(4 x 4 x 2 on small levels): 0 where the level itself stands before the whole
+batch from every place in the cell. `tools/n64/level_sight.py` makes it, the
+renderer tests the bit before a batch's box (`in_sight`, n64_render.c), and
+frustum, far limit and clusters work as before.
+
+- A bit is 0 only by proof (`level_sight/sight_table.c`), never by samples:
+  what neither a ray sees nor the proof hides is drawn.
+- A table fits one conversion of one level: it has a check of what the level's
+  file has of the proof (`level_check`): the batches, the materials' flags,
+  where the vertices are and the strips. (The solid is the map's own.) The game
+  and `convert.py` leave out a table with another check, and the game one that is
+  not whole. So a shader that becomes a cut-out needs a new table; new light or
+  another texture does not.
+- A level without a table, a cell that people do not get to, and an eye within
+  0.11 unit of the level's solid (`open_about`, n64_render_game.c: the near
+  plane may cut through the wall there) draw everything.
+- Objects (`object_hidden`), in a table with the second part that
+  `level_sight.py objects` adds (`struct sight_objects`): a bit for the box
+  about each piece of the map's scenery, each of its lamps and each place where
+  a weapon or other item lies; one for each 12 x 12 units of ground with the 1.4
+  units of air over it, for what moves (none with `--still`); a row for each
+  cell. An object is left out when the true box about its model, with its pose
+  and what it holds, lies wholly in places proven hidden. The box of a piece
+  hides only scenery, devices, and weapons, equipment and garbage that nobody
+  holds (`still`, `struct n64_object`: n64_render_game.c sets it; the objects of
+  an online game and the menu's have it 0). A body, a vehicle and a projectile
+  are left out only over the ground's squares: with `--still`, never. From a
+  cell that a box lies in or touches it counts as seen (`boxes_about`): the
+  proof is of its faces, not of what is in it. In the air above, across a square
+  without ground, seen from a cell without a row: it is drawn. The game does not
+  know of it: only the drawing is left out.
+- Levels streamed from the cartridge have none.
+- Cells that see alike share a row; joining more of them saves bytes and only
+  adds batches (`--rows`).
+- `make --fine` has cells of 2 x 2 x 2 units and proves with solids of half the
+  size, for a level of small rooms with doorways. It holds for both of a map's
+  levels, the lighter one of 3 and 4 players too; `--rows 0` or `--low-rows 0`
+  leaves one of the two out.
+- `convert.py` packs a table with the second part: the rows (`packed`), each as
+  what differs from a row before it, half the bytes in memory; and no edges of
+  the grid where no cell has a row (`cropped`): people get to a small part of
+  some levels' box, and an eye out of the grid has no row either. The game makes
+  a view's own again when its eye enters another cell (`sight_unpack`). A table
+  without that part goes in as it is.
+- To make them: build once, then `python -m tools.n64.level_sight make <map
+  file> build/n64/filesystem sight_tables`, then `objects --still` with the same
+  three (and once more with `--low`), then write the build's rules and build
+  again. `convert.py` takes what fits the level from the repository's
+  `sight_tables` (not in git: they are made from the game's maps), in the build
+  and when the ROM Builder runs from the repository. The ROM Builder's package
+  carries tables only with `package_rombuilder.py --sight-tables <folder>`; the
+  builder takes them from it on Windows, macOS and Linux. On one core a small
+  map takes about 5 minutes, Damnation's full level 35, and all 13 maps several
+  hours.
+- Options that paid (December 2026): Damnation `make --fine --low-rows 0`, and
+  its lighter level `make --rows 0`, without `--fine`; Beaver Creek, and both
+  levels of Hang 'Em High and Rat Race, `--rows 128 --low-rows 128`; the others
+  `make` as it is. `objects` without `--still` on Ice Fields and Danger Canyon,
+  where bodies and vehicles behind hills cost 2 ms a frame and more.
 
 ## Performance (October 2026, the deep round)
 

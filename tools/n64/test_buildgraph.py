@@ -127,6 +127,13 @@ class BuildGraphTests(unittest.TestCase):
         self.assertIn('--pc-ui-bitmap', result.stderr)
         self.assertFalse(out.exists())
 
+    def test_maps_of_an_earlier_preparation_are_refused(self):
+        maps, bitmap = self.pc_inputs()
+        (maps.parent / 'manifest.json').write_text('{"recipe": {"id": "halo-retail-pc-to-xbox-intermediate-v2"}}')
+        out, result = self.generate('--pc-expansion', '--pc-maps', maps, '--pc-ui-bitmap', bitmap, ok=False)
+        self.assertIn('Run tools.n64.pc_prepare again', result.stderr)
+        self.assertFalse(out.exists())
+
     def test_pc_variant_isolated_dependencies_and_package_settings(self):
         maps, bitmap = self.pc_inputs()
         out, _ = self.generate('--pc-expansion', '--pc-maps', maps, '--pc-ui-bitmap', bitmap)
@@ -137,7 +144,8 @@ class BuildGraphTests(unittest.TestCase):
         pc_maps = re.findall(r'^build .*?/pc-expansion/filesystem/maps/(\w+)\.map .*?: convert_map ', s, re.M)
         self.assertEqual(len(pc_maps), 19)
         self.assertIn('title = HALO 64 PC EXPANSION', s)
-        self.assertIn('rom_elf_compression = 0', s)
+        pc_rom = next(b for b in s.split('\nbuild ') if 'halo-pc-expansion.z64: z64 ' in b)
+        self.assertIn('rom_elf_compression = 1', pc_rom)
         self.assertEqual(s.count(': pc_thumbnails '), 1)
         for index in range(13, 19):
             self.assertIn(f'/ui/map{index}.sprite', s)

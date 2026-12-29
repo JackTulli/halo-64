@@ -1,4 +1,6 @@
 build/
+sight_tables/
+sight-tables-*.zip
 __pycache__/
 *.pyc
 *.z64

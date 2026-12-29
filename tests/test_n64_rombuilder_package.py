@@ -28,7 +28,7 @@ class PackageTests(unittest.TestCase):
                        self.repo / "port" / "n64", self.invader / "src" / "tag" / "hek" / "definition",
                        self.invader / "include" / "invader" / "hek", self.invader / "src" / "bitmap" / "p8"]:
             folder.mkdir(parents=True, exist_ok=True)
-        for name in package.TOOLS:
+        for name in package.TOOLS + package.OWN_TOOLS:
             (self.tools / (name + ".exe")).write_bytes(b"never executed fixture")
         for folder in [self.elf, self.elf / "campaign", self.pc_elf]:
             for name in ["halo.elf.stripped", "halo.elf.sym"]:
@@ -108,14 +108,34 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(self.payload["version.txt"], VERSION.encode() + b"\n")
         # (every cartridge's maps are compressed: compress_map.py)
         self.assertIn("bin/mkasset.exe", self.payload)
+        # (the program that makes a level's far hills: level_horizon.py)
+        self.assertIn("bin/horizon.exe", self.payload)
         self.assertFalse(any(k.endswith(".map") for k in self.payload))
 
-    def test_package_missing_mkasset_fails_before_pyinstaller(self):
-        (self.tools / "mkasset.exe").unlink()
-        with self.assertRaises(SystemExit) as context:
-            self.run_package()
-        self.assertEqual(context.exception.code, 2)
-        self.assertEqual(self.payload, {})
+    def test_sight_tables_go_where_the_builder_looks(self):
+        self.run_package()
+        self.assertFalse(any(k.startswith("sight_tables") for k in self.payload))
+        tables = self.root / "tables"
+        tables.mkdir()
+        (tables / "bloodgulch.vis").write_bytes(b"table fixture")
+        (tables / "README.txt").write_text("not a table")
+        self.run_package(["--sight-tables", str(tables)])
+        self.assertEqual([k for k in self.payload if k.startswith("sight_tables")], ["sight_tables/bloodgulch.vis"])
+        from tools.n64 import rombuilder
+        payload = self.root / "payload"
+        with patch.dict("os.environ", HALO64_PAYLOAD=str(payload)):
+            self.assertEqual(rombuilder.sight_tables(), [])
+            (payload / "sight_tables").mkdir(parents=True)
+            self.assertEqual(rombuilder.sight_tables(), ["--sight-tables", str(payload / "sight_tables")])
+
+    def test_package_missing_a_tool_fails_before_pyinstaller(self):
+        for name in ("mkasset.exe", "horizon.exe"):
+            (self.tools / name).rename(self.tools / "away")
+            with self.assertRaises(SystemExit) as context:
+                self.run_package()
+            self.assertEqual(context.exception.code, 2)
+            self.assertEqual(self.payload, {})
+            (self.tools / "away").rename(self.tools / name)
 
     def test_optional_pc_payload_is_distinct_hashed_and_notice_bound(self):
         self.run_package(["--pc-expansion-elf", str(self.pc_elf), "--pc-tools", str(self.pc_tools),

@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from tools.ninja_syntax import Writer, escape_path  # noqa: E402
 from tools.n64.version import VERSION  # noqa: E402
+from tools.n64 import loading_image  # noqa: E402
 
 def posix(value):
     return str(value).replace("\\", "/")
@@ -43,11 +44,47 @@ TINY3D = Path(os.environ.get("TINY3D", Path.home() / "n64" / "tiny3d"))
 # The installer and archive/PC normalization tools produce the explicit input
 # files before conversion. They are not imported by the converter dependency
 # closure and must not invalidate every converted level when their UI changes.
-NON_CONVERTER_TOOLS = frozenset({"package_rombuilder.py", "pc_input.py", "pc_prepare.py", "xiso.py", "fx_pool.py"})
+# (The loading screen's image is its own step: tools/n64/loading_image.py.)
+NON_CONVERTER_TOOLS = frozenset({"package_rombuilder.py", "pc_input.py", "pc_prepare.py", "xiso.py", "fx_pool.py",
+                                 "loading_image.py"})
 
 
 def converter_source(path):
     return path.name not in NON_CONVERTER_TOOLS and not path.name.startswith(("rombuilder", "test_", "function_order"))
+
+
+# The loading screen's image (port/n64/src/n64_loading.c) comes from the game's
+# program on the disc; whether that program has it is found once a build file.
+LOADING_PROGRAM = Path("build/xbox/disc/default.xbe")
+LOADING_IMAGE_RULE = "cd $root && $python -m tools.n64.loading_image $in -o $out --optional"
+loading_found = {}
+
+
+def loading_image_step(n, fsdir, program=LOADING_PROGRAM):
+    """The build step of the loading screen's image, rom:/ui/loading.bin
+    (tools/n64/loading_image.py, LOADING_IMAGE_RULE), and its file; or None
+    where the program is missing, cannot be read or has no image: one line
+    says which, an earlier build's file is removed, and the build goes on (the
+    cartridge shows the menu's loading screen while a map loads). The step is
+    --optional and the program a phony target too: a program removed, or
+    changed to one without the image, after this does not stop the build
+    either (the step then says so, and the file is left out)."""
+    if program not in loading_found:
+        levels, missing = loading_image.image_from(program)
+        if missing:
+            print(f"N64 LOADING: {missing}: built without the loading screen's image (the menu's loading screen "
+                  "shows while a map loads)")
+        loading_found[program] = levels is not None
+        if levels is not None:
+            # (missing later: out of date, not Ninja's "no known rule" stop)
+            n.build(posix(program), "phony")
+    loading = fsdir / "ui" / "loading.bin"
+    if loading_found[program]:
+        n.build(posix(loading), "loading_image", posix(program), implicit=["tools/n64/loading_image.py"])
+        return posix(loading)
+    if loading.is_file():
+        loading.unlink()
+    return None
 
 
 # The MSVC/Xbox environment of the game (see tools/linux_build.py for the
@@ -134,12 +171,18 @@ def main(argv=None):
                         help="release programs (the ROM Builder's): the test flags left out, each use folded to its "
                              "value with no flag file (N64_STRIP_TEST_FLAGS, port/n64/include/n64_debug_flags.h); "
                              "62 to 80 KB less program, so more heap. Developer and test builds leave it off")
+    parser.add_argument("--programs-only", action="store_true",
+                        help="the cartridges' programs alone, as tools/n64/package_rombuilder.py takes them: no maps "
+                             "are read and no ROM is made (tools/release/programs.sh)")
     args = parser.parse_args(argv)
     os.chdir(ROOT)
     BUILD_DIR = args.build_dir
     from tools.n64.convert import validate_pc_maps, PC_MAPS
+    from tools.n64.pc_prepare import check_recipe
     try:
         pc_maps = validate_pc_maps(args.pc_expansion, args.pc_maps)
+        if pc_maps is not None:
+            check_recipe(pc_maps)
     except (ValueError, OSError) as error:
         parser.error(str(error))
     if args.pc_expansion:
@@ -257,17 +300,24 @@ def main(argv=None):
     # online cartridges, whose games have no bots, have none), and SCREEN
     # CHEAT's, rom:/screencheat.dso (the program keeps the mode and the
     # bodies' test, port/n64/game/n64_screen_cheat_stub.c; the campaign
-    # cartridge, whose menu has no game types, has none); no
-    # link-time optimisation, no small data
+    # cartridge, whose menu has no game types, has none), the main menu's
+    # CONTROLS and CONTROL STYLE pages', rom:/menupages.dso (loaded while one
+    # of them shows: n64_menu.c), the title's stars', rom:/titlestars.dso
+    # (loaded with the title's scene: n64_menu.c), and the loading screen's,
+    # rom:/loading.dso (the program keeps the hooks,
+    # port/n64/src/n64_loading.c); no link-time optimisation, no small data
     # (-G0: a module reaches the program's data by address). Each module is
     # linked on its own with its one export
     module_sources = {"port/n64/src/n64_hud64.c": "hud64", "port/n64/game/n64_hud64_game.c": "hud64",
                       "port/n64/src/n64_projectiles.c": "projectiles", "port/n64/game/n64_projectiles_game.c": "projectiles",
                       "port/n64/src/n64_projectiles_full.c": "projectiles_full", "port/n64/game/n64_bots.c": "bots",
-                      "port/n64/game/n64_screen_cheat.c": "screencheat", "port/n64/src/n64_screen_cheat_draw.c": "screencheat"}
+                       "port/n64/game/n64_screen_cheat.c": "screencheat", "port/n64/src/n64_screen_cheat_draw.c": "screencheat",
+                       "port/n64/src/n64_menu_pages.c": "menupages", "port/n64/src/n64_title_stars.c": "titlestars",
+                       "port/n64/src/n64_loading_draw.c": "loading"}
     module_exports = {"hud64": "n64_hud64_entries", "projectiles": "n64_projectiles_entries",
                       "projectiles_full": "n64_projectiles_full_entries", "bots": "n64_bots_entries",
-                      "screencheat": "n64_screen_cheat_entries"}
+                       "screencheat": "n64_screen_cheat_entries", "menupages": "n64_menu_pages_entries",
+                       "titlestars": "n64_title_stars_entries", "loading": "n64_loading_entries"}
 
     def module_flags(cflags):
         flags = [f for f in cflags.split(" ") if f not in ("-flto", "-ffat-lto-objects") and not re.fullmatch(r"-G\d+", f)]
@@ -315,6 +365,8 @@ def main(argv=None):
     n.rule("convert_ui", command="cd $root && export N64_INST=$n64inst INVADER_DEFINITIONS=$definitions && $python -m tools.n64.ui $in --filesystem $fsdir --emblem assets/gametype/screen-cheat.png",
            pool="convert",
            description="N64 MENU $out")
+    n.rule("loading_image", command=LOADING_IMAGE_RULE,
+           description="N64 LOADING $out")
     n.rule("convert_music", command="cd $root && export INVADER_DEFINITIONS=$definitions && $python -m tools.n64.music $in --filesystem $fsdir",
            pool="convert",
            description="N64 MUSIC $out")
@@ -338,6 +390,8 @@ def main(argv=None):
     converter_tools = [posix(N64_INST / "bin" / (name + (".exe" if sys.platform == "win32" else ""))) for name in ("mksprite", "audioconv64", "mkasset")]
     tool_sources = sorted(posix(p) for p in Path("tools/n64").glob("*.py") if converter_source(p)) + [p8_palette]
     tool_sources += sorted(posix(p) for p in definitions.glob("*.json"))
+    # (the program that makes the levels' far hills: level_horizon.py compiles it)
+    tool_sources.append("tools/n64/level_horizon/horizon.c")
 
     def variant(variant_dir, extra_defines, maps, flags, rom, title, campaign, pc_expansion=False, compression=1,
                 program_only=False):
@@ -518,6 +572,8 @@ def main(argv=None):
             choices = Path("tools/n64/texture_choices.json")
             if choices.is_file():
                 sources.append(posix(choices))
+            # (the level's sight tables: tools/n64/level_sight.py)
+            sources += [posix(p) for p in sorted(Path("sight_tables").glob("*.vis")) if p.stem in (name, f"{name}-low")]
             n.build(outputs, "convert_map", posix(map_source(name)), implicit=tool_sources + converter_tools + sources,
                     variables={"fsdir": q(fsdir), "map": q(out_map),
                                "map_backup": q(variant_dir / "maps-uncompressed" / f"{name}.map"),
@@ -554,6 +610,9 @@ def main(argv=None):
             n.build(pictures, "pc_thumbnails", posix(args.pc_ui_bitmap), implicit=tool_sources + converter_tools + [posix(ui_scene)],
                     variables={"bitmap": q(args.pc_ui_bitmap), "outputdir": q(fsdir / "ui")})
             fs_files.extend(pictures)
+        loading = loading_image_step(n, fsdir)
+        if loading:
+            fs_files.append(loading)
         # the main menu's music (tools/n64/music.py, port/n64/src/n64_sound.c)
         music = [posix(fsdir / "music" / f"title_{name}.wav64") for name in ("in", "loop0", "loop1", "loop2")]
         n.build(music, "convert_music", "build/xbox/disc/maps/ui.map", implicit=tool_sources,
@@ -613,8 +672,13 @@ def main(argv=None):
 
     targets = []
     main_rom, game_count, object_count = variant(BUILD_DIR, [], port.get("maps", []), port.get("flags", []),
-                                                 "halo.z64", "HALO N64", False, compression=port.get("rom_elf_compression", 1))
-    targets.append(main_rom)
+                                                 "halo.z64", "HALO N64", False, compression=port.get("rom_elf_compression", 1),
+                                                 program_only=args.programs_only)
+    # (a cartridge's products: its ROM or, program_only, its program's files)
+    def products(built):
+        return built if isinstance(built, list) else [posix(built)]
+    targets += products(main_rom)
+    main_count = len(targets)
     # the campaign's cartridge (port.json "campaign"): its own build of the
     # game (HALO_N64_CAMPAIGN: the compact collision of tools/n64/
     # collision.py) and its levels converted as campaign maps
@@ -622,9 +686,10 @@ def main(argv=None):
     if campaign:
         rom, _, _ = variant(BUILD_DIR / "campaign", campaign.get("defines", []), campaign.get("maps", []),
                             campaign.get("flags", []), campaign.get("rom", "halo-campaign.z64"),
-                            campaign.get("title", "HALO N64 CAMPAIGN"), True, compression=campaign.get("rom_elf_compression", 1))
-        targets.append(rom)
-    n.build("campaign", "phony", [posix(t) for t in targets[1:]])
+                            campaign.get("title", "HALO N64 CAMPAIGN"), True, compression=campaign.get("rom_elf_compression", 1),
+                            program_only=args.programs_only)
+        targets += products(rom)
+    n.build("campaign", "phony", targets[main_count:])
     # the online cartridge (port.json "online"): the multiplayer cartridge's
     # maps unless it names its own; not built by default
     online = port.get("online")
@@ -632,8 +697,8 @@ def main(argv=None):
         rom, _, _ = variant(BUILD_DIR / "online", online.get("defines", []), online.get("maps") or port.get("maps", []),
                             online.get("flags", []), online.get("rom", "halo-online.z64"),
                             online.get("title", "HALO 64 ONLINE"), False,
-                            compression=online.get("rom_elf_compression", 1))
-        n.build("online", "phony", posix(rom))
+                            compression=online.get("rom_elf_compression", 1), program_only=args.programs_only)
+        n.build("online", "phony", products(rom))
     # the Custom Edition cartridge's program (port.json "custom"): not built by
     # default; the ROM Builder makes its ROMs from the player's maps
     custom = port.get("custom")
@@ -649,13 +714,13 @@ def main(argv=None):
         rom, _, _ = variant(BUILD_DIR / "pc-expansion", pc.get("defines", []), pc.get("maps", []),
                             pc.get("flags", []), pc.get("rom", "halo-pc-expansion.z64"),
                             pc.get("title", "HALO 64 PC EXPANSION"), False, True,
-                            pc.get("rom_elf_compression", 0))
+                            pc.get("rom_elf_compression", 1))
         targets.append(rom)
         n.build("pc-expansion", "phony", posix(rom))
     n.default([escape_path(posix(t)) for t in targets])
     out.close()
     print(f"wrote {BUILD_DIR / 'build.ninja'}: {game_count} game units, {object_count} objects a cartridge, "
-          f"{len(targets)} cartridges")
+          f"{'programs only' if args.programs_only else f'{len(targets)} cartridges'}")
 
 
 if __name__ == "__main__":

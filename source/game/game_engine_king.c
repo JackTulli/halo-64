@@ -291,6 +291,47 @@ void king_engine_pregame_post_rasterize(
 }
 
 #ifdef HALO_N64
+/* port: whether none of the band is among a few points (a scope's view close by, port/n64/game/n64_render_game.c): each
+of its edges with every point on one side of it, or its box and theirs apart. Never TRUE in doubt */
+boolean n64_king_band_clear(
+	real_point3d const *points,
+	short count)
+{
+	real_point3d low = points[0], high = points[0];
+	long edge;
+	short i;
+
+	for (i = 1; i < count; i++)
+	{
+		low.x = MIN(low.x, points[i].x);
+		low.y = MIN(low.y, points[i].y);
+		low.z = MIN(low.z, points[i].z);
+		high.x = MAX(high.x, points[i].x);
+		high.y = MAX(high.y, points[i].y);
+		high.z = MAX(high.z, points[i].z);
+	}
+	for (edge = 0; edge < king_globals.hill_point_count; edge++)
+	{
+		real_point3d const *a = &king_globals.hill_points[edge];
+		real_point3d const *b = &king_globals.hill_points[edge + 1 == king_globals.hill_point_count ? 0 : edge + 1];
+		short left = 0, right = 0;
+
+		if (MAX(a->x, b->x) < low.x || MIN(a->x, b->x) > high.x || MAX(a->y, b->y) < low.y || MIN(a->y, b->y) > high.y ||
+			MAX(a->z, b->z) + 0.8f < low.z || MIN(a->z, b->z) > high.z)
+			continue;
+		for (i = 0; i < count; i++)
+		{
+			real side = (b->x - a->x)*(points[i].y - a->y) - (b->y - a->y)*(points[i].x - a->x);
+
+			left += side > 0.0f;
+			right += side < 0.0f;
+		}
+		if (left < count && right < count)
+			return FALSE;
+	}
+	return TRUE;
+}
+
 /* port: King of the Hill's band as the N64 draws it (one grid, port/n64/src/n64_dynamic.c: king_engine_post_rasterize),
 made again only when the hill changes (and for each map: king_engine_initialize_for_new_map): every view of every frame
 draws the same one, and a view that cannot show its box costs a comparison and the box's test, nothing more */
@@ -609,6 +650,14 @@ boolean king_engine_initialize_for_new_map(
 	king_globals.hill_previous_controller = NONE;
 	king_globals.hill_state = king_hill_uncontrolled;
 	find_hill();
+#ifdef HALO_N64_CUSTOM_MAPS
+	/* (a custom map's hills may not begin with 0) */
+	if (king_globals.hill_point_count == 0 && king_engine_hill_count > 0)
+	{
+		king_globals.hill_id = king_engine_hills[0];
+		find_hill();
+	}
+#endif
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\game_engine_king.c",
 		0x154,
@@ -959,6 +1008,12 @@ void king_engine_update(
 {
 	if (game_engine_can_score() &&
 		game_engine_get_variant()->game_engine_variant.king.moving_hill &&
+#ifdef HALO_N64_CUSTOM_MAPS
+		/* (a custom map may have no hill, or only one: find_next_hill then
+		returns whatever the register holds, and the loop below may never
+		end) */
+		king_engine_hill_count > 1 &&
+#endif
 		--king_globals.hill_timer == 0)
 	{
 		king_globals.hill_timer = HILL_MOVE_TIME;
