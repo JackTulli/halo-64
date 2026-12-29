@@ -1761,7 +1761,7 @@ boolean n64_game_scenario_vehicle_allowed(
             ((unsigned int)row[90] << 8) | row[91]))
         return FALSE;
     /* PC maps contain several optional pads for each vehicle at each base.
-     * ALL MAP must not instantiate all of them on the N64's 256 KiB object
+     * ALL MAP must not instantiate all of them in the N64's small object
      * pool. Keep the first eligible pad per definition/team, without editing
      * scenario rows or relying on live objects (which die and respawn).
      * MAP DEFAULT, Xbox maps, scripted placements and Race retain their policy. */
@@ -1799,6 +1799,87 @@ boolean n64_game_scenario_vehicle_allowed(
         return FALSE; /* The initial-placement row must belong to this block. */
     }
     return TRUE;
+}
+#endif
+
+#ifdef HALO_PORT_OBJECT_MEMORY_BY_MAP
+/* The object memory of the match that starts (objects.c): `least` when what
+the match can need fits in it, else `most`. Garbage collection works from the
+same used size with either, so the match is the same. A match needs the map's
+own objects, all there at once, and for each player and bot a body, the ones
+left behind, and the weapons of them all. The sizes are measured (an item: two
+weapons of 1,110 bytes to one other of 640); the last is what matches took:
+8 to 12 KB a player or bot. (The most that was used, and the count here, with
+VEHICLES: ALL MAP: Danger Canyon 235 and 251 KB with 4 players and 4 bots, 275
+and 291 with 8 bots; Timberland 228 and 237 KB with 1 player and 5 bots, 258
+and 257 with 2 and 6.) */
+#define N64_OBJECT_MEMORY_SCENERY 500
+#define N64_OBJECT_MEMORY_VEHICLE 2680
+#define N64_OBJECT_MEMORY_ITEM 980
+#define N64_OBJECT_MEMORY_DEVICE 700
+#define N64_OBJECT_MEMORY_PLAYER (10 * 1024)
+
+/* Whether a row of the map's vehicles makes a vehicle as the match starts: the
+questions of object_new_from_scenario and object_new (objects.c), asked of the
+same functions, so that the game type's vehicles and the VEHICLES setting
+count (tests/test_n64_object_memory.py). (Race takes the map's away after two
+ticks and makes its own, one to a player at most, before anyone has left a
+body: the players' count has room for them) */
+static boolean n64_game_scenario_vehicle_made(
+	struct scenario *scenario,
+	long index)
+{
+	extern struct object_type_definition vehicle_data_definition;
+	struct scenario_object_datum const *vehicle = (void const *)((byte const *)scenario->vehicles.address +
+		index * vehicle_data_definition.placement_tag_block_element_size);
+	long definition_index;
+
+	if (vehicle->palette_entry_index == NONE ||
+		TEST_FLAG(vehicle->placement_flags, _scenario_object_placement_not_automatic_bit))
+		return FALSE;
+	definition_index = TAG_BLOCK_GET_ELEMENT(&scenario->vehicle_palette, vehicle->palette_entry_index,
+		struct scenario_object_palette_entry)->reference.index;
+#ifdef HALO_N64_PC_EXPANSION
+	if (!n64_game_scenario_vehicle_allowed(vehicle) ||
+		((vehicle->placement_flags & N64_PC_VEHICLE_FLAG) && !n64_game_pc_vehicle_enabled()))
+		return FALSE;
+#endif
+
+	return game_engine_remap_object_definition(definition_index) != NONE;
+}
+
+long n64_game_object_memory_size(
+	long most,
+	long least)
+{
+	struct scenario *scenario = global_scenario_get();
+	int const players = n64_choice.player_count + PIN(n64_choice.bots, 0, 8);
+	long vehicles = 0, need, size, i;
+	char line[160];
+
+	for (i = 0; i < scenario->vehicles.count; i++)
+	{
+		if (n64_game_scenario_vehicle_made(scenario, i))
+			vehicles++;
+	}
+	need = (scenario->scenery.count + scenario->sound_scenery.count) * N64_OBJECT_MEMORY_SCENERY +
+		vehicles * N64_OBJECT_MEMORY_VEHICLE +
+		(scenario->netgame_equipment.count + scenario->equipment.count + scenario->weapons.count) * N64_OBJECT_MEMORY_ITEM +
+		(scenario->machines.count + scenario->controls.count + scenario->light_fixtures.count) * N64_OBJECT_MEMORY_DEVICE +
+		players * N64_OBJECT_MEMORY_PLAYER;
+	/* (Firefight's Covenant and what a custom map's objects weigh are not
+	known here) */
+#ifdef HALO_N64_CUSTOM_MAPS
+	size = most;
+#else
+	size = !game_engine_running() || n64_choice.firefight || need > least ? most : least;
+#endif
+	snprintf(line, sizeof(line), "n64: %ld KB of object memory (about %ld KB for %ld scenery, %ld vehicles, %ld items, %d players and bots)",
+		size / 1024, need / 1024, (long)(scenario->scenery.count + scenario->sound_scenery.count), vehicles,
+		(long)scenario->netgame_equipment.count, players);
+	n64_log(line);
+
+	return size;
 }
 #endif
 
