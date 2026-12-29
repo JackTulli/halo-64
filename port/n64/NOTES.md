@@ -474,11 +474,18 @@ frustum, far limit and clusters work as before.
   builder takes them from it on Windows, macOS and Linux. On one core a small
   map takes about 5 minutes, Damnation's full level 35, and all 13 maps several
   hours.
+- Not every map gains. A table's own work is about 0.24 ms a frame with four
+  views (finding each eye's cell and unpacking its row), in ares, and a level
+  whose clusters do well already gives back no more than that. So Wizard, Battle
+  Creek, Prisoner, Derelict, Longest, Chiron TL-34 and Chill Out have no table in
+  release 0.9.0 (measured with 1, 2 and 4 views through the eyes of bots, the
+  table on for two seconds and off for two, in one game). A map without a table
+  is no error.
 - Options that paid (December 2026): Damnation `make --fine --low-rows 0`, and
-  its lighter level `make --rows 0`, without `--fine`; Beaver Creek, and both
-  levels of Hang 'Em High and Rat Race, `--rows 128 --low-rows 128`; the others
-  `make` as it is. `objects` without `--still` on Ice Fields and Danger Canyon,
-  where bodies and vehicles behind hills cost 2 ms a frame and more.
+  its lighter level `make --rows 0`, without `--fine`; both levels of Hang 'Em
+  High and Rat Race, `--rows 128 --low-rows 128`; the others `make` as it is.
+  `objects` without `--still` on Ice Fields and Danger Canyon, where bodies and
+  vehicles behind hills cost 2 ms a frame and more.
 
 ## Performance (October 2026, the deep round)
 
