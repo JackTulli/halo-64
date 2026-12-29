@@ -1376,6 +1376,22 @@ void *n64_map_held_take(unsigned long size)
 	return n64_map.home + n64_map.home_size - n64_map.held - n64_map.level;
 }
 
+/* the bytes held that a 640 HUD's surfaces may go in (n64_render.c's
+try_hud_detail): none where the level's geometry lies before them
+(n64_map_held_take) */
+unsigned long n64_map_held(void)
+{
+	return n64_map.home && n64_map.image == n64_map.home && !n64_map.level ? n64_map.held : 0;
+}
+
+/* size of them, a multiple of 64, the display's: the first ones, so that they
+are of the part of the home that no image is in (n64_map_home_free_part). The
+rest is given to the heap as before. Negative: held again */
+void n64_map_held_lend(long size)
+{
+	n64_map.held -= size;
+}
+
 /* where the bytes given to the heap (n64_map_give_back) lie, and how many
 (*size): the HUD's images decide on the room without them
 (n64_heap_has_held). NULL and 0 where none are given */
