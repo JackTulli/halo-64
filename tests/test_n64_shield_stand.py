@@ -34,7 +34,8 @@ class Stand(models.ModelConverter):
         self.map = SimpleNamespace(read=lambda address, size: bytes(self.memory[address:address + size]))
         self.position_scales, self.extra_flags, self.budgets, self.lod_preferences = {}, {}, {}, {}
         self.first_person, self.units, self.hands, self.no_far = set(), set(), set(), {7}
-        self.reduce_open_shapes = False
+        self.reduce_open_shapes, self.first_person_texture_scale = False, 1.0
+        self.first_person_graphs, self.scale_shifts, self.node_counts = {}, {}, {}
         model, part, permutation = self.f("Model"), self.f("ModelGeometryPart"), self.f("ModelRegionPermutation")
         at = self.put(model["shaders"], 32, len(FLAGS))
         for shader in FLAGS:
@@ -67,7 +68,7 @@ class Stand(models.ModelConverter):
     def use_small_textures(self, small):
         pass
 
-    def shader_texture(self, datum):
+    def shader_texture(self, datum, v_floor=None):
         return datum, FLAGS[datum], None
 
     def part_triangle_count(self, address):
