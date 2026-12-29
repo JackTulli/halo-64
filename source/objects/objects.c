@@ -57,6 +57,9 @@ OBJECTS.C
 #include "sound/sound_definitions.h"
 #include "sound/game_sound.h"
 #include "structures/structure_bsp_definitions.h"
+#ifdef HALO_N64
+#include "structures/structures.h"
+#endif
 #include "units/units.h"
 #ifdef HALO_N64
 #include "units/vehicle_datum.h"
@@ -165,6 +168,9 @@ static void object_delete_attachments(long object_index);
 static void object_delete_recursive(long object_index, boolean delete_siblings);
 static void object_compute_function_values(long object_index);
 static void object_compute_change_colors(long object_index);
+#ifdef HALO_N64
+static void n64_vehicle_pose_made(long object_index, struct object_datum const *object);
+#endif
 
 /* ---------- globals */
 
@@ -176,6 +182,15 @@ static const struct object_memory_release_function object_memory_release_procs[3
 };
 static long *object_name_list = NULL;
 static struct memory_pool *object_memory_pool = NULL;
+#ifdef HALO_PORT_OBJECT_MEMORY_BY_MAP
+/* what this map's object memory has less than OBJECT_MEMORY_POOL_SIZE
+(n64_object_memory_new); counted as free where garbage collection asks, so
+that it starts and ends at the same used size with either */
+static long n64_object_memory_left_out = 0;
+#define OBJECT_MEMORY_LEFT_OUT n64_object_memory_left_out
+#else
+#define OBJECT_MEMORY_LEFT_OUT 0
+#endif
 static struct object_globals *object_globals = NULL;
 
 boolean debug_objects_names;
@@ -187,6 +202,11 @@ long global_object_marker;
 
 struct cluster_partition noncollideable_object_cluster_partition;
 struct cluster_partition collideable_object_cluster_partition;
+#ifdef HALO_N64
+/* whether any device of this map ever left its pose for later
+(_device_n64_pose_waits_bit) */
+int n64_object_poses_wait;
+#endif
 
 boolean debug_object_garbage_collection;
 
@@ -310,6 +330,68 @@ void object_iterator_new(
 	return;
 }
 
+#ifdef HALO_N64
+/* The objects of each type, a bit for each slot of the header table (the
+lowest for the first): set when object_new gives a header its type, cleared
+when the header is deleted, and made again from the headers for a new map and
+when a saved game is loaded. Who looks for the bodies, or the items, passes 32
+slots a word; it read each header of the map, and that is a cache miss for most
+of them. */
+static unsigned long n64_objects_of_type[NUMBER_OF_OBJECT_TYPES][BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_OBJECTS_PER_MAP)];
+
+void n64_objects_of_type_make(
+	void)
+{
+	struct object_header_datum const *header = (struct object_header_datum const *)object_header_data->data;
+	short absolute_index;
+
+	csmemset(n64_objects_of_type, 0, sizeof(n64_objects_of_type));
+	for (absolute_index = 0; absolute_index<object_header_data->count; absolute_index++, header++)
+	{
+		if (header->identifier)
+			n64_objects_of_type[header->type][absolute_index >> 5] |= 1UL << (absolute_index & 31);
+	}
+
+	return;
+}
+
+/* the first object of these types from this slot on; when there is none, the
+table's count, or the slot itself when it lies beyond */
+static short n64_object_of_types(
+	unsigned long type_flags,
+	short absolute_index)
+{
+	long const count = object_header_data->count;
+	long slot = absolute_index;
+
+	type_flags &= FLAG(NUMBER_OF_OBJECT_TYPES) - 1;
+	while (slot<count)
+	{
+		unsigned long const *word = &n64_objects_of_type[0][slot >> 5];
+		unsigned long types;
+		unsigned long slots = 0;
+
+		for (types = type_flags; types; types >>= 1, word += NUMBEROF(n64_objects_of_type[0]))
+		{
+			if (types & 1)
+				slots |= *word;
+		}
+		slots >>= slot & 31;
+		if (slots)
+		{
+			for (; !(slots & 0xFF); slots >>= 8)
+				slot += 8;
+			for (; !(slots & 1); slots >>= 1)
+				slot++;
+			break;
+		}
+		slot = (slot | 31) + 1;
+	}
+
+	return (short)(slot<count ? slot : MAX(count, absolute_index));
+}
+#endif
+
 void *object_iterator_next(
 	struct object_iterator *iterator)
 {
@@ -327,9 +409,28 @@ void *object_iterator_next(
 	
 	abs_index = iterator->absolute_index;
 
+#ifndef HALO_N64
 	// The operation to get this header is inlined in the original code?
 	header = (struct object_header_datum *)((char*)object_header_data->data + sizeof(struct object_header_datum) * abs_index);
+#endif
 
+#ifdef HALO_N64
+	while ((abs_index = n64_object_of_types(iterator->type_flags, abs_index))<object_header_data->count)
+	{
+		header = (struct object_header_datum *)object_header_data->data + abs_index;
+		if ((iterator->flags&header->flags)==iterator->flags)
+		{
+			iterator->index = DATUM_INDEX_NEW(abs_index, header->identifier);
+			result = header->datum;
+			++abs_index;
+			break;
+		}
+		++abs_index;
+	}
+	iterator->absolute_index = abs_index;
+
+	return result;
+#else
 	while (abs_index<object_header_data->count)
 	{
 		long index = DATUM_INDEX_NEW(abs_index++, header->identifier);
@@ -348,6 +449,7 @@ void *object_iterator_next(
 	iterator->absolute_index = abs_index;
 
 	return result;
+#endif
 }
 
 long object_get_ultimate_parent(
@@ -409,9 +511,42 @@ void objects_compact_memory(
 }
 #endif
 
+#ifdef HALO_N64
+/* (n64_objects_delete_items: every unit was asked about this one) */
+static long n64_item_units_asked = NONE;
+#endif
+
 void objects_fix_for_deleted_object(
 	long deleted_object_index)
 {
+#ifdef HALO_N64
+	/* (only a unit and a projectile look for the deleted one: object_types.c,
+	handle_deleted_object; and no object is ever given an umbrella shield. The
+	others are passed by their types' bits: each deletion read every object of the
+	map, and a shotgun's shot deletes 15 pellets. A projectile's target is
+	always a unit -- weapons.c: player_aim_projectile, actor_aim_projectile --
+	so the pellets in flight are read only when a unit goes) */
+	extern void unit_handle_deleted_object(long unit_index, long deleted_object_index);
+	struct object_header_datum const *header = (struct object_header_datum const *)object_header_data->data;
+	unsigned long const type_flags = TEST_FLAG(_object_mask_unit, object_get(deleted_object_index)->object.type) ?
+		_object_mask_unit | _object_mask_projectile :
+		_object_mask_unit;
+	short absolute_index;
+
+	if (deleted_object_index == n64_item_units_asked)
+		return;
+	for (absolute_index = n64_object_of_types(type_flags, 0);
+		absolute_index < object_header_data->count;
+		absolute_index = n64_object_of_types(type_flags, absolute_index + 1))
+	{
+		long const object_index = DATUM_INDEX_NEW(absolute_index, header[absolute_index].identifier);
+
+		if (header[absolute_index].type == _object_type_projectile)
+			object_type_handle_deleted_object(object_index, deleted_object_index);
+		else
+			unit_handle_deleted_object(object_index, deleted_object_index);
+	}
+#else
 	struct object_datum *object;
 
 	struct object_iterator iterator;
@@ -427,6 +562,7 @@ void objects_fix_for_deleted_object(
 		}
 		object_type_handle_deleted_object(iterator.index, deleted_object_index);
 	}
+#endif
 
 	return;
 }
@@ -435,9 +571,13 @@ void object_set_garbage(
 	long object_index,
 	boolean garbage)
 {
+#ifndef HALO_N64
+	/* (this walk and the one at the end only check, and the checks are out) */
 	struct object_datum *garbage_object;
+#endif
 	struct object_datum* object = object_get(object_index);
 	
+#ifndef HALO_N64
 	long garbage_object_index;
 	for (garbage_object_index = object_globals->first_garbage_object_index;
 		garbage_object_index!=NONE;
@@ -449,6 +589,7 @@ void object_set_garbage(
 			1952,
 			TEST_FLAG(garbage_object->object.flags, _object_garbage_bit));
 	}
+#endif
 
 	if (garbage)
 	{
@@ -479,6 +620,7 @@ void object_set_garbage(
 		}
 	}
 
+#ifndef HALO_N64
 	for (garbage_object_index = object_globals->first_garbage_object_index;
 		garbage_object_index!=NONE;
 		garbage_object_index = garbage_object->object.next_garbage_object_index)
@@ -489,6 +631,7 @@ void object_set_garbage(
 			2006,
 			TEST_FLAG(garbage_object->object.flags, _object_garbage_bit));
 	}
+#endif
 
 	return;
 }
@@ -524,7 +667,7 @@ void objects_information_get(
 		i++;
 	}
 	
-	information->used_memory = 1.f - (real)memory_pool_get_contiguous_free_size(object_memory_pool) / (real)OBJECT_MEMORY_POOL_SIZE;
+	information->used_memory = 1.f - (real)(memory_pool_get_contiguous_free_size(object_memory_pool)+OBJECT_MEMORY_LEFT_OUT) / (real)OBJECT_MEMORY_POOL_SIZE;
 	
 	return;
 }
@@ -727,6 +870,10 @@ static void object_header_delete(
 		memory_pool_block_free(object_memory_pool, (void**)&object_header->datum);
 	}
 
+#ifdef HALO_N64
+	n64_objects_of_type[object_header->type][DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) >> 5] &=
+		~(1UL << (DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 31));
+#endif
 	datum_delete(data, object_index);
 	object_header->datum = NULL;
 	object_header->flags = 0;
@@ -851,12 +998,49 @@ boolean object_mark_function(
 	return result;
 }
 
+#ifdef HALO_N64_CUSTOM_MAPS
+/* (the custom cartridge: a map's sound scenery is only a place that a looping
+sound comes from, and its attachments ask for the sound once, when it is
+made. They get none if the cartridge does not have the sound -- sounds.py
+leaves out machinery, and loops made only of single sounds, as waves and
+birds -- or if the 32 looping sounds that the N64 keeps are taken by then.
+Such a piece is silent for the whole game, in object memory that the map's
+weapons and the players' bodies need: 94 of the 114 on Area 53. So those go
+when the map's objects have been placed. One with a name stays, as a script
+may ask for it, and one that can be seen or touched) */
+static void delete_silent_sound_scenery(
+	void)
+{
+	struct object_iterator iterator;
+
+	object_iterator_new(&iterator, _object_mask_sound_scenery, 0);
+	while (object_iterator_next(&iterator))
+	{
+		struct object_datum *object = object_get(iterator.index);
+		struct object_definition const *definition = object_definition_get(object->definition_index);
+		short index;
+
+		for (index = 0; index < definition->object.attachments.count && object->object.attachment_indices[index] == NONE; index++)
+			;
+		if (index == definition->object.attachments.count && object->object.name_index == NONE &&
+			definition->object.model.index == NONE && definition->object.collision_model.index == NONE)
+		{
+			object_delete_immediately(iterator.index);
+		}
+	}
+	objects_compact_memory();
+}
+
+#endif
 void objects_place(
 	void)
 {
 	object_globals->initial_placement = TRUE;
 	object_types_place_all(global_scenario_get());
 	object_globals->initial_placement = FALSE;
+#ifdef HALO_N64_CUSTOM_MAPS
+	delete_silent_sound_scenery();
+#endif
 
 	return;
 }
@@ -1066,7 +1250,9 @@ void objects_initialize(
 	if (!game_in_editor())
 	{
 		object_header_data = game_state_data_new("object", MAXIMUM_OBJECTS_PER_MAP, sizeof(struct object_header_datum));
+#ifndef HALO_PORT_OBJECT_MEMORY_BY_MAP
 		object_memory_pool = game_state_memory_pool_new("objects", OBJECT_MEMORY_POOL_SIZE);
+#endif
 	}
 	else
 	{
@@ -1079,7 +1265,9 @@ void objects_initialize(
 #endif
 		object_memory_pool = memory_pool_new("objects", OBJECT_MEMORY_POOL_SIZE*5);
 	}
+#ifndef HALO_PORT_OBJECT_MEMORY_BY_MAP
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 216, object_header_data && object_memory_pool);
+#endif
 
 	object_globals = (struct object_globals *)game_state_malloc("object globals", NULL, sizeof(*object_globals));
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 219, object_globals);
@@ -1091,19 +1279,91 @@ void objects_initialize(
 	return;
 }
 
+#ifdef HALO_N64
+static void n64_clustered_projectiles_forget(
+	void);
+#endif
+
+#ifdef HALO_PORT_OBJECT_MEMORY_BY_MAP
+/* The objects' memory is a block of the heap, taken at a map's start, before
+the level's and the models', and given back as the map is unloaded (game.c):
+what a small match does not need goes to the HUD and the models (n64_game.c
+has the rule). A map that starts again keeps its block. If there is no room
+for the larger, the smaller is taken. */
+static void n64_object_memory_new(
+	void)
+{
+	extern long n64_game_object_memory_size(long most, long least);
+	extern void n64_fatal(char const *text);
+
+	if (!object_memory_pool)
+	{
+		long const least = OBJECT_MEMORY_POOL_SIZE - OBJECT_MEMORY_RESERVE;
+		long size = n64_game_object_memory_size(OBJECT_MEMORY_POOL_SIZE, least);
+
+		object_memory_pool = memory_pool_new("objects", size);
+		if (!object_memory_pool && size > least)
+		{
+			size = least;
+			object_memory_pool = memory_pool_new("objects", size);
+			error(_error_silent, "n64: no room for the larger object memory: %ld KB", size / 1024);
+		}
+		if (!object_memory_pool)
+			n64_fatal("no memory for the objects");
+		n64_object_memory_left_out = OBJECT_MEMORY_POOL_SIZE - size;
+	}
+
+	return;
+}
+
+void objects_free_memory(
+	void)
+{
+	if (object_memory_pool)
+	{
+		memory_pool_delete(object_memory_pool);
+		object_memory_pool = NULL;
+	}
+
+	return;
+}
+#endif
+
 void objects_initialize_for_new_map(
 	void)
 {
+#ifdef HALO_PORT_OBJECT_MEMORY_BY_MAP
+	n64_object_memory_new();
+#endif
+#ifdef HALO_N64
+	{
+		/* (a picture counts its views as it is drawn, and a match runs a few
+		ticks before its first one. With the last match's count of three or
+		four, those ticks made each biped's pose every other tick,
+		n64_far_ai_biped; a program's first match made it every tick) */
+		extern int n64_view_total;
+		extern void n64_objects_seen_reset(void);
+
+		n64_view_total = 0;
+		n64_objects_seen_reset();
+	}
+#endif
 	damage_initialize_for_new_map();
 	widgets_initialize_for_new_map();
 	object_types_initialize_for_new_map();
 	lights_initialize_for_new_map();
 	
 	data_make_valid(object_header_data);
+#ifdef HALO_N64
+	n64_objects_of_type_make();
+#endif
 	object_name_list_clear();
 
 	cluster_partition_make_valid(&collideable_object_cluster_partition);
 	cluster_partition_make_valid(&noncollideable_object_cluster_partition);
+#ifdef HALO_N64
+	n64_still_objects_forget();
+#endif
 	memset(object_globals->last_active_cluster_bits, 0, sizeof(object_globals->last_active_cluster_bits));
 	memset(object_globals->active_cluster_bits, 0, sizeof(object_globals->active_cluster_bits));
 	object_globals->pvs_activation_type = 0;
@@ -1112,6 +1372,9 @@ void objects_initialize_for_new_map(
 	object_globals->first_garbage_object_index = NONE;
 	object_globals->active_garbage_object_count = 0;
 	object_globals->last_garbage_warn_time = 0;
+#ifdef HALO_N64
+	n64_clustered_projectiles_forget();
+#endif
 
 	return;
 }
@@ -1123,6 +1386,10 @@ void objects_dispose_from_old_map(
 	widgets_dispose_from_old_map();
 	object_types_dispose_from_old_map();
 	lights_dispose_from_old_map();
+#ifdef HALO_N64
+	n64_object_poses_forget();
+	n64_object_poses_wait = FALSE;
+#endif
 
 	if (object_header_data->valid)
 	{
@@ -1288,6 +1555,85 @@ static boolean n64_object_unpartitioned(
 }
 #endif
 
+#ifdef HALO_N64
+unsigned long n64_object_map_connections;
+
+/* object_translate to the object's own position, which a platform machine does
+every tick (it may have turned or changed size): its bounding sphere, up to
+the whole map wide, was taken from the clusters and put back into the same
+ones. While the sphere is bit for bit the one of the object's last connection
+here, and that connection still stands (object_disconnect_from_map drops the
+entry; a structure BSP switch makes new references), its clusters are the
+same. */
+enum
+{
+	NUMBER_OF_N64_STILL_OBJECTS = 16,
+};
+
+static struct
+{
+	long object_index;
+	long first_cluster_reference_index;
+	real_point3d center;
+	real radius;
+} n64_still_objects[NUMBER_OF_N64_STILL_OBJECTS];
+
+void n64_still_objects_forget(
+	void)
+{
+	csmemset(n64_still_objects, NONE, sizeof(n64_still_objects));
+
+	return;
+}
+
+void n64_object_translate_in_place(
+	long object_index)
+{
+	struct object_header_datum *header = object_header_get(object_index);
+	struct object_datum *object = header->datum;
+	long still_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (NUMBER_OF_N64_STILL_OBJECTS - 1);
+	struct cluster_partition *partition = TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ?
+		&collideable_object_cluster_partition :
+		&noncollideable_object_cluster_partition;
+
+	if (n64_still_objects[still_index].object_index == object_index &&
+		n64_still_objects[still_index].first_cluster_reference_index == object->object.first_cluster_reference_index &&
+		object->object.parent_object_index == NONE &&
+		TEST_FLAG(object->object.flags, _object_connected_to_map_bit) &&
+		!csmemcmp(&n64_still_objects[still_index].center, &object->object.bounding_sphere_center, sizeof(real_point3d)) &&
+		!csmemcmp(&n64_still_objects[still_index].radius, &object->object.bounding_sphere_radius, sizeof(real)))
+	{
+		n64_cluster_partition_refresh(partition, object_index, object->object.first_cluster_reference_index);
+		/* (as object_disconnect_from_map and object_reconnect_to_map) */
+		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
+		{
+			object_deactivate(object_index);
+			if (header->cluster_index != NONE && BIT_VECTOR_TEST_FLAG(players_get_combined_pvs(), header->cluster_index))
+				object_activate(object_index);
+			else if (TEST_FLAG(object->object.flags, _object_deleted_when_deactivated_bit))
+				object_delete(object_index);
+		}
+
+		return;
+	}
+
+	object_translate(object_index, &object->object.position, NULL);
+	/* (a full pool leaves clusters out: not kept) */
+	if (object->object.parent_object_index == NONE &&
+		object->object.first_cluster_reference_index != NONE &&
+		partition->cluster_reference_data->actual_count < partition->cluster_reference_data->maximum_count &&
+		partition->data_reference_data->actual_count < partition->data_reference_data->maximum_count)
+	{
+		n64_still_objects[still_index].object_index = object_index;
+		n64_still_objects[still_index].first_cluster_reference_index = object->object.first_cluster_reference_index;
+		n64_still_objects[still_index].center = object->object.bounding_sphere_center;
+		n64_still_objects[still_index].radius = object->object.bounding_sphere_radius;
+	}
+
+	return;
+}
+#endif
+
 void object_disconnect_from_map(
 	long object_index)
 {
@@ -1296,6 +1642,11 @@ void object_disconnect_from_map(
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 957, DATUM_INDEX_TO_IDENTIFIER(object_index));
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 958, TEST_FLAG(object->object.flags, _object_connected_to_map_bit));
+#ifdef HALO_N64
+	n64_object_map_connections++;
+	if (n64_still_objects[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (NUMBER_OF_N64_STILL_OBJECTS - 1)].object_index == object_index)
+		n64_still_objects[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (NUMBER_OF_N64_STILL_OBJECTS - 1)].object_index = NONE;
+#endif
 
 	if (object->object.parent_object_index!=NONE)
 	{
@@ -1351,6 +1702,46 @@ short object_get_first_cluster(
 		object_get(ultimate_parent_index)->object.first_cluster_reference_index);
 }
 
+#ifdef HALO_N64
+/* A device's parts (a door's leaf, a lamp's mirror, a beam emitter's pulse) are
+where its position and its power put them, by the animations that
+device_preprocess_node_orientations applies, while the device itself stays
+where it is. A tick that moves the parts alone leaves their pose for later
+(n64_object_unmoved): it is made when a view shows the device
+(n64_object_pose_wanted) or when anything asks for its nodes, the functions
+below. Nothing reads the nodes in another way, so everything finds the pose
+that the tick would have made, and a lamp that nobody sees costs none. */
+enum
+{
+	/* (in a device's flags: devices.c has the low ones) */
+	_device_n64_pose_waits_bit = 16,
+};
+
+static void n64_device_pose_make(
+	long object_index,
+	struct device_datum *device);
+
+#define N64_POSE_ASKED(index, datum) \
+	if (n64_object_poses_wait && \
+		TEST_FLAG(_object_mask_device, (datum)->object.type) && \
+		TEST_FLAG(((struct device_datum *)(datum))->device.flags, _device_n64_pose_waits_bit)) \
+	{ \
+		n64_device_pose_make((index), (struct device_datum *)(datum)); \
+	}
+
+/* (for an object that is in the view, or whose entry in n64_last_poses goes) */
+void n64_object_pose_wanted(
+	long object_index)
+{
+	struct object_header_datum *header = object_header_try_and_get(object_index);
+
+	if (header)
+		N64_POSE_ASKED(object_index, header->datum);
+
+	return;
+}
+#endif
+
 real_matrix4x3 *object_get_node_matrices(
 	long object_index)
 {
@@ -1368,6 +1759,7 @@ real_matrix4x3 *object_get_node_matrices(
 	{
 		struct object_datum *object = n64_object_header_lookup(object_index)->datum;
 
+		N64_POSE_ASKED(object_index, object);
 		return (real_matrix4x3 *)((byte *)object + object->object.node_matrices.offset);
 	}
 #else
@@ -1715,6 +2107,9 @@ void objects_disconnect_from_structure_bsp(
 	struct object_datum *object;
 	struct object_iterator iterator;
 
+#ifdef HALO_N64
+	n64_clustered_projectiles_forget();
+#endif
 	object_iterator_new(&iterator, _object_mask_all, 0);
 	while (object = (struct object_datum *)object_iterator_next(&iterator))
 	{
@@ -1818,6 +2213,9 @@ void objects_scripting_set_scale(
 	{
 		struct object_datum *object = object_get(object_index);
 		object->object.scale = scale;
+#ifdef HALO_N64
+		n64_item_scales_stand = FALSE;
+#endif
 		if (!TEST_FLAG(_object_mask_cannot_interpolate, object->object.type))
 		{
 			object_start_interpolation(object_index, interpolation_frame_count);
@@ -1881,6 +2279,9 @@ void object_reconnect_to_map(
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 879, DATUM_INDEX_TO_IDENTIFIER(object_index));
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 880, !TEST_FLAG(object->object.flags, _object_connected_to_map_bit));
+#ifdef HALO_N64
+	n64_object_map_connections++;
+#endif
 
 	if (object->object.parent_object_index!=NONE)
 	{
@@ -1996,6 +2397,9 @@ real_matrix4x3 *object_get_node_matrix(
 	{
 		struct object_datum *object = n64_object_header_lookup(object_index)->datum;
 
+		/* (the root of a device whose pose waits has not moved) */
+		if (node_index != 0)
+			N64_POSE_ASKED(object_index, object);
 		return &((real_matrix4x3 *)((byte *)object + object->object.node_matrices.offset))[node_index];
 	}
 #else
@@ -2016,6 +2420,8 @@ short object_get_marker_by_name(
 #ifdef HALO_N64
 	/* (the same datum, its node matrices: one lookup, not three) */
 	real_matrix4x3 const *matrices = (real_matrix4x3 *)N64_OBJECT_BLOCK(object, node_matrices);
+
+	N64_POSE_ASKED(object_index, object);
 #else
 	struct object_datum *matrix_object = object_get(object_index);
 	real_matrix4x3 const *matrices = (real_matrix4x3 *)object_header_block_get(object_index,
@@ -2310,6 +2716,9 @@ void objects_reconnect_to_structure_bsp(
 
 	struct object_iterator iterator;
 
+#ifdef HALO_N64
+	n64_still_objects_forget();
+#endif
 	object_iterator_new(&iterator, _object_mask_all, 0);
 	
 	while(object = (struct object_datum *)object_iterator_next(&iterator))
@@ -2451,6 +2860,79 @@ void object_export_function_values(
 	return;
 }
 
+#ifdef HALO_N64
+/* The matrix that an object's root node stands on. object_compute_node_matrices
+makes it of a translation, a rotation, the origin's offset and the parent's
+node, two or three matrix products, and nearly all of them are products with 1
+and 0. Here is what is left of them: the same numbers. FALSE: not such an
+object, or a zero whose sign is not known; the full way then. */
+static boolean n64_object_root_matrix(
+	struct object_datum const *object,
+	struct object_definition const *object_definition,
+	real_matrix4x3 const *parent_node_matrix,
+	real_matrix4x3 *result)
+{
+	real_matrix4x3 pose;
+	real_matrix4x3 *root = parent_node_matrix ? &pose : result;
+	short element_index;
+
+	if (object_definition->object.origin_offset.x != 0.f ||
+		object_definition->object.origin_offset.y != 0.f ||
+		object_definition->object.origin_offset.z != 0.f ||
+		object_definition->object.physics.index != NONE ||
+		TEST_FLAG(object->object.flags, _object_mirrored_bit))
+	{
+		return FALSE;
+	}
+	if (parent_node_matrix &&
+		(parent_node_matrix->scale != 1.f ||
+		TEST_FLAG(object_get(object->object.parent_object_index)->object.flags, _object_mirrored_bit)))
+	{
+		return FALSE;
+	}
+
+	root->scale = 1.f;
+	root->forward = object->object.forward;
+	cross_product3d(&object->object.up, &object->object.forward, &root->left);
+	root->up = object->object.up;
+	root->position = object->object.position;
+	if (parent_node_matrix)
+	{
+		real const *element = result->n[0];
+
+		matrix4x3_multiply(parent_node_matrix, &pose, result);
+		for (element_index = 0; element_index < 12; element_index++)
+		{
+			if (element[element_index] == 0.f)
+				return FALSE;
+		}
+	}
+	else
+	{
+		/* (a -0 becomes a 0 when anything is added that is not a -0: the
+		other two of its column, times 0) */
+		long *bits = (long *)result->n[0];
+
+		for (element_index = 0; element_index < 9; element_index++)
+		{
+			if (bits[element_index] == (long)0x80000000)
+			{
+				if (bits[(element_index + 3) % 9] < 0 && bits[(element_index + 6) % 9] < 0)
+					return FALSE;
+				bits[element_index] = 0;
+			}
+		}
+		for (; element_index < 12; element_index++)
+		{
+			if (bits[element_index] == (long)0x80000000)
+				bits[element_index] = 0;
+		}
+	}
+
+	return TRUE;
+}
+#endif
+
 // These local variants preserve the original XDK 3911 operand provenance for
 // this large function.  They are semantically identical to the shared matrix
 // validation macros, but the typed aliases reproduce the January codegen.
@@ -2514,6 +2996,94 @@ if (!valid_real_matrix4x3(matrix)) \
 }
 #endif
 
+#ifdef HALO_N64
+/* The pose of a projectile whose model is one node with no animation
+(needles, rockets, grenades): object_compute_node_matrices makes it from a
+translation, a rotation, the origin's offset and the node's rest pose, four
+matrix products with a parent and three without, and most of them are products
+with 1 and 0. Here is what is left of them, in the same order: the same
+numbers. FALSE: not such a one, the pose is not made. */
+static boolean n64_one_node_pose(
+	struct object_datum const *object,
+	struct object_definition const *object_definition,
+	real_matrix4x3 *result)
+{
+	struct model const *model;
+	struct model_node const *node;
+	real_matrix4x3 pose;
+	real const *element;
+	short element_index;
+
+	if (object_definition->object.origin_offset.x != 0.f ||
+		object_definition->object.origin_offset.y != 0.f ||
+		object_definition->object.origin_offset.z != 0.f ||
+		object_definition->object.animation_graph.index != NONE ||
+		object_definition->object.physics.index != NONE ||
+		object->object.animation.animation_graph_index != NONE ||
+		object->object.animation.interpolation_frame_count > 0 ||
+		object->object.scale > 0.f ||
+		TEST_FLAG(object->object.flags, _object_mirrored_bit))
+	{
+		return FALSE;
+	}
+	model = model_definition_get(object_definition->object.model.index);
+	if (model->nodes.count != 1)
+		return FALSE;
+
+	pose.scale = 1.f;
+	pose.forward = object->object.forward;
+	cross_product3d(&object->object.up, &object->object.forward, &pose.left);
+	pose.up = object->object.up;
+	pose.position = object->object.position;
+	if (object->object.parent_object_index == NONE)
+	{
+		*result = pose;
+	}
+	else
+	{
+		real_matrix4x3 const *parent_node_matrix =
+			object_get_node_matrix(object->object.parent_object_index, object->object.parent_node_index);
+
+		if (parent_node_matrix->scale != 1.f ||
+			TEST_FLAG(object_get(object->object.parent_object_index)->object.flags, _object_mirrored_bit))
+		{
+			return FALSE;
+		}
+		matrix4x3_multiply(parent_node_matrix, &pose, result);
+		result->scale = 1.f;
+	}
+
+	/* (the products with 0 make a -0 a 0, and can turn the sign of any zero of
+	one with a parent: those in full) */
+	element = &result->forward.i;
+	for (element_index = 0; element_index < 12; element_index++)
+	{
+		if (element[element_index] == 0.f &&
+			(object->object.parent_object_index != NONE ||
+			*(long const *)&element[element_index] != 0))
+		{
+			return FALSE;
+		}
+	}
+
+	node = TAG_BLOCK_GET_ELEMENT(&model->nodes, 0, struct model_node);
+	if (node->default_rotation.v.i != 0.f || node->default_rotation.v.j != 0.f ||
+		node->default_rotation.v.k != 0.f || node->default_rotation.w != 1.f ||
+		node->default_translation.x != 0.f || node->default_translation.y != 0.f ||
+		node->default_translation.z != 0.f)
+	{
+		real_orientation orientation;
+		real_matrix4x3 node_matrix;
+
+		model_get_node_orientations(model, &orientation);
+		matrix4x3_from_orientation(&node_matrix, &orientation);
+		matrix4x3_multiply(result, &node_matrix, result);
+	}
+
+	return TRUE;
+}
+#endif
+
 void object_compute_node_matrices(
 	long object_index)
 {
@@ -2538,6 +3108,17 @@ void object_compute_node_matrices(
 		TEST_FLAG(_object_mask_cannot_interpolate, object->object.type) ?
 		cannot_interpolate_node_orientations_storage :
 		(real_orientation *)N64_OBJECT_BLOCK(object, node_orientations);
+	if (object->object.type == _object_type_biped)
+	{
+		/* (its last pose's matrices are still there: port/n64/game/n64_body_smooth.c) */
+		extern void n64_body_pose_made(long object_index, struct object_datum const *object, real_matrix4x3 const *nodes);
+
+		n64_body_pose_made(object_index, object, object_nodes);
+	}
+
+	/* (this pose waits no longer) */
+	if (TEST_FLAG(_object_mask_device, object->object.type))
+		((struct device_datum *)object)->device.flags &= ~FLAG(_device_n64_pose_waits_bit);
 #else
 	real_matrix4x3 *object_nodes = (real_matrix4x3 *)object_header_block_get(object_index, &object->object.node_matrices);
 	real_orientation *node_orientations =
@@ -2546,6 +3127,15 @@ void object_compute_node_matrices(
 		(real_orientation *)object_header_block_get(object_index, &object->object.node_orientations);
 #endif
 
+#ifdef HALO_N64
+	if (object->object.type == _object_type_projectile &&
+		object_definition->object.model.index != NONE &&
+		n64_one_node_pose(object, object_definition, object_nodes))
+	{
+		/* (the bounding sphere below) */
+	}
+	else
+#endif
 	if (object_definition->object.model.index!=NONE)
 	{
 		real_matrix4x3 *object_node_matrix;
@@ -2736,6 +3326,14 @@ void object_compute_node_matrices(
 			short next_sibling_node_index;
 			struct model_node *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, node_stack_index, struct model_node);
 			
+#ifdef HALO_N64
+			if (node_stack_index==0 && !world_relative &&
+				n64_object_root_matrix(object, object_definition, object_node_matrix, object_nodes))
+			{
+				matrix4x3_multiply_orientation(object_nodes, node_orientations, object_nodes);
+			}
+			else
+#endif
 			if (node_stack_index==0)
 			{
 				matrix4x3_from_orientation(&node_matrix, node_orientations);
@@ -2819,6 +3417,8 @@ void object_compute_node_matrices(
 					object_nodes[node_stack_index] = node_matrix;
 				}
 
+#ifndef HALO_N64
+				/* (only a line in the log, for two checks of each pose) */
 				if (!valid_real_matrix4x3(&object_nodes[node_stack_index]))
 				{
 					real_matrix4x3 const *validated_root_node_matrix;
@@ -2919,6 +3519,7 @@ void object_compute_node_matrices(
 						validated_root_node_matrix,
 						"object_compute_node_matrices root node matrix");
 				}
+#endif
 			}
 			else
 			{
@@ -2943,6 +3544,7 @@ void object_compute_node_matrices(
 #endif
 			}
 
+#ifndef HALO_N64
 			if (node_stack_index==0)
 			{
 				real_matrix4x3 *final_matrix = &object_nodes[node_stack_index];
@@ -2953,6 +3555,7 @@ void object_compute_node_matrices(
 					match_assert_valid_real_matrix4x3_internal("c:\\halo\\SOURCE\\objects\\objects.c", 2935, final_matrix, string);
 				}
 			}
+#endif
 
 			next_sibling_node_index = node->next_sibling_node_index;
 
@@ -2987,6 +3590,10 @@ void object_compute_node_matrices(
 	{
 		object->object.bounding_sphere_radius *= object->object.scale;
 	}
+#ifdef HALO_N64
+	if (object->object.type == _object_type_vehicle)
+		n64_vehicle_pose_made(object_index, object);
+#endif
 
 	return;
 }
@@ -3440,6 +4047,116 @@ void object_set_position(
 	return;
 }
 
+#ifdef HALO_N64
+/* Projectiles that lie in one cluster, away from its portals: where they
+were (object_reconnect_to_map's sphere) when the distance to the portals was
+measured. */
+static struct n64_clustered_projectile
+{
+	long object_index;
+	long cluster_index;
+	real_point3d center;
+	real portal_distance;
+} n64_clustered_projectiles[32];
+
+static void n64_clustered_projectiles_forget(
+	void)
+{
+	csmemset(n64_clustered_projectiles, NONE, sizeof(n64_clustered_projectiles));
+
+	return;
+}
+
+/* object_translate for a projectile whose clusters stay the same:
+object_disconnect_from_map and object_reconnect_to_map without the portal
+walk (while it is away from the portals) and without new references. A
+needle did both on every tick of its flight. FALSE, and nothing changed:
+translate it as before. */
+static boolean n64_projectile_translate_in_clusters(
+	long object_index,
+	real_point3d const *new_position,
+	struct location const *new_location)
+{
+	struct object_header_datum *header = object_header_get(object_index);
+	struct object_datum *object = header->datum;
+	struct n64_clustered_projectile *clustered = &n64_clustered_projectiles[
+		DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) % NUMBEROF(n64_clustered_projectiles)];
+	real_point3d const *center = &object->object.bounding_sphere_center;
+	real const radius = object->object.bounding_sphere_radius;
+	short cluster_indices[8];
+	short cluster_count = 1;
+	boolean away_from_portals = FALSE;
+
+	/* (a bullet or a plasma bolt is in no cluster's list:
+	n64_object_unpartitioned) */
+	if (object->object.first_cluster_reference_index == NONE ||
+		!new_location ||
+		new_location->cluster_index == NONE ||
+		object->object.parent_object_index != NONE ||
+		!TEST_FLAG(object->object.flags, _object_connected_to_map_bit))
+	{
+		return FALSE;
+	}
+
+	cluster_indices[0] = new_location->cluster_index;
+	if (clustered->object_index == object_index &&
+		clustered->cluster_index == new_location->cluster_index)
+	{
+		real const reach = clustered->portal_distance - radius;
+
+		away_from_portals = reach > 0.f && distance_squared3d(center, &clustered->center) < reach*reach;
+	}
+	if (!away_from_portals)
+	{
+		if (TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ||
+			!(radius > 0.f))
+		{
+			return FALSE;
+		}
+		clustered->object_index = object_index;
+		clustered->cluster_index = new_location->cluster_index;
+		clustered->center = *center;
+		/* (less a margin for the rounding of the distances) */
+		clustered->portal_distance = n64_cluster_portal_distance(new_location->cluster_index, center, radius) - 0.0078125f;
+		if (clustered->portal_distance <= radius)
+		{
+			cluster_count = structure_clusters_in_sphere(
+				new_location->cluster_index,
+				center,
+				radius,
+				NUMBEROF(cluster_indices),
+				cluster_indices);
+			if (cluster_count > NUMBEROF(cluster_indices))
+				return FALSE;
+		}
+	}
+	if (!n64_cluster_partition_reconnect_in_place(
+		&noncollideable_object_cluster_partition,
+		object_index,
+		object->object.first_cluster_reference_index,
+		cluster_indices,
+		cluster_count))
+	{
+		return FALSE;
+	}
+
+	object->object.position = *new_position;
+	object->object.location = *new_location;
+	header->cluster_index = object->object.location.cluster_index;
+	SET_FLAG(object->object.flags, _object_outside_of_map_bit, FALSE);
+	if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
+	{
+		object_deactivate(object_index);
+		if (BIT_VECTOR_TEST_FLAG(players_get_combined_pvs(), header->cluster_index))
+			object_activate(object_index);
+		else if (TEST_FLAG(object->object.flags, _object_deleted_when_deactivated_bit))
+			object_delete(object_index);
+	}
+
+	return TRUE;
+}
+#endif
+
 void object_translate(
 	long object_index,
 	real_point3d const *new_position,
@@ -3452,6 +4169,13 @@ void object_translate(
 		562, 
 		new_position);
 
+#ifdef HALO_N64
+	if (object->object.type == _object_type_projectile &&
+		n64_projectile_translate_in_clusters(object_index, new_position, new_location))
+	{
+		return;
+	}
+#endif
 	object_disconnect_from_map(object_index);
 	object->object.position = *new_position;
 	object_reconnect_to_map(object_index, new_location);
@@ -3511,6 +4235,10 @@ long object_new(
 			SET_FLAG(object_header->flags, _object_header_automatically_deactivate_bit, TRUE);
 
 			object_header->type = object_definition->object.type;
+#ifdef HALO_N64
+			n64_objects_of_type[object_header->type][DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) >> 5] |=
+				1UL << (DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 31);
+#endif
 			object->definition_index = definition_index;
 			object->object.type = object_definition->object.type;
 			
@@ -3908,62 +4636,164 @@ they were not) */
 unsigned long n64_unmoved_reasons[4];
 extern int n64_stage_type;
 
+/* What a vehicle's pose was last made from (object_compute_node_matrices, and
+the vehicle's and the unit's parts of it, vehicles.c and units.c), a place each
+for 12 vehicles near the players. (It was one of 8 by the object's number: a
+vehicle's gun has the number after its own, so all vehicles had even numbers, 4
+places served them all, and two that shared one lost each other's pose.) */
+static struct n64_vehicle_pose
+{
+	long object_index;
+	long time; /* (the tick it was last made or asked for) */
+	real_point3d position;
+	real_vector3d forward, up, translational_velocity;
+	real scale;
+	long animation_graph_index;
+	struct animation_state animation;
+	real functions[NUMBER_OF_OUTGOING_OBJECT_FUNCTIONS];
+	real_vector3d aiming, looking, seat_acceleration;
+	real mouth_aperture;
+	struct unit_animation unit_animation;
+	short emotion;
+	boolean looks;
+	real turn, speed, wheel;
+	byte suspension[8];
+} n64_vehicle_poses[12];
+
+static struct n64_vehicle_pose *n64_vehicle_pose_get(
+	long object_index,
+	long time,
+	boolean make)
+{
+	struct n64_vehicle_pose *free_pose = NULL;
+	short index;
+
+	for (index = 0; index < NUMBEROF(n64_vehicle_poses); index++)
+	{
+		struct n64_vehicle_pose *pose = &n64_vehicle_poses[index];
+
+		if (pose->object_index == object_index)
+			return pose;
+		/* (none yet, or its vehicle has not asked for a while: it is gone, or
+		far from every player) */
+		if (!pose->object_index || pose->time + 8 < time || pose->time > time)
+			free_pose = pose;
+	}
+
+	return make ? free_pose : NULL;
+}
+
+/* (whether it looks about, unit_preprocess_node_orientations) */
+#define N64_VEHICLE_LOOKS(vehicle) \
+	((vehicle)->unit.current_weapon_index != NONE || (vehicle)->unit.player_index != NONE)
+
+static void n64_vehicle_pose_made(
+	long object_index,
+	struct object_datum const *object)
+{
+	struct vehicle_datum const *vehicle = (struct vehicle_datum const *)object;
+	long time = game_time_get();
+	struct n64_vehicle_pose *pose = n64_vehicle_pose_get(object_index, time, TRUE);
+
+	if (!pose)
+		return;
+	/* (one in another's hold, or between two animations, moves with that) */
+	if (object->object.parent_object_index != NONE || object->object.animation.interpolation_frame_count)
+	{
+		pose->object_index = 0;
+		return;
+	}
+	pose->object_index = object_index;
+	pose->time = time;
+	pose->position = object->object.position;
+	pose->forward = object->object.forward;
+	pose->up = object->object.up;
+	pose->translational_velocity = object->object.translational_velocity;
+	pose->scale = object->object.scale;
+	pose->animation_graph_index = object->object.animation.animation_graph_index;
+	pose->animation = object->object.animation.state;
+	csmemcpy(pose->functions, object->object.outgoing_function_values, sizeof(pose->functions));
+	pose->aiming = vehicle->unit.aiming_vector;
+	pose->looking = vehicle->unit.looking_vector;
+	pose->seat_acceleration = vehicle->unit.seat_acceleration;
+	pose->mouth_aperture = vehicle->unit.mouth_aperture;
+	pose->unit_animation = vehicle->unit.animation;
+	pose->emotion = vehicle->unit.override_emotion_animation_index;
+	pose->looks = N64_VEHICLE_LOOKS(vehicle);
+	pose->turn = vehicle->vehicle.turn;
+	pose->speed = vehicle->vehicle.speed;
+	pose->wheel = vehicle->vehicle.wheel;
+	csmemcpy(pose->suspension, vehicle->vehicle.suspension, sizeof(pose->suspension));
+
+	return;
+}
+
+/* whether a part of it moves with the time alone */
+static boolean n64_vehicle_pose_runs(
+	struct object_datum const *object)
+{
+	struct object_definition const *definition = object_definition_get(object->definition_index);
+	struct animation_graph *graph;
+	short index;
+
+	if (object->object.animation.animation_graph_index != NONE &&
+		TEST_FLAG(object->object.flags, _object_animates_automatically_bit))
+	{
+		return TRUE;
+	}
+	if (definition->object.animation_graph.index == NONE)
+		return FALSE;
+	graph = animation_graph_definition_get(definition->object.animation_graph.index);
+	for (index = 0; index < graph->object_overlays.count; index++)
+	{
+		struct animation_graph_object_overlay const *overlay = TAG_BLOCK_GET_ELEMENT(
+			&graph->object_overlays, index, struct animation_graph_object_overlay);
+
+		if (overlay->animation_index != NONE && overlay->mode == _object_overlay_mode_scale &&
+			overlay->function_index < definition->object.functions.count &&
+			object->object.outgoing_function_values[overlay->function_index] != 0.f)
+		{
+			return TRUE;
+		}
+	}
+
+	return FALSE;
+}
+
 static boolean n64_vehicle_unmoved(
 	long object_index,
 	struct object_datum *object)
 {
-	static struct
-	{
-		long object_index;
-		real_point3d position;
-		real_vector3d forward, up, translational_velocity, angular_velocity;
-		real scale;
-		struct animation_state animation;
-		real functions[NUMBER_OF_OUTGOING_OBJECT_FUNCTIONS];
-		real_vector3d aiming, looking;
-		struct unit_animation unit_animation;
-		struct _vehicle_datum vehicle;
-	} last[8];
-	struct vehicle_datum *vehicle = (struct vehicle_datum *)object;
-	short slot = (short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 7);
+	struct vehicle_datum const *vehicle = (struct vehicle_datum const *)object;
+	long time = game_time_get();
+	struct n64_vehicle_pose *pose = n64_vehicle_pose_get(object_index, time, FALSE);
 
-	if (object->object.parent_object_index != NONE || object->object.animation.interpolation_frame_count)
-	{
-		if (last[slot].object_index == object_index)
-			last[slot].object_index = NONE;
+	if (!pose)
 		return FALSE;
-	}
-	if (last[slot].object_index == object_index &&
-		!csmemcmp(&last[slot].position, &object->object.position, sizeof(real_point3d)) &&
-		!csmemcmp(&last[slot].forward, &object->object.forward, sizeof(real_vector3d)) &&
-		!csmemcmp(&last[slot].up, &object->object.up, sizeof(real_vector3d)) &&
-		!csmemcmp(&last[slot].translational_velocity, &object->object.translational_velocity, sizeof(real_vector3d)) &&
-		!csmemcmp(&last[slot].angular_velocity, &object->object.angular_velocity, sizeof(real_vector3d)) &&
-		last[slot].scale == object->object.scale &&
-		last[slot].animation.index == object->object.animation.state.index &&
-		last[slot].animation.frame_index == object->object.animation.state.frame_index &&
-		!csmemcmp(last[slot].functions, object->object.outgoing_function_values, sizeof(last[slot].functions)) &&
-		!csmemcmp(&last[slot].aiming, &vehicle->unit.aiming_vector, sizeof(real_vector3d)) &&
-		!csmemcmp(&last[slot].looking, &vehicle->unit.looking_vector, sizeof(real_vector3d)) &&
-		!csmemcmp(&last[slot].unit_animation, &vehicle->unit.animation, sizeof(struct unit_animation)) &&
-		!csmemcmp(&last[slot].vehicle, &vehicle->vehicle, sizeof(struct _vehicle_datum)))
-	{
-		return TRUE;
-	}
-	last[slot].object_index = object_index;
-	last[slot].position = object->object.position;
-	last[slot].forward = object->object.forward;
-	last[slot].up = object->object.up;
-	last[slot].translational_velocity = object->object.translational_velocity;
-	last[slot].angular_velocity = object->object.angular_velocity;
-	last[slot].scale = object->object.scale;
-	last[slot].animation = object->object.animation.state;
-	csmemcpy(last[slot].functions, object->object.outgoing_function_values, sizeof(last[slot].functions));
-	last[slot].aiming = vehicle->unit.aiming_vector;
-	last[slot].looking = vehicle->unit.looking_vector;
-	last[slot].unit_animation = vehicle->unit.animation;
-	last[slot].vehicle = vehicle->vehicle;
-	return FALSE;
+	pose->time = time;
+
+	return object->object.parent_object_index == NONE && !object->object.animation.interpolation_frame_count &&
+		!csmemcmp(&pose->position, &object->object.position, sizeof(real_point3d)) &&
+		!csmemcmp(&pose->forward, &object->object.forward, sizeof(real_vector3d)) &&
+		!csmemcmp(&pose->up, &object->object.up, sizeof(real_vector3d)) &&
+		!csmemcmp(&pose->translational_velocity, &object->object.translational_velocity, sizeof(real_vector3d)) &&
+		pose->scale == object->object.scale &&
+		pose->animation_graph_index == object->object.animation.animation_graph_index &&
+		pose->animation.index == object->object.animation.state.index &&
+		pose->animation.frame_index == object->object.animation.state.frame_index &&
+		!csmemcmp(pose->functions, object->object.outgoing_function_values, sizeof(pose->functions)) &&
+		!csmemcmp(&pose->aiming, &vehicle->unit.aiming_vector, sizeof(real_vector3d)) &&
+		!csmemcmp(&pose->looking, &vehicle->unit.looking_vector, sizeof(real_vector3d)) &&
+		!csmemcmp(&pose->seat_acceleration, &vehicle->unit.seat_acceleration, sizeof(real_vector3d)) &&
+		pose->mouth_aperture == vehicle->unit.mouth_aperture &&
+		!csmemcmp(&pose->unit_animation, &vehicle->unit.animation, sizeof(struct unit_animation)) &&
+		pose->emotion == vehicle->unit.override_emotion_animation_index &&
+		pose->looks == N64_VEHICLE_LOOKS(vehicle) &&
+		pose->turn == vehicle->vehicle.turn &&
+		pose->speed == vehicle->vehicle.speed &&
+		pose->wheel == vehicle->vehicle.wheel &&
+		!csmemcmp(pose->suspension, vehicle->vehicle.suspension, sizeof(pose->suspension)) &&
+		!n64_vehicle_pose_runs(object);
 }
 
 /* a biped no player controls (Firefight's Covenant) far from every local
@@ -4074,6 +4904,76 @@ static boolean n64_far_ai_biped(
 	}
 }
 
+/* each object's place as its pose was last made, or left for later: by the low
+bits of its index */
+static struct n64_last_pose
+{
+	long object_index;
+	real_point3d position;
+	real_vector3d forward, up;
+	real scale;
+	real device_position, device_power;
+	struct animation_state animation;
+} n64_last_poses[256];
+
+/* another map, or a saved game loaded: what is kept here is of the game
+before, and a saved game's devices may have a pose that waits */
+void n64_object_poses_forget(
+	void)
+{
+	csmemset(n64_last_poses, NONE, sizeof(n64_last_poses));
+	n64_object_poses_wait = TRUE;
+
+	return;
+}
+
+static void n64_device_pose_make(
+	long object_index,
+	struct device_datum *device)
+{
+	struct n64_last_pose const *last = &n64_last_poses[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 255];
+	real const position = device->device.position;
+	real const power = device->device.power;
+
+	/* (the pose of the tick that left it: its own update can ask for it when
+	it has moved on already) */
+	if (last->object_index == object_index)
+	{
+		device->device.position = last->device_position;
+		device->device.power = last->device_power;
+	}
+	object_compute_node_matrices(object_index);
+	device->device.position = position;
+	device->device.power = power;
+
+	return;
+}
+
+/* whether an object that n64_object_unmoved finds in its last place is a device
+whose animations have moved it on; *wait: only its parts, so their pose can
+wait. Not where they move the root node: the bounding sphere goes with it */
+static boolean n64_device_parts_moved(
+	struct object_datum const *object,
+	struct object_definition const *object_definition,
+	struct n64_last_pose const *last,
+	boolean *wait)
+{
+	struct device_datum const *device = (struct device_datum const *)object;
+	boolean root_moved;
+
+	*wait = FALSE;
+	if (!TEST_FLAG(_object_mask_device, object->object.type) ||
+		(last->device_position == device->device.position && last->device_power == device->device.power) ||
+		object_definition->object.animation_graph.index == NONE ||
+		!n64_device_animations_move(object_definition->object.animation_graph.index, &root_moved))
+	{
+		return FALSE;
+	}
+	*wait = !root_moved;
+
+	return TRUE;
+}
+
 static boolean n64_object_unmoved(
 	long object_index,
 	struct object_datum *object,
@@ -4091,16 +4991,12 @@ static boolean n64_object_unmoved(
 	if (object->object.type == _object_type_biped)
 		return n64_far_ai_biped(object_index, object);
 
-	static struct
-	{
-		long object_index;
-		real_point3d position;
-		real_vector3d forward, up;
-		real scale;
-		struct animation_state animation;
-	} last[256];
+	struct n64_last_pose *const last = n64_last_poses;
 	short slot = (short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 255);
 	struct object_animation_state const *animation = &object->object.animation;
+	struct device_datum *device = TEST_FLAG(_object_mask_device, object->object.type) ?
+		(struct device_datum *)object : NULL;
+	boolean parts_wait = FALSE;
 	boolean still =
 		!TEST_FLAG(_object_mask_unit | _object_mask_projectile, object->object.type) &&
 		(!TEST_FLAG(_object_mask_item, object->object.type) || TEST_FLAG(object->object.flags, _object_at_rest_bit)) &&
@@ -4142,19 +5038,33 @@ static boolean n64_object_unmoved(
 		last[slot].scale == object->object.scale &&
 		(animation->animation_graph_index == NONE ||
 			(last[slot].animation.index == animation->state.index &&
-				last[slot].animation.frame_index == animation->state.frame_index)))
+				last[slot].animation.frame_index == animation->state.frame_index)) &&
+		(!n64_device_parts_moved(object, object_definition, &last[slot], &parts_wait) || parts_wait))
 	{
+		if (parts_wait)
+		{
+			last[slot].device_position = device->device.position;
+			last[slot].device_power = device->device.power;
+			device->device.flags |= FLAG(_device_n64_pose_waits_bit);
+			n64_object_poses_wait = TRUE;
+		}
 		if (object->object.type == n64_stage_type)
 			n64_unmoved_reasons[3]++;
 		return TRUE;
 	}
 	if (object->object.type == n64_stage_type)
 		n64_unmoved_reasons[2]++;
+	/* (another object's entry until now: if its pose waits, made with what
+	the entry has) */
+	if (last[slot].object_index != object_index && n64_object_poses_wait)
+		n64_object_pose_wanted(last[slot].object_index);
 	last[slot].object_index = object_index;
 	last[slot].position = object->object.position;
 	last[slot].forward = object->object.forward;
 	last[slot].up = object->object.up;
 	last[slot].scale = object->object.scale;
+	last[slot].device_position = device ? device->device.position : 0.f;
+	last[slot].device_power = device ? device->device.power : 0.f;
 	last[slot].animation = animation->state;
 	return FALSE;
 }
@@ -4604,6 +5514,47 @@ void object_delete_immediately(
 	return;
 }
 
+#ifdef HALO_N64
+/* Deletes items that nobody holds, at once. A deletion asks every unit whether
+it knows the deleted object (objects_fix_for_deleted_object), and the purge can
+delete dozens of items in a tick: here each unit is asked about up to 32 of
+them in turn, while its data is in the cache. A unit's answer changes only the
+unit, and reads only the weapons that it holds: the order makes no difference. */
+void n64_objects_delete_items(
+	long const *item_indices,
+	short count)
+{
+	extern void unit_handle_deleted_object(long unit_index, long deleted_object_index);
+	struct object_header_datum const *header = (struct object_header_datum const *)object_header_data->data;
+	short absolute_index;
+	short item;
+
+	for (absolute_index = count > 0 ? n64_object_of_types(_object_mask_unit, 0) : object_header_data->count;
+		absolute_index < object_header_data->count;
+		absolute_index = n64_object_of_types(_object_mask_unit, absolute_index + 1))
+	{
+		for (item = 0; item < count; item++)
+		{
+			unit_handle_deleted_object(
+				DATUM_INDEX_NEW(absolute_index, header[absolute_index].identifier),
+				item_indices[item]);
+		}
+	}
+	for (item = 0; item < count; item++)
+	{
+		/* (one can have gone with another, as its child) */
+		if (object_try_and_get(item_indices[item]))
+		{
+			n64_item_units_asked = item_indices[item];
+			object_delete_immediately(item_indices[item]);
+			n64_item_units_asked = NONE;
+		}
+	}
+
+	return;
+}
+#endif
+
 #ifdef HALO_LINUX
 /* the active garbage limits are per 16 players: a session of up to 128
 keeps proportionally more garbage around, campaign and smaller games the
@@ -4626,11 +5577,11 @@ void objects_garbage_collection(
 	{
 		garbage_collect_mode = _garbage_collect_everything;
 	}
-	else if (memory_pool_get_contiguous_free_size(object_memory_pool)<=GARBAGE_LIMIT_FREE_MEMORY_CRITICAL)
+	else if (memory_pool_get_contiguous_free_size(object_memory_pool)+OBJECT_MEMORY_LEFT_OUT<=GARBAGE_LIMIT_FREE_MEMORY_CRITICAL)
 	{
 		memory_pool_compact(object_memory_pool);
 		
-		if (memory_pool_get_contiguous_free_size(object_memory_pool)<=GARBAGE_LIMIT_FREE_MEMORY_TRIGGER)
+		if (memory_pool_get_contiguous_free_size(object_memory_pool)+OBJECT_MEMORY_LEFT_OUT<=GARBAGE_LIMIT_FREE_MEMORY_TRIGGER)
 		{
 			garbage_collect_mode = _garbage_collect_for_space;
 		}
@@ -4669,7 +5620,7 @@ void objects_garbage_collection(
 					FALSE,
 					"#%d objects using 0x%x bytes (0x%x contiguous free)",
 					object_header_data->actual_count,
-					OBJECT_MEMORY_POOL_SIZE - memory_pool_get_free_size(object_memory_pool),
+					OBJECT_MEMORY_POOL_SIZE - OBJECT_MEMORY_LEFT_OUT - memory_pool_get_free_size(object_memory_pool),
 					memory_pool_get_contiguous_free_size(object_memory_pool));
 			}
 
@@ -4713,7 +5664,7 @@ void objects_garbage_collection(
 					break;
 				case _garbage_collect_for_space:
 					should_collect =
-						memory_pool_get_free_size(object_memory_pool)>=GARBAGE_LIMIT_FREE_MEMORY_TRIGGER &&
+						memory_pool_get_free_size(object_memory_pool)+OBJECT_MEMORY_LEFT_OUT>=GARBAGE_LIMIT_FREE_MEMORY_TRIGGER &&
 						MAXIMUM_OBJECTS_PER_MAP-object_header_data->count>=GARBAGE_LIMIT_FREE_OBJECTS_TARGET;
 					break;
 				default:
@@ -4798,7 +5749,7 @@ void objects_garbage_collection(
 				{
 				case _garbage_collect_for_space:
 				{
-					long free_size = memory_pool_get_contiguous_free_size(object_memory_pool);
+					long free_size = memory_pool_get_contiguous_free_size(object_memory_pool)+OBJECT_MEMORY_LEFT_OUT;
 					long free_objects = MAXIMUM_OBJECTS_PER_MAP-object_header_data->count;
 					boolean debug_slots_free = FALSE;
 
@@ -4832,6 +5783,13 @@ void objects_garbage_collection(
 						}
 					}
 
+#ifdef HALO_N64
+					/* (written only when it is printed below: on a full map this
+					runs at every tick) */
+					if (!garbage_should_warn || (!status_still_critical &&
+						!garbage_collection_after_first_attempt && !debug_garbage_collection))
+						break;
+#endif
 					if (debug_slots_free)
 					{
 						sprintf(warningbuf, "%d slots free", free_objects);
@@ -4844,6 +5802,13 @@ void objects_garbage_collection(
 					break;
 				}
 
+#ifdef HALO_N64
+				/* (as seldom as the milder warning: on a full map it is critical
+				at every tick, and only the debug output shows this text) */
+				if (!garbage_should_warn)
+					;
+				else
+#endif
 				if (status_still_critical || garbage_collection_after_first_attempt)
 				{
 					char tempbuffer[512];
@@ -4942,6 +5907,8 @@ void objects_garbage_collection(
 
 
 #ifdef HALO_N64
+extern boolean n64_shield_scenery; /* (damage.c) */
+
 /* an object that waits for something else to change it: an item lying at
 rest (its update only keeps it so -- item physics runs while it is not at
 rest, and whatever moves it clears that first), an empty vehicle at rest
@@ -4962,7 +5929,18 @@ static boolean n64_object_idle(
 	if (TEST_FLAG(_object_mask_item, header->type))
 		return TEST_FLAG(object->object.flags, _object_at_rest_bit) && !n64_object_holstered(header);
 	if (header->type == _object_type_scenery)
+	{
+		/* (a shield stand is not while its hit still shows or its shield is
+		down or fills: both ran at a quarter speed, the red for 8 seconds
+		and the shield down for 28. No other scenery has a shield: one flag
+		tested on a map without a stand) */
+		if (n64_shield_scenery && object->object.maximum_shield_vitality > 0.f &&
+			(object->object.shield_damage_decay_timer != NONE || object->object.shield_vitality < 1.f))
+		{
+			return FALSE;
+		}
 		return object->object.animation.animation_graph_index == NONE;
+	}
 	if (header->type == _object_type_vehicle && TEST_FLAG(object->object.flags, _object_at_rest_bit))
 	{
 		long child_index;
@@ -4993,6 +5971,14 @@ void objects_update(
 	boolean dont_update_object = ((game_time_get()&1)!=0) && game_players_are_double_speed();
 
 	profile_enter(section);
+#ifdef HALO_N64
+	/* (counted below: a round's start waits for them, port/n64/game/n64_game.c) */
+	{
+		extern int n64_objects_settling;
+
+		n64_objects_settling = 0;
+	}
+#endif
 
 	object_globals->active_garbage_object_count = 0;
 	
@@ -5087,6 +6073,15 @@ void objects_update(
 					{
 						n64_object_type_time[object_header->type & 15] += n64_ticks() - n64_start;
 						n64_object_type_count[object_header->type & 15]++;
+					}
+					/* (a vehicle not at rest: a round's start waits for it,
+					port/n64/game/n64_game.c) */
+					if (object_header->type == _object_type_vehicle &&
+						!TEST_FLAG(((struct object_datum *)object_header->datum)->object.flags, _object_at_rest_bit))
+					{
+						extern int n64_objects_settling;
+
+						n64_objects_settling++;
 					}
 #else
 					object_update(object_index);

@@ -7,6 +7,7 @@ Windows Python that has pillow, tkinterdnd2, sv-ttk and pyinstaller:
          --pc-tool-notices <matching licence/source-offer files>]
         [--custom-elf build/n64/custom --ce-tools <invader-lite and ogg2wav for Windows>]
         [--online-kit <halo64-link's link/sc64/make-kit.sh --template folder>]
+        [--sight-tables <folder of the levels' sight tables>]
         [--allow-test-flags]
 
 The online cartridge's program comes from build/n64/online when the build
@@ -14,6 +15,10 @@ has it (ninja target online); --online-kit adds Halo 64 Link's kit (the
 Link, the SummerCart64 bridge, the launchers and their licences), which the
 builder fills with the cartridge and the player's maps (the Halo64Online
 folder).
+
+--sight-tables adds the levels' sight tables (tools/n64/level_sight.py), which
+convert.py then puts onto the cartridge. They are numbers made from the game's
+maps, so nothing of them goes in without the option.
 
 The Custom Edition cartridge (--custom-elf, --ce-tools, together): its
 program (ninja target custom) and the tools that make Custom Edition maps
@@ -126,6 +131,8 @@ def main():
     parser.add_argument("--ce-tools", type=Path, help="invader-lite's Windows tools and ogg2wav.exe (tools/n64/invader_lite)")
     parser.add_argument("--online-kit", type=Path,
                         help="Halo 64 Link's kit without the cartridge and maps (halo64-link: link/sc64/make-kit.sh --template)")
+    parser.add_argument("--sight-tables", type=Path,
+                        help="the levels' sight tables to take along (level_sight.py; made from the game's maps)")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--allow-test-flags", action="store_true",
                         help="test packages only: take programs built without tools/n64_build.py --release")
@@ -138,6 +145,9 @@ def main():
                 parser.error(f"the online kit has no {name}")
         if (args.online_kit / "halo-online.z64").exists() or (args.online_kit / "maps").exists():
             parser.error("the online kit must not hold a cartridge or maps (make-kit.sh --template)")
+    sight_tables = sorted(args.sight_tables.glob("*.vis")) if args.sight_tables else []
+    if args.sight_tables and not sight_tables:
+        parser.error(f"no sight tables (*.vis) in {args.sight_tables}")
     if bool(args.custom_elf) != bool(args.ce_tools):
         parser.error("the Custom Edition cartridge needs --custom-elf and --ce-tools together")
     if args.ce_tools:
@@ -252,6 +262,11 @@ def main():
             (payload / "ce-tools.json").write_text(json.dumps(inventory, indent=2), encoding="utf-8")
         if args.online_kit:
             shutil.copytree(args.online_kit, payload / "online-kit", ignore=shutil.ignore_patterns("data"))
+        for table in sight_tables:
+            (stage / "sight_tables").mkdir(exist_ok=True)
+            shutil.copy2(table, stage / "sight_tables" / table.name)
+        print(f"sight tables: {len(sight_tables)} files, {sum(t.stat().st_size for t in sight_tables)} bytes, from {args.sight_tables}"
+              if sight_tables else "sight tables: none (--sight-tables)")
         png, ico = make_icon(payload)
         notices = stage / "notices"
         notices.mkdir()
@@ -271,6 +286,11 @@ def main():
                              "libraries as tools/n64/invader_lite in the halo-64 sources describes, and ogg2wav "
                              "(stb_vorbis); see custom-edition-tools-NOTICE.txt for their licences and sources. "
                              "No Custom Edition maps come with it: add your own.\n")
+        if sight_tables:
+            with (notices / "README.txt").open("a", encoding="utf-8") as readme:
+                readme.write("\nSight tables: this package has numbers that tools/n64/level_sight.py in the halo-64 sources "
+                             "made from the game's maps: which parts of a level can be seen from where, and boxes about its "
+                             "scenery, lamps and items. No picture, sound or model of the game is in them.\n")
         if args.online_kit:
             shutil.copytree(args.online_kit / "link" / "licenses", notices / "online-kit-licenses")
             with (notices / "README.txt").open("a", encoding="utf-8") as readme:
@@ -293,6 +313,8 @@ def main():
             # (the texture picker's choices, beside level.py, which reads them)
             *(["--add-data", f"{source / 'tools' / 'n64' / 'texture_choices.json'}{os.pathsep}tools/n64"]
               if (source / "tools" / "n64" / "texture_choices.json").is_file() else []),
+            # (where convert.py looks for them: its --sight-tables)
+            *(["--add-data", f"{stage / 'sight_tables'}{os.pathsep}sight_tables"] if sight_tables else []),
             "--collect-all", "tkinterdnd2", "--collect-all", "sv_ttk",
             "--collect-submodules", "tools.n64",
             *[f"--hidden-import=tools.n64.{m}" for m in CONVERTERS],

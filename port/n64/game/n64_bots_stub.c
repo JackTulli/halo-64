@@ -10,7 +10,8 @@ next game's start. A game without bots -- BOTS 0, Firefight -- keeps none of
 it. The campaign and online cartridges carry no module: their games have no
 bots (a campaign level; online Slayer, n64_game.c).
 
-Here: the lobby's names and teams (the menu's, before a game); what the
+Here: the lobby's names and teams (the menu's, before a game; the bots
+pass over the names the players hold, which are the same list's); what the
 program keeps for the bots from game to game (the lobby's seeds, the gates
 found on the map); the AI's two helpers that n64_campaign.c and
 n64_firefight.c use too; and each entry point the game calls, passed on to
@@ -72,13 +73,22 @@ void n64_bots_prepare_lobby(void)
 
 const char *n64_bot_lobby_name(int index, int bot_count)
 {
-	int profile;
+	int profile, at, k;
 	const char *name;
 	if (index < 0 || index >= bot_count || bot_count > MAXIMUM_BOTS) return "";
 	if (!bot_lobby_prepared) n64_bots_prepare_lobby();
 	profile = n64_ghost_profile(bot_lobby_seed ^ UINT32_C(0xc8013ea4), index, bot_count);
 	name = n64_ghost_name(profile);
-	return name ? name : n64_bot_profile_name(bot_lobby_seed, index);
+	if (name)
+		return name;
+	/* (a name a player holds: the plan's at a place past the bots', which
+	no other bot of the game has -- each bot's MAXIMUM_BOTS apart, so that
+	two never meet; of five names the four players leave one) */
+	k = 0;
+	do
+		at = n64_bot_profile_name_index(bot_lobby_seed, index + k * MAXIMUM_BOTS);
+	while (N64_PLAYER_NAMES && n64_game_name_held(at) && ++k <= 4);
+	return n64_bot_profile_names[at];
 }
 
 int n64_bot_lobby_team(int index, const int *human_teams, int human_count)
@@ -90,6 +100,17 @@ int n64_bot_lobby_profile(int index, int count)
 {
 	if (!bot_lobby_prepared) n64_bots_prepare_lobby();
 	return n64_ghost_profile(bot_lobby_seed ^ UINT32_C(0xc8013ea4), index, count);
+}
+
+/* the players' names (n64.h): the bots' list */
+int n64_player_name_count(void)
+{
+	return (int)N64_BOT_PROFILE_NAME_COUNT;
+}
+
+const char *n64_player_name(int index)
+{
+	return index >= 0 && index < (int)N64_BOT_PROFILE_NAME_COUNT ? n64_bot_profile_names[index] : "";
 }
 
 /* ---------- the AI's helpers */

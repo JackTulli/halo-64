@@ -1742,8 +1742,8 @@ static long select_players_to_display(
 port after the view's HUD, n64_score_table.h. The views note their alpha
 here (game_engine_rasterize_in_game_score); the table is built when the
 first view draws it, and again only when a score changes; it is on the
-heap only while it shows (freed by game_engine_dispose); without room
-there, on the stack, built each time) */
+heap from then to the map's end (game_engine_dispose_from_old_map);
+without room there, on the stack, built each time) */
 extern int n64_firefight_active(void);
 
 static struct
@@ -3317,11 +3317,32 @@ boolean game_engine_make_room_for_spawn(
 }
 #endif
 
+#ifdef HALO_N64
+/* The tick of the purge's last look, and the first tick at which it can find
+anything. An item is due 900 ticks after its last_owned_time, a dead body
+when it has lain still for more than 900 ticks: a look takes the least time
+of them all. Nothing becomes due earlier after it: a new item starts with the
+tick of its making (game_engine_update_item_spawn corrects the time of a place
+with a shorter period), nothing else makes last_owned_time less, and
+idle_ticks grows by one a tick at most. */
+static long n64_purge_looked;
+static long n64_purge_due;
+#endif
+
 static void game_engine_update_purge(
 	void)
 {
 	struct object_iterator iterator;
 	long cutoff_time = game_time_get() - 900;
+#ifdef HALO_N64
+	long due = cutoff_time + 1800;
+	long expired[32];
+	short expired_count = 0;
+
+	if (cutoff_time + 900 >= n64_purge_looked && cutoff_time + 900 < n64_purge_due)
+		return;
+	n64_purge_looked = cutoff_time + 900;
+#endif
 
 	object_iterator_new(&iterator, _object_mask_item, 0);
 	/* (a client of the distributed netcode removes items when the host does,
@@ -3345,12 +3366,29 @@ static void game_engine_update_purge(
 			long item_index = iterator.index;
 			if (can_delete_item(item_index))
 #ifdef HALO_N64
-				object_delete_immediately(iterator.index);
+			{
+				if (expired_count == NUMBEROF(expired))
+				{
+					n64_objects_delete_items(expired, expired_count);
+					expired_count = 0;
+				}
+				expired[expired_count++] = item_index;
+			}
 #else
 				object_delete(iterator.index);
 #endif
 		}
+#ifdef HALO_N64
+		/* (an item in a unit's hands counts too: its time stands while the
+		unit is not updated. One that is due and stays is a flag, which the
+		purge never takes) */
+		else
+			due = MIN(due, item->item.last_owned_time + 900);
+#endif
 	}
+#ifdef HALO_N64
+	n64_objects_delete_items(expired, expired_count);
+#endif
 
 	object_iterator_new(&iterator, _object_mask_biped, 0);
 	while (object_iterator_next(&iterator))
@@ -3365,7 +3403,13 @@ static void game_engine_update_purge(
 		{
 			object_delete(iterator.index);
 		}
+#ifdef HALO_N64
+		due = MIN(due, n64_purge_looked + 901 - object->object.idle_ticks);
+#endif
 	}
+#ifdef HALO_N64
+	n64_purge_due = due;
+#endif
 
 	return;
 }
@@ -3779,9 +3823,6 @@ boolean game_engine_force_single_screen(
 void game_engine_dispose(
 	void)
 {
-#ifdef HALO_N64
-	n64_table_dispose();
-#endif
 	if (game_engine)
 	{
 		if (game_engine->dispose)
@@ -3892,6 +3933,12 @@ static void game_engine_build_lighting(
 void game_engine_dispose_from_old_map(
 	void)
 {
+#ifdef HALO_N64
+	/* (before the map's memory is given back, n64_game_free_map: a block
+	left in the bytes the maps' home lent the heap stops the home growing
+	back, and a larger next map then has no room) */
+	n64_table_dispose();
+#endif
 	if (game_engine && game_engine->dispose_from_old_map)
 		game_engine->dispose_from_old_map();
 
@@ -4640,9 +4687,11 @@ void game_engine_update_non_deterministic(
 				game_engine_globals.postgame_progress = 1.0f;
 
 #ifdef HALO_N64
-			/* back to the N64's own menu (port/n64/src/n64_menu.c), which
-			shows the results: any player's A or START once the scores are
-			up, or by itself after fifteen seconds */
+			/* back to the N64's own menu (port/n64/src/n64_menu.c), on its
+			setup screen with the game's choices (the results table showed
+			the scores; after Firefight, which has no table, its results
+			page comes first): any player's A or START once the scores are
+			up, or by itself fifteen seconds into state 3 */
 			game_engine_globals.postgame_timer -= delta_seconds;
 			if (game_engine_globals.postgame_progress >= 1.0f &&
 				(test_any_gamepad_button(_gamepad_analog_button_a) ||
@@ -5358,11 +5407,40 @@ void game_engine_render_nav_points(
 								NONE);
 #endif
 
+#ifdef HALO_N64
+							{
+								/* (a goal that follows a player -- a carried flag or ball,
+								whose goal stands 0.63 above it, game_engine_set_goal_position
+								-- in a vehicle drawn moved between its physics steps: its
+								marker moved as the point under it is, the height kept
+								upright; port/n64/game/n64_vehicle_smooth.c) */
+								extern void n64_vehicle_smooth_point(long object_index, float *point);
+								real_point3d drawn = goal->position;
+								real_point3d base = goal->position;
+
+								base.z -= 0.63f;
+								if (goal->player_index != NONE && player_get(goal->player_index)->unit_index != NONE)
+								{
+									real_point3d moved = base;
+
+									n64_vehicle_smooth_point(player_get(goal->player_index)->unit_index, &moved.x);
+									drawn.x += moved.x - base.x;
+									drawn.y += moved.y - base.y;
+									drawn.z += moved.z - base.z;
+								}
+								custom_render_nav_point(
+									local_player_index,
+									&drawn,
+									(word)goal->nav_point_index,
+									render_type);
+							}
+#else
 							custom_render_nav_point(
 								local_player_index,
 								goal,
 								(word)goal->nav_point_index,
 								render_type);
+#endif
 						}
 
 						goal++;
@@ -6712,6 +6790,15 @@ real_rgb_color *game_engine_player_get_change_color(
 			color_index = debug_player_color;
 
 		result = player_profile_get_rgb_color(color_index);
+#ifdef HALO_N64
+		/* (players on the controllers who share a colour told apart by its
+		shade: port/n64/game/n64_game.c) */
+		{
+			extern void n64_game_player_shade(long player_index, real_rgb_color *color);
+
+			n64_game_player_shade(player_index, &result);
+		}
+#endif
 	}
 
 	*change_color = result;
@@ -7014,6 +7101,7 @@ void game_engine_initialize_for_new_map(
 #ifdef HALO_N64
 		/* (the last game's line-of-sight answers are not this game's goals') */
 		csmemset(n64_goal_render_types, 0, sizeof(n64_goal_render_types));
+		n64_purge_due = 0;
 #endif
 		game_engine_globals.next_team_index = 0;
 		timeout_for_endgame_sound = 0;
@@ -7533,20 +7621,40 @@ static void game_engine_update_weapons(
 	void)
 {
 	struct object_iterator iterator;
+#ifdef HALO_N64
+	/* (an item's scale changes when it is made, and when a unit takes it or
+	drops it. With none of those since the last tick each item has it, and
+	only a flag or a ball has something to do here) */
+	boolean const scales_stand = n64_item_scales_stand;
+#endif
 
 	match_assert(
 		"c:\\halo\\SOURCE\\game\\game_engine.c",
 		0x828,
 		NULL != game_engine);
 
+#ifdef HALO_N64
+	n64_item_scales_stand = TRUE;
+	if (scales_stand && !game_engine->objective_weapon_update)
+		return;
+	object_iterator_new(
+		&iterator,
+		scales_stand ? _object_mask_weapon : _object_mask_item,
+		0);
+#else
 	object_iterator_new(
 		&iterator,
 		_object_mask_item,
 		0);
+#endif
 	while (object_iterator_next(&iterator))
 	{
 		struct item_datum *item = item_get(iterator.index);
 
+#ifdef HALO_N64
+		/* (asked again for each: a flag's update can take or drop a weapon) */
+		if (!scales_stand || !n64_item_scales_stand)
+#endif
 		if (TEST_FLAG(item->item.flags, _item_attached_to_unit_bit))
 		{
 			item->object.scale = 1.f;
@@ -8263,6 +8371,11 @@ static void game_engine_update_item_spawn(
 			return;
 	}
 #endif
+#ifdef HALO_N64
+	/* (every respawn_period below is a whole number of seconds) */
+	if (game_time_get() % TICKS_PER_SECOND != 0)
+		return;
+#endif
 
 	for (equipment_index = 0;
 		equipment_index < scenario->netgame_equipment.count;
@@ -8334,6 +8447,10 @@ static void game_engine_update_item_spawn(
 					}
 					item->item.last_owned_time +=
 						respawn_period - 30 * TICKS_PER_SECOND;
+#ifdef HALO_N64
+					/* (a period of less than 30 seconds: due earlier) */
+					n64_purge_due = MIN(n64_purge_due, item->item.last_owned_time + 900);
+#endif
 				}
 			}
 		}
@@ -8756,6 +8873,9 @@ boolean game_engine_should_spawn_player(
 
 		if (should_spawn &&
 			game_time_get() > 3 &&
+#ifdef HALO_N64_CUSTOM_MAPS
+			!player_scout_start_spot(player_index) &&
+#endif
 			game_time_get() % 32 !=
 				DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index) % 32)
 		{

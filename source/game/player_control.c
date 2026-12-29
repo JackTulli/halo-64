@@ -342,6 +342,12 @@ by the ticks the frame lasted; an impulse applied from a tick steps by one. */
 static real player_control_angle_step_ticks = 1.f;
 static real player_control_autolevel_time[MAXIMUM_NUMBER_OF_LOCAL_PLAYERS];
 #endif
+#ifdef HALO_N64
+/* the seconds each local player's view has turned over since its last drawn
+frame took them (player_control_take_facing_seconds: first_person_weapons.c,
+the gun's turning sway) */
+static real player_control_facing_seconds[MAXIMUM_NUMBER_OF_LOCAL_PLAYERS];
+#endif
 
 /* ---------- public code */
 
@@ -560,6 +566,9 @@ static void handle_one_player_input(
 	struct input_blob input;
 	long current_weapon_index;
 
+#ifdef HALO_N64
+	player_control_facing_seconds[local_player_index] += time_delta_sec;
+#endif
 	csmemset(
 		&input,
 		0xFA,
@@ -929,6 +938,17 @@ real_euler_angles2d const *player_control_get_facing_angles(
 		valid_euler_angles2d(&player->desired_angles));
 	return &player->desired_angles;
 }
+
+#ifdef HALO_N64
+real player_control_take_facing_seconds(
+	short local_player_index)
+{
+	real seconds = player_control_facing_seconds[local_player_index];
+
+	player_control_facing_seconds[local_player_index] = 0.f;
+	return seconds;
+}
+#endif
 
 real_vector3d *player_control_get_facing_direction(
 	short local_player_index,

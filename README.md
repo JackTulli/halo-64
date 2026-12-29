@@ -99,9 +99,12 @@ converted once, then kept for the next) and writes `halo-n64.z64` and
 `halo-online.z64`, and a `Halo64Online` folder beside it with everything a
 PC needs to play online through a SummerCart64 ("The online cartridge"
 below). It needs about 3 GB of free memory and 3 GB of disk
-for its work folder (`%LOCALAPPDATA%\Halo64RomBuilder`). No Halo data comes
-with it: it carries the game's program, built from this repository, and
-the tools that turn your maps into the cartridge's files.
+for its work folder (`%LOCALAPPDATA%\Halo64RomBuilder`). No pictures,
+sounds, models or maps of Halo come with it: it carries the game's program,
+built from this repository, and the tools that turn your maps into the
+cartridge's files. It can also carry sight tables: numbers calculated from
+the game's maps, which say what part of a level can be seen from where
+(`tools/n64/level_sight.py`).
 
 **Custom Edition maps.** Tick **Custom Edition maps** and add Halo Custom
 Edition multiplayer maps: their `.map` files, or the `.zip` files maps
@@ -295,14 +298,19 @@ run this from the repository's folder (in WSL's file system the repository
 is `\\wsl.localhost\Ubuntu\home\<you>\halo-64`):
 
 ```powershell
-python -m tools.n64.pc_prepare C:\halo-pc\maps --work C:\halo-pc\work --tools C:\halo-pc\tools
+python -m tools.n64.pc_prepare C:\halo-pc\maps --work C:\halo-pc\work --tools C:\halo-pc\tools --xbox-maps build\xbox\disc\maps
 ```
 
-It takes a while (every sound is converted) and writes a new folder
+`--xbox-maps` is the folder of the Xbox maps you copied for the build above:
+four of the HUD's images come from its `bloodgulch.map`, because Halo PC's are
+drawn at twice the size. Without the option the script looks in that same
+folder, and it stops if the map is not there. The script takes a while (every
+sound is converted) and writes a new folder
 `C:\halo-pc\work\pc-prepare-<random>\` with `maps\` (the six maps in the
 Xbox's format) and `ui-tags\ui\shell\bitmaps\mp_map_grafix.bitmap` (the
 menu's pictures of them); `C:\halo-pc\work\result.json` names both. Your
-own files are only read.
+own files are only read. A folder that an older version of the script wrote
+does not work any more: the build says so, and this step makes a new one.
 
 **2. Build the cartridge (WSL).** Point the build at those two (C: is
 `/mnt/c` in WSL):
@@ -445,7 +453,7 @@ card shows whose it is, and it cannot join as a player of its own.
 | **Dual classic left** | strafe and look up/down | walk and turn |
 
 The aiming hand's Z fires and the other hand's Z throws a grenade (the
-FIRE BUTTON row swaps them). Every other button works on either
+FIRE row swaps them). Every other button works on either
 controller: A jumps, B reloads, R throws a grenade, L and C left are melee,
 C up and D-pad up switch weapons, C down and D-pad down crouch, C right and
 D-pad left zoom, D-pad right switches grenades (held: flashlight), START
@@ -511,7 +519,7 @@ grenade, both analog; A jumps, B reloads, X is melee, Y switches weapons, Z
 zooms, and the D-pad and START do what they do in the standard scheme.
 CONTROL STYLE (Z on the CONTROLS page) shows the whole layout.
 
-FIRE BUTTON swaps R and L; C-STICK SPEED (the STICK SPEED row) sets how fast
+FIRE swaps R and L; C-STICK SPEED (the STICK SPEED row) sets how fast
 the C-stick turns; crouch, look and rumble are as for an N64 controller,
 and the port's N64 scheme is kept for when an N64 controller is back. A
 GameCube controller is never a two-controller scheme's second controller. Its
@@ -556,13 +564,21 @@ gamepad that has motors).
 | HUD INSET | moves the HUD in from the edges, for televisions that cut them off |
 | FPS COUNTER | frames a second and timings at the top of the screen |
 
-A multiplayer game's **CONTENT** screen (game setup) sets the WEAPONS
-players and bots start with, the VEHICLES (map default, or none at all),
-SHIELDS (on, or off: Halo's own no-shields option, in every game type; hits
-take health at once, only health packs heal, and the HUD shows the health
-alone), IMPACT FX (enhanced, original or off), BIG HEAD and PAINTBALL.
-Like the other content options, SHIELDS stays as chosen for the session:
-a new session starts with shields on.
+A multiplayer game's **CONTENT OPTIONS** page (game setup) has three
+groups. RULES: the WEAPONS players and bots start with, the VEHICLES (map
+default, or none at all) and SHIELDS (on, or off: Halo's own no-shields
+option, in every game type; hits take health at once, only health packs
+heal, and the HUD shows the health alone). UI: TEAMMATE MARKERS (on, or
+off: no marker over a teammate) and MOTION TRACKER (on, or off: Halo's own
+"other players on radar" option off; no player or bot shows on a tracker,
+and the menu's game types then draw no tracker; the bots lose their
+tracker sense too). EXTRAS: IMPACT FX (enhanced or original; PARTICLES
+OFF in SETTINGS turns every particle off), BIG HEAD and PAINTBALL. The UI
+group is saved with the settings. The RULES and EXTRAS groups stay as
+chosen for the session: a new session starts with shields on. Firefight
+has no content options: its games keep the shields, the motion tracker
+and the teammates' markers. The online cartridge has TEAMMATE MARKERS in
+its SETTINGS and no MOTION TRACKER row.
 
 ## Editing the campaign level
 
@@ -691,7 +707,8 @@ Builder carries, are built without them: `python3 tools/n64_build.py
   detail in the games `debug_map` and `debug_cycle` start),
   `debug_view_model=<0-3>`, `debug_no_counter` (no frames-a-second counter
   in a game `debug_map` starts), `debug_no_shields` (the session starts
-  with SHIELDS OFF: games the menu starts and games `debug_map` starts).
+  with SHIELDS OFF: games the menu starts and games `debug_map` starts),
+  `debug_no_tracker` (MOTION TRACKER OFF in a game `debug_map` starts).
 - Drawing: `debug_chase` (view 1 follows its player), `debug_overview`,
   `debug_untextured`, `debug_no_level`, `debug_no_objects`,
   `debug_no_first_person`, `debug_no_hud` (a plain crosshair instead),

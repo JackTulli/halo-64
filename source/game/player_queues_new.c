@@ -129,12 +129,17 @@ enum
 	MAXIMUM_NETWORK_MACHINE_COUNT = 4,
 #endif
 
+#if defined(HALO_N64) && !defined(HALO_N64_ONLINE)
+	/* a local game asks only for the update that it has just built, and its
+	client holds one frame's ticks: at most seven (game_time_update), and the
+	number of updates is a power of two */
+	MAXIMUM_SERVER_UPDATES = 1,
+	MAXIMUM_CLIENT_UPDATES = 8,
+#elif defined(HALO_N64)
 	MAXIMUM_SERVER_UPDATES = 32,
-#ifdef HALO_N64
-	/* a local game holds an update or two (the N64 plays no networked games):
-	50 KB of the N64's memory */
 	MAXIMUM_CLIENT_UPDATES = 32,
 #else
+	MAXIMUM_SERVER_UPDATES = 32,
 	MAXIMUM_CLIENT_UPDATES = 128,
 #endif
 
@@ -549,15 +554,6 @@ static long update_client_pending_game_time = NONE;
 void update_client_queue(
 	struct player_action const *action)
 {
-#ifdef HALO_N64_ONLINE
-	{
-		/* (an online game's: the frame's action, sent to the Link with each
-		tick's, n64_online_game.c) */
-		extern void n64_online_game_queue_action(short local_player_index, struct player_action const *action);
-
-		n64_online_game_queue_action(update_client_globals.current_local_player, action);
-	}
-#endif
 	update_client_globals.saved_action_collection.actions[
 		update_client_globals.current_local_player] = *action;
 #ifdef HALO_LINUX
@@ -574,6 +570,16 @@ void update_client_queue(
 		*pending_primary_trigger = MAX(*pending_primary_trigger, action->primary_trigger);
 		saved->control_flags = *pending;
 		saved->primary_trigger = *pending_primary_trigger;
+#ifdef HALO_N64_ONLINE
+		{
+			/* (an online game's: the action as this machine's own ticks get
+			it, a press of a frame without a tick in it, sent to the Link
+			with each tick's, n64_online_game.c) */
+			extern void n64_online_game_queue_action(short local_player_index, struct player_action const *action);
+
+			n64_online_game_queue_action(update_client_globals.current_local_player, saved);
+		}
+#endif
 	}
 #endif
 	++update_client_globals.current_local_player;
@@ -750,8 +756,15 @@ boolean update_client_dequeue(
 	/* the bots' actions, as a controller's would be (port/n64/game/n64_bots.c) */
 	{
 		extern void n64_bots_actions(struct player_action *actions);
+		/* (a round's first ticks, before its first picture: nobody acts,
+		the bots do not think yet; port/n64/game/n64_game.c) */
+		extern boolean n64_game_round_held(void);
+		extern void n64_game_round_hold_actions(struct player_action *actions);
 
-		n64_bots_actions(actions);
+		if (n64_game_round_held())
+			n64_game_round_hold_actions(actions);
+		else
+			n64_bots_actions(actions);
 	}
 #endif
 	update_client_globals.next_update_number_to_dequeue += 1;
@@ -910,6 +923,15 @@ void update_client_handle_server_update(
 			error(_error_silent, "failed to get an update (#%d); sp scenario= '%s'", update_number, main_get_map_name());
 			error(_error_silent, "if you're in a multiplayer game, you might be out of sync now");
 			error(_error_silent, "if you're playing single player/coop, you can probably ignore this");
+#if defined(HALO_N64) && !defined(HALO_N64_ONLINE) && !defined(N64_STRIP_TEST_FLAGS)
+			{
+				/* (a local game's updates are as many as it needs, no more: a
+				developer's program stops where one is lost) */
+				extern void n64_fatal(const char *text);
+
+				n64_fatal("an update of the local game was lost (MAXIMUM_CLIENT_UPDATES)");
+			}
+#endif
 		}
 	}
 
@@ -931,7 +953,9 @@ void update_queues_reset_and_fill_with_lies(
 {
 #ifdef HALO_LINUX
 	csmemset(update_server_pending_control_flags, 0, sizeof(update_server_pending_control_flags));
+#ifndef HALO_N64 /* (never read there: network_game_distributed is FALSE) */
 	csmemset(update_client_relayed_actions, 0, sizeof(update_client_relayed_actions));
+#endif
 #endif
 	if (update_server_globals.initialized)
 	{
