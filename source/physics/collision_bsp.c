@@ -2965,55 +2965,6 @@ static boolean bsp2d_test_pill_recursive(
 	return hit;
 }
 
-#ifdef HALO_N64
-/* TRUE when the level has no surface inside the hull of a few points: its BSP
-walked from node_index down, into both sides of a plane with points on both, to
-no solid leaf, and to none with two-sided surfaces beside another leaf (split:
-FALSE at the root). Never TRUE in doubt */
-boolean n64_collision_bsp_clear(
-	struct collision_bsp const *bsp,
-	long node_index,
-	real_point3d const *points,
-	short count,
-	boolean split)
-{
-	while (!(node_index & LONG_MIN))
-	{
-		struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(
-			&bsp->bsp3d.nodes,
-			node_index,
-			struct bsp3d_node);
-		real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(
-			&bsp->bsp3d.planes,
-			node->plane_designator,
-			real_plane3d);
-		short front = 0;
-		short i;
-
-		for (i = 0; i < count; i++)
-		{
-			if (points[i].x*plane->n.i + points[i].y*plane->n.j + points[i].z*plane->n.k >= plane->d)
-				front++;
-		}
-		if (front && front < count)
-		{
-			if (!n64_collision_bsp_clear(bsp, BSP_FLAGGED_INDEX(node->children[0]), points, count, TRUE))
-				return FALSE;
-			split = TRUE;
-		}
-		node_index = BSP_FLAGGED_INDEX(node->children[front ? 1 : 0]);
-	}
-
-	return node_index != NONE &&
-		!(split && TEST_FLAG(
-			TAG_BLOCK_GET_ELEMENT(
-				&bsp->leaves,
-				node_index & LONG_MAX,
-				struct collision_leaf)->flags,
-			_collision_leaf_contains_two_sided_bit));
-}
-#endif
-
 static boolean bsp3d_test_pill_recursive(
 	struct collision_bsp_test_pill_context *data,
 	long node_index)

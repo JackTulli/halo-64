@@ -227,15 +227,6 @@ long n64_level_test_point(
 	real_point3d const *point);
 #endif
 
-#ifdef HALO_N64
-boolean n64_collision_bsp_clear(
-	struct collision_bsp const *bsp,
-	long node_index,
-	real_point3d const *points,
-	short count,
-	boolean split);
-#endif
-
 void render_debug_collision_surface(
 	struct collision_bsp *bsp,
 	long surface_index,

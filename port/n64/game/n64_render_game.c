@@ -18,8 +18,6 @@ renderer's (port/n64/src/n64_render.c).
 #include "game/game.h"
 #include "game/players.h"
 #include "game/player_control.h"
-#include "physics/collisions.h"
-#include "physics/collision_bsp.h"
 #include "game/local_players.h"
 #include "interface/hud.h"
 #include "interface/first_person_weapons.h"
@@ -40,6 +38,7 @@ renderer's (port/n64/src/n64_render.c).
 #include "scenario/scenario_definitions.h"
 #include "items/item_definitions.h"
 #include "game/game_engine.h"
+#include "game/game_engine_king.h"
 #include "structures/structures.h"
 #include "structures/structure_bsp_definitions.h"
 #include "scenario/sky_definitions.h"
@@ -1185,15 +1184,16 @@ Halo's plane, .0625 unit off, so that far off a thin wall and what stands behind
 it share a step, and a scope makes it large enough to see (the inside of a
 teleporter's frame, lit green, through its back). A scope's view is so narrow
 that hardly anything stands in it close by: where nothing does, the plane moves
-out to where the view is SCOPE_PICTURE units from its middle to a corner -- 1
-unit off at 8 times, .25 at 2 times -- or half as far (a wall or a rail beside
-the eye). "Nothing" is the whole of the view up to there, the eye and the four
-corners (a tenth farther off), and is never answered yes where it is in doubt:
-n64_collision_bsp_clear for the level, the frame's objects by their spheres.
-What is nearer than the plane is not cut (tiny3d cuts at the eye only): it is
-drawn with depth 0, in front of the rest, so only two things there could show
-in the wrong order. The one surface nobody can touch that may stand there -- a
-teleporter's field, a waterfall, King of the Hill's band -- shows as before */
+out to where the view is SCOPE_PICTURE units from its middle to a corner -- 1.15
+unit off at 8 times, .28 at 2 times -- or half as far (a wall or a rail beside
+the eye) or a quarter.
+tiny3d does not cut at its near plane. A corner that is nearer has depth 0, and
+a triangle with one gets a wrong depth all over: it is drawn too far off, and
+what stands behind it shows through. Corners are drawn as far out as the guard
+band, so "nothing" is all of that, not only the picture, from the eye to a tenth
+past the plane, and is never answered yes where it is in doubt: the frame's
+objects by their spheres, King of the Hill's band, the level as it is drawn
+(n64_render_level_clear) */
 #define SCOPE_PICTURE .11f
 
 static boolean scope_clear(
@@ -1205,6 +1205,7 @@ static boolean scope_clear(
 {
 	const float *f = view->forward, *u = view->up;
 	float right[3] = { f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2], f[0] * u[1] - f[1] * u[0] };
+	float wide = far * sqrtf(up * up + across * across), corners[4][3];
 	real_point3d points[5];
 
 	for (int i = 0; i < 5; i++)
@@ -1215,7 +1216,8 @@ static boolean scope_clear(
 		points[i].y = view->position[1] + (f[1] + right[1] * x + u[1] * y) * way;
 		points[i].z = view->position[2] + (f[2] + right[2] * x + u[2] * y) * way;
 	}
-	if (!n64_collision_bsp_clear(global_collision_bsp_get(), 0, points, 5, FALSE))
+	if (game_engine_running() && game_engine_get_variant()->game_engine_index == game_engine_king &&
+		!n64_king_band_clear(points, 5))
 		return FALSE;
 	if (frame_objects_frame != render.frame_index || frame_objects_stale)
 		gather_frame_objects();
@@ -1225,7 +1227,7 @@ static boolean scope_clear(
 	for (int i = 0; i < frame_object_count; i++)
 	{
 		struct frame_object const *entry = &frame_objects[i];
-		float d[3], along, reach = entry->n64.radius + SCOPE_PICTURE * 1.2f;
+		float d[3], along, reach = entry->n64.radius + wide;
 		struct n64_motion const *motion;
 
 		for (int k = 0; k < 3; k++)
@@ -1256,7 +1258,13 @@ static boolean scope_clear(
 		if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < reach * reach)
 			return FALSE;
 	}
-	return TRUE;
+	for (int i = 0; i < 4; i++)
+	{
+		corners[i][0] = points[i].x - points[4].x;
+		corners[i][1] = points[i].y - points[4].y;
+		corners[i][2] = points[i].z - points[4].z;
+	}
+	return n64_render_level_clear(view->position, corners);
 }
 
 static float scope_near(
@@ -1276,9 +1284,9 @@ static float scope_near(
 	if (n64_online_active())
 		return view->z_near;
 #endif
-	for (int tries = 0; tries < 2 && near > view->z_near; tries++, near *= .5f)
+	for (int tries = 0; tries < 3 && near > view->z_near * 2.f; tries++, near *= .5f)
 	{
-		if (scope_clear(view, up, across, near * 1.1f, unit_index))
+		if (scope_clear(view, up * N64_GUARD_BAND, across * N64_GUARD_BAND, near * 1.1f, unit_index))
 			return near;
 	}
 	return view->z_near;

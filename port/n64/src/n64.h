@@ -476,6 +476,12 @@ void n64_render_view(const struct n64_view *view);
 /* the eye the view's objects are culled from, if not the drawn eye (after
 n64_render_view: n64_render.c) */
 void n64_render_view_cull_eye(const float *eye);
+/* how much wider than the picture tiny3d draws triangles before it cuts them */
+#define N64_GUARD_BAND 2
+/* whether nothing of the level as it is drawn is in a narrow view's first bit:
+its eye and, from there, the four corners of the bit's far end (the lower two,
+the upper two), in the world's units; 0 in doubt */
+int n64_render_level_clear(const float eye[3], const float corners[4][3]);
 /* after n64_render_view: objects in that view */
 /* returns whether it is in the view (not culled) */
 int n64_render_object(const struct n64_object *object);
