@@ -695,7 +695,12 @@ boolean projectile_new(
 
 	if (TEST_FLAG(
 		definition->projectile.flags,
-		_projectile_detonation_max_time_if_attached_bit))
+		_projectile_detonation_max_time_if_attached_bit)
+#ifdef HALO_N64
+		/* (the PC version's flame: the shortest time, until it sticks) */
+		|| TEST_FLAG(definition->projectile.flags, _projectile_minimum_unattached_detonation_time)
+#endif
+		)
 	{
 		detonation_ticks = definition->projectile.timer_lower_bound;
 	}
@@ -731,6 +736,19 @@ boolean projectile_new(
 		}
 	}
 
+#ifdef HALO_N64
+	/* (the PC version's flame: the whole velocity of its shooter, or of the
+	vehicle that holds the shooter. It replaces the part of that velocity
+	along the shot, which the weapon gave: trigger_create_projectiles) */
+	if (TEST_FLAG(definition->projectile.flags, _projectile_combine_initial_velocity_with_parent_velocity_bit) &&
+		projectile->object.owner_object_index != NONE)
+	{
+		object_get_velocities(
+			projectile->object.owner_object_index,
+			&projectile->object.translational_velocity,
+			NULL);
+	}
+#endif
 	initial_velocity = definition->projectile.initial_velocity;
 	projectile->object.translational_velocity.i =
 		projectile->object.forward.i * initial_velocity +
@@ -2033,6 +2051,19 @@ static void projectile_collision(
 			if (detonation_ticks >= 1.0f)
 				projectile->projectile.detonation_timer_delta = 1.0f / detonation_ticks;
 		}
+#ifdef HALO_N64
+		/* (the PC version's flame: a random time once it sticks. As above only
+		the timer's rate changes: what ran of it in flight stays) */
+		else if (TEST_FLAG(definition->projectile.flags, _projectile_random_detonation_time_when_attached_bit))
+		{
+			real detonation_ticks = real_random_range(
+				definition->projectile.timer_lower_bound,
+				definition->projectile.timer_upper_bound) * TICKS_PER_SECOND;
+
+			if (detonation_ticks >= 1.0f)
+				projectile->projectile.detonation_timer_delta = 1.0f / detonation_ticks;
+		}
+#endif
 		break;
 
 	default:
