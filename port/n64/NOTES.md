@@ -244,6 +244,23 @@ running notebook. Paths are relative to `source/`.
   each triangle that has it, and a cut's point goes by the corners' places in
   the file: so neighbours keep the edge that they share (side_of). Else the
   background shows through between them, a pale line on a ramp.
+- What moves in that mist (draw_mist_feet, MIST_ON_FEET): in games of one and
+  two players the feet and shins of a body take its colour, half of it at the
+  sole and none at the knee, about as in Halo. The first-person weapon takes
+  none, and neither does a body in camouflage or one that Screen Cheat hides:
+  the mist would show the place. In an online game no body takes it: they come
+  over the network, not marked as bipeds (n64_object.biped). A body's own
+  triangles are drawn a second time over themselves, in the mist's colour. The
+  same corners under the same matrices give the same depth. A depth step nearer
+  (more near the eye, where the z-buffer is coarser) they pass over what they
+  have drawn, but not over a floor, wall or ramp before them. (The decal test
+  lets more through: a line of the floor before a sole that is a little in it.)
+  At the first body in the mist mist_feet_record takes these triangles out of
+  the loaded model, 86 of them (43 a leg), into 2 KB and three recorded blocks
+  (about 2 KB more), once a level and only in such a mist. Each corner's alpha
+  is the mist at its height in a body at rest (the model's pose at rest is in
+  its tag), so no corner is worked out in a frame; a foot that is lifted makes
+  its whole leg's share smaller.
 - All of it is left out of the Custom Edition's and the campaign's programs
   (LEVEL_MISTS): none of their maps has such a mist.
 - Not taken: Battle Creek's lies in low tunnels, where Halo shows the floor

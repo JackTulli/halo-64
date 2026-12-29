@@ -440,7 +440,10 @@ struct n64_object
 	/* a projectile's (a rocket, a needle, a grenade in flight): its model
 	loaded only into room no other model and no margin uses, never by
 	dropping another model (n64_render.c load_model) */
-	unsigned char lowest;
+	unsigned char lowest : 1;
+	/* a biped: its feet show the ground mist it stands in (n64_render.c
+	draw_mist_feet) */
+	unsigned char biped : 1;
 };
 #define N64_TIER_FIRST_PERSON 0
 #define N64_TIER_ACTOR 1
@@ -797,6 +800,12 @@ int n64_render_shield_flare(void);
 /* the colour (0xRRGGBB) of the next object's flare, before
 n64_render_object */
 void n64_render_set_flare_color(unsigned long rgb);
+/* (the game's: of a body's left and right leg the shin's node and the foot's,
+for the mist on them; -1: none; up: a place p in the node is up[0] x p.x +
+up[1] x p.y + up[2] x p.z + up[3] high in the model at rest; key: its
+n64_object.key) */
+struct n64_foot_node { short node; float up[4]; };
+void n64_render_body_feet(unsigned long key, struct n64_foot_node nodes[2][2]);
 /* SCREEN CHEAT: a hidden body's flare alone, no body drawn
 (n64_render_object's result) */
 int n64_render_object_flare_only(const struct n64_object *object);

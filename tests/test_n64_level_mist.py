@@ -643,6 +643,261 @@ int main(int count, char **at)
 
 
 @unittest.skipUnless(CC, "no C compiler")
+class FeetTests(unittest.TestCase):
+    """the mist on a body's feet: which triangles of its model are drawn
+    again, with how much of the mist at which height, and in which pose"""
+    # (a model of four nodes: a thigh, a shin that hangs from it, a foot, and
+    # the other leg's shin; a place in a node is x down the leg, y ahead; the
+    # shin's node is 0.24 over the sole, the foot's 0.07)
+    THIGH, SHIN, FOOT, OTHER = range(4)
+    CORNERS = [(SHIN, (0, 40, 0)), (SHIN, (0, -40, 0)), (SHIN, (160, 20, 0)), (SHIN, (160, -20, 0)),
+               (FOOT, (0, 20, 5)), (FOOT, (72, 110, 0)), (FOOT, (72, -30, 0)), (FOOT, (72, -30, 0)), (THIGH, (100, 0, 0)), (OTHER, (0, 40, 0))]
+    TRIANGLES = [(0, 1, 2), (1, 3, 2), (2, 3, 4), (4, 5, 6), (4, 5, 7), (8, 0, 1), (9, 0, 2), (6, 5, 4)]
+
+    def run_c(self, main, fault=("", "")):
+        source = RENDERER.read_text(encoding="utf-8")
+        start = source.index("static __attribute__((noinline, cold)) void mist_feet_record(")
+        numbers = "".join(f"#define {n} {v}\n" for n, v in re.findall(r"#define (FOOT_\w+|LEG_CORNERS|LEG_TRIANGLES|MODEL_SCALE|WORLD_SCALE|NEARER_STEPS) (.+)", source))
+        code = (source[start:source.index("\n}\n", start) + 3] + cut_from(source, "static inline float matrix_height(") +
+                cut_from(source, "static __attribute__((noinline, cold)) void draw_mist_feet("))
+        self.assertIn(fault[0], code)
+        corners = ", ".join(f"{{{node}, {{{x}, {y}, {z}}}}}" for node, (x, y, z) in self.CORNERS)
+        triangles = ", ".join(str(c) for t in self.TRIANGLES for c in t)
+        return compiled(r"""
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef struct { int16_t posA[3]; uint16_t normA; int16_t posB[3]; uint16_t normB; uint32_t rgbaA, rgbaB; int16_t stA[2], stB[2]; } T3DVertPacked;
+typedef struct { struct { int16_t i[4]; uint16_t f[4]; } m[4]; } T3DMat4FP;
+typedef int rspq_block_t;
+struct n64_object { int model_tag_index; unsigned long key; };
+struct n64_foot_node { short node; float up[4]; };
+struct model_batch { uint8_t segment_count, triangle_count; uint16_t first_segment; uint32_t index_offset; };
+struct model_segment { uint8_t node, slot, count, pad; uint32_t vertex_pair_offset; };
+struct model_record { uint16_t first_batch, far_first; uint32_t vertex_bytes; };
+struct loaded_model { uint8_t *data; };
+static struct { struct model_record *models; struct loaded_model *loaded; struct model_batch *batches; struct model_segment *segments; } models;
+static struct { short count, room; int model; short nodes[2]; float rest[2]; rspq_block_t *mode, *legs[2]; T3DVertPacked *corners;
+	struct mist_body { T3DMat4FP *matrices; float distance_squared; int layer; } at[24]; } feet;
+static struct { uint8_t mist[3]; } header = { { 120, 172, 235 } };
+static struct { float mist_floor; __typeof__(header) *header; } level = { 1.5f, &header };
+static struct { int fog; float z_near; } renderer = { 1, 0.0625f };
+#define SEGMENT_NODE_MATRICES 1
+static float n64_min_f(float a, float b) { return a < b ? a : b; }
+static float n64_max_f(float a, float b) { return a > b ? a : b; }
+#define NOTHING(...) ((void)0)
+#define rdpq_mode_begin NOTHING
+#define rdpq_set_mode_standard NOTHING
+#define rdpq_mode_zbuf NOTHING
+#define rdpq_mode_zmode NOTHING
+#define rdpq_mode_dithering NOTHING
+#define rdpq_mode_combiner(...) ((void)0)
+#define rdpq_mode_blender NOTHING
+#define rdpq_mode_end NOTHING
+#define t3d_state_set_drawflags NOTHING
+#define t3d_tri_sync NOTHING
+static void *malloc_uncached(size_t size) { return memset(malloc(size), 0xA5, size); }
+#define rspq_block_begin NOTHING
+static int block;
+#define rspq_block_end() (&block)
+#define color_from_packed32(c) (uint32_t)(c)
+#define t3d_segment_address(segment, node) (int)((uintptr_t)(node) / sizeof(T3DMat4FP))
+static int pushed, node, vertices[70][4], alphas[70];
+static T3DMat4FP *segment;
+#define t3d_fog_set_enabled(on) printf("fog %d\n", on)
+#define t3d_matrix_push_pos(count) (pushed += (count))
+#define t3d_matrix_pop(count) (pushed -= (count))
+#define t3d_segment_set(number, matrices) (segment = (matrices))
+#define t3d_state_set_depth_offset(steps) printf("offset %d\n", steps)
+#define t3d_matrix_set(matrix, multiplied) (node = (int)(uintptr_t)(matrix))
+static void t3d_vert_load(const T3DVertPacked *pairs, int slot, int count)
+{
+	for (size_t k = 0; k < count / 2 * sizeof(*pairs) / 4; k++)
+		if (((const uint32_t *)pairs)[k] == 0xA5A5A5A5)
+			printf("unwritten\n");
+	for (int k = 0; k < count; k++)
+	{
+		const T3DVertPacked *pair = pairs + k / 2;
+
+		vertices[slot + k][0] = node;
+		for (int c = 0; c < 3; c++)
+			vertices[slot + k][1 + c] = k & 1 ? pair->posB[c] : pair->posA[c];
+		alphas[slot + k] = (k & 1 ? pair->rgbaB : pair->rgbaA) & 255;
+	}
+}
+static void t3d_tri_draw(int a, int b, int c)
+{
+	int at[3] = { a, b, c };
+
+	printf("triangle");
+	for (int k = 0; k < 3; k++)
+		printf(" %d %d %d %d %d", vertices[at[k]][0], vertices[at[k]][1], vertices[at[k]][2], vertices[at[k]][3], alphas[at[k]]);
+	printf("\n");
+}
+static void rdpq_set_prim_color(uint32_t color) { printf("colour %x %d %d\n", color >> 8, color & 255, pushed); }
+static void rspq_block_run(rspq_block_t *b) { }
+/* the shin of the left leg is node 1, its foot 2; no right leg */
+static void n64_render_body_feet(unsigned long key, struct n64_foot_node nodes[2][2])
+{
+	nodes[0][0] = (struct n64_foot_node){ 1, { -1.f, 0.f, 0.f, 5.24f } };
+	nodes[0][1] = (struct n64_foot_node){ 2, { -1.f, 0.f, 0.f, 5.0703125f } };
+	nodes[1][0].node = nodes[1][1].node = -1;
+}
+static const struct { uint8_t node; int16_t at[3]; } corners[] = { """ + corners + r""" };
+static const uint8_t triangles[] = { """ + triangles + r""" };
+""" + numbers + code.replace(*fault) + r"""
+int main(int count, char **values)
+{
+	/* (each corner a segment of its own: slot 2 k, one of a pair) */
+	enum { COUNT = sizeof(corners) / sizeof(corners[0]), INDICES = sizeof(triangles) };
+	static struct { T3DVertPacked pairs[COUNT]; uint8_t indices[INDICES]; } data;
+	struct model_segment segments[COUNT];
+	struct model_batch batch = { COUNT, INDICES / 3, 0, 0 };
+	struct model_record record = { 0, 1, sizeof(data.pairs) };
+	struct loaded_model loaded = { (uint8_t *)&data };
+	struct n64_object object = { 7, 1 };
+
+	for (int k = 0; k < COUNT; k++)
+	{
+		segments[k] = (struct model_segment){ corners[k].node, k * 2, 2, 0, k };
+		memcpy(data.pairs[k].posB, corners[k].at, 6);
+		memset(data.pairs[k].posA, 1, 6);
+	}
+	for (int k = 0; k < INDICES; k++)
+		data.indices[k] = triangles[k] * 2 + 1;
+	models = (__typeof__(models)){ &record, &loaded, &batch, segments };
+	mist_feet_record(&object, &record);
+""" + main + "\n	return 0;\n}\n").splitlines()
+
+    def legs(self, fault=("", "")):
+        """the triangles drawn: each corner (node, place, alpha)"""
+        out = []
+        for line in self.run_c("", fault):
+            if line.startswith("triangle"):
+                w = [int(x) for x in line.split()[1:]]
+                out.append([(w[k], tuple(w[k + 1:k + 4]), w[k + 4]) for k in (0, 5, 10)])
+        return out
+
+    def test_the_feets_own_triangles_and_no_others(self):
+        wanted = [[self.CORNERS[c] for c in t] for t in self.TRIANGLES if all(self.CORNERS[c][0] in (self.SHIN, self.FOOT) for c in t)]
+        self.assertEqual(len(wanted), 6)
+        self.assertEqual([[(node, at) for node, at, _ in t] for t in self.legs()], wanted)
+        # (the check sees a triangle of another part)
+        drawn = self.legs(("segment->node != nodes[k][1].node", "segment->node == 9"))
+        self.assertNotEqual([[(node, at) for node, at, _ in t] for t in drawn], wanted)
+
+    def test_every_corner_that_is_loaded_is_written(self):
+        # (the last pair of an odd number of corners too)
+        self.assertNotIn("unwritten", self.run_c(""))
+        self.assertIn("unwritten", self.run_c("", ("memset(feet.corners, 0,", "memset(feet.corners, 0, 0 *")))
+
+    def test_less_mist_with_the_height_at_rest(self):
+        for triangle in self.legs():
+            for node, at, alpha in triangle:
+                height = (0.24 if node == self.SHIN else 0.0703125) - at[0] / 1024
+                self.assertAlmostEqual(alpha / 255, min(max(1 - height / 0.225, 0), 1), delta=0.006)
+
+    def colours(self, bodies, fault=("", ""), what="colour"):
+        """what is drawn for bodies (or their depth offsets): (the foot's height
+        over the floor, distance, layer)"""
+        main = "	static T3DMat4FP m[%d][4];\n" % len(bodies)
+        for k, (up, distance, layer) in enumerate(bodies):
+            foot = int(round((1.5 + up) * 64 * 65536))
+            main += f"""	m[{k}][2].m[3].i[2] = {foot} >> 16, m[{k}][2].m[3].f[2] = {foot} & 65535;
+	feet.at[{k}] = (struct mist_body){{ m[{k}], {distance ** 2}f, {layer} }};
+"""
+        out = self.run_c(main + f"	feet.count = {len(bodies)};\n	printf(\"drawn\\n\");\n	draw_mist_feet();\n	printf(\"stack %d\\n\", pushed);\n", fault)
+        out = out[out.index("drawn") + 1:]
+        self.assertEqual(out[-2:], ["fog 1", "stack 0"])
+        return [x.split() for x in out[:-2] if x.startswith(what)]
+
+    def test_a_foot_that_stands_and_one_in_a_step(self):
+        rest = 0.0703125
+        colours = [int(c[2]) for c in self.colours([(up, 3.0, 0) for up in (rest, 0.05, 0.1, 0.15)])]
+        self.assertEqual(colours[0], int(0.5 * 255))
+        self.assertEqual(colours[1], colours[0])
+        self.assertAlmostEqual(colours[2], 0.5 * 255 * (1 - (0.1 - rest) / 0.225), delta=1.1)
+        self.assertAlmostEqual(colours[3], 0.5 * 255 * (1 - (0.15 - rest) / 0.225) * 0.5, delta=1.1)
+        # (0.2 over the floor and more: none)
+        self.assertEqual(self.colours([(0.2, 3.0, 0), (1.0, 3.0, 0)]), [])
+
+    def test_less_near_the_eye(self):
+        still, near, nearest = self.colours([(0.08, 3.0, 0), (0.08, 1.0, 0), (0.08, 0.2, 0)])
+        # (the mist's colour; one matrix on the stack, past the camera's)
+        self.assertEqual((still[1], still[3]), ("78aceb", "1"))
+        self.assertAlmostEqual(int(near[2]) / int(still[2]), 0.5, delta=0.02)
+        self.assertAlmostEqual(int(nearest[2]) / int(still[2]), 0.4, delta=0.02)
+
+    def noted(self, *bodies):
+        """render_object: by body (a biped, the views of the frame, opacity, its
+        flare alone, its far version, the height of its middle, distance): 1
+        where it is noted for the mist"""
+        source = RENDERER.read_text(encoding="utf-8")
+        view = cut_from(source, "\tfeet.count = 0;\n\tfeet.room = ", "MAXIMUM_FEET : 0;\n")
+        numbers = "".join(f"#define {n} {v}\n" for n, v in re.findall(r"#define (FOOT_\w+|MAXIMUM_FEET) (.+)", source))
+        return [int(x) for x in compiled(r"""
+#include <stdio.h>
+#include <stdlib.h>
+struct n64_object { int biped, model_tag_index; float center[3], radius; unsigned char tint[4]; };
+typedef int T3DMat4FP;
+static struct { short count, room; int model; struct mist_body { T3DMat4FP *matrices; float distance_squared; int layer; } at[24]; } feet;
+static struct { void *data; int mist_material; float mist_floor; } level;
+static struct { int first_person, view_total; float pixels_per_unit; } renderer = { 0, 1, 170.f };
+static int flare_only, queued_layer;
+static void *model;
+#define mist_feet_record(object, model) (feet.model = (object)->model_tag_index)
+""" + numbers + r"""
+int main(int count, char **at)
+{
+	level.data = &level, level.mist_material = 4, level.mist_floor = 1.f;
+	for (int i = 1; i + 6 < count; i += 7)
+	{
+		struct n64_object body = { atoi(at[i]), 7, { 0, 0, atof(at[i + 5]) }, 0.5f, { 1, 2, 3, atoi(at[i + 2]) } }, *object = &body;
+		float flare_distance_squared = atof(at[i + 6]) * atof(at[i + 6]);
+		int far = atoi(at[i + 4]);
+		T3DMat4FP *matrices = 0;
+
+		renderer.view_total = atoi(at[i + 1]), flare_only = atoi(at[i + 3]), feet.model = -1;
+""" + view + cut_from(source, "\tif (object->biped && feet.room", "\t\t}\n\t}\n") + r"""
+		printf("%d ", feet.count);
+	}
+	return 0;
+}
+""", *(v for body in bodies for v in body)).split()]
+
+    def test_which_bodies_take_it(self):
+        """in games of one and two players, on the floor in the mist; not one in
+        camouflage or coming out of it, nor one of which only the shield's
+        flare is drawn (SCREEN CHEAT), nor one far away"""
+        body = (1, 1, 255, 0, 0, 1.35, 3)
+        changed = lambda **at: tuple(at.get(f"at{k}", v) for k, v in enumerate(body))
+        self.assertEqual(self.noted(body, changed(at1=2), changed(at1=3), changed(at1=4)), [1, 1, 0, 0])
+        self.assertEqual(self.noted(changed(at0=0), changed(at2=20), changed(at2=254), changed(at3=1), changed(at4=1)), [0] * 5)
+        self.assertEqual(self.noted(changed(at5=1.9), changed(at5=-1), changed(at6=40)), [0] * 3)
+
+    def test_the_depth_steps(self):
+        """a step nearer than what the body has drawn: over itself, not over a
+        floor before it; near the eye, where the z-buffer is coarser, more;
+        for a body near a panel, on top of the panel's own"""
+        def offsets(places, fault=("", "")):
+            return [int(x[1]) for x in self.colours(places, fault, "offset")]
+        far = [(0.05, d, 0) for d in (9.0, 3.0, 1.5, 0.7, 0.3, 0.1)]
+        self.assertEqual(offsets(far), [-1, -2, -4, -8, 0])
+        near = offsets([(0.05, 3.0, 2), (0.05, 3.0, 0)])
+        self.assertEqual(near, [-1 - 2 * 2, -1, 0])
+        self.assertNotEqual(offsets(far, ("offset < 8", "offset < 2")), [-1, -2, -4, -8, 0])
+        # the stored depth is never more than the offset under the true one
+        for at in (9.0, 3.0, 1.5, 0.7, 0.3):
+            z = 1 - 0.0625 / (at / 2)      # (a foot, at half its body's distance)
+            shift = next((k for k, end in ((6, 0.5), (5, 0.75), (4, 0.875), (3, 0.9375), (2, 0.96875), (1, 0.984375)) if z < end), 0)
+            steps = -offsets([(0.05, at, 0)])[0]
+            self.assertGreaterEqual(steps * 8, 2 ** shift, at)
+
+
+@unittest.skipUnless(CC, "no C compiler")
 class DriftTests(unittest.TestCase):
     """the pattern's place on the floor (n64_render.c slide_mist), the
     renderer's own lines compiled for this machine"""
