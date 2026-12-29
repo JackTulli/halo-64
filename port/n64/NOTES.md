@@ -136,6 +136,14 @@ running notebook. Paths are relative to `source/`.
   not count in the models' byte budget for anything nearer (`models.far_bytes`): a
   grenade had found the budget full of vehicles far away. Where something nearer
   finds no heap all the same, the hills give theirs back at the next frame's start.
+- An object past the old range has its node matrices in a room of the hills' own
+  (`HORIZON_MATRICES`, in their block), not in the frame's 640. Those are for all
+  views and are given in the order of drawing: with the far objects among them they
+  could run out, and an object that finds none is left out whole, a player beside
+  the eye or the gun in the hand of the second view. When the hills' room is full
+  the far object is left out. In the other tables of a frame, too, nothing far
+  keeps a place from anything near: `converted`, `long_objects`,
+  `standin_pending`.
 - Marks (bullet holes, scorch, blood) fade out where a view without hills ends:
   past it each is a pixel or two, and a fight leaves dozens.
 - "debug_no_horizon": the level without its hills.

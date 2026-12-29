@@ -65,9 +65,9 @@ unit), or its zoom has changed */
 #define HORIZON_STEP (WORLD_SCALE / 2)
 /* a cell that has batches of the level drawn in it (one reaches over all the
 cells that it lies in) is drawn deeper than it is, so many world units where
-the mesh begins: the same picture, but the level stands before it (it is up to
-.45 unit off, and showed on the level as patches). Not the others: a player close
-behind them would show */
+the mesh begins: the same picture, but the level stands before it (it is not
+quite in the level's place, and showed on the level as patches). Not the others:
+a player close behind them would show */
 #define HORIZON_BEHIND .3f
 /* the heap that must be left past it, the models' */
 #define HORIZON_HEAP_MARGIN (256 * 1024)
@@ -82,6 +82,9 @@ that it is drawn, pixels of 240 lines */
 #define HORIZON_BODY_WIDTH .17f
 #define HORIZON_BODY_PIXELS 1.f
 #define HORIZON_BODY_NODES 32
+/* the frame's node matrices for what stands past the game's range (n64_render.c
+MATRICES_PER_FRAME are those of the rest) */
+#define HORIZON_MATRICES 320
 
 struct level_horizon
 {
@@ -119,6 +122,11 @@ struct level_horizon
 	/* by frame in flight and view its projection, and the one for
 	HORIZON_BEHIND */
 	T3DMat4FP projections[FRAMES_IN_FLIGHT][MAXIMUM_VIEWS][2] __attribute__((aligned(16)));
+	/* by frame in flight the node matrices of the objects past the game's range,
+	written past the cache; how many this frame has (matrix_frame) */
+	T3DMat4FP matrices[FRAMES_IN_FLIGHT][HORIZON_MATRICES] __attribute__((aligned(16)));
+	unsigned long matrix_frame;
+	int matrix_count;
 	uint8_t file[] __attribute__((aligned(16)));
 };
 
@@ -271,6 +279,7 @@ static __attribute__((cold)) int horizon_open(struct level_horizon *horizon, uns
 	}
 	/* (the RSP and the RDP read it) */
 	data_cache_hit_writeback(horizon->file, size);
+	data_cache_hit_writeback_invalidate(horizon->matrices, sizeof(horizon->matrices));
 	return 1;
 }
 
@@ -648,6 +657,39 @@ static void draw_horizon(struct level_horizon *horizon, const T3DViewport *viewp
 }
 
 /* ---------- what stands before them */
+
+/* room for count more in this frame's node matrices for what stands past the
+game's range, within a share of them (as MATRICES_FIT), and those taken: a room of
+their own, so that nothing far takes the place of anything near */
+static int horizon_matrices_fit(int count, int share)
+{
+	struct level_horizon *horizon = level.horizon;
+
+	if (!horizon)
+		return 0;
+	if (horizon->matrix_frame != renderer.frame_index)
+	{
+		horizon->matrix_frame = renderer.frame_index;
+		horizon->matrix_count = 0;
+	}
+	return horizon->matrix_count + count <= HORIZON_MATRICES / share;
+}
+
+static T3DMat4FP *horizon_matrices_take(int count)
+{
+	struct level_horizon *horizon = level.horizon;
+	T3DMat4FP *taken = (T3DMat4FP *)UncachedAddr(horizon->matrices[renderer.frame_index % FRAMES_IN_FLIGHT]) + horizon->matrix_count;
+
+	horizon->matrix_count += count;
+	return taken;
+}
+
+static int horizon_matrices_have(const T3DMat4FP *matrices)
+{
+	const T3DMat4FP *first = level.horizon ? (const T3DMat4FP *)UncachedAddr(level.horizon->matrices[0]) : NULL;
+
+	return first && matrices >= first && matrices < first + FRAMES_IN_FLIGHT * HORIZON_MATRICES;
+}
 
 /* how small an object past the distance that the game asked for (visible_range)
 is still drawn: as far as Halo drew it, in the pixels of its picture -- twice our

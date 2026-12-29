@@ -575,15 +575,20 @@ was 195 -- asks for MATRICES_SHORT_HEAP, whatever its players
 (n64_render_game.c) by more than the room's 24 KB, so the smaller room
 cannot move a level across it. Past the room a frame has, an object is
 left out of that view (render_object, standin_queue, checked right before
-the matrices are taken): nothing is written past it. */
+the matrices are taken): nothing is written past it. An object past the
+game's range, before the far hills, has its matrices in a room of the
+hills' (HORIZON_MATRICES) and none of these: it can be left out itself, but
+nothing nearer for it. */
 #define MATRICES_PER_FRAME 640
 #define MATRICES_SHORT_HEAP 512
 #define SHORT_HEAP (768 * 1024)
 /* room in this frame's node matrices for count more, within a share of
 them (1: all): render_object, the stand-ins and the flare's shell all
-ask here; the room is renderer.matrix_room, which a short heap makes
-MATRICES_SHORT_HEAP */
-#define MATRICES_FIT(count, share) (renderer.matrix_count + (count) <= renderer.matrix_room / (share))
+ask here and then take them (matrices_take); the room is
+renderer.matrix_room, which a short heap makes MATRICES_SHORT_HEAP, or the
+hills' for an object past the game's range */
+#define MATRICES_FIT(count, share) (object_past_range ? horizon_matrices_fit(count, share) : \
+	renderer.matrix_count + (count) <= renderer.matrix_room / (share))
 #define FRAMES_IN_FLIGHT 3
 
 struct models_header
@@ -894,6 +899,9 @@ static void load_level_horizon(const char *level_path);
 static void free_horizon_modes(void);
 static unsigned long horizon_bytes(void);
 static int horizon_give_way(unsigned long bytes);
+static int horizon_matrices_fit(int count, int share);
+static T3DMat4FP *horizon_matrices_take(int count);
+static int horizon_matrices_have(const T3DMat4FP *matrices);
 static void flush_draws(void);
 static void standin_load(const char *map_name);
 static void standin_unload(void);
@@ -8227,6 +8235,18 @@ static int object_in_view;
 /* it stands past the game's range (n64_render_object_far) */
 static int object_past_range;
 
+/* count of this frame's node matrices, where they fit (MATRICES_FIT) */
+static T3DMat4FP *matrices_take(int count)
+{
+	T3DMat4FP *taken;
+
+	if (object_past_range)
+		return horizon_matrices_take(count);
+	taken = renderer.matrices[renderer.frame_index % FRAMES_IN_FLIGHT] + renderer.matrix_count;
+	renderer.matrix_count += count;
+	return taken;
+}
+
 int n64_render_object_far(void)
 {
 	return object_past_range;
@@ -8245,6 +8265,8 @@ static struct n64_object long_objects[LONG_OBJECTS];
 /* those whose model was pushed out after they were kept and found no room
 again: a bit each (render_object) */
 static unsigned long long_refused;
+/* those past the game's range */
+static unsigned long long_far;
 
 /* the view's space 1 / 2^shift as large about the eye; 0: as it is */
 static void long_viewport_attach(int shift)
@@ -8305,6 +8327,7 @@ static void long_objects_draw(void)
 	{
 		for (int i = 0; i < count; i++)
 		{
+			object_past_range = long_far >> i & 1;
 			if (long_refused & (1UL << i))
 				standin_queue(&long_objects[i]);
 		}
@@ -9203,12 +9226,11 @@ static int standin_queue(const struct n64_object *object)
 			flush_draws();
 		/* (the flush may have queued the pending stand-ins, whose matrices
 		count: the room checked again) */
-		if (renderer.matrix_count + nodes > renderer.matrix_room)
+		if (!MATRICES_FIT(nodes, 1))
 			return 0;
 	}
-	T3DMat4FP *matrices = renderer.matrices[renderer.frame_index % FRAMES_IN_FLIGHT] + renderer.matrix_count;
+	T3DMat4FP *matrices = matrices_take(nodes);
 
-	renderer.matrix_count += nodes;
 	for (int n = 0; n < nodes; n++)
 	{
 		/* (as render_object converts a node's matrix; an obstacle is never
@@ -9265,6 +9287,11 @@ static void standin_pending_add(const struct n64_object *object, int model_index
 draws were queued, its stand-in) */
 static void standin_pending_flush(void)
 {
+	int past_range = object_past_range;
+
+	/* (none of them stands past the game's range: render_object; the one
+	being drawn may) */
+	object_past_range = 0;
 	standin_flushing = 1;
 	for (int i = 0; i < standin_pending_count; i++)
 	{
@@ -9276,6 +9303,7 @@ static void standin_pending_flush(void)
 	standin_flushing = 0;
 	standin_pending_count = 0;
 	standin_pending_lost = 0;
+	object_past_range = past_range;
 }
 
 /* the queued stand-ins after the view's models: the solid parts, then the
@@ -9574,8 +9602,7 @@ static void flare_prepare(const struct n64_object *object, struct model_record *
 		float shell[4] = {1.f + 0.2f * value * value, (renderer.eye[0] - object->center[0]) * pull,
 			(renderer.eye[1] - object->center[1]) * pull, (renderer.eye[2] - object->center[2]) * pull};
 
-		flare->matrices = renderer.matrices[renderer.frame_index % FRAMES_IN_FLIGHT] + renderer.matrix_count;
-		renderer.matrix_count += model->node_count;
+		flare->matrices = matrices_take(model->node_count);
 		convert_node_matrices(object, model, flare->matrices, node_count, shell);
 		flare->mode = MODEL_FLARE_DEPTH;
 	}
@@ -9866,19 +9893,29 @@ static void render_object(const struct n64_object *object)
 	for is not drawn) */
 	if (model->scale_shift && !long_drawing && !renderer.first_person)
 	{
-		if (long_object_count < LONG_OBJECTS && long_viewport._matFP)
-			long_objects[long_object_count++] = *object;
+		int place = long_object_count;
+
+		/* (a nearer one has the place of one past the game's range) */
+		if (place == LONG_OBJECTS && !object_past_range && long_far)
+			place = __builtin_ctzl(long_far);
+		if (place < LONG_OBJECTS && long_viewport._matFP)
+		{
+			long_objects[place] = *object;
+			long_object_count += place == long_object_count;
+			long_far = (long_far & ~(1UL << place)) | (unsigned long)object_past_range << place;
+		}
 		return;
 	}
 	/* (load_model's push-out may have flushed the queued draws, and the
 	flush queued the pending stand-ins, whose matrices count: the room
 	checked again, as above, before this object's draws are kept pending) */
-	if (renderer.matrix_count + model->node_count > renderer.matrix_room)
+	if (!MATRICES_FIT(model->node_count, 1))
 		return;
 #ifdef HALO_N64_PC_EXPANSION
 	/* (an obstacle whose model the tiers' push-out may yet drop in this
-	frame, load_model) */
-	if (object->obstacle_definition && standins.type_count && renderer.players <= 2 && !long_drawing)
+	frame, load_model; not one past the game's range, which could fill the
+	table) */
+	if (object->obstacle_definition && standins.type_count && renderer.players <= 2 && !long_drawing && !object_past_range)
 	{
 		standin_pending_add(object, model - models.models);
 		standin_queueing = object;
@@ -9903,15 +9940,15 @@ static void render_object(const struct n64_object *object)
 	}
 	if (matrices)
 		goto converted_already;
-	matrices = renderer.matrices[renderer.frame_index % FRAMES_IN_FLIGHT] + renderer.matrix_count;
-	renderer.matrix_count += model->node_count;
+	matrices = matrices_take(model->node_count);
 	if (object->key && !long_drawing)
 	{
 		for (int probe = 0; probe < 8; probe++)
 		{
 			struct converted_matrices *entry = &converted[(object->key * 2654435761u + probe) % CONVERTED_SLOTS];
 
-			if (entry->frame != renderer.frame_index)
+			/* (an object past the game's range keeps nobody's place) */
+			if (entry->frame != renderer.frame_index || (!object_past_range && horizon_matrices_have(entry->matrices)))
 			{
 				entry->frame = renderer.frame_index;
 				entry->key = object->key;
