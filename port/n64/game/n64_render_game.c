@@ -428,7 +428,9 @@ unsigned long n64_shield_color(unsigned long object_index)
 	return packed_color(color->red + (1.f - color->red) * hit, color->green * (1.f - hit), color->blue * (1.f - hit));
 }
 
-static struct frame_object
+/* (each in lines of the data cache of its own, 16 bytes each: its center and
+radius, all that a view's first look reads, are one: n64_render_sift) */
+static struct __attribute__((aligned(16))) frame_object
 {
 	long object_index;
 	long ultimate_parent;
@@ -832,6 +834,7 @@ static void render_objects_for_view(
 	long viewer_unit = NONE;
 	long viewer_vehicle = NONE;
 	long player_index = local_player_get_player_index(local_player_index);
+	unsigned long kept[MAXIMUM_FRAME_OBJECTS / 32];
 	short i;
 
 	if (player_index != NONE && !third_person)
@@ -851,11 +854,24 @@ static void render_objects_for_view(
 	for (i = 0; i < MAXIMUM_FRAME_OBJECTS / 32; i++)
 		frame_object_dots[i] = 0;
 	view_widget_object_count = 0;
+	/* (SCREEN CHEAT asks for its hidden bodies from the clusters alone) */
+	if (n64_screen_cheat)
+		csmemset(kept, 0xFF, sizeof(kept));
+	else
+		n64_render_sift(frame_objects[0].n64.center, sizeof(frame_objects[0]), frame_object_count, kept);
 	for (i = 0; i < frame_object_count; i++)
 	{
 		struct frame_object const *entry = &frame_objects[i];
-		short cluster = entry->cluster;
+		short cluster;
 
+		if (!(kept[i >> 5] & (1UL << (i & 31))))
+		{
+			/* (32 of them out: passed at once) */
+			if (!(i & 31) && !kept[i >> 5])
+				i += 31;
+			continue;
+		}
+		cluster = entry->cluster;
 		/* in a cluster the eye cannot see, and reaching into none it can */
 		if (n64_view_clusters && cluster >= 0 && cluster < n64_view_cluster_count &&
 			!(n64_view_clusters[cluster >> 5] & (1UL << (cluster & 31))) &&

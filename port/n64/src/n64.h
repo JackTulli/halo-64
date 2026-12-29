@@ -430,6 +430,9 @@ left, up, position; world units), the permutation of each region, and its
 bounding sphere */
 struct n64_object
 {
+	/* (first, 16 bytes together: all that n64_render_sift reads) */
+	float center[3];
+	float radius;
 	short model_tag_index;
 	short node_count;
 	const float *node_matrices;
@@ -441,8 +444,6 @@ struct n64_object
 	unsigned char flare;
 	short head_node; /* -1: unchanged; renderer only, collision never changes */
 	unsigned long head_mask[2];
-	float center[3];
-	float radius;
 	/* a player's colour (where the model's textures take it), else white */
 	unsigned char tint[4];
 	/* the object (non-zero, the same in every view of a frame: its node
@@ -511,6 +512,11 @@ its eye and, from there, the four corners of the bit's far end (the lower two,
 the upper two), in the world's units; 0 in doubt */
 int n64_render_level_clear(const float eye[3], const float corners[4][3]);
 /* after n64_render_view: objects in that view */
+/* a view's first look at many objects, before n64_render_object: a bit in
+kept[] (32 an element, the first the lowest) for each that may be in the view;
+one without it is not. first: the first one's center and radius, 16 bytes in a
+row; stride: bytes to the next one's */
+void n64_render_sift(const float *first, int stride, int count, unsigned long *kept);
 /* returns whether it is in the view (not culled) */
 int n64_render_object(const struct n64_object *object);
 /* before a frame's views draw its objects, each object of an attachment
