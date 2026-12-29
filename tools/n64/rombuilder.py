@@ -92,6 +92,45 @@ class Cancelled(Exception):
     pass
 
 
+# ---------- are the packed files whole? mkdfs and n64tool do not look whether
+# what they write arrives: on a full disk both report success and leave a file
+# without its end. The list of the cartridge's files is at the end, so the game
+# then finds none of them ("error opening file rom:/fonts/small.sprite")
+
+def file_system_whole(path):
+    """a file system as mkdfs writes it, to the end of its last part: the
+    files' names (libdragon's dfsinternal.h: the first sector gives the size
+    and the place of the list of files, the list the names' place, and each
+    file's length of name and place in the names)"""
+    size = path.stat().st_size
+    with path.open("rb") as stream:
+        head = stream.read(12)
+        if len(head) < 12:
+            return False
+        length, _, place = struct.unpack(">3I", head)
+        stream.seek(place)
+        listing = stream.read(length)
+    if length < 8 or len(listing) < length:
+        return False
+    count, names = struct.unpack_from(">2I", listing)
+    if length != 8 + 16 * count:
+        return False
+    ends = [(word >> 20) + (word & 0xFFFFF) for _, word, _, _ in struct.iter_unpack(">4I", listing[8:])]
+    return size >= names + max(ends, default=0)
+
+
+def rom_holds(rom, parts):
+    """are all of these files in the ROM, whole and in this order?"""
+    data, place = rom.read_bytes(), 0
+    for part in parts:
+        content = Path(part).read_bytes()
+        place = data.find(content, place)
+        if place < 0:
+            return False
+        place += len(content)
+    return True
+
+
 # ---------- the payload: what the builder carries besides Python
 
 def payload_root():
@@ -841,7 +880,7 @@ class RomBuilder:
         dfs = self.multiplayer_dfs
         if self.add_modules(self.multiplayer_fs, "online"):
             dfs = self.multiplayer_dfs.with_name("halo-online.dfs")
-            self.run_tool("Packing the files (online)", [tool("mkdfs"), str(dfs), str(self.multiplayer_fs)])
+            self.pack_files("Packing the files (online)", dfs, self.multiplayer_fs)
         return self.make_rom("online", dfs, "online")
 
     def add_modules(self, folder, cartridge):
@@ -977,7 +1016,7 @@ class RomBuilder:
         # STYLE 64's textures, which no effect record names).
         self.add_modules(packed_fs, rom_cartridge or cartridge)
         dfs = variant / "halo.dfs"
-        self.run_tool(f"Packing the files ({label})", [tool("mkdfs"), str(dfs), str(packed_fs)])
+        self.pack_files(f"Packing the files ({label})", dfs, packed_fs)
         self.step(WEIGHTS["pack"], f"Files packed ({label})")
         if cartridge == "multiplayer":
             self.multiplayer_dfs = dfs
@@ -1003,6 +1042,19 @@ class RomBuilder:
         elif target.is_file():
             target.unlink()
 
+    def pack_files(self, text, dfs, folder):
+        """a folder of files as the cartridge's file system (mkdfs)"""
+        self.run_tool(text, [tool("mkdfs"), str(dfs), str(folder)])
+        if not file_system_whole(dfs):
+            raise self.cut_short(dfs, dfs.name)
+
+    def cut_short(self, made, name):
+        """the error for a file without its end"""
+        free = shutil.disk_usage(made.parent).free
+        return BuildError(f"{name} is not complete ({made.stat().st_size / (1 << 20):.1f} MB were written): the disk is "
+                          f"probably full. {free / (1 << 20):.0f} MB are free for {made.parent}. Make room there and "
+                          "build again.")
+
     def make_rom(self, cartridge, dfs, label):
         """the ROM: the cartridge's program, its symbols, (HUD STYLE 64) the
         program's symbols for the module, the files"""
@@ -1020,6 +1072,8 @@ class RomBuilder:
             self.run_tool(f"Making the ROM ({label})", [tool("n64tool"), "--toc", "--title", title, "--output",
                                                        str(temporary), "--align", "256", str(elf), str(symbols), *extra,
                                                        str(dfs)])
+            if not rom_holds(temporary, [elf, symbols, *extra, dfs]):
+                raise self.cut_short(temporary, rom.name)
             self.run_tool(f"Making the ROM ({label})", [tool("ed64romconfig"), "--expansionpak", "required", "--savetype",
                                                        "eeprom4k", "--regionfree", str(temporary)])
             size = temporary.stat().st_size
