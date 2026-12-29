@@ -252,6 +252,10 @@ struct n64_controls
 	/* the player's colour, chosen on the pause menu's COLOR page: 0 none
 	(the player's place's colour), else a Halo colour (N64_COLOURS) + 1 */
 	unsigned char colour;
+	/* the player's name, chosen on the game setup page (C-left / C-right):
+	0 none (PLAYER and its port's number), else the index of a name of the
+	bots' name list (n64_player_name) + 1 */
+	unsigned short name;
 	/* (xdk_input.c's) the buttons last read */
 	unsigned short last_buttons;
 };
@@ -358,6 +362,10 @@ struct n64_view
 	float up[3];
 	float vertical_field_of_view;
 	float z_near, z_far;
+	/* 0, or in a scope the game's own near plane, where z_near is farther out:
+	what is in view is asked with it, because the game goes by that (a bot's
+	pose rate, a body at rest) */
+	float z_near_game;
 	short x0, y0, x1, y1;
 	short local_player_index;
 	/* the level's clusters seen from the eye's (Halo's potentially visible
@@ -482,6 +490,12 @@ void n64_render_view(const struct n64_view *view);
 /* the eye the view's objects are culled from, if not the drawn eye (after
 n64_render_view: n64_render.c) */
 void n64_render_view_cull_eye(const float *eye);
+/* how much wider than the picture tiny3d draws triangles before it cuts them */
+#define N64_GUARD_BAND 2
+/* whether nothing of the level as it is drawn is in a narrow view's first bit:
+its eye and, from there, the four corners of the bit's far end (the lower two,
+the upper two), in the world's units; 0 in doubt */
+int n64_render_level_clear(const float eye[3], const float corners[4][3]);
 /* after n64_render_view: objects in that view */
 /* returns whether it is in the view (not culled) */
 int n64_render_object(const struct n64_object *object);
@@ -498,6 +512,8 @@ void n64_render_keep_model(int model_tag_index);
 an object that is in the view (its n64_object.key) */
 extern int n64_object_poses_wait;
 void n64_object_pose_wanted(long object_index);
+/* whether a model is longer than its vertices' 16 bits reach (n64_render.c, long_objects) */
+int n64_render_model_long(int model_tag_index);
 /* the model tags of the objects in the world, each once (n64_render_game.c) */
 int n64_render_game_world_models(short *tags, int most);
 /* n64_render_object for an object whose node matrices are in another order:
@@ -507,6 +523,20 @@ int n64_render_object_remapped(const struct n64_object *object, const short *nod
 /* the menu: a scene's models without a level (levels/<name>.mdl; NULL:
 none), the colour a frame is cleared to (0xRRGGBB) */
 void n64_render_load_scene(const char *name);
+/* the title's stars: a module, rom:/titlestars.dso (n64_title_stars.c),
+its one export the entries below; loaded by the menu with the title's scene
+and given back with it (n64_menu.c). The stars' file (ui/stars.bin) loaded
+(returns the count, 0 without them), freed; drawn after the sky's batches
+are queued and before the ring's (the queued sky is drawn first; returns
+the stars drawn) */
+#define N64_TITLE_STARS_MODULE "rom:/titlestars.dso"
+#define N64_TITLE_STARS_ENTRIES "n64_title_stars_entries"
+struct n64_title_stars_entries
+{
+	int (*load)(const char *path);
+	void (*free)(void);
+	int (*draw)(void);
+};
 void n64_render_unload_level(void);
 void n64_render_set_clear_color(unsigned long rgb);
 /* how far the views see (world units): fog from start, the colour (0xRRGGBB)
@@ -550,7 +580,8 @@ void n64_render_hud_end(void);
 markers are drawn, and drawn: outside the view's HUD recording, which is
 shown again between its turns (n64_render_game.c) */
 int n64_render_hud_markers_wanted(void);
-/* TEAMMATE MARKERS on or off (n64_render_game.c; the menu's SETTINGS) */
+/* TEAMMATE MARKERS on or off (n64_render_game.c; the menu's CONTENT
+OPTIONS, the online cartridge's SETTINGS) */
 void n64_render_set_markers(int on);
 void n64_render_hud_markers(void);
 /* (short of room, after the projectiles' module) the teammates' markers'
@@ -737,6 +768,11 @@ struct n64_particle_view
 	float x_scale;
 	float x0, y0, x1, y1;
 	float z_near, z_far; /* world units, this pass's */
+	float z_least; /* nearer than this no effect is drawn; also where a scope's
+	view has its near plane farther off (what is before that has depth 0) */
+	float depth_pull; /* 0, or in such a view: how much nearer an effect's depth
+	is, as much as the coarse steps without it hid (the wall a glow sits on
+	cut it) */
 	float fog_start, fog_end; /* 0: no fog */
 	int local_player, first_person, chunky;
 	/* chunky's or medium's: the drawn width over the view's (1/2, 4/5) */
@@ -882,6 +918,11 @@ void n64_render_view_particles(void);
 /* ---------- Halo's fonts (n64_font.c): rom:/fonts/<name>.* from
 tools/n64/ui.py (large, small, interstate) */
 
+/* the pause screens' 240-line font (n64_hud.c) freed: late 1 at the
+pause's end, once the RDP has drawn the frames queued (no wait on the CPU);
+0 at once, after rspq_wait (before the menu) (n64_game.c) */
+void n64_hud_pause_font_release(int late);
+
 struct n64_font;
 struct n64_font *n64_font_load(const char *name);
 void n64_font_free(struct n64_font *font);
@@ -919,6 +960,7 @@ N64_ICON_UP...); as text, N64_TEXT_* */
 #define N64_TEXT_A "\x01"
 #define N64_TEXT_B "\x02"
 #define N64_TEXT_Z "\x04"
+#define N64_TEXT_L "\x05"
 #define N64_TEXT_R "\x06"
 #define N64_TEXT_STICK "\x07"
 #define N64_TEXT_DPAD "\x10"
@@ -952,6 +994,10 @@ float n64_icon_round(const struct n64_font *font, float x, int top, int h, float
 DOWN", "L / C LEFT", "R (HOLD)", "STICK" ...: n64_fire_button_name, the
 CONTROL STYLE page's), each name as its byte, into out */
 const char *n64_icon_names(const char *text, char *out, int size);
+/* the font's own squeeze across (1, or 3/4 for the pause screens' font for
+the anamorphic picture, n64_hud.c): the letters on the buttons not squeezed
+twice */
+extern float n64_icon_font_squeeze;
 /* the input that looks in a port's scheme, as text with its button: the
 stick, C up and down (GOLDENEYE, GOLDEN STYLE), the C buttons (NORTH), a
 two-controller scheme's LEFT or RIGHT stick; "" for a GameCube
@@ -965,12 +1011,12 @@ void n64_icon_cache(int on);
 /* ---------- the menu (n64_menu.c): split screen multiplayer's setup */
 
 /* the CONTENT page's IMPACT FX (n64_menu_choice.enhanced_fx): the weapons',
-grenades' and impacts' particles enhanced, as they were, or none at all */
+grenades' and impacts' particles enhanced, or as Halo has them (none at
+all: SETTINGS' PARTICLES OFF) */
 enum n64_impact_fx
 {
 	N64_IMPACT_FX_ORIGINAL = 0,
-	N64_IMPACT_FX_ENHANCED = 1,
-	N64_IMPACT_FX_OFF = 2
+	N64_IMPACT_FX_ENHANCED = 1
 };
 
 enum n64_vehicle_selection
@@ -1016,6 +1062,10 @@ struct n64_menu_choice
 	/* SHIELDS OFF: Halo's own no-shields game option, for the whole game
 	(0, the default: shields on) */
 	int no_shields;
+	/* MOTION TRACKER OFF: Halo's OTHER PLAYERS ON RADAR off, for the whole
+	game (0, the default: on). The menu's CONTENT OPTIONS, kept with the
+	settings; not on the online cartridge */
+	int no_tracker;
 	/* an online game (the online cartridge, HALO_N64_ONLINE): the Link's
 	game played, the map its; whether it has teams and the player's team.
 	to_online: the next menu opens on ONLINE */
@@ -1030,6 +1080,42 @@ void n64_menu_memory_begin(void);
 void n64_map_boot_complete(void);
 void n64_render_prepare_map_image(void);
 void n64_render_finish_map_image(void);
+/* the game's z-buffer (high and ultra detail: the display's), cached, and
+its bytes: nothing uses it from the moment it is made until a frame clears
+it (the loading screen's room: n64_loading.c); NULL where there is none */
+void *n64_render_zbuf_home(unsigned long *size);
+/* the loading screen's own 320x240 display (two pictures in room, size
+bytes) while the map is read, the game's closed; with room NULL, closed:
+1 where it is made */
+int n64_render_loading_display(void *room, unsigned long size);
+
+/* ---------- the loading screen (n64_loading.c): Halo's own, from the
+menu's end until the round's first frame */
+
+/* the menu's end, the menu's loading picture drawn on the game's display:
+the screen up (it is drawn from the map's read), 1 where the cartridge has
+it */
+int n64_loading_begin(int widescreen);
+/* n64_map_load's: before the game's display closes for the map's read; once
+the maps' home is grown for the image (its own display and block); after
+the read, before the game's display is made again; after it (the game's
+z-buffer). The first and the last also where the round's first frame makes
+the display again in more detail (n64_render.c) */
+void n64_loading_map_close(void);
+void n64_loading_read_begin(void);
+void n64_loading_read_end(void);
+void n64_loading_map_open(void);
+/* whether it shows now (the loader then reads in steps) */
+int n64_loading_shown(void);
+/* the load's progress (0 to 1): a drawing at most every 50 ms; in the
+round's held ticks, every tick */
+void n64_loading_step(float progress);
+void n64_loading_held_tick(float progress);
+/* the round's first frame (n64_render_frame_begin), or the menu: gone */
+void n64_loading_end(void);
+/* the progress at the level's setup's end (n64_render_game.c); the round's
+held ticks take it to 1 */
+#define N64_LOAD_SETUP_PROGRESS 0.7f
 void n64_menu_memory_end(void);
 void *n64_menu_alloc(unsigned long size);
 void n64_menu_free(void *p);
@@ -1068,6 +1154,27 @@ programs leave that code out */
 #define N64_COLOURS 18
 extern const long n64_profile_color_table[N64_COLOURS];
 extern const char n64_colour_names[N64_COLOURS][7];
+/* the players' names: the bots' list (port/n64/game/n64_bot_names.h), up
+to 11 letters (the most a Halo player's name holds). N64_PLAYER_NAMES:
+chosen on the game setup page, kept in the EEPROM, the players' in local
+games -- not on the campaign and online cartridges, as the colours. The
+list's count, the index-th name (n64_bots_stub.c) */
+#define N64_PLAYER_NAMES N64_PLAYER_COLOURS
+int n64_player_name_count(void);
+const char *n64_player_name(int index);
+/* whether a player of the game being set up or played holds the index-th
+name: then no bot takes it (n64_game.c) */
+int n64_game_name_held(int index);
+/* the name the index-th player on the controllers chose, in the list's
+case; NULL: none (PLAYER and the port's number), an online game, a
+campaign (n64_game.c) */
+const char *n64_game_player_name(long index);
+/* a colour, 0xRRGGBB, as the k-th player after the first who share it in
+a game without teams has it (k 0: as it is): its hue turned +20, -20, +40
+degrees; white, black and gray, whose hue cannot move, a step lighter or
+darker (n64_game.c). The players' Spartans (n64_game_player_shade), their
+setup cards and the pause scoreboard's swatches */
+unsigned long n64_colour_shade(unsigned long rgb, int k);
 
 /* ---------- the HUD (n64_hud.c): drawn by the game's own HUD code
 (port/n64/game/n64_hud_game.c passes its quads, text and blips on).
@@ -1159,11 +1266,11 @@ int n64_hud_text_height(void);
 int n64_hud_text_metrics(int *ascent, int *descent, int *top);
 float n64_hud_text_squeezed(int x, int y, unsigned long color, const char *text, float scale);
 /* the controller's button named label (A, B or START) as the pause screens
-draw it (n64_hud.c hud_button: A a blue round button, B a green one, START
-a red one with round ends, its name on it in white), in the screen's pixels
-from x, around the capitals of HUD text whose baseline is at y, up to 2
-lines over and under them but inside the lines top to bottom; alpha (0 to
-1) fades it. Its width on the screen; with draw 0, only that (0 without the
+draw it (n64_icons.c n64_icon_round: A a blue round button, B a green
+one, START a red one with round ends, its name on it in white), in the
+screen's pixels from x, around the capitals of HUD text whose baseline is at
+y, up to 2 lines over and under them but inside the lines top to bottom;
+alpha (0 to 1) fades it. Its width on the screen; with draw 0, only that (0 without the
 HUD font: no button) */
 float n64_hud_button(float x, int y, int top, int bottom, const char *label, float alpha, int draw);
 void n64_hud_fill(float x0, float y0, float x1, float y1, unsigned long argb);
@@ -1355,6 +1462,9 @@ void n64_uncached_arena_end(void);
 int n64_hud64_arena_owns(const void *block);
 void n64_hud64_arena_give_back(void *block);
 void n64_module_free(void *module);
+/* a module given a home of the caller's (n64_module_load_into) let go of
+with its home, which is the caller's to reuse: nothing freed */
+void n64_module_forget(void *module);
 /* as n64_module_load, but only into room the heap has: nothing is dropped
 or given back for it (the projectiles' module, which gives way to all) */
 void *n64_module_load_spare(const char *path, const char *name, unsigned long margin, void **address);
@@ -1369,8 +1479,9 @@ struct n64_score_row
 	short kills, deaths;
 	signed char team; /* 0 red, 1 blue; -1 without teams */
 	unsigned char human;
-	/* without teams, the Spartan's colour: Halo's colour + 1 (0 none) */
-	unsigned char colour;
+	/* without teams, the Spartan's colour: Halo's colour + 1 (0 none), and
+	its shade (n64_colour_shade's k) */
+	unsigned char colour, shade;
 };
 
 #define N64_SCORE_ROWS 16
