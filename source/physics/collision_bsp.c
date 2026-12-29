@@ -1478,6 +1478,7 @@ static boolean n64_sphere_batch_test_sphere(
 				data->projection_axis,
 				data->projection_sign,
 				&data->center2d);
+			data->reference_plane = surface->plane_designator;
 			bsp2d_test_sphere_recursive(data, surface->root_index);
 		}
 	}

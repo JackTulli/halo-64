@@ -182,6 +182,15 @@ static const struct object_memory_release_function object_memory_release_procs[3
 };
 static long *object_name_list = NULL;
 static struct memory_pool *object_memory_pool = NULL;
+#ifdef HALO_PORT_OBJECT_MEMORY_BY_MAP
+/* what this map's object memory has less than OBJECT_MEMORY_POOL_SIZE
+(n64_object_memory_new); counted as free where garbage collection asks, so
+that it starts and ends at the same used size with either */
+static long n64_object_memory_left_out = 0;
+#define OBJECT_MEMORY_LEFT_OUT n64_object_memory_left_out
+#else
+#define OBJECT_MEMORY_LEFT_OUT 0
+#endif
 static struct object_globals *object_globals = NULL;
 
 boolean debug_objects_names;
@@ -658,7 +667,7 @@ void objects_information_get(
 		i++;
 	}
 	
-	information->used_memory = 1.f - (real)memory_pool_get_contiguous_free_size(object_memory_pool) / (real)OBJECT_MEMORY_POOL_SIZE;
+	information->used_memory = 1.f - (real)(memory_pool_get_contiguous_free_size(object_memory_pool)+OBJECT_MEMORY_LEFT_OUT) / (real)OBJECT_MEMORY_POOL_SIZE;
 	
 	return;
 }
@@ -1241,7 +1250,9 @@ void objects_initialize(
 	if (!game_in_editor())
 	{
 		object_header_data = game_state_data_new("object", MAXIMUM_OBJECTS_PER_MAP, sizeof(struct object_header_datum));
+#ifndef HALO_PORT_OBJECT_MEMORY_BY_MAP
 		object_memory_pool = game_state_memory_pool_new("objects", OBJECT_MEMORY_POOL_SIZE);
+#endif
 	}
 	else
 	{
@@ -1254,7 +1265,9 @@ void objects_initialize(
 #endif
 		object_memory_pool = memory_pool_new("objects", OBJECT_MEMORY_POOL_SIZE*5);
 	}
+#ifndef HALO_PORT_OBJECT_MEMORY_BY_MAP
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 216, object_header_data && object_memory_pool);
+#endif
 
 	object_globals = (struct object_globals *)game_state_malloc("object globals", NULL, sizeof(*object_globals));
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 219, object_globals);
@@ -1271,9 +1284,57 @@ static void n64_clustered_projectiles_forget(
 	void);
 #endif
 
+#ifdef HALO_PORT_OBJECT_MEMORY_BY_MAP
+/* The objects' memory is a block of the heap, taken at a map's start, before
+the level's and the models', and given back as the map is unloaded (game.c):
+what a small match does not need goes to the HUD and the models (n64_game.c
+has the rule). A map that starts again keeps its block. If there is no room
+for the larger, the smaller is taken. */
+static void n64_object_memory_new(
+	void)
+{
+	extern long n64_game_object_memory_size(long most, long least);
+	extern void n64_fatal(char const *text);
+
+	if (!object_memory_pool)
+	{
+		long const least = OBJECT_MEMORY_POOL_SIZE - OBJECT_MEMORY_RESERVE;
+		long size = n64_game_object_memory_size(OBJECT_MEMORY_POOL_SIZE, least);
+
+		object_memory_pool = memory_pool_new("objects", size);
+		if (!object_memory_pool && size > least)
+		{
+			size = least;
+			object_memory_pool = memory_pool_new("objects", size);
+			error(_error_silent, "n64: no room for the larger object memory: %ld KB", size / 1024);
+		}
+		if (!object_memory_pool)
+			n64_fatal("no memory for the objects");
+		n64_object_memory_left_out = OBJECT_MEMORY_POOL_SIZE - size;
+	}
+
+	return;
+}
+
+void objects_free_memory(
+	void)
+{
+	if (object_memory_pool)
+	{
+		memory_pool_delete(object_memory_pool);
+		object_memory_pool = NULL;
+	}
+
+	return;
+}
+#endif
+
 void objects_initialize_for_new_map(
 	void)
 {
+#ifdef HALO_PORT_OBJECT_MEMORY_BY_MAP
+	n64_object_memory_new();
+#endif
 #ifdef HALO_N64
 	{
 		/* (a picture counts its views as it is drawn, and a match runs a few
@@ -3047,6 +3108,13 @@ void object_compute_node_matrices(
 		TEST_FLAG(_object_mask_cannot_interpolate, object->object.type) ?
 		cannot_interpolate_node_orientations_storage :
 		(real_orientation *)N64_OBJECT_BLOCK(object, node_orientations);
+	if (object->object.type == _object_type_biped)
+	{
+		/* (its last pose's matrices are still there: port/n64/game/n64_body_smooth.c) */
+		extern void n64_body_pose_made(long object_index, struct object_datum const *object, real_matrix4x3 const *nodes);
+
+		n64_body_pose_made(object_index, object, object_nodes);
+	}
 
 	/* (this pose waits no longer) */
 	if (TEST_FLAG(_object_mask_device, object->object.type))
@@ -5509,11 +5577,11 @@ void objects_garbage_collection(
 	{
 		garbage_collect_mode = _garbage_collect_everything;
 	}
-	else if (memory_pool_get_contiguous_free_size(object_memory_pool)<=GARBAGE_LIMIT_FREE_MEMORY_CRITICAL)
+	else if (memory_pool_get_contiguous_free_size(object_memory_pool)+OBJECT_MEMORY_LEFT_OUT<=GARBAGE_LIMIT_FREE_MEMORY_CRITICAL)
 	{
 		memory_pool_compact(object_memory_pool);
 		
-		if (memory_pool_get_contiguous_free_size(object_memory_pool)<=GARBAGE_LIMIT_FREE_MEMORY_TRIGGER)
+		if (memory_pool_get_contiguous_free_size(object_memory_pool)+OBJECT_MEMORY_LEFT_OUT<=GARBAGE_LIMIT_FREE_MEMORY_TRIGGER)
 		{
 			garbage_collect_mode = _garbage_collect_for_space;
 		}
@@ -5552,7 +5620,7 @@ void objects_garbage_collection(
 					FALSE,
 					"#%d objects using 0x%x bytes (0x%x contiguous free)",
 					object_header_data->actual_count,
-					OBJECT_MEMORY_POOL_SIZE - memory_pool_get_free_size(object_memory_pool),
+					OBJECT_MEMORY_POOL_SIZE - OBJECT_MEMORY_LEFT_OUT - memory_pool_get_free_size(object_memory_pool),
 					memory_pool_get_contiguous_free_size(object_memory_pool));
 			}
 
@@ -5596,7 +5664,7 @@ void objects_garbage_collection(
 					break;
 				case _garbage_collect_for_space:
 					should_collect =
-						memory_pool_get_free_size(object_memory_pool)>=GARBAGE_LIMIT_FREE_MEMORY_TRIGGER &&
+						memory_pool_get_free_size(object_memory_pool)+OBJECT_MEMORY_LEFT_OUT>=GARBAGE_LIMIT_FREE_MEMORY_TRIGGER &&
 						MAXIMUM_OBJECTS_PER_MAP-object_header_data->count>=GARBAGE_LIMIT_FREE_OBJECTS_TARGET;
 					break;
 				default:
@@ -5681,7 +5749,7 @@ void objects_garbage_collection(
 				{
 				case _garbage_collect_for_space:
 				{
-					long free_size = memory_pool_get_contiguous_free_size(object_memory_pool);
+					long free_size = memory_pool_get_contiguous_free_size(object_memory_pool)+OBJECT_MEMORY_LEFT_OUT;
 					long free_objects = MAXIMUM_OBJECTS_PER_MAP-object_header_data->count;
 					boolean debug_slots_free = FALSE;
 
@@ -5839,6 +5907,8 @@ void objects_garbage_collection(
 
 
 #ifdef HALO_N64
+extern boolean n64_shield_scenery; /* (damage.c) */
+
 /* an object that waits for something else to change it: an item lying at
 rest (its update only keeps it so -- item physics runs while it is not at
 rest, and whatever moves it clears that first), an empty vehicle at rest
@@ -5859,7 +5929,18 @@ static boolean n64_object_idle(
 	if (TEST_FLAG(_object_mask_item, header->type))
 		return TEST_FLAG(object->object.flags, _object_at_rest_bit) && !n64_object_holstered(header);
 	if (header->type == _object_type_scenery)
+	{
+		/* (a shield stand is not while its hit still shows or its shield is
+		down or fills: both ran at a quarter speed, the red for 8 seconds
+		and the shield down for 28. No other scenery has a shield: one flag
+		tested on a map without a stand) */
+		if (n64_shield_scenery && object->object.maximum_shield_vitality > 0.f &&
+			(object->object.shield_damage_decay_timer != NONE || object->object.shield_vitality < 1.f))
+		{
+			return FALSE;
+		}
 		return object->object.animation.animation_graph_index == NONE;
+	}
 	if (header->type == _object_type_vehicle && TEST_FLAG(object->object.flags, _object_at_rest_bit))
 	{
 		long child_index;

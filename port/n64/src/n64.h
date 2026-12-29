@@ -85,6 +85,10 @@ void n64_map_give_back(void);
 /* bytes of the maps' home that the map's image no longer takes, for the
 level's geometry (n64_game.c); NULL if there are not so many */
 void *n64_map_held_take(unsigned long size);
+/* the bytes of the maps' home that the map's image left out, for the display's
+buffers: how many there are, and taken from or given back to them (n64_game.c) */
+unsigned long n64_map_held(void);
+void n64_map_held_lend(long size);
 void n64_map_take_back(int last);
 void *n64_map_given(unsigned long *size);
 void n64_display_set_home(void *start, unsigned long size);
@@ -137,9 +141,13 @@ struct n64_pad
 	adapter (libdragon's JOYPAD_STYLE_GCN), whose C-stick, analog triggers
 	and X and Y are below; 0 on an N64 controller */
 	unsigned char style;
-	unsigned char analog_l, analog_r; /* 0 let go, about 200 all the way in (from the trigger's origin) */
+	unsigned char travel_l, travel_r; /* 0 let go, about 200 all the way in (from the trigger's origin), 255 clicked */
 	signed char stick_x, stick_y;
-	unsigned short buttons; /* N64_BUTTON_* (a GameCube controller's L and R: the triggers' clicks) */
+	/* N64_BUTTON_* (a GameCube controller's L and R: the triggers' clicks):
+	buttons, for what a press does: down now or pressed since the last frame
+	(n64_presses.h); held, for what goes on while a button is down (walking,
+	looking): down in the newest read */
+	unsigned short buttons, held;
 	signed char cstick_x, cstick_y; /* about -76 to 76, from the C-stick's origin */
 };
 
@@ -176,6 +184,11 @@ void n64_particles_reserve(void);
 void n64_hud_release(void);
 void n64_particles_release(void);
 
+/* a game's frame: what n64_input_get gives until the next, each press since
+the last frame given once (xdk_input.c alone asks: once a frame) */
+void n64_input_frame(void);
+/* the newest read, for the sticks and n64_input_get's held, and the presses
+up to now (a frame's buttons stay as they are) */
 void n64_input_poll(void);
 void n64_input_get(int port, struct n64_pad *pad);
 /* a GameCube controller in a port (on a passive adapter: the game reads it
@@ -184,14 +197,17 @@ int n64_input_gamecube(int port);
 /* the scheme a port plays: N64_SCHEME_GAMECUBE with a GameCube controller,
 else its N64 scheme */
 int n64_controls_scheme(int port);
-/* the buttons pressed on a port since this was last asked (N64_BUTTON_*:
-START, A, B and D-pad, gathered at every n64_input_poll, so that a press between
-two frames is not missed), and all of them forgotten */
+/* the buttons pressed on a port since this was last asked, for the menus
+(N64_BUTTON_*; n64_input_take_raw: as libdragon's joypad_buttons_t), and every
+press that nobody has been given yet forgotten, the game's too (made while
+nobody could act: a loading screen, a pause) */
 unsigned short n64_input_take_pressed(int port);
+unsigned short n64_input_take_raw(int port);
 void n64_input_clear_pressed(void);
 /* the game's gamepads read as untouched (xdk_input.c): while the pause
-menu is up */
+menu is up, and as N64_INPUT_LOADING from a map's load to its first frame */
 extern int n64_input_blocked;
+#define N64_INPUT_LOADING 2
 /* the Rumble Pak (n64_input.c): a frame's motor speeds (0-1, Halo's heavy
 and light motors), from XInputSetState; whether a port has one; the
 menu's buzz (frames) and its frame (every motor off but that) */
@@ -372,6 +388,13 @@ struct n64_view
 	set: a bit per cluster), or NULL for all of them */
 	short cluster_count;
 	const unsigned long *visible_clusters;
+	/* the game's time in ticks: a ground mist drifts by it, so that it stands
+	still when the game does */
+	long tick;
+	/* the drawn eye and all about it that the near plane may cut is open air
+	(only asked for with a level that has a sight table:
+	n64_render_level_has_sight): the table holds from there */
+	short eye_open;
 };
 
 /* An object drawn away from where the game keeps it (n64_vehicle_smooth.c:
@@ -379,12 +402,25 @@ a vehicle between its physics steps, and what rides it). Each node is
 turned by turn (rows; only if turns) about pivot, then moved by move. The
 vehicle's own nodes in held_nodes[g] (a gunned turret, held on its aim)
 are moved by held_move[g] alone. Draw only: the game's matrices stay as
-they are. */
+they are. A body between its poses (n64_body_smooth.c) is turned about the
+vertical alone (turns N64_MOTION_LEVEL), and its legs' joints first go on
+by themselves (legs) */
 #define N64_MOTION_GROUPS 4
+#define N64_MOTION_LEVEL 2
+#define N64_LEG_NODES 6
+struct n64_leg_motion
+{
+	/* hip, knee, ankle of each leg: a bit each, the nodes, how far each goes
+	on, and the small turn (an axis as long as its angle) of the bone under it */
+	unsigned long nodes[2];
+	signed char node[N64_LEG_NODES];
+	float on[N64_LEG_NODES][3], bend[N64_LEG_NODES][3];
+};
 struct n64_motion
 {
 	float turn[9], pivot[3], move[3];
 	int turns;
+	const struct n64_leg_motion *legs;
 	int held_count;
 	unsigned long held_nodes[N64_MOTION_GROUPS][2];
 	float held_move[N64_MOTION_GROUPS][3];
@@ -400,6 +436,9 @@ by motion, by group's rule, until NULL: set around one object's draw. The
 game's matrices are not changed; its bounding sphere stays the game's (a
 view culls by the game's places and eye, n64_render_view_cull_eye) */
 void n64_render_set_motion(const struct n64_motion *motion, int group);
+/* the same with a motion that find gives for its number, asked for only if
+the object is drawn: one out of the view costs nothing */
+void n64_render_find_motion(const struct n64_motion *(*find)(int number), int number, int group);
 /* point p (world units) moved as a rider's point by motion (group: a held
 group's move alone, else turned and moved) */
 void n64_motion_point(const struct n64_motion *motion, int group, const float *p, float *out);
@@ -410,14 +449,14 @@ left, up, position; world units), the permutation of each region, and its
 bounding sphere */
 struct n64_object
 {
+	/* (first, 16 bytes together: all that n64_render_sift reads) */
+	float center[3];
+	float radius;
 	short model_tag_index;
 	short node_count;
 	const float *node_matrices;
 	const unsigned char *region_permutations;
-	unsigned char region_count : 7; /* (at most MAXIMUM_REGIONS_PER_OBJECT, 8) */
-	/* a biped: what is hardest to see from afar (n64_horizon.h
-	horizon_widened) */
-	unsigned char biped : 1;
+	unsigned char region_count; /* (at most MAXIMUM_REGIONS_PER_OBJECT, 8) */
 	/* the shield's flare: its strength, 0 (none) to 255 -- Halo's own value
 	for a biped whose plasma modifier shader glows (n64_render_game.c), its
 	colour given just before (n64_render_set_flare_color) */
@@ -427,8 +466,6 @@ struct n64_object
 	640x480 picture (its tag's lowest cutoff); 0: none */
 	unsigned char least_pixels;
 	unsigned long head_mask[2];
-	float center[3];
-	float radius;
 	/* a player's colour (where the model's textures take it), else white */
 	unsigned char tint[4];
 	/* the object (non-zero, the same in every view of a frame: its node
@@ -451,7 +488,15 @@ struct n64_object
 	/* a projectile's (a rocket, a needle, a grenade in flight): its model
 	loaded only into room no other model and no margin uses, never by
 	dropping another model (n64_render.c load_model) */
-	unsigned char lowest;
+	unsigned char lowest : 1;
+	/* a biped: its feet show the ground mist it stands in (n64_render.c
+	draw_mist_feet), and from afar it is what is hardest to see (n64_horizon.h
+	horizon_widened) */
+	unsigned char biped : 1;
+	/* scenery, a device, or a weapon, equipment or garbage that nobody holds:
+	alone what the sight table's pieces may hide (n64_render.c object_hidden).
+	0 where that is not known: in an online game, in the menu */
+	unsigned char still : 1;
 };
 #define N64_TIER_FIRST_PERSON 0
 #define N64_TIER_ACTOR 1
@@ -481,6 +526,9 @@ int n64_render_speed_known(void);
 /* the game's local players (before its level loads: the model cache's tiers) */
 void n64_render_set_players(int count);
 int n64_render_load_level(const char *map_name, int low);
+/* the level loaded has a sight table: the batches that open air sees, by
+place (tools/n64/level_sight.py) */
+int n64_render_level_has_sight(void);
 void n64_render_frame_begin(void);
 /* before n64_render_view: the next view's w normalisation from this depth
 range (world units, near + far) instead of its planes' (the title's scene,
@@ -497,6 +545,11 @@ its eye and, from there, the four corners of the bit's far end (the lower two,
 the upper two), in the world's units; 0 in doubt */
 int n64_render_level_clear(const float eye[3], const float corners[4][3]);
 /* after n64_render_view: objects in that view */
+/* a view's first look at many objects, before n64_render_object: a bit in
+kept[] (32 an element, the first the lowest) for each that may be in the view;
+one without it is not. first: the first one's center and radius, 16 bytes in a
+row; stride: bytes to the next one's */
+void n64_render_sift(const float *first, int stride, int count, unsigned long *kept);
 /* returns whether it is in the view (not culled) */
 int n64_render_object(const struct n64_object *object);
 /* before a frame's views draw its objects, each object of an attachment
@@ -843,6 +896,16 @@ int n64_render_shield_flare(void);
 /* the colour (0xRRGGBB) of the next object's flare, before
 n64_render_object */
 void n64_render_set_flare_color(unsigned long rgb);
+/* (the game's: of a body's left and right leg the shin's node and the foot's,
+for the mist on them; -1: none; up: a place p in the node is up[0] x p.x +
+up[1] x p.y + up[2] x p.z + up[3] high in the model at rest; key: its
+n64_object.key) */
+struct n64_foot_node { short node; float up[4]; };
+void n64_render_body_feet(unsigned long key, struct n64_foot_node nodes[2][2]);
+
+/* (the game's: a Covenant shield's colour now, 0xRRGGBB, asked for where a
+view draws one; object_index: n64_object.key) */
+unsigned long n64_shield_color(unsigned long object_index);
 /* SCREEN CHEAT: a hidden body's flare alone, no body drawn
 (n64_render_object's result) */
 int n64_render_object_flare_only(const struct n64_object *object);

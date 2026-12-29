@@ -565,6 +565,14 @@ static short n64_biped_movement_step(long biped_index, int interval, long now)
 	held->skipped = FALSE;
 	return step;
 }
+/* whether a body did not move on its last tick (port/n64/game/n64_body_smooth.c) */
+int n64_biped_movement_held(long biped_index)
+{
+	struct n64_biped_held_movement const *held =
+		&n64_biped_held[DATUM_INDEX_TO_ABSOLUTE_INDEX(biped_index) & (HALO_PORT_MAXIMUM_OBJECTS_PER_MAP - 1)];
+
+	return held->biped_index == biped_index && held->skipped;
+}
 #define BIPED_STEP n64_biped_step
 #else
 #define BIPED_STEP 1.f
