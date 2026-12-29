@@ -1,0 +1,900 @@
+"""The sight tables' tool (level_sight/sight_table.c) on made-up levels: two
+rooms with a thick wall between them, with and without a door; a room with a
+thin deck in it."""
+import itertools
+import math
+import os
+import random
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from .level_sight import (AT_REST, MODEL_SCALE, NO_GROUND, PACKED_STEPS, Level, air_batches, boxes_about, build_tool,
+                          cropped, fits, ground_squares, item_box, model_boxes, objects_part, packed, packed_rows,
+                          piece_box, table_end)
+from .models import transform_point
+
+ROOM_A, WALL_A, ROOM_B = range(3)
+TRANSPARENT = 1
+AIR = -(1 << 31)
+SOLID = -1
+
+
+def quad(axis, at, towards, low, high):
+    """a wall at `at` on an axis, seen from its `towards` side: two triangles"""
+    u, v = (axis + 1) % 3, (axis + 2) % 3
+    corners = []
+    for a, b in ((low[0], low[1]), (high[0], low[1]), (high[0], high[1]), (low[0], high[1])):
+        point = [0.0] * 3
+        point[axis], point[u], point[v] = at, a, b
+        corners.append(tuple(point))
+    if towards < 0:
+        corners.reverse()
+    return [(corners[0], corners[1], corners[2]), (corners[0], corners[2], corners[3])]
+
+
+def level(door, wall_flags=0, air=()):
+    """sight_table.c's input: rooms of 16 x 16 x 6, x 0 to 16 and 20 to 36;
+    air: boxes of it, batches of their own"""
+    planes = [(1, 0, 0, 0), (1, 0, 0, 36), (0, 1, 0, 0), (0, 1, 0, 16), (0, 0, 1, 0), (0, 0, 1, 6), (1, 0, 0, 16),
+              (1, 0, 0, 20), (0, 1, 0, 6), (0, 1, 0, 10), (0, 0, 1, 4)]
+    nodes = [(0, SOLID, 1), (1, 2, SOLID), (2, SOLID, 3), (3, 4, SOLID), (4, SOLID, 5), (5, 6, SOLID), (6, AIR, 7),
+             (7, 8 if door else SOLID, AIR + 1), (8, SOLID, 9), (9, 10, SOLID), (10, AIR + 2, SOLID)]
+    walls = []
+    for batch, x0, x1 in ((ROOM_A, 0, 16), (ROOM_B, 20, 36)):
+        walls += [(batch, *w) for w in ((1, 0, 1, (0, x0), (6, x1), 2), (1, 16, -1, (0, x0), (6, x1), 3),
+                                        (2, 0, 1, (x0, 0), (x1, 16), 4), (2, 6, -1, (x0, 0), (x1, 16), 5))]
+    walls += [(ROOM_A, 0, 0, 1, (0, 0), (16, 6), 0), (ROOM_B, 0, 36, -1, (0, 0), (16, 6), 1)]
+    for batch, x, towards, plane in ((WALL_A, 16, -1, 6), (ROOM_B, 20, 1, 7)):
+        if door:
+            walls += [(batch, 0, x, towards, *w, plane) for w in (((0, 0), (6, 6)), ((10, 0), (16, 6)), ((6, 4), (10, 6)))]
+        else:
+            walls.append((batch, 0, x, towards, (0, 0), (16, 6), plane))
+    if door:
+        walls += [(ROOM_A, 1, 6, 1, (0, 16), (4, 20), 8), (ROOM_A, 1, 10, -1, (0, 16), (4, 20), 9),
+                  (ROOM_A, 2, 0, 1, (16, 6), (20, 10), 4), (ROOM_A, 2, 4, -1, (16, 6), (20, 10), 10)]
+    return pack(walls, walls, planes, nodes, 3, (8, 8, 0), wall_flags, air)
+
+
+def deck(drawn_edge):
+    """a room of 16 x 16 x 6, a deck 3 to 3.2 high in it for x 0 to 8, drawn as
+    far as drawn_edge. Batches: the room, the deck, the floor's x 7 to 7.96"""
+    planes = [(1, 0, 0, 0), (1, 0, 0, 16), (0, 1, 0, 0), (0, 1, 0, 16), (0, 0, 1, 0), (0, 0, 1, 6), (1, 0, 0, 8),
+              (0, 0, 1, 3.2), (0, 0, 1, 3)]
+    nodes = [(0, SOLID, 1), (1, 2, SOLID), (2, SOLID, 3), (3, 4, SOLID), (4, SOLID, 5), (5, 6, SOLID), (6, 7, AIR),
+             (7, 8, AIR + 1), (8, AIR + 2, SOLID)]
+
+    def walls(edge):
+        return [(0, 0, 0, 1, (0, 0), (16, 6), 0), (0, 0, 16, -1, (0, 0), (16, 6), 1), (0, 1, 0, 1, (0, 0), (6, 16), 2),
+                (0, 1, 16, -1, (0, 0), (6, 16), 3), (0, 2, 6, -1, (0, 0), (16, 16), 5), (0, 2, 0, 1, (0, 0), (7, 16), 4),
+                (0, 2, 0, 1, (7.96, 0), (16, 16), 4), (2, 2, 0, 1, (7, 0), (7.96, 16), 4), (1, 2, 3.2, 1, (0, 0), (edge, 16), 7),
+                (1, 2, 3, -1, (0, 0), (edge, 16), 8), (1, 0, edge, 1, (0, 3), (16, 3.2), 6)]
+    return pack(walls(drawn_edge), walls(8), planes, nodes, 3, (2, 8, 3.2))
+
+
+def pack(drawn, solid, planes, nodes, leaves, start, second_flags=0, air=()):
+    """drawn and solid: (batch, axis, at, towards, low, high, plane) each"""
+    def triangles_of(walls):
+        made = [(batch, triangle, plane * 2 + (towards < 0)) for batch, axis, at, towards, low, high, plane in walls
+                for triangle in quad(axis, at, towards, low, high)]
+        return sorted(made, key=lambda t: t[0])
+
+    def points(made):
+        return struct.pack(f"<{len(made) * 9}f", *(v for _, triangle, _ in made for point in triangle for v in point))
+    triangles, surfaces = triangles_of(drawn), triangles_of(solid)
+    air_flags = []
+    for i, (flags, _, faces) in enumerate(air_batches([[v * 64 for v in box] for box in air])):
+        air_flags.append(flags)
+        triangles += [(3 + i, [[v / 64 for v in point] for point in face], None) for face in faces]
+    batches = 3 + len(air_flags)
+    boxes = []
+    for batch in range(batches):
+        own = [point for owner, triangle, _ in triangles if owner == batch for point in triangle]
+        boxes += [int(min(p[k] for p in own) * 64) for k in range(3)] + [int(max(p[k] for p in own) * 64) for k in range(3)]
+    return (struct.pack("<4sI8i", b"SGT1", 0x1234, len(triangles), batches, len(nodes), len(planes), leaves, 1, len(surfaces), 0) +
+            points(triangles) + struct.pack(f"<{len(triangles)}H", *(t[0] for t in triangles)) +
+            struct.pack(f"<{batches}H", 0, second_flags, 0, *air_flags) + struct.pack(f"<{len(boxes)}h", *boxes) +
+            struct.pack(f"<{len(nodes) * 3}i", *(v for n in nodes for v in n)) +
+            struct.pack(f"<{len(planes) * 4}f", *(v for p in planes for v in p)) + struct.pack("<3f", *start) +
+            points(surfaces) + struct.pack(f"<{len(surfaces)}i", *(side for _, _, side in surfaces)))
+
+
+NEEDS_COMPILER = unittest.skipUnless(shutil.which(os.environ.get("CC", "cc")), "needs a C compiler")
+
+
+def unpacked(rows, row, size):
+    """a packed row as the game reads it (sight_unpack)"""
+    out, back = [0] * size, 1
+    while back:
+        at, = struct.unpack_from(">H", rows, row * 2)
+        back, differs, at = rows[at], rows[at + 1:], at + 1 + (size + 7) // 8
+        row -= back
+        for i in range(size):
+            if differs[i // 8] >> 7 - i % 8 & 1:
+                out[i] ^= rows[at]
+                at += 1
+    return bytes(out)
+
+
+def rows_at(table, eye):
+    """the level's row and the objects' that the game finds for an eye in a
+    table of version 2 or 3 (level_sight_row), or None"""
+    version, = struct.unpack_from(">H", table, 4)
+    origin, per_unit = struct.unpack_from(">3f", table, 12), struct.unpack_from(">3f", table, 24)
+    *cells, count, size, packed_bytes = struct.unpack_from(">6H", table, 36)
+    cell, total = 0, cells[0] * cells[1] * cells[2]
+    for k in range(3):
+        place = (eye[k] - origin[k]) * per_unit[k]
+        if not 0 <= place < cells[k]:
+            return None
+        cell = cell * cells[k] + int(place)
+    if not table[48 + cell]:
+        return None
+
+    def row(first, i, length):
+        return unpacked(table[first:], i, length) if version == 3 else table[first + i * length:first + (i + 1) * length]
+
+    first = 48 + total + (total % 2 if version == 3 else 0)
+    part = first + (packed_bytes if version == 3 else count * size) + 3 & ~3
+    pieces, _, object_rows, object_size = struct.unpack_from(">4H", table, part)
+    words = (total + 31) // 32
+    bits = struct.unpack_from(f">{words}I", table, part + 28)
+    before = part + 28 + 4 * words + 12 * pieces + 6 * table[part + 20] * table[part + 21]
+    i = struct.unpack_from(">H", table, before + cell // 32 * 2)[0] + bin(bits[cell // 32] >> 31 - cell % 32 >> 1).count("1")
+    return row(first, table[48 + cell] - 1, size), \
+        row(before + 2 * words, i, object_size) if bits[cell // 32] >> 31 - cell % 32 & 1 else None
+
+
+class RowsTests(unittest.TestCase):
+    def same_rows(self, whole, other):
+        """an eye in the middle of each cell, and of those around them all"""
+        cells, found = struct.unpack_from(">3H", whole, 36), 0
+        origin, per_unit = struct.unpack_from(">3f", whole, 12), struct.unpack_from(">3f", whole, 24)
+        for cell in itertools.product(*(range(-1, count + 1) for count in cells)):
+            eye = [origin[k] + (cell[k] + 0.5) / per_unit[k] for k in range(3)]
+            rows = rows_at(whole, eye)
+            self.assertEqual(rows_at(other, eye), rows)
+            found += rows is not None
+        self.assertEqual(found, sum(row != 0 for row in whole[48:48 + cells[0] * cells[1] * cells[2]]))
+
+
+class PackedTests(unittest.TestCase):
+    def test_rows(self):
+        chance = random.Random(4)
+        rows = [bytes(60)]
+        for i in range(300):
+            row = bytearray(chance.choice(rows[-20:]))
+            for _ in range(chance.randrange(4)):
+                row[chance.randrange(60)] = chance.randrange(256)
+            rows.append(bytes(row))
+        made = packed_rows(rows)
+        self.assertLess(len(made), len(rows) * 60 / 3)
+        self.assertEqual([unpacked(made, i, 60) for i in range(len(rows))], rows)
+
+    def test_steps(self):
+        """a row that differs from the one before it by a byte each time: no
+        long chain of them to go back through"""
+        rows = [bytes([1] * i + [0] * (60 - i)) for i in range(60)]
+        made = packed_rows(rows)
+        for row in range(60):
+            steps = 0
+            while back := made[struct.unpack_from(">H", made, row * 2)[0]]:
+                row, steps = row - back, steps + 1
+            self.assertLessEqual(steps, PACKED_STEPS)
+        self.assertEqual(packed_rows([]), b"")
+
+
+def scattered_table(check=1234):
+    """a table of 70 batches and 4 boxes with a grid of 5 x 6 x 40 cells, people
+    in 3 x 2 x 34 of them; and its objects' part alone"""
+    chance, cells = random.Random(6), (5, 6, 40)
+    rows, object_rows = [bytes(chance.randrange(256) for _ in range(9)) for _ in range(20)], []
+    grid, words, befores = bytearray(5 * 6 * 40), [0] * 38, []
+    for cell in range(len(grid)):
+        if not cell % 32:
+            befores.append(len(object_rows))
+        x, y, z = cell // 240, cell // 40 % 6, cell % 40
+        if cell in (1 * 240 + 3 * 40 + 4, 3 * 240 + 4 * 40 + 37) or \
+                1 <= x <= 3 and 3 <= y <= 4 and 4 < z < 37 and chance.random() < 0.4:
+            grid[cell] = chance.randrange(20) + 1
+            # (a cell without a row of the objects sees all of them)
+            if z != 4 and chance.random() < 0.8:
+                words[cell // 32] |= 1 << 31 - cell % 32
+                object_rows.append(bytes(chance.randrange(256) for _ in range(1)))
+    whole = b"H64V" + struct.pack(">HHI6f3H3H", 2, 70, check, -7.3, 11.9, -0.7, 0.25, 0.25, 0.5, *cells, 20, 9, 0) + grid + b"".join(rows)
+    objects = struct.pack(">4H3f2B6x", 3, 1, len(object_rows), 1, 1.0, 2.0, 0.1, 2, 1) + struct.pack(">38I", *words) + \
+        bytes(range(3 * 12)) + struct.pack(">2hH2hH", -5, 90, 3, 0, 0, NO_GROUND) + struct.pack(">38H", *befores) + b"".join(object_rows)
+    return whole + bytes(-len(whole) % 4) + objects, objects
+
+
+class CroppedTests(RowsTests):
+    def test_the_edges_go(self):
+        """each eye, in the grid, in what is cropped and out of both, finds what
+        it found"""
+        whole, objects = scattered_table()
+        small = cropped(whole)
+        self.assertEqual(struct.unpack_from(">3H", small, 36), (3, 2, 34))
+        self.assertEqual(cropped(small), small)
+        boxes = bytes(range(3 * 12)) + struct.pack(">2hH2hH", -5, 90, 3, 0, 0, NO_GROUND)
+        self.assertIn(boxes, small)
+        self.same_rows(whole, small)
+        # (what the converter puts into the file tree is cropped too)
+        made = packed(whole)
+        self.assertEqual(struct.unpack_from(">3H", made, 36), (3, 2, 34))
+        self.same_rows(whole, made)
+        for table in (small, made):
+            count, size, packed_bytes = struct.unpack_from(">3H", table, 42)
+            part = 48 + 3 * 2 * 34 + (packed_bytes if table is made else count * size) + 3 & ~3
+            self.assertEqual(table[part:part + 28], objects[:28])
+        nobody = whole[:48] + bytes(1200) + whole[1248:].replace(objects[28:28 + 4 * 38], bytes(4 * 38))
+        self.assertEqual(cropped(nobody), nobody)
+
+
+# what the test's program has of n64_render.c around object_hidden: a level of
+# one cell, whose eye sees neither the piece nor the square there
+HIDDEN = r"""
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define FLAG(b) (1 << (b))
+#define TEST_FLAG(flags, bit) (((flags) & (unsigned)FLAG(bit)) != 0)
+#define NONE -1
+@object@
+struct model_record { int node_count; };
+@sight@
+static struct { struct level_sight *sight; struct sight_objects *objects; const uint8_t *objects_seen; uint8_t *object_pieces; } level;
+static struct { int first_person; unsigned long frame_index; } renderer;
+static struct { struct { int boxed; } loaded[1]; } models = { { { 1 } } };
+#define OBJECT_PIECES 1024
+@parts@
+static int object_box(const struct n64_object *object, int model_index, const struct model_record *model, float *low, float *high)
+{
+    for (int k = 0; k < 3; k++)
+    {
+        low[k] = (object->center[k] - object->radius) * 64.f;
+        high[k] = (object->center[k] + object->radius) * 64.f;
+    }
+    return 1;
+}
+@hidden@
+enum { @types@ };
+/* n64_render_game.c: an object of the game played here */
+static void of_the_game(struct n64_object *n64, int type, int held, int solid)
+{
+    struct { struct { int type; } object; } its = { { type } }, *object = &its;
+    struct { struct { struct { long index; } collision_model; } object; } known = { { { solid ? 5 : NONE } } }, *definition = &known;
+    struct { long index; } iterator = { 7 };
+    struct { long ultimate_parent; } its_entry = { held ? 9 : 7 }, *entry = &its_entry;
+
+    @game@
+}
+/* n64_online.c: one that another computer's game sent */
+static void of_an_online_game(struct n64_object *n64)
+{
+    struct { struct n64_object n64; } its, *o = &its;
+    int model = 1;
+
+    memset(&its, 0xFF, sizeof(its));
+    @online@
+    *n64 = its.n64;
+}
+int main(void)
+{
+    static struct level_sight sight;
+    static uint32_t made[64];
+    static uint8_t places[OBJECT_PIECES], seen[1];
+    static const struct model_record model;
+    struct n64_object object;
+    struct sight_piece *piece;
+
+    sight.cells[0] = sight.cells[1] = sight.cells[2] = 1;
+    level.sight = &sight;
+    level.objects = (struct sight_objects *)made;
+    level.objects_seen = seen;
+    level.object_pieces = places;
+    level.objects->piece_count = 1;
+    piece = (struct sight_piece *)sight_pieces();
+    for (int k = 0; k < 3; k++)
+        piece->high[k] = 640;
+    for (int i = 0; i < (TYPES + 1) * 4; i++)
+    {
+        memset(&object, 0xFF, sizeof(object));
+        if (i / 4 < TYPES)
+            of_the_game(&object, i / 4, i >> 1 & 1, i & 1);
+        else
+            of_an_online_game(&object);
+        object.center[0] = object.center[1] = object.center[2] = 5.f;
+        object.radius = 1.f;
+        object.key = 1;
+        object.flare = 0;
+        object.head_node = -1;
+        places[1] = 0;
+        /* (found among the pieces in one picture, only looked at in the next) */
+        renderer.frame_index = 1;
+        object_hidden(&object, 0, &model);
+        renderer.frame_index = 2;
+        printf("%d %d %d\n", i / 4, i >> 1 & 1, object_hidden(&object, 0, &model));
+    }
+    /* a weapon on the ground, and in the next picture in a hand: its piece is
+    still known by its key */
+    of_the_game(&object, _object_type_weapon, 0, 0);
+    places[1] = 0;
+    renderer.frame_index = 1;
+    printf("lying %d\n", object_hidden(&object, 0, &model));
+    of_the_game(&object, _object_type_weapon, 1, 0);
+    renderer.frame_index = 2;
+    printf("picked up %d\n", object_hidden(&object, 0, &model));
+    return 0;
+}
+"""
+
+
+def between(path, first, last, more=0):
+    """a source's text from first up to last (and more characters after)"""
+    text = (Path(__file__).resolve().parents[2] / path).read_text(encoding="latin-1")
+    start = text.index(first)
+    return text[start:text.index(last, start) + more]
+
+
+@NEEDS_COMPILER
+class HiddenObjectTests(unittest.TestCase):
+    def test_the_box_is_where_the_object_is_drawn(self):
+        """the program may draw an object elsewhere than the game has it (between
+        two physics steps: object_motion, which may be looked up only when it is
+        drawn: object_motion_found), or larger than its vertices are stored
+        (scale_shift). Its box has to be there and as large, or one in sight could
+        be left out; two changes that git merges without a conflict can miss that"""
+        render = "port/n64/src/n64_render.c"
+        program = (Path(__file__).resolve().parents[2] / render).read_text(encoding="latin-1")
+        box = between(render, "static int object_box(", "\n}")
+        if "object_motion" in program:
+            with self.subTest("moved"):
+                self.assertTrue("moved_node(" in box, "object_box has to take each node's matrix as it is drawn "
+                                                      "(moved_node, where object_motion is set)")
+        if "object_motion_found" in program:
+            with self.subTest("looked up"):
+                self.assertTrue("object_motion_found();" in box and
+                                box.index("object_motion") == box.index("object_motion_found();"),
+                                "object_box has to look the motion up (object_motion_found) before it asks for object_motion")
+        if "scale_shift" in program:
+            with self.subTest("stored smaller"):
+                self.assertTrue("scale_shift" in box, "object_box has to be as large as the model is drawn (scale_shift)")
+
+    def test_a_model_stored_smaller_has_the_box_it_is_drawn_in(self):
+        """model_boxes: two models of the same vertices, one of them stored at an
+        eighth of its size; each of two nodes"""
+        points = ((-64, 0, 32), (640, 128, 32), (0, -256, -32), (16, 16, 16))
+        vertices = b"".join(struct.pack(">4h", *point, 0) for pair in (0, 2) for point in points[pair:pair + 2] + points[:2])
+        header = bytearray(64)
+        struct.pack_into(">H", header, 10, 2)
+        for at, offset in ((28, 64), (44, 64 + 2 * 40), (48, 64 + 2 * 40 + 12)):
+            struct.pack_into(">I", header, at, offset)
+        models = b"".join(struct.pack(">HBBHHHH16sIIHH", tag, 2, 1, 0, shift, 0, 1, b"stored", len(vertices), 0, 0, 0)
+                          for tag, shift in ((5, 0), (9, 3)))
+        batch = struct.pack(">hHBBHI", 0, 0, 2, 2, 0, 0)
+        segments = struct.pack(">BBBBI", 0, 0, 2, 0, 0) + struct.pack(">BBBBI", 1, 0, 2, 0, 1)
+        with tempfile.TemporaryDirectory() as folder:
+            for path, data in (("levels/made.mdl", bytes(header) + models + batch + segments), ("mdl/stored.bin", vertices)):
+                (Path(folder) / path).parent.mkdir()
+                (Path(folder) / path).write_bytes(data)
+            boxes = model_boxes(folder, "made")
+        as_stored = [[-64, 0, 32, 640, 128, 32], [0, -256, -32, 16, 16, 16]]
+        for tag, size in ((5, 1), (9, 8)):
+            self.assertEqual(boxes[tag], [[v * size / MODEL_SCALE for v in box] for box in as_stored])
+
+    def test_what_a_piece_may_hide(self):
+        """object_hidden, an object of each type wholly in a piece that is not
+        seen: left out are scenery, devices and what lies on the ground; never a
+        body, a vehicle, a projectile, what a unit holds, or anything of an
+        online game, whose objects do not say what they are"""
+        render, game = "port/n64/src/n64_render.c", "port/n64/game/n64_render_game.c"
+        header = "source/objects/object_types.h"
+        types = between(header, "_object_type_biped", "NUMBER_OF_OBJECT_TYPES")
+        names = [name.split("=")[0].strip().replace("_object_type_", "") for name in types.split(",") if name.strip()]
+        source = HIDDEN
+        for name, text in (
+                ("object", between("port/n64/src/n64.h", "struct n64_object\n", "\n\n", 0)),
+                ("sight", between(render, "struct level_sight\n", "};", 2) + between(render, "struct sight_objects\n", "static inline")),
+                ("parts", between(render, "static inline int sight_words(", "/* A packed row") +
+                 between(render, "static inline int in_sight(", "\n}", 2)),
+                ("hidden", between(render, "static int in_piece(", "\n}", 2) + between(render, "static int object_hidden(", "\n}", 2)),
+                ("types", types + "TYPES, " + between(header, "_object_mask_scenery =", "_object_mask_sound_scenery") +
+                 between(header, "_object_mask_device =", "_object_mask_machine")),
+                ("game", between(game, "n64->lowest =", "n64->head_node = -1;")),
+                ("online", between("port/n64/src/n64_online.c", "memset(&o->n64, 0", "o->n64.node_count"))):
+            source = source.replace(f"@{name}@", text)
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "hidden.c").write_text(source, encoding="latin-1")
+            subprocess.run([os.environ.get("CC", "cc"), "-w", "-o", f"{folder}/hidden", f"{folder}/hidden.c", "-lm"], check=True)
+            lines = subprocess.run([f"{folder}/hidden"], check=True, capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual(lines[-2:], ["lying 1", "picked up 0"])
+        lines = lines[:-2]
+        self.assertEqual(len(lines), (len(names) + 1) * 4)
+        left_out = set()
+        for line in lines:
+            kind, held, hidden = map(int, line.split())
+            if hidden:
+                left_out.add((names + ["online"])[kind] + (" held" if held else ""))
+        scenery = {"scenery", "machine", "control", "light_fixture"}
+        self.assertEqual(left_out, {"weapon", "equipment", "garbage"} | scenery | {f"{name} held" for name in scenery})
+
+
+def level_file(batches=70, materials=((3, 0), (4, 2))):
+    """a converted level (level.py LevelBuilder.write) of small batches"""
+    records, vertices, strips = b"", b"", b""
+    for i in range(batches):
+        records += struct.pack(">HBBII6h", i % len(materials), 4, 2, len(vertices) // 32, len(strips), i, 0, 0, i + 64, 64, 64)
+        for x in (i, i + 64):
+            vertices += struct.pack(">3hH3hHII2h2h", x, 0, 0, 7, x, 64, 64, 7, i * 5, i * 9, 1, 2, 3, 4)
+        strips += struct.pack(">HHI4H", 4, 0, 0, 0, 1, 2, 3)
+    offsets = [68]
+    for size in (4 * len(materials), len(records), len(vertices)):
+        offsets.append(offsets[-1] + size + 15 & ~15)
+    material_at, batches_at, vertices_at, strips_at = offsets
+    out = struct.pack(">4sIf4H8IIHxxI", b"H64L", 4, 1 / 64, 0, len(materials), 0, batches, 68, material_at, 68, batches_at,
+                      vertices_at, len(vertices), strips_at, len(strips), 68, 0, 0)
+    for at, part in zip(offsets, (b"".join(struct.pack(">hH", *m) for m in materials), records, vertices, strips)):
+        out += bytes(at - len(out)) + part
+    return out
+
+
+def words_turned(data, size, first=0, last=None):
+    """numbers of size bytes in this computer's order for the N64's"""
+    last = len(data) if last is None else last
+    if sys.byteorder == "little":
+        data[first:last] = b"".join(bytes(data[i:i + size][::-1]) for i in range(first, last, size))
+
+
+def level_here(data):
+    """a level's file as a program on this computer reads it"""
+    data, (material_at,), parts = bytearray(data), struct.unpack_from(">I", data, 24), struct.unpack_from(">5I", data, 32)
+    materials, _, _ = struct.unpack_from(">3H", data, 14)
+    batches_at, vertices_at, _, strips_at, _ = parts
+    words_turned(data, 2, material_at, material_at + materials * 4)
+    words_turned(data, 4, batches_at)
+    words_turned(data, 2, 12, 20)
+    words_turned(data, 4, 4, 12)
+    words_turned(data, 4, 20, 60)
+    words_turned(data, 2, 60, 64)
+    return bytes(data)
+
+
+def table_here(table, damage=None):
+    """a table (version 2 or 3) as a program on this computer reads it, with
+    (place, form, value) written into it first"""
+    data = bytearray(table)
+    if damage:
+        struct.pack_into(damage[1], data, damage[0], damage[2])
+    version, = struct.unpack_from(">H", table, 4)
+    cells, (count, size, packed_bytes) = struct.unpack_from(">3H", table, 36), struct.unpack_from(">3H", table, 42)
+    total = cells[0] * cells[1] * cells[2]
+    rows = 48 + total + (total % 2 if version == 3 else 0)
+    part = rows + (packed_bytes if version == 3 else count * size) + 3 & ~3
+    pieces, _, object_rows, _ = struct.unpack_from(">4H", table, part)
+    boxes = part + 28 + (total + 31) // 32 * 4
+    last = boxes + 12 * pieces + 6 * table[part + 20] * table[part + 21] + (total + 31) // 32 * 2
+    for number, first, end in ((2, 4, 8), (4, 8, 36), (2, 36, 48), (2, part, part + 8), (4, part + 8, part + 20),
+                               (4, part + 28, boxes), (2, boxes, last)) + \
+            (((2, rows, rows + 2 * count), (2, last, last + 2 * object_rows)) if version == 3 else ()):
+        words_turned(data, number, first, end)
+    return bytes(data)
+
+
+# what the reader's program has around n64_render.c's own code
+READER = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define MAXIMUM_VIEWS 4
+@level@
+struct n64_view { short eye_open; };
+@sight@
+static struct { struct level_header *header; struct level_batch *batches; struct level_material *materials; void *vertices;
+    uint8_t *indices; struct level_sight *sight; const struct sight_objects *objects; const uint8_t *objects_seen;
+    uint8_t *object_pieces; int sight_cell[MAXIMUM_VIEWS]; uint8_t *sight_rows; } level;
+static struct { int view_count; float eye[3]; } renderer;
+@parts@
+@reader@
+@row@
+static uint8_t *file(const char *path, long *size)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t *data;
+
+    fseek(f, 0, SEEK_END);
+    data = malloc(*size = ftell(f));
+    rewind(f);
+    if (fread(data, 1, *size, f) != (size_t)*size)
+        exit(3);
+    fclose(f);
+    return data;
+}
+static void show(const uint8_t *row, int bytes)
+{
+    printf(row ? " " : " -");
+    for (int i = 0; row && i < bytes; i++)
+        printf("%02x", row[i]);
+}
+/* <level> <table> <eyes: three floats and an int, open, each> */
+int main(int argc, char **argv)
+{
+    long size, stored, eyes;
+    uint8_t *data = file(argv[1], &size), *places = file(argv[3], &eyes);
+    struct level_sight *sight = (struct level_sight *)file(argv[2], &stored);
+
+    level.header = (struct level_header *)data;
+    level.materials = (struct level_material *)(data + level.header->materials_offset);
+    level.batches = (struct level_batch *)(data + level.header->batches_offset);
+    level.vertices = data + level.header->vertices_offset;
+    level.indices = data + level.header->indices_offset;
+    printf("%08x\n", (unsigned)level_check());
+    if (!level_sight_fits(sight, stored))
+        return !puts("refused");
+    level.sight = sight;
+    if (sight->version == 3)
+        level.sight_rows = calloc(MAXIMUM_VIEWS, sight->row_bytes + level.objects->row_bytes);
+    for (long i = 0; i < eyes / 16; i++)
+    {
+        struct n64_view view;
+        const uint8_t *row;
+
+        /* (each view has its own place, and stays in a cell for two pictures) */
+        memcpy(renderer.eye, places + i * 16, 12);
+        view.eye_open = *(int32_t *)(places + i * 16 + 12);
+        renderer.view_count = i / 2 % MAXIMUM_VIEWS + 1;
+        level.objects_seen = NULL;
+        row = level_sight_row(&view);
+        show(row, sight->row_bytes);
+        show(level.objects_seen, level.objects->row_bytes);
+        puts("");
+    }
+    return 0;
+}
+"""
+
+
+# what the eye's test has around n64_render_game.c's own code: a wall at x = 0
+# up to y = 5, open air past it
+EYES = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#define long int
+#define NONE -1
+#define TRUE 1
+#define FALSE 0
+#define NUMBEROF(array) (sizeof(array) / sizeof(array[0]))
+#define BSP_FLAGGED_INDEX(value) ((long)(value))
+#define TAG_BLOCK_GET_ELEMENT(block, index, type) ((type *)*(block) + (index))
+#define LEAF(i) (int)(0x80000000u | (i))
+typedef int boolean;
+typedef struct { struct { float i, j, k; } n; float d; } real_plane3d;
+@node@
+struct collision_bsp { struct { void *nodes, *planes; } bsp3d; };
+@reach@
+@open@
+int main(int argc, char **argv)
+{
+    static real_plane3d planes[] = { { { 0, 1, 0 }, 5 }, { { 1, 0, 0 }, 0 } };
+    static struct bsp3d_node nodes[] = { { 0, { 1, LEAF(0) } }, { 1, { NONE, LEAF(1) } } };
+    static struct collision_bsp bsp = { { nodes, planes } };
+
+    for (int i = 1; i + 1 < argc; i += 2)
+    {
+        float point[3] = { atof(argv[i]), atof(argv[i + 1]), 0 };
+
+        printf("%d", open_about(&bsp, point, NEAR_REACH));
+    }
+    return 0;
+}
+"""
+
+
+@NEEDS_COMPILER
+class EyeTests(unittest.TestCase):
+    def test_an_eye_in_open_air(self):
+        """the table is asked only for an eye that has open air around it as far
+        as the near plane's corners reach (open_about)"""
+        game, source = "port/n64/game/n64_render_game.c", EYES
+        for name, text in (("node", between("source/physics/bsp3d.h", "struct bsp3d_node\n{\n\tlong", "};", 2)),
+                           ("reach", between(game, "#define NEAR_REACH", "\n", 1)),
+                           ("open", between(game, "static boolean open_about(", "\n}", 2))):
+            source = source.replace(f"@{name}@", text)
+        places = [(x, y) for x in (-3, -0.1, 0.05, 0.1, 0.12, 2) for y in (0, 4.85, 4.95, 5.05, 5.15, 9)]
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "eyes.c").write_text(source, encoding="latin-1")
+            subprocess.run([os.environ.get("CC", "cc"), "-w", "-o", f"{folder}/eyes", f"{folder}/eyes.c"], check=True)
+            made = subprocess.run([f"{folder}/eyes", *(str(v) for place in places for v in place)], check=True, capture_output=True, text=True)
+        self.assertEqual(made.stdout, "".join(str(int(y > 5.11 or x > 0.11)) for x, y in places))
+
+
+@NEEDS_COMPILER
+class GameReaderTests(unittest.TestCase):
+    """the game's own code for a table (n64_render.c), built for this computer"""
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        render, source = "port/n64/src/n64_render.c", READER
+        for name, text in (
+                ("level", between(render, "struct level_header\n", "};", 2) + between(render, "struct level_material\n", "};", 2) +
+                 between(render, "struct level_batch\n", "packed));", 9)),
+                ("sight", between(render, "struct level_sight\n", "};", 2) + between(render, "struct sight_objects\n", "static inline")),
+                ("parts", between(render, "static inline int sight_words(", "/* A packed row")),
+                ("reader", between(render, "static __attribute__((cold)) void sight_unpack(", "/* (a slot an object")),
+                ("row", between(render, "static const uint8_t *level_sight_row(", "\n}", 2))):
+            source = source.replace(f"@{name}@", text)
+        (Path(cls.folder.name) / "reader.c").write_text(source, encoding="latin-1")
+        subprocess.run([os.environ.get("CC", "cc"), "-w", "-fno-strict-aliasing", "-o", f"{cls.folder.name}/reader",
+                        f"{cls.folder.name}/reader.c"], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def read(self, level_data, table, eyes=()):
+        """(the level's check, None if the game refuses the table, or by eye the
+        rows it finds)"""
+        names = [f"{self.folder.name}/{name}" for name in ("level", "table", "eyes")]
+        for name, data in zip(names, (level_here(level_data), table, b"".join(struct.pack("=3fi", *eye, is_open) for eye, is_open in eyes))):
+            Path(name).write_bytes(data)
+        check, *lines = subprocess.run([f"{self.folder.name}/reader", *names], check=True, capture_output=True, text=True).stdout.splitlines()
+        rows = [tuple(None if row == "-" else bytes.fromhex(row) for row in line.split()) for line in lines if line != "refused"]
+        return int(check, 16), None if lines == ["refused"] else [row if row[0] is not None else None for row in rows]
+
+    def test_the_rows(self):
+        """for an eye anywhere in each cell, and out of the grid, the game finds
+        the tool's row, from the packed file too; for one that is not in open air
+        none"""
+        data = level_file()
+        whole, _ = scattered_table(Level(data).check())
+        cells = struct.unpack_from(">3H", whole, 36)
+        origin, per_unit, chance = struct.unpack_from(">3f", whole, 12), struct.unpack_from(">3f", whole, 24), random.Random(8)
+        eyes = []
+        for cell in itertools.product(*(range(-1, count + 1) for count in cells)):
+            eye = [origin[k] + (cell[k] + chance.uniform(0.01, 0.99)) / per_unit[k] for k in range(3)]
+            eyes += [(eye, 1), (eye, chance.random() < 0.9)]
+        expected = [rows_at(whole, eye) if is_open else None for eye, is_open in eyes]
+        self.assertGreater(len({row for row in expected if row}), 50)
+        self.assertTrue(any(row and row[1] is None for row in expected))
+        for table in (whole, packed(whole)):
+            check, rows = self.read(data, table_here(table), eyes)
+            self.assertEqual(check, Level(data).check())
+            self.assertEqual(rows, expected)
+
+    def test_only_its_own_level(self):
+        """a table is of no use to a level that differs in anything that may show
+        what it hides; what cannot does not count"""
+        data = level_file()
+        level_read, (materials,) = Level(data), struct.unpack_from(">I", data, 24)
+        vertices, _, strips = struct.unpack_from(">3I", data, 36)
+        whole, _ = scattered_table(level_read.check())
+
+        def changed(at, form, value):
+            other = bytearray(data)
+            struct.pack_into(form, other, at, struct.unpack_from(form, data, at)[0] + value)
+            return bytes(other)
+
+        for name, other, same in (
+                ("nothing", data, True),
+                ("a batch's box", changed(level_read.batches + 24 * 69 + 12, ">h", 1), False),
+                ("a material seen through", changed(materials + 2, ">H", 1), False),
+                ("a material seen from one side", changed(materials + 4 + 2, ">H", -2), False),
+                *((f"a vertex's {'xyz'[k]}", changed(vertices + 32 * pair + 8 * second + 2 * k, ">h", 192), False)
+                  for pair in (0, 139) for second in (0, 1) for k in range(3)),
+                ("a triangle", changed(strips + 16 * 69 + 8 + 6, ">H", -2), False),
+                ("another texture", changed(materials, ">h", 1), True),
+                ("a vertex's light", changed(vertices + 32 * 9 + 16, ">I", 1), True),
+                ("a vertex's place in the texture", changed(vertices + 32 * 9 + 24, ">h", 1), True)):
+            with self.subTest(name):
+                self.assertEqual(fits(whole, Level(other)), same)
+                check, rows = self.read(other, table_here(packed(whole)))
+                self.assertEqual((check, rows is not None), (Level(other).check(), same))
+        everything = bytearray(data)
+        for at in range(vertices, strips, 8):
+            if (at - vertices) % 32 < 16:
+                struct.pack_into(">h", everything, at, struct.unpack_from(">h", data, at)[0] + 192)
+        self.assertFalse(fits(whole, Level(bytes(everything))))
+
+    def test_a_damaged_file(self):
+        """what would lead the game out of the file is refused"""
+        data = level_file()
+        whole, objects = scattered_table(Level(data).check())
+        part, squares = len(whole) - len(objects), 28 + 4 * 38 + 3 * 12
+        self.assertIsNone(self.read(data, table_here(whole) + bytes(4))[1])
+        for table in (whole, packed(whole)):
+            self.assertIsNone(self.read(data, table_here(table)[:-1])[1])
+            for damage in ((48 + 100, ">B", 21), (40, ">H", 65535), (4, ">H", 4), (44, ">H", 10)):
+                with self.subTest(damage):
+                    self.assertIsNone(self.read(data, table_here(table, damage))[1])
+        # (a cell more with a row; the rows before some cells; a square's bit)
+        for damage in ((part + 28 + 4 * 36 + 3, ">B", 255), (part + squares + 12 + 2 * 20, ">H", 9999), (part + squares + 4, ">H", 4)):
+            with self.subTest(damage):
+                self.assertIsNone(self.read(data, table_here(whole, damage))[1])
+
+
+@NEEDS_COMPILER
+class SightTableTests(RowsTests):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.program = build_tool(cls.folder.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def rows(self, data, limit=255, height=False):
+        """by cell with a row: (its middle's x, the batches drawn), or with
+        height ((x, z), the batches drawn)"""
+        source, made = Path(self.folder.name) / "in", Path(self.folder.name) / "out.vis"
+        source.write_bytes(data)
+        subprocess.run([str(self.program), str(source), str(made), "4", "2", str(limit), "2"], check=True, capture_output=True)
+        table = made.read_bytes()
+        magic, version, batches, check = struct.unpack_from(">4sHHI", table)
+        origin, per_unit = struct.unpack_from(">3f", table, 12), struct.unpack_from(">3f", table, 24)
+        cells, (count, size) = struct.unpack_from(">3H", table, 36), struct.unpack_from(">2H", table, 42)
+        self.assertEqual((magic, version, batches, check, size), (b"H64V", 1, 3, 0x1234, 1))
+        total = cells[0] * cells[1] * cells[2]
+        self.assertEqual(len(table), 48 + total + count * size)
+        self.assertLessEqual(count, limit)
+        result = []
+        for i, row in enumerate(table[48:48 + total]):
+            if row:
+                bits = table[48 + total + (row - 1) * size]
+                x = origin[0] + (i // (cells[1] * cells[2]) + 0.5) / per_unit[0]
+                z = origin[2] + (i % cells[2] + 0.5) / per_unit[2]
+                result.append(((x, z) if height else x, {b for b in range(3) if bits >> (7 - b) & 1}))
+        return result
+
+    def test_a_closed_wall_hides_the_other_room(self):
+        rows = self.rows(level(door=False))
+        self.assertTrue(rows)
+        # (nobody gets into the other room: no row there)
+        self.assertTrue(all(x < 16 for x, _ in rows))
+        self.assertTrue(all(ROOM_A in seen and ROOM_B not in seen for _, seen in rows))
+
+    def objects(self, data, count):
+        """the tool's rows of the boxes, and a table's file with them"""
+        source, made = Path(self.folder.name) / "in", Path(self.folder.name) / "out"
+        source.write_bytes(data)
+        for name, more in (("table", []), ("rows", ["1", str(count)])):
+            subprocess.run([str(self.program), str(source), str(made), "4", "2", "255", "2", *more], check=True, capture_output=True)
+            if name == "table":
+                table = made.read_bytes()
+        return made.read_bytes(), table
+
+    def test_what_a_wall_hides(self):
+        """a box of air in the other room is proven hidden, one in this room is
+        not; one that reaches through the wall is seen"""
+        air = [(22, 4, 0, 24, 6, 2), (4, 4, 0, 6, 6, 2), (14, 4, 0, 24, 6, 2)]
+        rows, _ = self.objects(level(door=False, air=air), 3)
+        *cells, targets, count = struct.unpack_from("<5i", rows)
+        self.assertEqual(targets, 3)
+        self.assertGreater(count, 0)
+        self.assertEqual(len(rows), 32 + count * 5)
+        self.assertEqual({rows[36 + i * 5] for i in range(count)}, {0b01100000})
+        rows, _ = self.objects(level(door=True, air=air), 3)
+        count, = struct.unpack_from("<i", rows, 16)
+        self.assertTrue(any(rows[36 + i * 5] & 0b10000000 for i in range(count)))
+
+    def test_the_file_as_the_game_reads_it(self):
+        """each cell of the table that has a row finds its own objects' row by
+        the bits before it (level_sight_row)"""
+        air = [(22, 4, 0, 24, 6, 2), (4, 4, 0, 6, 6, 2)]
+        rows, table = self.objects(level(door=True, air=air), 2)
+        # (the file's batches are the level's and the boxes; the game's are the level's)
+        piece, square = [int(v * 64) for v in air[0]], [int(v * 64) for v in air[1]]
+        part = objects_part(rows, table, [piece], (4.0, 4.0), (1, 2), {(0, 1): square}, size=2)
+        pieces, ground, row_count, row_bytes, x, y, per_unit, across, along = struct.unpack_from(">4H3f2B", part)
+        self.assertEqual((pieces, ground, row_bytes, x, y, per_unit, across, along), (1, 1, 1, 4.0, 4.0, 0.5, 1, 2))
+        cells = struct.unpack_from(">3H", table, 36)
+        total = cells[0] * cells[1] * cells[2]
+        words = (total + 31) // 32
+        bits = struct.unpack_from(f">{words}I", part, 28)
+        at = 28 + words * 4
+        self.assertEqual(list(struct.unpack_from(">6h", part, at)), piece)
+        self.assertEqual(struct.unpack_from(">2hH2hH", part, at + 12), (0, 0, NO_GROUND, square[2], square[5], 1))
+        before = struct.unpack_from(f">{words}H", part, at + 24)
+        first = at + 24 + words * 2
+        self.assertEqual(len(part), first + row_count)
+        made = {struct.unpack_from("<i", rows, 32 + i * 5)[0]: rows[36 + i * 5] for i in range(row_count)}
+        for cell in range(total):
+            has = bits[cell >> 5] << (cell & 31) >> 31 & 1
+            self.assertEqual(bool(has), table[48 + cell] != 0)
+            if has:
+                row = before[cell >> 5] + bin(bits[cell >> 5] >> (31 - (cell & 31)) >> 1).count("1")
+                self.assertEqual(part[first + row], made[cell])
+        self.assertEqual(table_end(table), len(table))
+        # (and packed: the same rows, the parts in the places that the game looks at)
+        whole = table[:4] + struct.pack(">H", 2) + table[6:] + bytes(-len(table) % 4) + part
+        made_smaller = packed(whole)
+        self.assertEqual(packed(made_smaller), made_smaller)
+        self.same_rows(whole, made_smaller)
+
+    def test_a_box_about_the_eye_is_seen(self):
+        """a box larger than the level, each face of it proven hidden: that is
+        not what stands in it beside the eye"""
+        air = [(-8, -8, -8, 48, 24, 24), (22, 4, 0, 24, 6, 2)]
+        rows, table = self.objects(level(door=False, air=air), 2)
+        count, = struct.unpack_from("<i", rows, 16)
+        rows = rows[:32] + b"".join(rows[32 + i * 5:36 + i * 5] + bytes(1) for i in range(count))
+        boxes = [[int(v * 64) for v in box] for box in air]
+        part = objects_part(rows, table, boxes, (0.0, 0.0), (0, 0), {})
+        self.assertEqual(set(part[-count:]), {0b10000000})
+        # (a square of ground's air the same; the cells are the table's)
+        part = objects_part(rows, table, boxes[1:], (0.0, 0.0), (1, 1), {(0, 0): boxes[0]})
+        self.assertEqual(set(part[-count:]), {0b01000000})
+        origin, per_unit = struct.unpack_from(">3f", table, 12), struct.unpack_from(">3f", table, 24)
+        cells = struct.unpack_from(">3H", table, 36)
+        cell = [1, 0, 1]
+        inside = [int((origin[k] + (cell[k] + 0.5) / per_unit[k]) * 64) for k in range(3)] * 2
+        number = (cell[0] * cells[1] + cell[1]) * cells[2] + cell[2]
+        self.assertEqual([i for i in range(cells[0] * cells[1] * cells[2]) if boxes_about(i, table, [inside])], [number])
+
+    def test_a_pieces_box(self):
+        """a model 4 long, turned a quarter and then rolled a quarter, reaches
+        as far along y and x as the game places it"""
+        model = [[0.0, -1.0, 0.0, 4.0, 1.0, 0.25]]
+        self.assertEqual([round(v / 64) for v in piece_box(model, (10, 20, 30), (0, 0, 0))], [10, 19, 30, 14, 21, 30])
+        self.assertEqual([round(v / 64) for v in piece_box(model, (10, 20, 30), (math.pi / 2, 0, 0))], [9, 20, 30, 11, 24, 30])
+        low, high = (piece_box(model, (0, 0, 0), (0, math.pi / 2, 0))[k] for k in (2, 5))
+        self.assertEqual((round(low / 64), round(high / 64)), (0, 4))
+        # (a second node, 10 along x and turned a quarter: its box's x is the
+        # model's y; what the model has at (10, 0, 5) is its (0, 0, 5))
+        turned_node = (1.0, (0.0, -1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 10.0, 0.0))
+        self.assertEqual([round(v, 6) for v in transform_point(turned_node, (10, 0, 5))], [0, 0, 5])
+        self.assertEqual([round(v / 64) for v in piece_box([None, [0.0, 0.0, 5.0, 3.0, 1.0, 9.0]], (0, 0, 0), (0, 0, 0),
+                                                          (AT_REST, turned_node))], [9, 0, 5, 10, 3, 9])
+
+    def test_an_items_box(self):
+        """over the floor right under its place, not one below that or above
+        it; none without a floor"""
+        def floor(z):
+            return [(0, 0, z), (8, 0, z), (0, 8, z)]
+        box = item_box((2, 2, 1.25), 0.4, [floor(-1), floor(1), floor(3)])
+        self.assertEqual([v / 64 for v in box], [1.4375, 1.4375, 0.828125, 2.5625, 2.5625, 1.8125])
+        self.assertIsNone(item_box((2, 2, 9), 0.4, [floor(1)]))
+        self.assertIsNone(item_box((7, 7, 1.25), 0.4, [floor(1)]))
+        # (a ceiling's triangles turn the other way)
+        self.assertIsNone(item_box((2, 2, 1.25), 0.4, [floor(1)[::-1]]))
+
+    def test_squares_of_ground(self):
+        """a square's air is over its floors, not over a wall or a roof far
+        above them; a square without a floor has none"""
+        def flat(x0, y0, x1, y1, z):
+            return [((x0, y0, z), (x1, y0, z), (x1, y1, z)), ((x0, y0, z), (x1, y1, z), (x0, y1, z))]
+        faces = flat(0, 0, 8, 8, 1) + flat(0, 0, 8, 8, 20) + flat(27, 0, 40, 8, 3) + [((0, 0, -9), (0, 9, -9), (0, 9, 9))]
+        origin, count, boxes = ground_squares(faces)
+        self.assertEqual((origin, count), ([-3, -3], [4, 2]))
+        self.assertEqual(set(boxes), {(0, 0), (2, 0), (3, 0)})
+        self.assertLess(boxes[0, 0][2], 1 * 64)
+        self.assertTrue(2 * 64 < boxes[0, 0][5] < 3 * 64)
+
+    def test_a_door_shows_it(self):
+        rows = self.rows(level(door=True))
+        self.assertTrue(any(ROOM_B in seen for x, seen in rows if x < 16))
+        self.assertTrue(all(ROOM_B in seen for x, seen in rows if x > 20))
+        self.assertTrue(any(x > 20 for x, _ in rows))
+
+    def test_a_wall_seen_through_hides_nothing(self):
+        rows = self.rows(level(door=False, wall_flags=TRANSPARENT))
+        self.assertTrue(rows and all(ROOM_B in seen for _, seen in rows))
+
+    def test_joined_rows_only_add(self):
+        self.assertTrue(all({ROOM_A, ROOM_B} <= seen for _, seen in self.rows(level(door=True), limit=1)))
+
+    def test_a_deck_drawn_short_of_its_solid_does_not_hide_the_floor_at_its_edge(self):
+        above = [(x, 2 in seen) for (x, z), seen in self.rows(deck(drawn_edge=7.98), height=True) if z > 4]
+        # (from (8, 4) past the drawn edge the floor is seen from x 7.9 on)
+        self.assertEqual({seen for x, seen in above if x > 4}, {True})
+        # (but not from farther back)
+        self.assertIn(False, {seen for x, seen in above if x < 4})
+
+
+if __name__ == "__main__":
+    unittest.main()
