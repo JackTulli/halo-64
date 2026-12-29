@@ -102,9 +102,7 @@ void __wrap_joybus_exec_async(const void *input, joybus_callback_t callback, voi
 controller a port has, a pak, the EEPROM -- go on as they are) */
 void __wrap_joybus_exec_async(const void *input, joybus_callback_t callback, void *context)
 {
-	int command = n64_presses_command(input);
-
-	if (callback && (command == N64_READ || command == N64_READ_GAMECUBE))
+	if (callback && n64_presses_is_read(input, callback == read_done))
 	{
 		read_done = callback;
 		callback = read_look;

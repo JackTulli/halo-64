@@ -97,6 +97,17 @@ static inline int n64_presses_command(const unsigned char *part)
 	return -1;
 }
 
+/* whether a block is the controllers' read, ours to look at: one of its
+commands is; or it has the read's own end (own_end), which only libdragon's
+reads have. A block for four empty ports has no command: with the last
+controller pulled out it is the only sign that its buttons are up */
+static inline int n64_presses_is_read(const unsigned char *block, int own_end)
+{
+	int command = n64_presses_command(block);
+
+	return own_end || command == N64_READ || command == N64_READ_GAMECUBE;
+}
+
 /* the buttons down on each port (libdragon's joypad_buttons_t). Returns the
 silent ports, a bit each (no controller there, or no answer from it: 0 in
 held); -1, held not to be used, where not every command is an N64

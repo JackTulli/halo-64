@@ -167,6 +167,42 @@ static void loose(char const *what, char const *reads, char const *want)
 	is("the frames", want[frame], 0);
 }
 
+/* the only controller pulled out: port 1's reads as in loose, 'e' a read of
+four empty ports (libdragon, once a second, has seen that nothing is there: its
+block has no command from then on, and only its end says that it is a read) */
+static void pulled_out(char const *what, char const *reads, char const *want)
+{
+	struct n64_presses presses[4] = {{0}};
+	struct n64_looks looks = {0};
+	unsigned char travel[2] = {0, 0};
+	int frame = 0, known = 0;
+
+	for (; *reads; reads++)
+	{
+		unsigned char answer[64] = {1, 4, 0x01, 0, 0, 0, 0, 0, 0, 0, 0xFE};
+		static unsigned char const empty[64] = {0, 0, 0, 0, 0xFE};
+
+		if (*reads == '|')
+		{
+			is(what, n64_presses_frame(&presses[0], travel), want[frame++] == '1' ? A : 0);
+			/* (kept: n64_input_poll leaves the stick as it was) */
+			is("the stick kept", looks.kept & 1, want[frame++] == 'k');
+			continue;
+		}
+		if (*reads == 'x')
+			answer[1] |= 0x80, answer[3] = answer[4] = 0xFF;
+		else if (*reads == '1')
+			answer[3] = 0x80;
+		/* (the block as it is sent: before the answer) */
+		if (n64_presses_is_read(*reads == 'e' ? empty : answer, known))
+		{
+			known = 1;
+			n64_presses_look(presses, &looks, *reads == 'e' ? empty : answer);
+		}
+	}
+	is("the frames", want[frame], 0);
+}
+
 int main(void)
 {
 	struct n64_presses presses = {0};
@@ -192,6 +228,13 @@ int main(void)
 	loose("pulled out", "0|0111|111x|xxxx|xxxx|", "01100");
 	loose("a tap, then a miss", "0|011x|0000|0000|", "0100");
 	loose("up, a miss", "0|000x|0000|", "000");
+	/* the last controller out: let go, however many reads miss before
+	libdragon stops asking for it */
+	pulled_out("out, seen at once", "0|0111|111e|eeee|eeee|", "0-1-1k0-0-");
+	pulled_out("out, after one miss", "0|0111|111x|eeee|eeee|", "0-1-1k0-0-");
+	pulled_out("out, after two", "0|0111|11xx|eeee|eeee|", "0-1-0-0-0-");
+	pulled_out("out and in again", "0|0111|11xe|eeee|0000|0110|0000|", "0-1-0-0-0-1-0-");
+	pulled_out("never one", "e|eeee|0000|0110|0000|", "0-0-0-1-0-");
 
 	/* two buttons apart: B's tap does not move A's hold */
 	n64_presses_read(&presses, A, 0, 0);
