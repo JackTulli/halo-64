@@ -3163,10 +3163,24 @@ and at 480, their sizes worked out from the font as the 320x240 display
 shows it (pause_tw's standard). Their text keeps the display's own pixels
 (half as wide on the screen at 640 across, half as high at 480 lines), and
 the room that leaves goes to the spaces around it: the columns' gaps, the
-padding */
+padding.
 
-#define PAUSE_BACKDROP 0x70000000u
-#define PAUSE_PANEL 0xC0001028u
+The screens follow the main menu's rules: its tinted backdrop and a fuller
+card (the scene shows 5 % through the card, not 14 %); its head (the title
+at the left, its note at the right, a rule under them); one word for each
+act; one selection style (a band in a frame); text from whole pixels; rows
+never closer than a capital and 3 lines (more rows scroll). The CONTROLS and
+COLOR pages open inside a card as wide as the pause card, each player's own
+buttons on the foot line of the player's panel, the page's buttons on the
+card's edge */
+
+#define PAUSE_BACKDROP 0x90000818u
+#define PAUSE_PANEL 0xE0001028u
+/* (the players' panels inside a page's card, and their frames) */
+#define PAUSE_INSET 0x60081830u
+#define PAUSE_INSET_FRAME 0x906080A0u
+/* (the head's rule and the headings' rule) */
+#define PAUSE_RULE 0x808CC0FFu
 #define PAUSE_FRAME 0xFF8CC0FFu
 #define PAUSE_CHOSEN 0xA0306CB8u
 #define PAUSE_HUMAN 0x40306CB8u
@@ -3187,9 +3201,102 @@ static int pause_sy, pause_unit_px;
 /* (the card's sides at its last frame: a page opened from it is as wide,
 so that the menu keeps its width) */
 static float pause_card_x0, pause_card_x1;
-/* (the CONTROLS page's rows) */
-static const char *const pause_row_names[CONTROL_COUNT] = {"SCHEME", "CROUCH", "LOOK", "FIRE", "STICK", "C LOOK",
-	"RUMBLE"};
+/* (the CONTROLS page's rows: shorter names than the main menu's, for a
+player's panel: FIRE for its FIRE BUTTON, C SPEED for its C BUTTON SPEED) */
+static const char *const pause_row_names[CONTROL_COUNT] = {"SCHEME", "CROUCH", "LOOK", "FIRE", "STICK SPEED",
+	"C SPEED", "RUMBLE"};
+/* (the schemes' short names, for a panel too narrow for the long ones at
+the font's own width: in the order of n64_scheme_name's) */
+static const char *const pause_scheme_short[N64_SCHEME_GAMECUBE + 1] = {"STANDARD", "BUMPER J.", "GOLDENEYE", "NORTH",
+	"GOLDEN ST.", "D-PAD MOVE", "DUAL MOD.", "DUAL MOD. L", "DUAL CLAS.", "DUAL CLAS. L", "GAMECUBE"};
+
+/* The pause screens' fonts: at HIGH DETAIL's 640x240, a 240-line font made
+by the converter from Halo's large font (tools/n64/font240.py: a 7-line
+capital, solid rows, the main menu's widths; pause640, and pause640w three
+quarters as wide for the anamorphic picture, drawn without a filter); at
+STANDARD (320x240) and ULTRA DETAIL (480 lines) Halo's small font, the HUD's
+(it reads better there: at 320 pixels across the large font's letters are
+blockier). The 240-line font (6.3 KB of the heap; pause640w 5.3 KB) is
+loaded when a pause screen first needs it and freed when the pause ends
+(n64_game.c) or the display no longer uses it; only where the heap has
+PAUSE_FONT_SPARE free and a PAUSE_FONT_PIECE piece, else the small font for
+that pause. pause_small: the small font; pause_font_pre: the font's own
+squeeze (3/4 for pause640w, else 1) */
+#define PAUSE_FONT_SPARE (48 * 1024)
+#define PAUSE_FONT_PIECE (16 * 1024)
+static struct n64_font *pause_font, *pause_small;
+static int pause_font_kind = -1;
+static float pause_font_pre = 1.f;
+
+/* (a late free: the RDP has drawn every frame queued before it) */
+static void pause_font_free_late(void *font)
+{
+	n64_font_free(font);
+	debugf("n64: pause font freed, heap %lu B free\n", n64_heap_free());
+}
+
+void n64_hud_pause_font_release(int late)
+{
+	/* (the frames still queued may read its atlas. With late, at the
+	pause's end, it is freed when the RDP has drawn them, the CPU not
+	waiting: the callback frees this font, never one loaded after it.
+	Without, the CPU waits for the RDP first (rspq_wait): at a display
+	change while paused, so that the other font has its room, and before
+	the menu, where a stall costs no frame of the game) */
+	if (pause_font && late)
+		rdpq_call_deferred(pause_font_free_late, pause_font);
+	else if (pause_font)
+	{
+		rspq_wait();
+		n64_font_free(pause_font);
+	}
+	pause_font = NULL;
+	pause_font_kind = -1;
+}
+
+static PAUSE_CODE __attribute__((noinline)) void pause_font_in(void)
+{
+	static const char *const names[2] = {"pause640", "pause640w"};
+	float squeeze = n64_render_hud_squeeze();
+	int kind = squeeze < 1.f ? 1 : 0;
+
+	if (!hud_font_loaded)
+	{
+		hud_font = n64_font_load("small");
+		hud_font_loaded = 1;
+	}
+	pause_small = hud_font;
+	pause_font_pre = 1.f;
+	if (!hud_font || n64_render_screen_width() < 640 || n64_render_screen_height() >= 480)
+	{
+		n64_hud_pause_font_release(0);
+		return;
+	}
+	if (kind != pause_font_kind)
+	{
+		unsigned long before = n64_heap_free();
+
+		n64_hud_pause_font_release(0);
+		if (before >= PAUSE_FONT_SPARE && n64_heap_has(PAUSE_FONT_PIECE))
+			pause_font = n64_font_load(names[kind]);
+		pause_font_kind = kind;
+		debugf("n64: pause font %s %s, heap %lu B free before, %lu after\n", names[kind], pause_font ? "loaded" :
+			"not loaded", before, n64_heap_free());
+	}
+	if (!pause_font)
+		return;
+	hud_font = pause_font;
+	pause_font_pre = kind ? squeeze : 1.f;
+	n64_icon_font_squeeze = pause_font_pre;
+}
+
+/* after a pause screen: the HUD's font again */
+static PAUSE_CODE void pause_font_out(void)
+{
+	hud_font = pause_small;
+	pause_font_pre = 1.f;
+	n64_icon_font_squeeze = 1.f;
+}
 
 /* the display's pixels from its left for x units from the layout's left */
 static float pause_x(float x)
@@ -3218,16 +3325,10 @@ static __attribute__((hot)) void pause_fill(float x0, float y0, float x1, float 
 	rdpq_fill_rectangle(x0, y0, x1, y1);
 }
 
-/* a box, x0 to x1 in units, y0 to y1 in lines (pause_rect: in the
-display's lines) */
+/* a box, x0 to x1 in units, y0 to y1 in lines */
 static void pause_box(float x0, int y0, float x1, int y1, unsigned long argb)
 {
 	pause_fill(pause_x(x0), y0 * pause_sy, pause_x(x1), y1 * pause_sy, argb);
-}
-
-static void pause_rect(float x0, int y0, float x1, int y1, unsigned long argb)
-{
-	pause_fill(pause_x(x0), y0, pause_x(x1), y1, argb);
 }
 
 /* a frame's four sides (not overlapping: they are blended), each a line
@@ -3244,12 +3345,15 @@ static void pause_frame(float x0, int y0, float x1, int y1, unsigned long argb)
 
 enum { PAUSE_LEFT, PAUSE_RIGHT, PAUSE_CENTRE };
 
-/* a text's width in units: on this display (in its pixels), or with
-standard as the 320x240 display shows it (what the screens' sizes are
-worked out from) */
+/* a text's width in units: on this display (in its pixels, the font's own
+squeeze undone), or with standard as the 320x240 display shows it in the
+small font (what the screens' sizes are worked out from: the same at every
+HUD RESOLUTION, whichever font draws) */
 static float pause_tw(const char *text, int standard)
 {
-	return n64_text_width(hud_font, text) / (standard ? 1.f : pause_sx);
+	if (standard)
+		return n64_text_width(pause_small ? pause_small : hud_font, text);
+	return n64_text_width(hud_font, text) / (pause_sx * pause_font_pre);
 }
 
 /* the display's line for a baseline at y: the capitals where the 320x240
@@ -3263,7 +3367,9 @@ static int pause_base(int y)
 }
 
 /* text from x, ending at x or about x; y its baseline; scale: narrower
-across (1: the font's own width) */
+across (1: the font's own width). From a whole pixel of the display (as the
+main menu's text): a glyph started between two pixels is sampled across
+both, and its upright strokes go soft */
 static void pause_text_scaled(float x, int y, int align, unsigned long color, const char *text, float scale)
 {
 	float width = pause_tw(text, 0) * scale;
@@ -3272,12 +3378,8 @@ static void pause_text_scaled(float x, int y, int align, unsigned long color, co
 		x -= width;
 	else if (align == PAUSE_CENTRE)
 		x -= width * 0.5f;
-	n64_text_draw_scaled(hud_font, pause_x(x), pause_base(y), color, text, pause_squeeze * scale);
-}
-
-static void pause_text(float x, int y, int align, unsigned long color, const char *text)
-{
-	pause_text_scaled(x, y, align, color, text, 1.f);
+	n64_text_draw_scaled(hud_font, floorf(pause_x(x) + 0.5f), pause_base(y), color, text,
+		pause_squeeze * scale / pause_font_pre);
 }
 
 /* Condense a long preset name inside its own column, using the same font. */
@@ -3385,38 +3487,15 @@ static PAUSE_CODE void pause_begin(void)
 	pause_fill(0, 0, width, height, PAUSE_BACKDROP);
 }
 
-/* a controller's button with its name on it, in the screen's pixels: a
-letter (A, B) on a round button, a word (START) between round ends; h lines
-high from top, its left at x, each end a half circle across pixels wide
-(each row a whole number of pixels either side of it, so that the button is
-symmetric); its name in label's colour, scale times the font's width (the
-anamorphic squeeze included), centred on it. Its width. The N64's colours:
-START red, A blue, B green */
+/* the prompts' buttons (n64_icons.c n64_icon_round: A a blue round
+button, B a green one, START a red one with round ends, its name on it in
+white): PAUSE_START_HEIGHT lines high */
 #define PAUSE_START_HEIGHT(cap) ((cap) + 4)
-#define PAUSE_BUTTON_START 0xFFD03838u
-#define PAUSE_BUTTON_A 0xFF3C6CE0u
-#define PAUSE_BUTTON_B 0xFF30A048u
-
-static PAUSE_CODE float hud_button(float x, int top, int h, float across, const char *label, float scale, unsigned long argb,
-	unsigned long label_argb)
-{
-	int cap = n64_font_cap_height(hud_font), j;
-	float r = h * 0.5f, text = n64_text_width(hud_font, label) * scale, w = (label[1] ? text : 0.f) + 2.f * across;
-
-	for (j = 0; j < h; j++)
-	{
-		float dy = j + 0.5f - r;
-		int half = (int)(sqrtf(r * r - dy * dy) * across / r + 0.5f);
-
-		pause_fill(x + across - half, top + j, x + w - across + half, top + j + 1, argb);
-	}
-	n64_text_draw_scaled(hud_font, x + (w - text) * 0.5f, top + (h - cap) / 2 + cap, label_argb, label, scale);
-	return w;
-}
 
 PAUSE_CODE float n64_hud_button(float x, int y, int top, int bottom, const char *label, float alpha, int draw)
 {
-	unsigned long argb = label[0] == 'A' ? PAUSE_BUTTON_A : label[0] == 'B' ? PAUSE_BUTTON_B : PAUSE_BUTTON_START;
+	unsigned long argb = label[0] == 'A' ? N64_ICON_A_COLOR : label[0] == 'B' ? N64_ICON_B_COLOR :
+		N64_ICON_START_COLOR;
 	unsigned long a = (unsigned long)(255.f * MAX(0.f, MIN(alpha, 1.f))) << 24;
 	float squeeze = n64_render_hud_squeeze(), wide = n64_render_screen_width() * 0.75f / n64_render_screen_height();
 	int cap, margin, across;
@@ -3433,67 +3512,33 @@ PAUSE_CODE float n64_hud_button(float x, int y, int top, int bottom, const char 
 	n64_hud_recording_limit();
 	hud.mode = _mode_none;
 	hud.tmem_pixels = NULL;
-	return hud_button(x, y - cap - margin, cap + 2 * margin, across, label, squeeze, (argb & 0xFFFFFFu) | a,
+	return n64_icon_round(hud_font, x, y - cap - margin, cap + 2 * margin, across, label, squeeze, (argb & 0xFFFFFFu) | a,
 		0xFFFFFFu | a);
 }
 
-/* the D-pad in a line of text (pause_line): a byte 0x10 to 0x1F, its low
-bits the arms that the line names (PAUSE_D_*), white; none: the D-pad as a
-whole. As on the N64 controller: a dark grey cross, its arms about a third
-of its width, in the light grey of the controller's body (a rim, so that it
-shows on the panel and over the game); g of the display's lines high and as
-wide on the screen, from x (in units), its top at top (a display line) */
-#define PAUSE_D_UP 1
-#define PAUSE_D_DOWN 2
-#define PAUSE_D_LEFT 4
-#define PAUSE_D_RIGHT 8
-#define PAUSE_DPAD "\x10"
-#define PAUSE_DPAD_UP_DOWN "\x13"
-#define PAUSE_DPAD_LEFT_RIGHT "\x1C"
-#define PAUSE_IS_BUTTON(c) (((unsigned char)(c) & 0xF0) == 0x10)
-#define PAUSE_DPAD_RIM 0xFFA0A0A0u
-#define PAUSE_DPAD_CROSS 0xFF505050u
-
-static PAUSE_CODE void pause_dpad(float x, int top, int g, int arms)
-{
-	/* (the arms t lines thick, t and g even: the cross symmetric; the rim
-	a display line's width on the screen, in whole pixels) */
-	int t = (g * 2 / 5 + 1) & ~1, a = top + g / 2 - t / 2, b = a + t;
-	float w = (float)g / pause_sy, c = x + w * 0.5f, half = (float)t / pause_sy * 0.5f, x1 = x + w;
-	float rim = pause_px(MAX(1, (int)(pause_sx / pause_sy + 0.5f)));
-
-	pause_rect(c - half, top, c + half, top + g, PAUSE_DPAD_RIM);
-	pause_rect(x, a, x1, b, PAUSE_DPAD_RIM);
-	pause_rect(c - half + rim, a + 1, c + half - rim, b - 1, PAUSE_DPAD_CROSS);
-	pause_rect(c - half + rim, top + 1, c + half - rim, a + 1, arms & PAUSE_D_UP ? PAUSE_BRIGHT : PAUSE_DPAD_CROSS);
-	pause_rect(c - half + rim, b - 1, c + half - rim, top + g - 1, arms & PAUSE_D_DOWN ? PAUSE_BRIGHT : PAUSE_DPAD_CROSS);
-	pause_rect(x + rim, a + 1, c - half + rim, b - 1, arms & PAUSE_D_LEFT ? PAUSE_BRIGHT : PAUSE_DPAD_CROSS);
-	pause_rect(c + half - rim, a + 1, x1 - rim, b - 1, arms & PAUSE_D_RIGHT ? PAUSE_BRIGHT : PAUSE_DPAD_CROSS);
-}
-
-/* a line of text with the controller's buttons in it (PAUSE_DPAD...): its
-text scale times the font's width, its buttons g of the display's lines
-high (centred on the capitals) and square on the screen. Its width in units
-(with standard, as the 320x240 display shows it); with draw, drawn from x,
-its baseline at y */
+/* a line of text with the controller's buttons in it (N64_ICON_*,
+n64_icons.c): its text scale times the font's width, its buttons g of the
+display's lines high (centred on the capitals) and square on the screen.
+Its width in units (with standard, as the 320x240 display shows it); with
+draw, drawn from x, its baseline at y */
 static PAUSE_CODE float pause_line(float x, int y, unsigned long color, const char *text, float scale, int g, int draw,
 	int standard)
 {
 	char part[48];
-	float from = x, button = (float)g / (standard ? 1 : pause_sy);
+	/* (the display's pixels across for a line, the squeeze; a unit's pixels
+	across) */
+	float from = x, px = standard ? 1.f : pause_sx / pause_sy, squeeze = standard ? 1.f : pause_squeeze;
+	float unit = standard ? 1.f : pause_sx * pause_squeeze;
 	int top = pause_base(y) - (n64_font_cap_height(hud_font) + g) / 2, n;
 
 	while (*text)
 	{
-		if (PAUSE_IS_BUTTON(*text))
+		if (N64_IS_ICON(*text))
 		{
-			if (draw)
-				pause_dpad(x, top, g, *text & 15);
-			x += button;
-			text++;
+			x += n64_icon_draw(hud_font, (unsigned char)*text++, pause_x(x), top, g, px, squeeze, 1.f, draw) / unit;
 			continue;
 		}
-		for (n = 0; text[n] && !PAUSE_IS_BUTTON(text[n]) && n < (int)sizeof(part) - 1; n++)
+		for (n = 0; text[n] && !N64_IS_ICON(text[n]) && n < (int)sizeof(part) - 1; n++)
 			part[n] = text[n];
 		part[n] = 0;
 		text += n;
@@ -3520,34 +3565,6 @@ static PAUSE_CODE void pause_line_fit(float x, int y, int align, unsigned long c
 	pause_line(x, y, color, text, scale, g, 1, 0);
 }
 
-/* text naming the D-pad (the scheme D-PAD MOVE, Golden Style's D-LEFT) with
-the button in place of each name, into out */
-static PAUSE_CODE const char *pause_buttons(const char *text, char *out, int size)
-{
-	static const char *const names[] = {"D-PAD", "D-UP", "D-DOWN", "D-LEFT", "D-RIGHT"};
-	static const char codes[] = {0x10, 0x10 | PAUSE_D_UP, 0x10 | PAUSE_D_DOWN, 0x10 | PAUSE_D_LEFT, 0x10 | PAUSE_D_RIGHT};
-	int n = 0, i, k;
-
-	while (*text && n < size - 1)
-	{
-		for (k = 0; text[k] && text[k] != ' '; k++)
-			;
-		for (i = 0; i < (int)sizeof(codes); i++)
-			if ((int)strlen(names[i]) == k && !strncmp(text, names[i], k))
-				break;
-		if (i < (int)sizeof(codes))
-			out[n++] = codes[i];
-		else
-			for (i = 0; i < k && n < size - 1; i++)
-				out[n++] = text[i];
-		text += k;
-		if (*text && n < size - 1)
-			out[n++] = *text++;
-	}
-	out[n] = 0;
-	return out;
-}
-
 /* the prompts under a screen: each a button and what it does (START TO
 RESUME: the Start button, then TO RESUME), on a tab centred on x, its top at
 ty, opaque over what is under it, no wider than room (the text narrower
@@ -3562,11 +3579,10 @@ struct pause_prompt
 
 #define PAUSE_TAB_HEIGHT(cap) (PAUSE_START_HEIGHT(cap) + 7)
 
-/* (the pages': A CYCLE or A NEXT, B BACK, START TO RESUME) */
-static const struct pause_prompt pause_cycle[3] = {{"A", " CYCLE", PAUSE_BUTTON_A}, {"B", " BACK", PAUSE_BUTTON_B},
-	{"START", " TO RESUME", PAUSE_BUTTON_START}};
-static const struct pause_prompt pause_next[3] = {{"A", " NEXT", PAUSE_BUTTON_A}, {"B", " BACK", PAUSE_BUTTON_B},
-	{"START", " TO RESUME", PAUSE_BUTTON_START}};
+/* (the pages': B BACK, START TO RESUME, on their card's edge; what A and
+the D-pad do is each player's, on the foot line of the player's panel) */
+static const struct pause_prompt pause_back[2] = {{"B", " BACK", N64_ICON_B_COLOR},
+	{"START", " TO RESUME", N64_ICON_START_COLOR}};
 
 /* a button's end's radius across in the display's pixels (rounded once to
 whole pixels), for a button h of its lines high: round on the screen */
@@ -3579,7 +3595,7 @@ static int pause_button_across(int h)
 standard, as the 320x240 display shows them; text: their text's part) */
 static PAUSE_CODE float pause_prompts_need(const struct pause_prompt *prompts, int count, int standard, float *text)
 {
-	int h = PAUSE_START_HEIGHT(n64_font_cap_height(hud_font)), i;
+	int h = PAUSE_START_HEIGHT(n64_font_cap_height(standard && pause_small ? pause_small : hud_font)), i;
 	float across = standard ? (int)(h * 0.5f + 0.5f) : pause_button_across(h) / pause_sx;
 
 	*text = (count - 1) * pause_tw("  ", standard);
@@ -3602,37 +3618,66 @@ static PAUSE_CODE void pause_prompts(const struct pause_prompt *prompts, int cou
 	x -= w * 0.5f;
 	for (i = 0; i < count; i++)
 	{
-		float bw = hud_button(pause_x(x), top, h, across * pause_squeeze, prompts[i].button, pause_squeeze * scale,
-			prompts[i].argb, PAUSE_BRIGHT) / (pause_sx * pause_squeeze);
+		float bw = n64_icon_round(hud_font, pause_x(x), top, h, across * pause_squeeze, prompts[i].button,
+			pause_squeeze * scale / pause_font_pre, prompts[i].argb, PAUSE_BRIGHT) / (pause_sx * pause_squeeze);
 
-		n64_text_draw_scaled(hud_font, pause_x(x + bw), y, PAUSE_DIM, prompts[i].does, pause_squeeze * scale);
+		n64_text_draw_scaled(hud_font, floorf(pause_x(x + bw) + 0.5f), y, PAUSE_DIM, prompts[i].does,
+			pause_squeeze * scale / pause_font_pre);
 		x += bw + (pause_tw(prompts[i].does, 0) + space) * scale;
 	}
 }
 
-/* the help lines over the pages' prompts: each pad changes its own panel
-with its D-pad (or its stick) */
-#define PAUSE_HELP_CONTROLS PAUSE_DPAD_UP_DOWN " ROW  " PAUSE_DPAD_LEFT_RIGHT " CHANGE"
-#define PAUSE_HELP_COLOR PAUSE_DPAD_LEFT_RIGHT " COLOR"
+/* the panels' foot lines: what a player's D-pad (or stick) does on the
+page, on the player's own panel (A changes a row's value too) */
+#define PAUSE_FOOT_CONTROLS N64_TEXT_DPAD_UP_DOWN " ROW  " N64_TEXT_DPAD_LEFT_RIGHT " CHANGE"
+#define PAUSE_FOOT_COLOR N64_TEXT_DPAD_LEFT_RIGHT " CHANGE"
 
 /* the padding between a box's frame and its text, down and as much across
 (units and lines are square on the screen): where the room allows, a
 capital's height and three fifths (PAUSE_PAD_MOST: UI design guides put
 about that between a box's edge and its text, and Halo's own menus a little
 more); where it is tighter, less, down to a capital's height (PAUSE_PAD:
-there the rows come closer first), then down to 6 units. The rows' pitch: a
-capital and 3 lines (the font's descent), where the room allows; never less
-than a capital and 1 line */
+there the rows come closer first), then down to 6 units. The rows' pitch
+(PAUSE_PITCH): the main menu's, 13 lines of 240 (11 at 3 or 4 players,
+where the panels are half as tall), at least a capital and 4 lines; where
+the room is lower, closer, down to a capital and 3 lines (PAUSE_PITCH_LEAST);
+then fewer rows shown, scrolled */
 #define PAUSE_PAD_LEAST 6
 #define PAUSE_PAD(cap) MAX((cap), PAUSE_PAD_LEAST)
 #define PAUSE_PAD_MOST(cap) MAX((cap) * 8 / 5, PAUSE_PAD_LEAST)
-#define PAUSE_PITCH(cap) ((cap) + 3)
+#define PAUSE_PITCH(cap) MAX((cap) + 4, n64_gamepad_players > 2 ? 11 : 13)
+#define PAUSE_PITCH_LEAST(cap) ((cap) + 3)
+
+/* A row's band (the chosen row's: framed, the menu's one selection style):
+around the row whose capitals' top is at y, as many lines above the
+capitals as below them, (pitch - cap) / 2 each (PAUSE_BAND_MARGIN, whole
+lines: the text centred down the band to the line, at 240 lines and at
+480, with either font), from x0 to x1. A band stays inside its row's pitch
+(a pitch's odd line is under the band), and no band comes nearer than
+PAUSE_CLEAR lines to anything else on the screen: the rows start that far
+under a heading or a rule, and a panel's foot line, the options and the
+card's notice start that far under the last row's pitch */
+#define PAUSE_BAND_MARGIN(pitch, cap) (((pitch) - (cap)) / 2)
+#define PAUSE_CLEAR 3
+
+static PAUSE_CODE void pause_band(float x0, int y, float x1, int pitch, unsigned long argb, int framed)
+{
+	int cap = n64_font_cap_height(hud_font), m = PAUSE_BAND_MARGIN(pitch, cap);
+
+	pause_box(x0, y - m, x1, y + cap + m, argb);
+	if (framed)
+		pause_frame(x0, y - m, x1, y + cap + m, PAUSE_FRAME);
+}
+
+/* a panel's foot line (its buttons a line above the capitals and a line
+under them), and its height */
+#define PAUSE_FOOT(cap) ((cap) + 2)
 
 /* a CONTROLS or COLOR panel's content across, in units (with standard, as
 the 320x240 display shows it): its rows' widest name and widest value (the
 longest scheme name, which may be three quarters as wide: the longest are
-rare two-controller schemes) 8 units apart (4 units more beside a scroll
-bar, at 3 or 4 players), or its heading */
+rare two-controller schemes, which have short names) 8 units apart (4 units
+more beside a scroll bar, at 3 or 4 players), its heading, its foot line */
 static PAUSE_CODE float pause_panel_need(int standard)
 {
 	static const char *const more[2] = {"C-STICK", "2ND PAD"};
@@ -3644,33 +3689,36 @@ static PAUSE_CODE float pause_panel_need(int standard)
 	/* (as text: D-PAD MOVE's button is narrower than its name) */
 	for (i = 0; i <= N64_SCHEME_GAMECUBE; i++)
 		value = MAX(value, pause_tw(n64_scheme_name(i), standard));
-	return MAX(8 + name + (int)(value * 0.75f) + (n64_gamepad_players > 2 ? 4 : 0), pause_tw("PLAYER 1  -  PORT 1", standard));
+	name = MAX(8 + name + (int)(value * 0.75f) + (n64_gamepad_players > 2 ? 4 : 0), pause_tw("PLAYER 1  -  PORT 1",
+		standard));
+	return MAX(name, pause_line(0.f, 0, 0, PAUSE_FOOT_CONTROLS, 1.f, PAUSE_FOOT(n64_font_cap_height(standard &&
+		pause_small ? pause_small : hud_font)) & ~1, 0, standard));
 }
 
 /* how wide the CONTROLS and COLOR pages want the menu, as the 320x240
 display shows them (pad: the card's padding across; their panels' is half
 as much where two stand side by side, but at least 4 units): their panels
-(two side by side for 2 to 4 players), 8 units apart; the help line; the
-prompts on their tab */
+(two side by side for 2 to 4 players), 8 units apart; the notice on its
+tab */
 static PAUSE_CODE float pause_pages_need(int pad)
 {
 	int columns = n64_gamepad_players > 1 ? 2 : 1;
 	float panel = pause_panel_need(1) + 2 * MAX(4, pad / columns), text;
 
-	panel = MAX(columns * (panel + 8) - 8,
-		pause_line(0.f, 0, 0, PAUSE_HELP_CONTROLS, 1.f, PAUSE_START_HEIGHT(n64_font_cap_height(hud_font)), 0, 1) + 4);
-	return MAX(panel, pause_prompts_need(pause_cycle, 3, 1, &text) + 1);
+	panel = columns * (panel + 8) - 8;
+	return MAX(panel, pause_prompts_need(pause_back, 2, 1, &text) + 1);
 }
 
 /* the card's width in a room room units wide: as wide as its content
 (content: its widest line's) and the CONTROLS and COLOR pages need with its
 padding across (*across: PAUSE_PAD_MOST where the room allows, less where
-it does not, down to its least), at most the room */
+it does not, down to its least; from the small font's capital, as the
+content's widths: the card as wide in either font), at most the room */
 static PAUSE_CODE float pause_card_across(float content, float room, int *across)
 {
 	float need;
 
-	for (*across = PAUSE_PAD_MOST(n64_font_cap_height(hud_font));; (*across)--)
+	for (*across = PAUSE_PAD_MOST(n64_font_cap_height(pause_small ? pause_small : hud_font));; (*across)--)
 	{
 		need = MAX(content + 2 * *across, pause_pages_need(*across));
 		if (need <= room || *across <= PAUSE_PAD_LEAST)
@@ -3679,15 +3727,59 @@ static PAUSE_CODE float pause_card_across(float content, float room, int *across
 	return MIN(need, room);
 }
 
-PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
+/* a card's head (the main menu's page head): its title at the left,
+bright, and its note at the right, dim, their capitals' top at y, a rule
+under them 2 lines down; the head's height (to under the rule) */
+#define PAUSE_HEAD(cap) ((cap) + 2 + 1)
+
+static PAUSE_CODE void pause_head(float x0, float x1, int y, const char *title, const char *note)
+{
+	int cap = n64_font_cap_height(hud_font);
+	float room = x1 - x0, title_w = MIN(pause_tw(title, 0), note ? room * 0.5f : room);
+
+	pause_text_fit(x0, y + cap, PAUSE_LEFT, PAUSE_BRIGHT, title, note ? room * 0.5f : room);
+	if (note)
+		pause_text_fit(x1, y + cap, PAUSE_RIGHT, PAUSE_DIM | 0xFF000000u, note, room - title_w - 12);
+	pause_box(x0, y + cap + 2, x1, y + cap + 3, PAUSE_RULE);
+}
+
+/* the scoreboard's columns' widths in units (w: the name, the score, the
+kills, the deaths), each its widest text's, with its heading: on this
+display, or with standard as the 320x240 display shows them in the small
+font */
+static PAUSE_CODE void pause_columns(const struct n64_pause_screen *screen, int rows, int standard, float *w)
+{
+	static const char *const headings[4] = {"NAME", "SCORE", "KILLS", "DEATHS"};
+	char number[12];
+	int i;
+
+	for (i = 0; i < 4; i++)
+		w[i] = pause_tw(headings[i], standard);
+	for (i = 0; i < rows; i++)
+	{
+		const struct n64_score_row *row = &screen->rows[i];
+
+		w[0] = MAX(w[0], pause_tw(row->name, standard));
+		w[1] = MAX(w[1], pause_tw(row->score, standard));
+		snprintf(number, sizeof(number), "%d", row->kills);
+		w[2] = MAX(w[2], pause_tw(number, standard));
+		snprintf(number, sizeof(number), "%d", row->deaths);
+		w[3] = MAX(w[3], pause_tw(number, standard));
+	}
+}
+
+static PAUSE_CODE int pause_card(const struct n64_pause_screen *screen)
 {
 	const int gap = 8;
-	int pad, across, rows = screen->row_count, cap, pitch, line, fixed, avail, shown, first, mine, total, inner;
-	int name_width, score_width, kills_width, deaths_width, marker, button_width, standard, swatch;
-	int box_height, footer, hang, top, y, i, button_pad;
+	int pad, across, rows = screen->row_count, cap, pitch, fixed, avail, shown, first, mine, total, inner;
+	int marker, swatch;
+	int box_height, footer, hang, top, y, i, button_pad, rows_top;
 	/* (Color between Controls and Main Menu: three options, else two) */
 	int options = N64_PLAYER_COLOURS && screen->options > 2 ? 3 : 2;
 	float x0, x1, left, name_x, score_x, kills_x, deaths_x, spacing, fit, text, content, need, place, room_for;
+	/* (the columns' widths on this display, and as the 320x240 display
+	shows them in the small font: the card's size) */
+	float w[4], standard[4], button_width;
 	struct pause_room room;
 	char number[12];
 
@@ -3698,41 +3790,28 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 
 	/* the columns at least as wide as their widest text: the names (the
 	colour shows on the swatch before each), the numbers under their
-	headings (in the font's pixels: as the 320x240 display shows them) */
+	headings */
 	cap = n64_font_cap_height(hud_font);
-	name_width = n64_text_width(hud_font, "NAME");
-	score_width = n64_text_width(hud_font, "SCORE");
-	kills_width = n64_text_width(hud_font, "KILLS");
-	deaths_width = n64_text_width(hud_font, "DEATHS");
-	for (i = 0; i < rows; i++)
-	{
-		const struct n64_score_row *row = &screen->rows[i];
-
-		name_width = MAX(name_width, n64_text_width(hud_font, row->name));
-		score_width = MAX(score_width, n64_text_width(hud_font, row->score));
-		snprintf(number, sizeof(number), "%d", row->kills);
-		kills_width = MAX(kills_width, n64_text_width(hud_font, number));
-		snprintf(number, sizeof(number), "%d", row->deaths);
-		deaths_width = MAX(deaths_width, n64_text_width(hud_font, number));
-	}
+	pause_columns(screen, rows, 0, w);
+	pause_columns(screen, rows, 1, standard);
 	/* (each row's swatch a capital high on the display and square on the
 	screen, 3 units before its name) */
 	swatch = cap / pause_sy;
 	marker = swatch + 3;
-	standard = cap + 3 + name_width + score_width + kills_width + deaths_width;
-	text = marker + (name_width + score_width + kills_width + deaths_width) / pause_sx;
+	text = marker + w[0] + w[1] + w[2] + w[3];
 	/* the card as wide as its content needs, as the 320x240 display shows
-	it, not as the room is (content spread wider reads worse): its columns
-	16 units apart, its options side by side, its title and note, with the
+	it in the small font, not as the room is (content spread wider reads
+	worse): its columns 16 units apart, its options side by side, its head
+	(the title and its note on one line, 24 units apart at least), with the
 	padding either side, and what the CONTROLS and COLOR pages need (they
 	open as wide as the card: the menu keeps its width); with WIDESCREEN as
 	wide on the screen as without it. Never wider than the room: there the
 	padding narrower, down to its least, then the columns' gaps, down to 8
 	units, then the text */
-	button_width = n64_text_width(hud_font, "MAIN MENU");
-	content = MAX(standard + 3 * 16, options * (button_width + 2 * 6) + (options - 1) * gap);
-	content = MAX(content, n64_text_width(hud_font, screen->title));
-	content = MAX(content, n64_text_width(hud_font, screen->note ? screen->note : ""));
+	button_width = pause_tw("MAIN MENU", 1);
+	content = MAX(n64_font_cap_height(pause_small) + 3 + standard[0] + standard[1] + standard[2] + standard[3] + 3 * 16,
+		options * (button_width + 2 * 6) + (options - 1) * gap);
+	content = MAX(content, pause_tw(screen->title, 1) + pause_tw(screen->note ? screen->note : "", 1) + 24);
 	/* Without the anamorphic picture, narrower by the share that the HUD's
 	elements take off the card with it (pause_room), for the same content:
 	the menu narrowed alike in either picture */
@@ -3762,29 +3841,32 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 		;
 	place = button_width + 2 * button_pad;
 
-	/* from the top, under the padding: the title (and its note), the
-	columns' headings over a rule, a row each, the buttons, and under them,
-	the padding and 2 lines apart, START TO RESUME on a tab over the bottom
-	frame line (footer: its upper part; hang: its lower half, below the
-	card). The card as tall as that needs (the room's height is only the
-	limit): the rows PAUSE_PITCH apart (the headings' lines up to 2 lines
-	more than a capital), the padding PAUSE_PAD_MOST; where the room is
-	lower, the padding less, down to PAUSE_PAD, then the rows closer, down to
-	1 line more than a capital, then the padding less, down to its least;
-	where they still don't fit, as many as do, and a bar beside them (and
-	the lines they leave back to the padding, up to PAUSE_PAD) */
+	/* from the top, under the padding: the head (the title and its note
+	over a rule), 2 lines under it the columns' headings over a rule, the
+	rows PAUSE_CLEAR lines under that, the options PAUSE_CLEAR lines under
+	the last row's pitch, and under them, the padding and 2 lines apart,
+	START TO RESUME on a tab over the bottom frame line (footer: its upper
+	part; hang: its lower half, below the card). The card as tall as that
+	needs (the room's height is only the limit): the rows PAUSE_PITCH apart,
+	the padding PAUSE_PAD_MOST; where the room is lower, the padding less,
+	down to PAUSE_PAD, then the rows closer, down to PAUSE_PITCH_LEAST, then
+	the padding less, down to its least; where they still don't fit, as many
+	as do, and a bar beside them (and the lines they leave back to the
+	padding, up to PAUSE_PAD), at the widest pitch that shows as many. An
+	option's box: its text centred, 3 lines above the capitals and 3 under
+	them */
 	hang = (PAUSE_START_HEIGHT(cap) + 1) / 2 + 3;
 	footer = 2 + PAUSE_TAB_HEIGHT(cap) - hang;
+	box_height = cap + 6;
 	avail = room.y1 - room.y0;
 	for (pitch = PAUSE_PITCH(cap), pad = PAUSE_PAD_MOST(cap);;)
 	{
-		line = MIN(pitch, cap + 2);
-		fixed = pad + line * (screen->note ? 2 : 1) + 2 + line + 1 + 3 + 4 + line + 4 + pad + footer;
+		fixed = pad + PAUSE_HEAD(cap) + 2 + cap + 2 + 1 + 2 * PAUSE_CLEAR + box_height + pad + footer;
 		if (fixed + rows * pitch + hang <= avail)
 			break;
 		if (pad > PAUSE_PAD(cap))
 			pad--;
-		else if (pitch > cap + 1)
+		else if (pitch > PAUSE_PITCH_LEAST(cap))
 			pitch--;
 		else if (pad > PAUSE_PAD_LEAST)
 			pad--;
@@ -3794,9 +3876,16 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 	shown = rows;
 	if (fixed + rows * pitch + hang > avail)
 	{
-		int more;
+		int more, p, fit;
 
-		shown = MIN(rows, MAX(1, (avail - fixed - hang) / pitch));
+		/* (as many rows as fit, at the widest pitch that shows as many) */
+		for (shown = 0, p = PAUSE_PITCH(cap); p >= PAUSE_PITCH_LEAST(cap); p--)
+		{
+			fit = (avail - fixed - hang) / p;
+			if (fit > shown)
+				shown = fit, pitch = p;
+		}
+		shown = MIN(rows, MAX(1, shown));
 		/* (the lines that the rows shown leave, back to the padding) */
 		more = MAX(0, MIN(PAUSE_PAD(cap) - pad, (avail - fixed - shown * pitch - hang) / 2));
 		pad += more;
@@ -3823,9 +3912,9 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 	spacing = MIN(spacing, ((text + 3 * 16) * 1.6f - text) / 3.f);
 	left = pause_middle - (marker + (text - marker) * fit + 3 * spacing) * 0.5f;
 	name_x = left + marker;
-	score_x = name_x + (name_width + score_width) / pause_sx * fit + spacing;
-	kills_x = score_x + kills_width / pause_sx * fit + spacing;
-	deaths_x = kills_x + deaths_width / pause_sx * fit + spacing;
+	score_x = name_x + (w[0] + w[1]) * fit + spacing;
+	kills_x = score_x + w[2] * fit + spacing;
+	deaths_x = kills_x + w[3] * fit + spacing;
 	/* (the first row shown: the game's scroll, counted from the row of the
 	first player on a controller (the first row without one), so that the
 	view follows that player as an online game's rows re-sort; at the start,
@@ -3842,59 +3931,54 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 	first = MAX(0, MIN(first, rows - shown));
 	if (rows)
 		*screen->row_scroll = first - mine;
-	box_height = line + 4;
 	total = fixed + shown * pitch;
 	top = room.y0 + MAX(0, (avail - total - hang) / 2);
 	pause_box(x0, top, x1, top + total, PAUSE_PANEL);
 	pause_frame(x0, top, x1, top + total, PAUSE_FRAME);
 	y = top + pad;
-	pause_text_fit(pause_middle, y + cap, PAUSE_CENTRE, PAUSE_BRIGHT, screen->title, inner);
-	y += line;
-	if (screen->note)
-	{
-		pause_text_fit(pause_middle, y + cap, PAUSE_CENTRE, PAUSE_TEXT, screen->note, inner);
-		y += line;
-	}
-	y += 2;
+	pause_head(x0 + across, x1 - across, y, screen->title, screen->note);
+	y += PAUSE_HEAD(cap) + 2;
 
 	pause_text_scaled(name_x, y + cap, PAUSE_LEFT, PAUSE_DIM, "NAME", fit);
 	pause_text_scaled(score_x, y + cap, PAUSE_RIGHT, PAUSE_DIM, "SCORE", fit);
 	pause_text_scaled(kills_x, y + cap, PAUSE_RIGHT, PAUSE_DIM, "KILLS", fit);
 	pause_text_scaled(deaths_x, y + cap, PAUSE_RIGHT, PAUSE_DIM, "DEATHS", fit);
-	y += line;
-	pause_box(left, y, deaths_x, y + 1, 0x808CC0FFu);
-	y += 1 + 3;
+	y += cap + 2;
+	pause_box(left, y, deaths_x, y + 1, PAUSE_RULE);
+	rows_top = y + 1 + PAUSE_CLEAR;
 
 	/* (the bar in the card's right margin, beside the rows shown; the
 	players' bands then a unit clear of it) */
 	if (shown < rows)
-		pause_scroll_bar(x1, y - 1, shown * pitch, first, shown, rows);
+		pause_scroll_bar(x1, rows_top, shown * pitch, first, shown, rows);
 	for (i = first; i < first + shown; i++)
 	{
 		const struct n64_score_row *row = &screen->rows[i];
 		unsigned long color = row->human ? PAUSE_BRIGHT : PAUSE_TEXT;
+		/* (the row's capitals centred down its band) */
+		int ry = rows_top + (i - first) * pitch + PAUSE_BAND_MARGIN(pitch, cap);
 		/* (the swatch centred on the capitals' place) */
-		int sy = y + (cap - swatch) / 2;
+		int sy = ry + (cap - swatch) / 2;
 
 		/* (the players on the controllers on a band of their own) */
 		if (row->human)
-			pause_box(left - 2, y - 1, shown < rows ? MIN(deaths_x + 2, PAUSE_BAR_LEFT(x1) - pause_px(pause_unit_px)) :
-				deaths_x + 2, y + pitch - 1, PAUSE_HUMAN);
+			pause_band(left - 2, ry, shown < rows ? MIN(deaths_x + 2, PAUSE_BAR_LEFT(x1) - pause_px(pause_unit_px)) :
+				deaths_x + 2, pitch, PAUSE_HUMAN, 0);
 		if (row->team >= 0)
 			pause_box(left, sy, left + swatch, sy + swatch, pause_team_colors[row->team & 1]);
 		/* (without teams, the Spartan's colour in the team's place; no name
 		of either colour after the player's: the swatch shows it) */
 		else if (N64_PLAYER_COLOURS && row->colour)
-			pause_swatch(left, sy, swatch, swatch, (unsigned long)n64_profile_color_table[row->colour - 1]);
-		pause_text_scaled(name_x, y + cap, PAUSE_LEFT, color, row->name, fit);
-		pause_text_scaled(score_x, y + cap, PAUSE_RIGHT, color, row->score, fit);
+			pause_swatch(left, sy, swatch, swatch, n64_colour_shade((unsigned long)n64_profile_color_table[row->colour - 1],
+				row->shade));
+		pause_text_scaled(name_x, ry + cap, PAUSE_LEFT, color, row->name, fit);
+		pause_text_scaled(score_x, ry + cap, PAUSE_RIGHT, color, row->score, fit);
 		snprintf(number, sizeof(number), "%d", row->kills);
-		pause_text_scaled(kills_x, y + cap, PAUSE_RIGHT, color, number, fit);
+		pause_text_scaled(kills_x, ry + cap, PAUSE_RIGHT, color, number, fit);
 		snprintf(number, sizeof(number), "%d", row->deaths);
-		pause_text_scaled(deaths_x, y + cap, PAUSE_RIGHT, color, number, fit);
-		y += pitch;
+		pause_text_scaled(deaths_x, ry + cap, PAUSE_RIGHT, color, number, fit);
 	}
-	y += 4;
+	y = rows_top + shown * pitch + PAUSE_CLEAR;
 
 	/* The native blue buttons now expose Controls without leaving the match. */
 	{
@@ -3924,7 +4008,7 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 	/* START TO RESUME on its tab: centred, its text on the frame line's
 	middle, opaque over the line */
 	{
-		static const struct pause_prompt resume = {"START", " TO RESUME", PAUSE_BUTTON_START};
+		static const struct pause_prompt resume = {"START", " TO RESUME", N64_ICON_START_COLOR};
 
 		pause_prompts(&resume, 1, pause_middle, y + box_height + pad + 2, x1 - x0);
 	}
@@ -3932,61 +4016,125 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 	return rows - shown;
 }
 
-/* the CONTROLS page, or with colours the COLOR page: the same panels and
-headings, and in place of the controls' rows the player's colour, a framed
-swatch (BLACK shows) four letters high (less where the panel is lower) and
-square on the screen, and its name */
+/* a CONTROLS row's name (*name) and value (in text where it is made up;
+short: the scheme's short name), *unused for a look speed that does nothing
+in the player's scheme (drawn dim) */
+static PAUSE_CODE const char *pause_row_text(int port, int r, int short_scheme, const char **name, char *text, int size,
+	int *unused)
+{
+	const struct n64_controls *controls = &n64_controls[port];
+	int scheme = n64_controls_scheme(port);
+	const char *value = text;
+
+	*name = pause_row_names[r];
+	*unused = 0;
+	switch (r)
+	{
+	case CONTROL_SCHEME: value = short_scheme ? pause_scheme_short[scheme] : n64_scheme_name(scheme); break;
+	case CONTROL_CROUCH: value = controls->toggle_crouch ? "TOGGLE" : "HOLD"; break;
+	/* (LOOK: the input that looks in the scheme, then NORMAL or INVERTED) */
+	case CONTROL_LOOK:
+		value = n64_look_input_text(port);
+		snprintf(text, size, "%s%s%s", value, *value ? " " : "", controls->inverted ? "INVERTED" : "NORMAL");
+		value = text;
+		break;
+	case CONTROL_FIRE: value = n64_fire_button_name(port); break;
+	case CONTROL_STICK_SPEED:
+		/* (a GameCube controller: the C-stick's) */
+		if (scheme == N64_SCHEME_GAMECUBE)
+			*name = "C-STICK";
+		if (!n64_look_speed_acts(port, 0))
+			value = "-", *unused = 1;
+		else
+			snprintf(text, size, "%d", 5 + controls->stick_speed);
+		break;
+	case CONTROL_C_SPEED:
+		/* (two controllers: the C buttons do not look; the row chooses the
+		second controller. A GameCube controller has no C buttons) */
+		if (N64_SCHEME_IS_DUAL(scheme))
+		{
+			*name = "2ND PAD";
+			n64_input_partner_text(port, n64_input_partners[port], text, size);
+		}
+		else if (!n64_look_speed_acts(port, 1))
+			value = "-", *unused = 1;
+		else
+			snprintf(text, size, "%d", 5 + controls->c_speed);
+		break;
+	default: value = controls->no_rumble ? "OFF" : "ON"; break;
+	}
+	return value;
+}
+
+/* the CONTROLS page, or with colours the COLOR page, inside a card as wide
+as the pause card (6 units wider either side where the room allows; the
+menu keeps its width), its head the page's name over a rule; under it the
+players' panels (two side by side for 2 to 4 players), 8 units apart across
+and 3 down, with their own padding across (as the card's: PAUSE_PAD_MOST
+where their content leaves room for it, less where it does not, down to 6
+units, 4 where two panels stand side by side); B BACK and START TO RESUME
+on a tab on the card's bottom edge (the head 3 lines from its frame and the
+panels, not 4, at 3 or 4 players). A panel: under the padding, its heading
+(the player and the port), PAUSE_CLEAR lines under it the rows (PAUSE_PITCH
+apart) or the player's colour (a framed swatch four letters high, less where
+the panel is lower, square on the screen, BLACK showing, and its name), and
+PAUSE_CLEAR lines under the last row's pitch, the player's own buttons on a
+foot line, then the padding. All of it as tall as it needs (the room's
+height is only the limit) and centred in the room (below the FPS counter's
+lines when it is on); where the room is lower, the padding less, down to its
+least (6 lines, 4 where two panels stand side by side), then the rows
+closer, down to PAUSE_PITCH_LEAST, then the swatch lower; where the rows
+still don't fit, as many as do, at the widest pitch that shows as many,
+scrolled so that the chosen row shows, with a bar beside them (and the lines
+they leave back to the padding). Each column squeezed
+once for the whole panel, not row by row: the names' scale, then the
+values' in the room the names leave, a scheme's short name first where its
+long one does not fit (a heading or foot line too long is drawn narrower) */
 static PAUSE_CODE void pause_page(const int *ports, int count, const int *selected_rows, const signed char *colours)
 {
+	const int cpad = 6;
 	int cap, i, r, columns = count > 1 ? 2 : 1, rows = count > 2 ? 2 : 1;
-	int top, tab, help, most, panel, pitch, pad, across, size, shown;
-	float left, span, inside, content;
+	int top, most, panel, pitch, pad, across, size, shown, head, hang, footer, foot, card_bottom, ty, m;
+	int edge = rows > 1 ? 3 : 4, least = columns > 1 ? 4 : PAUSE_PAD_LEAST;
+	float left, span, inside, content, cx0, cx1;
 	struct pause_room room;
+
 	if (count < 1 || count > 4) return;
 	pause_begin();
 	pause_room(&room);
 	cap = n64_font_cap_height(hud_font);
-	/* the panels as wide as the card (the pages open from it, and the menu
-	keeps its width; the card is as wide as they need, within the room:
-	pause_pages_need), 8 units apart, with their own padding across (as the
-	card's: PAUSE_PAD_MOST where their content leaves room for it, less where
-	it does not, down to 6 units, 4 where two panels stand side by side);
-	under them, 3 lines apart, the help line, and 3 lines under its buttons
-	the prompts' tab; all of it as tall as it needs (the room's height is
-	only the limit) and centred in the room (below the FPS counter's lines
-	when it is on). A panel: under the padding, its heading, its rows
-	(PAUSE_PITCH apart) or its colour (a swatch four letters high and its
-	name), and the padding; where the room is lower, the padding less, down
-	to PAUSE_PAD, then the rows closer, down to 1 line more than a capital,
-	then the padding less, down to its least, then the swatch lower; where
-	the rows still don't fit, as many as do, scrolled so that the chosen row
-	shows, with a bar beside them (and the lines they leave back to the
-	padding; a heading too long for its panel is drawn narrower) */
-	left = pause_card_x0;
-	span = pause_card_x1 - pause_card_x0 + 8;
+	hang = (PAUSE_START_HEIGHT(cap) + 1) / 2 + 3;
+	footer = 2 + PAUSE_TAB_HEIGHT(cap) - hang;
+	foot = PAUSE_FOOT(cap);
+	head = edge + PAUSE_HEAD(cap) + edge;
+	cx0 = pause_card_x0;
+	cx1 = pause_card_x1;
 	/* (no card drawn yet: the room) */
-	if (pause_card_x1 <= pause_card_x0)
+	if (cx1 <= cx0)
 	{
-		left = room.x0;
-		span = room.x1 - room.x0 + 8;
+		cx0 = room.x0;
+		cx1 = room.x1;
 	}
+	cx0 = MAX(room.x0, cx0 - cpad);
+	cx1 = MIN(room.x1, cx1 + cpad);
+	left = cx0 + cpad;
+	span = cx1 - cx0 - 2 * cpad + 8;
 	inside = span / columns - 8;
 	content = pause_panel_need(0);
 	for (across = PAUSE_PAD_MOST(cap); across > (columns > 1 ? 4 : PAUSE_PAD_LEAST) && content + 2 * across > inside;
 		across--)
 		;
-	most = (room.y1 - room.y0 - (rows - 1) * 3 - 6 - PAUSE_START_HEIGHT(cap) - PAUSE_TAB_HEIGHT(cap)) / rows;
+	most = (room.y1 - room.y0 - head - (rows - 1) * 3 - 4 - footer - hang) / rows;
 	for (pitch = PAUSE_PITCH(cap), pad = PAUSE_PAD_MOST(cap), size = 4 * cap;;)
 	{
-		panel = 2 * pad + 2 * cap + (colours ? 9 + size : 3 + (CONTROL_COUNT - 1) * pitch);
+		panel = 2 * pad + cap + (colours ? 5 + size + 4 + cap + PAUSE_CLEAR : 2 * PAUSE_CLEAR + CONTROL_COUNT * pitch) +
+			foot;
 		if (panel <= most)
 			break;
-		if (pad > PAUSE_PAD(cap))
+		if (pad > least)
 			pad--;
-		else if (!colours && pitch > cap + 1)
+		else if (!colours && pitch > PAUSE_PITCH_LEAST(cap))
 			pitch--;
-		else if (pad > PAUSE_PAD_LEAST)
-			pad--;
 		else if (colours && size > cap)
 			size--;
 		else
@@ -3995,38 +4143,53 @@ static PAUSE_CODE void pause_page(const int *ports, int count, const int *select
 	shown = CONTROL_COUNT;
 	if (!colours && panel > most)
 	{
-		shown = MAX(1, MIN(CONTROL_COUNT - 1, (most - 2 * pad - 2 * cap - 3) / pitch + 1));
+		int p, fit;
+
+		/* (as many rows as fit, at the widest pitch that shows as many) */
+		for (shown = 0, p = PAUSE_PITCH(cap); p >= PAUSE_PITCH_LEAST(cap); p--)
+		{
+			fit = (most - 2 * pad - cap - 2 * PAUSE_CLEAR - foot) / p;
+			if (fit > shown)
+				shown = fit, pitch = p;
+		}
+		shown = MAX(1, MIN(CONTROL_COUNT - 1, shown));
 		/* (the lines that the rows shown leave, back to the padding) */
-		pad = MAX(pad, MIN(PAUSE_PAD(cap), (most - 2 * cap - 3 - (shown - 1) * pitch) / 2));
-		panel = 2 * pad + 2 * cap + 3 + (shown - 1) * pitch;
+		pad = MAX(pad, MIN(PAUSE_PAD(cap), (most - cap - 2 * PAUSE_CLEAR - foot - shown * pitch) / 2));
+		panel = 2 * pad + cap + 2 * PAUSE_CLEAR + shown * pitch + foot;
 	}
-	top = rows * panel + (rows - 1) * 3 + 6 + PAUSE_START_HEIGHT(cap) + PAUSE_TAB_HEIGHT(cap);
-	top = room.y0 + MAX(0, (room.y1 - room.y0 - top) / 2);
-	tab = top + rows * panel + (rows - 1) * 3 + 6 + PAUSE_START_HEIGHT(cap);
-	help = tab - 3 - (PAUSE_START_HEIGHT(cap) - cap) / 2;
-	/* Per-player headings identify this page; leave the top clear for the
-	user's optional FPS counter, which also appears in production. */
+	m = PAUSE_BAND_MARGIN(pitch, cap);
+	card_bottom = head + rows * panel + (rows - 1) * 3 + 4 + footer;
+	top = room.y0 + MAX(0, (room.y1 - room.y0 - card_bottom - hang) / 2);
+	card_bottom += top;
+	ty = card_bottom - PAUSE_TAB_HEIGHT(cap) + hang;
+	pause_box(cx0, top, cx1, card_bottom, PAUSE_PANEL);
+	pause_frame(cx0, top, cx1, card_bottom, PAUSE_FRAME);
+	pause_head(cx0 + cpad + 2, cx1 - cpad - 2, top + edge, colours ? "COLOR" : "CONTROLS", NULL);
 	for (i = 0; i < count; i++)
 	{
 		int port = ports[i];
 		float x0 = left + (i % columns) * span / columns, x1 = left + (i % columns + 1) * span / columns - 8;
-		int y0 = top + (i / columns) * (panel + 3), y1 = y0 + panel, first = 0;
-		/* (the rows' first, under the heading) */
-		int rows_y = y0 + pad + cap + 3;
-		const struct n64_controls *controls;
+		int y0 = top + head + (i / columns) * (panel + 3), y1 = y0 + panel, first = 0;
+		/* (the rows' first pitch, under the heading) */
+		int rows_top = y0 + pad + cap + PAUSE_CLEAR;
 		char text[48], line[48];
-		int scheme, g;
+		int scheme, g, unused, short_scheme = 0;
+		float name_scale = 1.f, value_scale = 1.f, most_name, right;
+		const char *name, *value;
+
 		if (port < 0 || port > 3) continue;
-		controls = &n64_controls[port];
 		scheme = n64_controls_scheme(port);
-		pause_box(x0, y0, x1, y1, PAUSE_PANEL);
-		pause_frame(x0, y0, x1, y1, PAUSE_FRAME);
+		pause_box(x0, y0, x1, y1, PAUSE_INSET);
+		pause_frame(x0, y0, x1, y1, PAUSE_INSET_FRAME);
 		/* (a two-controller player: both ports, the second as found now) */
 		if (N64_SCHEME_IS_DUAL(scheme) && n64_input_partners[port] >= 0)
 			snprintf(text, sizeof(text), "PLAYER %d  -  PORTS %d + %d", i + 1, port + 1, n64_input_partners[port] + 1);
 		else
 			snprintf(text, sizeof(text), "PLAYER %d  -  PORT %d", i + 1, port + 1);
 		pause_text_fit((x0 + x1) * 0.5f, y0 + pad + cap, PAUSE_CENTRE, PAUSE_BRIGHT, text, x1 - x0 - 2 * across);
+		/* (the player's own buttons, on the panel's foot line) */
+		pause_line_fit((x0 + x1) * 0.5f, y1 - pad - 1, PAUSE_CENTRE, PAUSE_DIM | 0xFF000000u, colours ?
+			PAUSE_FOOT_COLOR : PAUSE_FOOT_CONTROLS, x1 - x0 - 2 * across, foot & ~1);
 		if (N64_PLAYER_COLOURS && colours)
 		{
 			/* (under the heading) */
@@ -4037,75 +4200,96 @@ static PAUSE_CODE void pause_page(const int *ports, int count, const int *select
 				n64_colour_names[colours[i]], x1 - x0 - 2 * across);
 			continue;
 		}
+		/* (the values end at the padding; with a bar, at least 3 units clear
+		of it, the band a unit) */
+		right = x1 - across + 2;
 		if (shown < CONTROL_COUNT)
 		{
 			first = MAX(0, MIN(selected_rows[port] - shown / 2, CONTROL_COUNT - shown));
-			pause_scroll_bar(x1, rows_y - 1, shown * pitch, first, shown, CONTROL_COUNT);
+			pause_scroll_bar(x1, rows_top, shown * pitch, first, shown, CONTROL_COUNT);
+			right = MIN(right, PAUSE_BAR_LEFT(x1) - pause_px(pause_unit_px));
 		}
 		/* (a button in a row: a display line above the capitals and one below
 		them, or less where the rows are closer) */
 		g = MIN(cap + 2, pitch * pause_sy - 1) & ~1;
+		/* (the names at most half the panel's inside; the values, the buttons
+		they name drawn (a GameCube controller's named), up to 8 units from
+		the names: one scale for each column) */
+		most_name = (x1 - x0 - 2 * across - 4) / 2;
 		for (r = first; r < first + shown; r++)
 		{
-			int y = rows_y + (r - first) * pitch, selected = selected_rows[port] == r;
-			/* (the values end at the padding; with a bar, at least 3 units
-			clear of it, the band a unit) */
-			float right = x1 - across + 2;
-			const char *value = text, *name = pause_row_names[r];
-			if (shown < CONTROL_COUNT)
-				right = MIN(right, PAUSE_BAR_LEFT(x1) - pause_px(pause_unit_px));
-			if (selected) pause_box(x0 + across - 2, y - 1, right, y + pitch - 1, PAUSE_CHOSEN);
-			switch (r)
+			float nw;
+
+			pause_row_text(port, r, 0, &name, text, sizeof(text), &unused);
+			nw = pause_tw(name, 0);
+			if (nw > most_name)
+				name_scale = MIN(name_scale, most_name / nw);
+		}
+		for (r = first; r < first + shown; r++)
+		{
+			float buttons, words, room_left;
+
+			value = pause_row_text(port, r, short_scheme, &name, text, sizeof(text), &unused);
+			value = scheme == N64_SCHEME_GAMECUBE ? value : n64_icon_names(value, line, sizeof(line));
+			buttons = pause_line(0.f, 0, 0, value, 0.f, g, 0, 0);
+			words = pause_line(0.f, 0, 0, value, 1.f, g, 0, 0) - buttons;
+			room_left = right - 2 - x0 - across - 8 - pause_tw(name, 0) * name_scale;
+			if (words <= 0.f || buttons + words <= room_left)
+				continue;
+			/* (the scheme's short name where its long one does not fit: the
+			row measured again) */
+			if (r == CONTROL_SCHEME && !short_scheme)
 			{
-			case CONTROL_SCHEME: value = n64_scheme_name(scheme); break;
-			case CONTROL_CROUCH: value = controls->toggle_crouch ? "TOGGLE" : "HOLD"; break;
-			case CONTROL_LOOK: value = controls->inverted ? "INVERTED" : "NORMAL"; break;
-			case CONTROL_FIRE: value = n64_fire_button_name(port); break;
-			case CONTROL_STICK_SPEED:
-				/* (a GameCube controller: the C-stick's) */
-				if (scheme == N64_SCHEME_GAMECUBE)
-					name = "C-STICK";
-				snprintf(text, sizeof(text), "%d", 5 + controls->stick_speed);
-				break;
-			case CONTROL_C_SPEED:
-				/* (two controllers: the C buttons do not look; the row
-				chooses the second controller. A GameCube controller has no
-				C buttons) */
-				if (scheme == N64_SCHEME_GAMECUBE)
-					value = "-";
-				else if (N64_SCHEME_IS_DUAL(scheme))
-				{
-					name = "2ND PAD";
-					n64_input_partner_text(port, n64_input_partners[port], text, sizeof(text));
-				}
-				else
-					snprintf(text, sizeof(text), "%d", 5 + controls->c_speed);
-				break;
-			default: value = controls->no_rumble ? "OFF" : "ON"; break;
+				short_scheme = 1;
+				r--;
+				continue;
 			}
-			/* (the name at most half the panel's inside; the value, its D-pad
-			drawn, up to 8 units from the name) */
-			pause_text_fit(x0 + across, y + cap, PAUSE_LEFT, selected ? PAUSE_BRIGHT : PAUSE_TEXT, name,
-				(x1 - x0 - 2 * across - 4) / 2);
-			pause_line_fit(right - 2, y + cap, PAUSE_RIGHT, selected ? PAUSE_BRIGHT : PAUSE_TEXT,
-				pause_buttons(value, line, sizeof(line)), right - 2 - x0 - across - 8 -
-				MIN(pause_tw(name, 0), (x1 - x0 - 2 * across - 4) / 2), g);
+			value_scale = MIN(value_scale, MAX(0.f, room_left - buttons) / words);
+		}
+		for (r = first; r < first + shown; r++)
+		{
+			int y = rows_top + (r - first) * pitch + m, selected = selected_rows[port] == r;
+			float buttons, words;
+
+			if (selected)
+				pause_band(x0 + across - 2, y, right, pitch, PAUSE_CHOSEN, 1);
+			value = pause_row_text(port, r, short_scheme, &name, text, sizeof(text), &unused);
+			pause_text_scaled(x0 + across, y + cap, PAUSE_LEFT, selected ? PAUSE_BRIGHT : PAUSE_TEXT, name, name_scale);
+			value = scheme == N64_SCHEME_GAMECUBE ? value : n64_icon_names(value, line, sizeof(line));
+			buttons = pause_line(0.f, 0, 0, value, 0.f, g, 0, 0);
+			words = pause_line(0.f, 0, 0, value, 1.f, g, 0, 0) - buttons;
+			pause_line(right - 2 - buttons - words * value_scale, y + cap, unused ? PAUSE_DIM : selected ? PAUSE_BRIGHT :
+				PAUSE_TEXT, value, value_scale, g, 1, 0);
 		}
 	}
-	pause_line_fit(pause_middle, help, PAUSE_CENTRE, PAUSE_TEXT, colours ? PAUSE_HELP_COLOR : PAUSE_HELP_CONTROLS,
-		span - 12, PAUSE_START_HEIGHT(cap));
-	pause_prompts(colours ? pause_next : pause_cycle, 3, pause_middle, tab, span - 8);
+	pause_prompts(pause_back, 2, (cx0 + cx1) * 0.5f, ty, cx1 - cx0 - 8);
 	hud.tmem_pixels = NULL;
+}
+
+/* each pause screen in the font for this display (pause_font_in), the
+HUD's after it */
+PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
+{
+	int hidden;
+
+	pause_font_in();
+	hidden = pause_card(screen);
+	pause_font_out();
+	return hidden;
 }
 
 void n64_hud_pause_controls(const int *ports, int count, const int *selected_rows)
 {
+	pause_font_in();
 	pause_page(ports, count, selected_rows, NULL);
+	pause_font_out();
 }
 
 #if N64_PLAYER_COLOURS
 void n64_hud_pause_colours(const int *ports, int count, const signed char *colours)
 {
+	pause_font_in();
 	pause_page(ports, count, NULL, colours);
+	pause_font_out();
 }
 #endif

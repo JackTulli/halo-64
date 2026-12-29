@@ -59,12 +59,15 @@ static int sniper_ribbon_clip(float in[][5], int count, const float plane[4], fl
 /* Output RDPQ XYZ/ST/INV_W. All geometry clips before perspective division;
    thin screen-space width stays readable in small and anamorphic viewports. */
 static int sniper_ribbon_geometry(const struct n64_particle_view *view, const float start[3], const float end[3], float half_width,
-	float out[N64_SNIPER_CLIP][6])
+	float out[N64_SNIPER_CLIP][6], int before)
 {
 	float line[2][3], xy[2][2], camera[N64_SNIPER_CLIP][5], temp[N64_SNIPER_CLIP][5];
 	float px = view->pixels_per_unit * view->x_scale, py = view->pixels_per_unit;
-	float near = view->z_near * 1.01f;
-	if (!(px > 0.f && py > 0.f && near > 0.f && view->z_far > near)) return 0;
+	/* before: its part before a scope's near plane that is farther out (none
+	   with the plane where it always is), by itself, in front of everything */
+	float near = before ? view->z_least * .505f : view->z_near * 1.01f;
+	if (before && !(view->z_near > view->z_least * .5f)) return 0;
+	if (!(px > 0.f && py > 0.f && near > 0.f && (before ? view->z_near * 1.01f : view->z_far) > near)) return 0;
 	for (int i = 0; i < 2; i++)
 	{
 		const float *point = i ? end : start;
@@ -80,7 +83,8 @@ static int sniper_ribbon_geometry(const struct n64_particle_view *view, const fl
 	   in front of the near plane, and short of the fog's end where there is
 	   fog (a joined ribbon is up to ~375 units long; past the fog it would
 	   show unfogged, as nothing else does). */
-	float far_cut = view->fog_end > near && view->fog_end < view->z_far ? view->fog_end : view->z_far;
+	float far_cut = before ? view->z_near * 1.01f :
+		view->fog_end > near && view->fog_end < view->z_far ? view->fog_end : view->z_far;
 	for (int side = 0; side < 2; side++)
 	{
 		float depth = side ? far_cut : near;

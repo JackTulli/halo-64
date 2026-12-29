@@ -91,7 +91,13 @@ static void biped_limp_noodle_adjust_orientations(
 	real_point3d const *last_positions);
 /* ---------- globals */
 
+#ifdef HALO_N64
+/* (on the N64: collision_features.c's shared list, which collision_fix_pill
+uses too; busy from its fill to the relaxation's end) */
+#define features collision_shared_features
+#else
 static struct collision_feature_list features;
+#endif
 static real_point3d last_positions[MAXIMUM_NODES_PER_ANIMATION];
 
 /* ---------- public code */
@@ -312,6 +318,9 @@ static void biped_limp_noodle_move_relax_and_constrain_positions(
 	if (current_iteration >= total_iterations)
 		goto collision_user_end;
 
+#ifdef HALO_N64
+	collision_shared_features_busy = TRUE;
+#endif
 	collision_get_features_in_sphere(
 		_collision_test_for_bipeds_dead_flags |
 			FLAG(_collision_test_ignore_invisible_surfaces_bit),
@@ -553,6 +562,9 @@ next_node:
 		}
 		while (queue_head != queue_tail);
 	}
+#ifdef HALO_N64
+	collision_shared_features_busy = FALSE;
+#endif
 
 collision_user_end:
 	match_assert(

@@ -154,6 +154,12 @@ boolean king_engine_goal_matches_player(
 void king_engine_update(
 	void);
 
+#ifdef HALO_N64
+boolean n64_king_band_clear(
+	real_point3d const *points,
+	short count);
+#endif
+
 void render_dynamic_quad_initialize(
 	void);
 

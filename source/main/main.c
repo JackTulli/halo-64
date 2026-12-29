@@ -828,9 +828,11 @@ static void create_local_players(
 				(gamepad_index>=0) && (gamepad_index<MAXIMUM_GAMEPADS));
 #ifdef HALO_N64
 			/* the players the N64's menu set up (port/n64/game/n64_game.c):
-			named after their controller ports, in their colours and teams */
+			named after their controller ports or by the names they chose, in
+			their colours and teams */
 			{
 				extern void n64_game_local_player(long index, short *port, short *color, short *team);
+				extern void n64_game_local_player_name(long index, wchar_t *name);
 				struct network_player n64_player;
 				short port, color, team;
 				short c;
@@ -840,6 +842,8 @@ static void create_local_players(
 				for (c = 0; c < 8; c++)
 					n64_player.name[c] = (wchar_t)"Player 1"[c];
 				n64_player.name[7] = (wchar_t)('1' + port);
+				/* (the name its player chose on the setup page, if any) */
+				n64_game_local_player_name(i, n64_player.name);
 				n64_player.primary_color_index = color;
 				n64_player.machine_index = 0;
 				n64_player.controller_index = (char)gamepad_index;

@@ -121,6 +121,11 @@ static ICONS_CODE void record(int kind, unsigned long argb, float x0, int y0, fl
 	op->scale = scale;
 }
 
+/* the font's own squeeze (n64.h): the pause screens' 240-line font for the
+anamorphic picture is drawn three quarters as wide already, and the letters
+on the buttons are not squeezed twice */
+float n64_icon_font_squeeze = 1.f;
+
 /* a button's letter, recorded too */
 static ICONS_CODE void draw_letter(const struct n64_font *font, float x, int y, unsigned long argb, const char *text, float scale)
 {
@@ -280,12 +285,13 @@ ICONS_CODE float n64_icon_draw(const struct n64_font *font, int code, float x, i
 	lit = code & 15;
 	several = (code & 0xF0) == N64_ICON_C && (lit & (lit - 1));
 	if (code == N64_ICON_START)
-		w += n64_text_width(font, "START") * squeeze;
+		w += n64_text_width(font, "START") * squeeze / n64_icon_font_squeeze;
 	else if ((code & 0xF0) == N64_ICON_DPAD)
 		w = h * across;
 	else if (code == N64_ICON_Z)
 		/* (the trigger: upright, at least its letter and 3 lines beside it) */
-		w = 2 * (int)(MAX(0.72f * h * px, n64_text_width(font, "Z") + 3.5f * px) * 0.5f + 0.5f) * squeeze;
+		w = 2 * (int)(MAX(0.72f * h * px, n64_text_width(font, "Z") / n64_icon_font_squeeze + 3.5f * px) * 0.5f + 0.5f) *
+			squeeze;
 	else if (code == N64_ICON_L || code == N64_ICON_R)
 		w = 2 * (int)(0.65f * h * px + 0.5f) * squeeze;
 	if (!draw)
@@ -327,7 +333,7 @@ ICONS_CODE float n64_icon_draw(const struct n64_font *font, int code, float x, i
 	white = (WHITE & 0xFFFFFFu) | fade << 24;
 	if (code == N64_ICON_A || code == N64_ICON_B || code == N64_ICON_START)
 		n64_icon_round(font, x, top, h, radius, code == N64_ICON_A ? "A" : code == N64_ICON_B ? "B" : "START",
-			squeeze, code == N64_ICON_A ? N64_ICON_A_COLOR : code == N64_ICON_B ? N64_ICON_B_COLOR :
+			squeeze / n64_icon_font_squeeze, code == N64_ICON_A ? N64_ICON_A_COLOR : code == N64_ICON_B ? N64_ICON_B_COLOR :
 			N64_ICON_START_COLOR, white);
 	else if ((code & 0xF0) == N64_ICON_DPAD)
 	{
@@ -377,8 +383,8 @@ ICONS_CODE float n64_icon_draw(const struct n64_font *font, int code, float x, i
 		key(x, top, w, h, across, tl, tr, small, 0.f);
 		ink(DARK);
 		key(x + rim, top + 1, w - 2 * rim, h - 2, across, MAX(0.f, tl - 1), MAX(0.f, tr - 1), MAX(0.f, small - 1), 0.f);
-		draw_letter(font, x + (w - n64_text_width(font, letter) * squeeze) * 0.5f +
-			(code == N64_ICON_L ? shift : -shift), top + (h - cap) / 2 + cap, white, letter, squeeze);
+		draw_letter(font, x + (w - n64_text_width(font, letter) * squeeze / n64_icon_font_squeeze) * 0.5f +
+			(code == N64_ICON_L ? shift : -shift), top + (h - cap) / 2 + cap, white, letter, squeeze / n64_icon_font_squeeze);
 	}
 	else if (several)
 	{
