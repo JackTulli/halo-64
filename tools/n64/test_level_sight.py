@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 from .level import (MATERIAL_ALPHA_TEST, MATERIAL_DOUBLE, MATERIAL_FALLS, MATERIAL_MIST, MATERIAL_SLIDE,
-                    MATERIAL_TRANSPARENT, MATERIAL_WATER)
+                    MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_WATER)
 from .level_sight import (AT_REST, MODEL_SCALE, NO_GROUND, PACKED_STEPS, Level, air_batches, boxes_about, build_tool,
                           cover_flags, cropped, fits, ground_squares, item_box, model_boxes, objects_part, packed, packed_rows,
                           piece_box, table_end)
@@ -39,9 +39,10 @@ def quad(axis, at, towards, low, high):
     return [(corners[0], corners[1], corners[2]), (corners[0], corners[2], corners[3])]
 
 
-def level(door, wall_flags=0, air=()):
+def level(door, wall_flags=0, air=(), strip=None):
     """sight_table.c's input: rooms of 16 x 16 x 6, x 0 to 16 and 20 to 36;
-    air: boxes of it, batches of their own"""
+    air: boxes of it, batches of their own; strip: the first room's wall is of its
+    own batch, and the second batch only this quad"""
     planes = [(1, 0, 0, 0), (1, 0, 0, 36), (0, 1, 0, 0), (0, 1, 0, 16), (0, 0, 1, 0), (0, 0, 1, 6), (1, 0, 0, 16),
               (1, 0, 0, 20), (0, 1, 0, 6), (0, 1, 0, 10), (0, 0, 1, 4)]
     nodes = [(0, SOLID, 1), (1, 2, SOLID), (2, SOLID, 3), (3, 4, SOLID), (4, SOLID, 5), (5, 6, SOLID), (6, AIR, 7),
@@ -59,7 +60,10 @@ def level(door, wall_flags=0, air=()):
     if door:
         walls += [(ROOM_A, 1, 6, 1, (0, 16), (4, 20), 8), (ROOM_A, 1, 10, -1, (0, 16), (4, 20), 9),
                   (ROOM_A, 2, 0, 1, (16, 6), (20, 10), 4), (ROOM_A, 2, 4, -1, (16, 6), (20, 10), 10)]
-    return pack(walls, walls, planes, nodes, 3, (8, 8, 0), wall_flags, air)
+    drawn = walls
+    if strip:
+        drawn = [(ROOM_A if batch == WALL_A else batch, *wall) for batch, *wall in walls] + [(WALL_A, *strip, 6)]
+    return pack(drawn, walls, planes, nodes, 3, (8, 8, 0), wall_flags, air)
 
 
 def deck(drawn_edge):
@@ -759,6 +763,34 @@ class SightTableTests(RowsTests):
         # (nobody gets into the other room: no row there)
         self.assertTrue(all(x < 16 for x, _ in rows))
         self.assertTrue(all(ROOM_A in seen and ROOM_B not in seen for _, seen in rows))
+
+    def drawn(self, strip, flags=0):
+        """is a quad drawn in the first room?  In no cell, or in all of them (the
+        ones at the wall reach a little over it: they are left out)"""
+        rows = [row for row in self.rows(level(door=False, wall_flags=flags, strip=strip)) if row[0] < 12]
+        self.assertEqual({ROOM_B in seen for _, seen in rows}, {False})
+        self.assertEqual(len({WALL_A in seen for _, seen in rows}), 1)
+        return WALL_A in rows[0][1]
+
+    def test_a_strip_without_width_has_no_back(self):
+        """a converted level has such triangles, and the N64 draws their pixels:
+        hidden only by what stands before them"""
+        for flags in (0, MATERIAL_ALPHA_TEST, MATERIAL_TRANSPARENT, MATERIAL_WATER):
+            self.assertTrue(self.drawn((0, 16, -1, (8, 0), (8, 6)), flags), flags)
+            self.assertFalse(self.drawn((0, 30, -1, (8, 0), (8, 6)), flags), flags)
+
+    def test_a_strip_as_wide_as_a_corners_rounding_has_no_back(self):
+        """turned away from the room, on its wall"""
+        for width, drawn in ((1 / 64, True), (3 / 64, False)):
+            self.assertEqual(self.drawn((0, 16, 1, (8, 0), (8 + width, 6))), drawn, width)
+        # (nor has any one of a two-sided material)
+        self.assertTrue(self.drawn((0, 16, 1, (8, 0), (9, 6)), MATERIAL_TWO_SIDED))
+
+    def test_the_proof_alone_draws_a_strip_that_no_ray_meets(self):
+        """from the wall's own surface into the solid: the rays end at the wall,
+        and the proof wants the solid SLACK before what it hides"""
+        self.assertTrue(self.drawn((1, 8, -1, (3, 16), (3, 30))))
+        self.assertFalse(self.drawn((1, 8, -1, (3, 17), (3, 30))))
 
     def objects(self, data, count):
         """the tool's rows of the boxes, and a table's file with them"""

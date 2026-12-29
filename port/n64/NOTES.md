@@ -419,6 +419,14 @@ frustum, far limit and clusters work as before.
 
 - A bit is 0 only by proof (`level_sight/sight_table.c`), never by samples:
   what neither a ray sees nor the proof hides is drawn.
+- That proof is of the level's faces, not of the picture's pixels. Where two
+  batches meet, the N64 can leave single pixels that neither draws, and what lies
+  behind them shows there. With a table a few of these pixels get the sky's
+  colour, and others lose something hidden that shone through a closed wall.
+- A converted level has triangles without area, or no wider than the corners'
+  rounding, 1/64 unit: thin ones of the map, above all where a long edge meets
+  several short ones. The side that these face is chance, so they have no back
+  (`has_back`), and only what stands before them hides them.
 - A table fits one conversion of one level: it has a check of what the level's
   file has of the proof (`level_check`): the batches, the materials' flags,
   where the vertices are and the strips. (The solid is the map's own.) The game
