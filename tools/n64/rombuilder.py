@@ -123,9 +123,12 @@ def elf_files(cartridge):
 # the modules a program may have beside it, each in the ROM's files as it is:
 # HUD STYLE 64's (rom:/hud64.dso), the projectiles' tracers, trails and
 # glows (rom:/projectiles.dso), PROJECTILES FULL's long contrails
-# (rom:/projectiles_full.dso), the bots' (rom:/bots.dso) and SCREEN CHEAT's
-# (rom:/screencheat.dso)
-MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "screencheat.dso")
+# (rom:/projectiles_full.dso), the bots' (rom:/bots.dso), SCREEN CHEAT's
+# (rom:/screencheat.dso), the main menu's CONTROLS and CONTROL STYLE pages'
+# (rom:/menupages.dso), the title's stars' (rom:/titlestars.dso) and the
+# loading screen's (rom:/loading.dso)
+MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "screencheat.dso", "menupages.dso",
+           "titlestars.dso", "loading.dso")
 
 
 def module_files(cartridge):
@@ -413,7 +416,7 @@ class RomBuilder:
         self.source = MapSource(source)
         # the Custom Edition cartridge's maps as chosen (.map files, .zip
         # files of them), its tools, and the maps once made Xbox maps
-        # ({"name", "display", "map"}, in order)
+        # ({"name", "display", "source", "game types"}, in order)
         self.custom_inputs = [Path(p) for p in custom_maps or []]
         self.ce_tools = Path(ce_tools) if ce_tools else ce_tools_folder()
         self.custom = []
@@ -441,6 +444,9 @@ class RomBuilder:
         self.lock = threading.Lock()
         # (the title music, the same on every cartridge: converted once)
         self.music = None
+        # the loading screen's image, once read from the game's program
+        # (tools/n64/loading_image.py): its file's bytes, b"" without it
+        self.loading_image = None
         # what the player should hear of when the build is done (Custom
         # Edition maps left out)
         self.notes = []
@@ -576,7 +582,7 @@ class RomBuilder:
         try:
             maps = self.provide_maps()
             if "pc_expansion" in self.cartridges:
-                self.prepare_pc()
+                self.prepare_pc(maps)
             if "custom" in self.cartridges:
                 self.prepare_custom(maps)
             # (the multiplayer cartridge before the online one, whose files it shares)
@@ -636,7 +642,9 @@ class RomBuilder:
             self.step(10, "Maps copied from the disc")
         return maps
 
-    def prepare_pc(self):
+    def prepare_pc(self, maps):
+        """the PC maps made Xbox maps (pc_prepare.py), with the Xbox maps'
+        HUD images in place of Halo PC's 2x ones"""
         from .pc_input import PCMapSource
         source = PCMapSource(self.pc_source)
         try:
@@ -650,7 +658,8 @@ class RomBuilder:
             source.close()
         destination = self.input_stage / "pc-preparation"
         self.run_worker("Preparing your PC expansion maps", "pc_prepare",
-                        [str(raw), "--work", str(destination), "--tools", str(self.pc_tools)])
+                        [str(raw), "--work", str(destination), "--tools", str(self.pc_tools),
+                         "--xbox-maps", str(maps)])
         result = json.loads((destination / "result.json").read_text(encoding="utf-8"))
         self.pc_maps = Path(result["maps"])
         self.pc_bitmap = Path(result["ui_bitmap"])
@@ -775,7 +784,8 @@ class RomBuilder:
             if result["name"] != name or not made.resolve().is_relative_to(work.resolve()):
                 raise BuildError(f"the Custom Edition conversion of {name} returned something unexpected")
             shutil.move(str(made), str(self.custom_folder / f"{name}.map"))
-            self.custom.append({"name": name, "display": result["display"], "source": result["source"]})
+            self.custom.append({"name": name, "display": result["display"], "source": result["source"],
+                                "game types": " ".join(result["game types"])})
             self.log(f"{result['source']}: on the cartridge as {result['display']} ({name})")
         shutil.copyfile(maps / "a30.map", self.custom_folder / "a30.map")
 
@@ -909,7 +919,8 @@ class RomBuilder:
         if cartridge == "custom":
             # (the program's list of its maps: n64_menu.c)
             (fsdir / "maps" / "custom.list").write_text(
-                "".join(f"{m['name']}|{m['display']}\n" for m in self.custom), encoding="utf-8", newline="\n")
+                "".join(f"{m['name']}|{m['display']}|{m['game types']}\n" for m in self.custom), encoding="utf-8",
+                newline="\n")
         # the maps compressed (LZ4, as the ninja build's: compress_map.py), a few
         # at a time: uncompressed, the multiplayer cartridge was ~62 of the 64
         # MiB a cartridge may be, with no room for the maps' ambient sounds
@@ -944,6 +955,7 @@ class RomBuilder:
         elif cartridge == "campaign":
             decal_args += ["--campaign"]
         self.run_worker(f"Preparing impact decals ({label})", "decal_bank", decal_args)
+        self.add_loading_image(fsdir)
         # the cartridge's file system
         self.run_worker(f"Tidying the files ({label})", "prune", [str(fsdir), *names, "ui"])
         packed_fs = fsdir
@@ -964,6 +976,25 @@ class RomBuilder:
             self.multiplayer_dfs = dfs
             self.multiplayer_fs = packed_fs
         return self.make_rom(rom_cartridge or cartridge, dfs, "online" if rom_cartridge == "online" else label)
+
+    def add_loading_image(self, fsdir):
+        """the loading screen's image (rom:/ui/loading.bin), from the game's
+        program on the disc, or in the folder of maps (default.xbe); without
+        it (none, not readable, no image in it: one line says which) the
+        cartridge shows the menu's loading screen while a map loads, and the
+        build goes on"""
+        from . import loading_image
+        if self.loading_image is None:
+            levels, missing = loading_image.image_from(self.source.path)
+            self.loading_image = loading_image.convert(levels) if levels is not None else b""
+            if missing:
+                self.log(f"({missing}: the menu's loading screen is shown while a map loads)")
+        target = fsdir / "ui" / "loading.bin"
+        if self.loading_image:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(self.loading_image)
+        elif target.is_file():
+            target.unlink()
 
     def make_rom(self, cartridge, dfs, label):
         """the ROM: the cartridge's program, its symbols, (HUD STYLE 64) the

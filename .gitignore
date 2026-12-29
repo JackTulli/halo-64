@@ -1,4 +1,5 @@
 build/
+sight_tables/
 __pycache__/
 *.pyc
 *.z64

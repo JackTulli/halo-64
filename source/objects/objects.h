@@ -32,9 +32,16 @@ enum
 	(objects.c: active_garbage_limit), so campaign and games of up to 16
 	players keep the Xbox's */
 	OBJECT_MEMORY_POOL_SIZE = HALO_PORT_OBJECT_MEMORY_POOL_SIZE,
-	GARBAGE_LIMIT_FREE_MEMORY_CRITICAL = HALO_PORT_OBJECT_MEMORY_POOL_SIZE/20,
-	GARBAGE_LIMIT_FREE_MEMORY_TRIGGER = HALO_PORT_OBJECT_MEMORY_POOL_SIZE/10,
-	GARBAGE_LIMIT_FREE_MEMORY_TARGET = HALO_PORT_OBJECT_MEMORY_POOL_SIZE/5,
+#ifdef HALO_PORT_OBJECT_MEMORY_RESERVE
+	/* (the N64: of the pool less its reserve, which stays free but for what
+	cannot be collected, halo_n64_limits.h) */
+	OBJECT_MEMORY_RESERVE = HALO_PORT_OBJECT_MEMORY_RESERVE,
+#else
+	OBJECT_MEMORY_RESERVE = 0,
+#endif
+	GARBAGE_LIMIT_FREE_MEMORY_CRITICAL = OBJECT_MEMORY_RESERVE + (HALO_PORT_OBJECT_MEMORY_POOL_SIZE-OBJECT_MEMORY_RESERVE)/20,
+	GARBAGE_LIMIT_FREE_MEMORY_TRIGGER = OBJECT_MEMORY_RESERVE + (HALO_PORT_OBJECT_MEMORY_POOL_SIZE-OBJECT_MEMORY_RESERVE)/10,
+	GARBAGE_LIMIT_FREE_MEMORY_TARGET = OBJECT_MEMORY_RESERVE + (HALO_PORT_OBJECT_MEMORY_POOL_SIZE-OBJECT_MEMORY_RESERVE)/5,
 	GARBAGE_LIMIT_FREE_OBJECTS_CRITICAL = HALO_PORT_MAXIMUM_OBJECTS_PER_MAP/40,
 	GARBAGE_LIMIT_FREE_OBJECTS_TRIGGER = HALO_PORT_MAXIMUM_OBJECTS_PER_MAP/20,
 	GARBAGE_LIMIT_FREE_OBJECTS_TARGET = HALO_PORT_MAXIMUM_OBJECTS_PER_MAP/10,
@@ -393,10 +400,17 @@ void *object_try_and_get_and_verify_type(long object_index, unsigned long valid_
 void *object_get_and_verify_type(long object_index, unsigned long valid_type_flags);
 void object_iterator_new(struct object_iterator *iterator, unsigned long type_flags, byte flags);
 void *object_iterator_next(struct object_iterator *iterator);
+#ifdef HALO_N64
+/* (the after-load procs: the types' bits from the loaded headers) */
+void n64_objects_of_type_make(void);
+#endif
 long object_get_ultimate_parent(long object_index);
 void object_add_scenario_permutation(long object_index, struct scenario_object_permutation *permutation);
 void object_set_object_index_for_name_index(short name_index, long object_index);
 void objects_fix_for_deleted_object(long deleted_object_index);
+#ifdef HALO_N64
+void n64_objects_delete_items(long const *item_indices, short count);
+#endif
 void object_set_garbage(long object_index, boolean garbage);
 void garbage_collect_now(void);
 void objects_information_get(struct objects_information *information);
@@ -465,10 +479,20 @@ void objects_reconnect_to_structure_bsp(void);
 void objects_paparazzi(void);
 void object_export_function_values(long object_index);
 void object_compute_node_matrices(long object_index);
+#ifdef HALO_N64
+void n64_object_poses_forget(void);
+#endif
 void objects_scripting_detach(long parent_object_index, long child_object_index);
 void object_render_debug(long object_index);
 void object_set_position(long object_index, real_point3d const *position, real_vector3d const *forward, real_vector3d const *up);
 void object_translate(long object_index, real_point3d const *new_position, struct location const *new_location);
+#ifdef HALO_N64
+void n64_object_translate_in_place(long object_index);
+void n64_still_objects_forget(void);
+/* counts every connect and disconnect of an object (damage.c: has one been
+made, removed or moved since) */
+extern unsigned long n64_object_map_connections;
+#endif
 long object_new(struct object_placement_data *data);
 void object_attach_to_node(long parent_object_index, long child_object_index, short parent_node_index);
 boolean object_force_inside_bsp(long object_index, real_point3d const *known_good_point);

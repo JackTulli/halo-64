@@ -80,6 +80,8 @@ void main_set_difficulty(short difficulty);
 
 /* what the menu chose (or the test game) */
 static struct n64_menu_choice n64_choice = { .bot_skill = 1, .enhanced_fx = N64_IMPACT_FX_ENHANCED };
+/* (the players' shades: n64_game_player_shade) */
+static int n64_game_colour_earlier(struct player_datum const *player);
 /* a Pro variant: everyone starts with a pistol and an assault rifle */
 static int n64_pro_weapons;
 
@@ -196,6 +198,12 @@ static void n64_game_start(
 	shield meter). Firefight keeps its shields */
 	if (!n64_choice.firefight && n64_choice.no_shields)
 		SET_FLAG(variant.universal_variant.flags, _game_variant_no_shields_bit, TRUE);
+	/* MOTION TRACKER OFF: Halo's OTHER PLAYERS ON RADAR off (game_engine.c:
+	no player or bot on any tracker; the menu's game types then draw no
+	tracker at all, in either HUD STYLE; the bots sense none, n64_bots.c).
+	Firefight keeps its tracker */
+	if (!n64_choice.firefight && n64_choice.no_tracker)
+		variant.universal_variant.flags &= ~FLAG(_game_variant_draw_object_in_motion_sensor_bit);
 
 	if (n64_choice.firefight)
 		variant.universal_variant.score_to_win = N64_SCORE_TO_WIN_NONE;
@@ -318,6 +326,8 @@ void n64_game_setup(
 	n64_choice.paintball = n64_debug_flag("debug_paintball");
 	/* (port.json flag "debug_no_shields": SHIELDS OFF) */
 	n64_choice.no_shields = n64_debug_flag("debug_no_shields");
+	/* (port.json flag "debug_no_tracker": MOTION TRACKER OFF) */
+	n64_choice.no_tracker = n64_debug_flag("debug_no_tracker");
 	if (n64_debug_flag("debug_golden_style"))
 		for (i = 0; i < 4; i++) n64_controls[i].scheme = N64_SCHEME_GOLDEN_STYLE;
 	/* (port.json flags "debug_high_detail", "debug_ultra_detail": the 3D in
@@ -368,8 +378,18 @@ void n64_game_cycle_frame(
 
 /* ---------- the menu's games (main.c's main_menu_load, HALO_N64) */
 
-/* the winner, then up to 12 players (4 on the controllers, 8 bots) */
-#define N64_RESULT_LINES 13
+/* A game's end, three steps (n64_score_table.h names the two tables):
+1. the ending table, each view's own (postgame state 1, 7 seconds);
+2. the results table, one view, every player and bot (states 2 and 3)
+   until a player's A or START (taken from its sixth second on), or
+   by itself after 20 seconds (game_engine.c);
+3. the menu's setup screen with the game's choices (n64_menu.c): no
+   results of its own -- the results table showed them.
+Firefight shows neither table: its results (the wave reached, the score,
+each player's Covenant) are the menu's results page, then setup. The
+pause menu's MAIN MENU goes to the menu's title, no table. */
+/* (Firefight's lines: the wave, the score, then 4 players) */
+#define N64_RESULT_LINES 6
 
 static char n64_result_text[N64_RESULT_LINES][64];
 static char const *n64_result_lines[N64_RESULT_LINES];
@@ -390,7 +410,7 @@ static void n64_ascii(
 	out[i] = 0;
 }
 
-/* ---------- the scoreboard (the pause menu's, the results') */
+/* ---------- the scoreboard (the pause menu's) */
 
 /* a row ahead of another: in a team game the leading team's first (red
 when tied), then by score, kills and fewest deaths */
@@ -410,11 +430,9 @@ static boolean n64_score_ahead(
 	return row->deaths < other->deaths;
 }
 
-/* every player and bot of the game as the scoreboard's rows, sorted (and
-their players, if asked) */
+/* every player and bot of the game as the scoreboard's rows, sorted */
 static int n64_score_rows(
 	struct n64_score_row *rows,
-	long *player_indices,
 	int maximum)
 {
 	struct data_iterator iterator;
@@ -441,10 +459,13 @@ static int n64_score_rows(
 		int at;
 
 		csmemset(&row, 0, sizeof(row));
-		/* the players on the controllers by their port, as the menu
-		names them; the bots by their names (n64_bots.c) */
+		/* the players on the controllers by the names they chose (their
+		Halo names, in capitals as the bots' here), else their port, as the
+		menu names them; the bots by their names (n64_bots.c) */
 		row.human = player->local_player_index >= 0 && player->local_player_index < 4;
-		if (row.human)
+		if (row.human && n64_game_player_name(player->local_player_index))
+			n64_ascii(row.name, sizeof(row.name), player->name);
+		else if (row.human)
 			snprintf(row.name, sizeof(row.name), "PLAYER %d", n64_choice.ports[player->local_player_index] + 1);
 		else
 		{
@@ -461,36 +482,33 @@ static int n64_score_rows(
 		row.kills = player->statistics.kills[0];
 		row.deaths = player->statistics.deaths;
 		row.team = teams ? (signed char)(player->team_index & 1) : -1;
-		/* (the Spartan's colour without teams) */
+		/* (the Spartan's colour without teams, and its shade) */
 		if (N64_PLAYER_COLOURS && !teams)
+		{
 			row.colour = (unsigned char)(PIN(player->network_player_data.primary_color_index, 0, N64_COLOURS - 1) + 1);
+			row.shade = (unsigned char)n64_game_colour_earlier(player);
+		}
 		score = game_engine->get_player_score ?
 			game_engine->get_player_score(player_index, _get_score_individual) : row.kills;
 		for (at = count; at > 0 && n64_score_ahead(&row, score, &rows[at - 1], scores[at - 1], first_team); at--)
 		{
 			rows[at] = rows[at - 1];
 			scores[at] = scores[at - 1];
-			if (player_indices)
-				player_indices[at] = player_indices[at - 1];
 		}
 		rows[at] = row;
 		scores[at] = score;
-		if (player_indices)
-			player_indices[at] = player_index;
 		count++;
 	}
 	return count;
 }
 
-/* the game that just ended, for the menu: who won, then each player's
-score, kills and deaths, the best first */
+/* the game that just ended, for the menu: Firefight's results page; after
+any other game none (the results table showed the scores: the menu opens
+on its setup screen) */
 void n64_game_results(
 	void)
 {
-	struct n64_score_row rows[N64_SCORE_ROWS];
-	long player_indices[N64_SCORE_ROWS];
-	char winner[48] = "";
-	int count = 1, row_count, i;
+	int count;
 
 	n64_result_count = 0;
 	if (n64_quit_to_title)
@@ -513,31 +531,10 @@ void n64_game_results(
 #endif
 	if (n64_firefight_active())
 	{
-		n64_result_count = n64_firefight_results(n64_result_text, 6);
+		n64_result_count = n64_firefight_results(n64_result_text, N64_RESULT_LINES);
 		for (count = 0; count < n64_result_count; count++)
 			n64_result_lines[count] = n64_result_text[count];
-		return;
 	}
-	if (!game_engine)
-		return;
-	row_count = n64_score_rows(rows, player_indices, N64_RESULT_LINES - 1);
-	for (i = 0; i < row_count; i++)
-	{
-		snprintf(n64_result_text[count], sizeof(n64_result_text[count]), "%s   %s   (%d KILLS, %d DEATHS)",
-			rows[i].name, rows[i].score, rows[i].kills, rows[i].deaths);
-		n64_result_lines[count] = n64_result_text[count];
-		count++;
-		if (game_engine_did_player_win(player_indices[i]) == TRUE && !winner[0])
-		{
-			if (n64_menu_game_teams(n64_choice.game_type))
-				snprintf(winner, sizeof(winner), "%s TEAM WINS", rows[i].team ? "BLUE" : "RED");
-			else
-				snprintf(winner, sizeof(winner), "%s WINS", rows[i].name);
-		}
-	}
-	snprintf(n64_result_text[0], sizeof(n64_result_text[0]), "%s", winner[0] ? winner : "TIE GAME");
-	n64_result_lines[0] = n64_result_text[0];
-	n64_result_count = count;
 }
 
 /* ---------- the pause menu: START during a game stops its clock and shows
@@ -554,6 +551,10 @@ static boolean n64_paused;
 /* (n64_pause_controls: the page open, 0 none, 1 Controls, 2 Color) */
 static int n64_pause_controls, n64_pause_selected;
 static int n64_pause_control_rows[4];
+/* (the scoreboard's scroll (n64_pause_screen's row_scroll), and the rows
+it could not show at the last frame: while there are some, up and down
+scroll the rows, left and right alone step the options) */
+static int n64_pause_row_scroll, n64_pause_rows_hidden;
 static signed char n64_pause_stick[4];
 static unsigned long long n64_pause_repeat[4];
 
@@ -610,12 +611,14 @@ offers them: another player's too), at once: the player's own, which its
 next unit takes (game_engine_player_get_change_color), its unit's now
 (base_change_colors[0]: the colour its model and first-person arms are
 drawn in), the game's start's, and the port's saved choice
-(n64_controls_save) */
+(n64_controls_save). The other players' units too: their shades
+(n64_game_player_shade) follow who shares a colour */
 static void n64_pause_colour_step(int index, int port, int step)
 {
 	struct player_datum *player = n64_pause_local_player(index);
+	struct data_iterator iterator;
 	struct unit_datum *unit;
-	int colour, k;
+	int colour;
 
 	if (!player) return;
 	colour = (PIN(player->network_player_data.primary_color_index, 0, N64_COLOURS - 1) + step + N64_COLOURS) %
@@ -623,12 +626,14 @@ static void n64_pause_colour_step(int index, int port, int step)
 	player->network_player_data.primary_color_index = (short)colour;
 	n64_choice.colors[index] = colour;
 	n64_controls[port].colour = (unsigned char)(colour + 1);
-	unit = player->unit_index != NONE ? unit_try_and_get(player->unit_index) : NULL;
-	/* (as player_profile_get_rgb_color makes it) */
-	if (unit)
-		for (k = 0; k < 3; k++)
-			unit->object.base_change_colors[0].n[k] = ((n64_profile_color_table[colour] >> (16 - 8 * k)) & 0xFF) /
-				255.f;
+	data_iterator_new(&iterator, player_data);
+	while ((player = data_iterator_next(&iterator)) != NULL)
+	{
+		unit = player->local_player_index >= 0 && player->local_player_index < 4 && player->unit_index != NONE ?
+			unit_try_and_get(player->unit_index) : NULL;
+		if (unit)
+			game_engine_player_get_change_color(&unit->object.base_change_colors[0], iterator.datum_index);
+	}
 }
 
 static void n64_pause_controls_input(int port, unsigned short pressed)
@@ -649,6 +654,9 @@ static void n64_pause_end(
 	n64_paused = FALSE;
 	n64_pause_controls = 0;
 	n64_controls_save();
+	/* (the pause screens' font, only while paused: freed once the RDP has
+	drawn the last pause frame, the CPU not waiting for it) */
+	n64_hud_pause_font_release(1);
 	/* Aim is transient, but other players' crouch toggles survive a pause. */
 	n64_golden_reset();
 	{
@@ -657,20 +665,22 @@ static void n64_pause_end(
 		{
 			struct n64_pad pad;
 			n64_input_get(p, &pad);
-			n64_controls[p].last_buttons = pad.buttons;
+			n64_controls[p].last_buttons = pad.held;
 		}
 	}
+	/* (nor is a press made in the pause the game's) */
+	n64_input_clear_pressed();
 	game_time_set_paused(FALSE);
 	n64_sound_pause(0);
 }
 
-/* render_frame_present's (n64_render_game.c), each frame before it is shown */
-void n64_game_pause_frame(
+/* the pause's input: START begins or ends the pause, the pads step the
+menu. Each frame before its views are drawn (n64_game_pause_input), so that
+their HUD knows whether a pause screen covers the frame (Halo's messages are
+left out under it: n64_render_set_pause_covered) */
+static void n64_pause_input_step(
 	void)
 {
-	struct n64_score_row rows[N64_SCORE_ROWS];
-	struct n64_pause_screen screen;
-	char note[64];
 	unsigned short pressed = 0, presses[4];
 	int port;
 
@@ -708,6 +718,8 @@ void n64_game_pause_frame(
 		}
 		n64_pause_controls = 0;
 		n64_pause_selected = 0;
+		n64_pause_row_scroll = N64_PAUSE_ROW_START;
+		n64_pause_rows_hidden = 0;
 		memset(n64_pause_stick, 0, sizeof(n64_pause_stick));
 		pressed = 0;
 		memset(presses, 0, sizeof(presses));
@@ -748,8 +760,13 @@ void n64_game_pause_frame(
 			if (n64_pause_player(port) < 0) continue;
 			buttons = presses[port] | n64_pause_directions(port);
 			/* (a step left or right, stopping at either end; the last
-			option is Main Menu) */
-			if (buttons & (N64_BUTTON_D_LEFT | N64_BUTTON_D_UP)) n64_pause_selected = MAX(n64_pause_selected - 1, 0);
+			option is Main Menu. Up and down the same, unless the rows
+			scroll: then a row up or down, n64_hud_pause keeping it in range) */
+			if (n64_pause_rows_hidden && (buttons & N64_BUTTON_D_UP))
+				n64_pause_row_scroll--;
+			else if (n64_pause_rows_hidden && (buttons & N64_BUTTON_D_DOWN))
+				n64_pause_row_scroll++;
+			else if (buttons & (N64_BUTTON_D_LEFT | N64_BUTTON_D_UP)) n64_pause_selected = MAX(n64_pause_selected - 1, 0);
 			else if (buttons & (N64_BUTTON_D_RIGHT | N64_BUTTON_D_DOWN))
 				n64_pause_selected = MIN(n64_pause_selected + 1, 1 + n64_pause_colours());
 			if (!(buttons & N64_BUTTON_A)) continue;
@@ -777,6 +794,35 @@ void n64_game_pause_frame(
 			break;
 		}
 	}
+}
+
+/* (the input taken this frame: n64_game_pause_frame then draws) */
+static boolean n64_pause_input_taken;
+
+/* render_frame's (n64_render_game.c), each frame before its views */
+void n64_game_pause_input(
+	void)
+{
+	n64_pause_input_step();
+	n64_pause_input_taken = TRUE;
+	n64_render_set_pause_covered(n64_paused);
+}
+
+/* render_frame_present's (n64_render_game.c), each frame before it is shown:
+the pause screen (its input taken first where render_frame did not) */
+void n64_game_pause_frame(
+	void)
+{
+	struct n64_score_row rows[N64_SCORE_ROWS];
+	struct n64_pause_screen screen;
+	char note[64];
+	int port;
+
+	if (!n64_pause_input_taken)
+		n64_game_pause_input();
+	n64_pause_input_taken = FALSE;
+	if (!n64_paused)
+		return;
 	for (port = 0; port < 4; port++)
 		n64_input_rumble(port, 0.f, 0.f);
 	if (N64_PLAYER_COLOURS && n64_pause_controls == 2)
@@ -813,7 +859,8 @@ void n64_game_pause_frame(
 		screen.row_count = scores->valid ? scores->count : 0;
 		screen.selected = n64_pause_selected;
 		screen.options = 2;
-		n64_hud_pause(&screen);
+		screen.row_scroll = &n64_pause_row_scroll;
+		n64_pause_rows_hidden = n64_hud_pause(&screen);
 		return;
 	}
 #endif
@@ -843,10 +890,11 @@ void n64_game_pause_frame(
 		screen.note = note;
 	}
 	screen.rows = rows;
-	screen.row_count = n64_score_rows(rows, NULL, N64_SCORE_ROWS);
+	screen.row_count = n64_score_rows(rows, N64_SCORE_ROWS);
 	screen.selected = n64_pause_selected;
 	screen.options = 2 + n64_pause_colours();
-	n64_hud_pause(&screen);
+	screen.row_scroll = &n64_pause_row_scroll;
+	n64_pause_rows_hidden = n64_hud_pause(&screen);
 }
 
 /* the menu, then the game it chose */
@@ -856,6 +904,8 @@ void n64_game_menu(
 	int count = n64_result_count;
 
 	n64_result_count = 0;
+	/* (a game left while paused: its pause screens' font freed) */
+	n64_hud_pause_font_release(0);
 	n64_menu_run(&n64_choice, n64_result_lines, count);
 	n64_game_start();
 	/* (nothing of the last game's pause carried into this one) */
@@ -959,6 +1009,95 @@ void n64_game_local_player(
 	if (n64_choice.campaign)
 		*team = 1; /* _game_team_player: n64_campaign.c's Marines */
 #endif
+}
+
+/* the name the index-th player on the controllers chose on the setup
+page, in the list's own case (NULL: none -- PLAYER and the port's number --
+or an online game, a campaign) */
+__attribute__((cold)) char const *n64_game_player_name(
+	long index)
+{
+	int name, i;
+
+	if (!N64_PLAYER_NAMES || n64_choice.online || n64_choice.campaign || index < 0 || index >= n64_choice.player_count ||
+		index >= 4)
+		return NULL;
+	name = n64_controls[n64_choice.ports[index] & 3].name;
+	/* (an earlier player's name: none -- only a test's roster, set up
+	without the setup page's joins, can hold one twice) */
+	for (i = 0; name && i < index; i++)
+		if (n64_controls[n64_choice.ports[i] & 3].name == name)
+			name = 0;
+	return name ? n64_player_name(name - 1) : NULL;
+}
+
+/* main.c's create_local_players: the index-th player's Halo name (up to
+11 letters), as n64_game_player_name has it; else left as it is */
+__attribute__((cold)) void n64_game_local_player_name(
+	long index,
+	wchar_t *name)
+{
+	char const *chosen = n64_game_player_name(index);
+	int c;
+
+	for (c = 0; chosen && c < 11 && chosen[c]; c++)
+		name[c] = (wchar_t)chosen[c];
+	if (chosen)
+		name[c] = 0;
+}
+
+/* whether a player of the game (or of the menu's setup, which sets
+n64_choice up) holds the index-th name of the players' list (n64.h) */
+__attribute__((cold)) int n64_game_name_held(
+	int index)
+{
+	int i;
+
+	for (i = 0; i < n64_choice.player_count && i < 4; i++)
+		if (n64_controls[n64_choice.ports[i] & 3].name == index + 1)
+			return 1;
+	return 0;
+}
+
+/* how many players on the controllers before this one (in the menu's
+order) have its colour, in a game without teams: the shade it is told apart
+by (n64_colour_shade). 0 for a bot, and in a team game, Firefight, a
+campaign or an online game, where colours are the team's or not the N64's */
+static __attribute__((cold)) int n64_game_colour_earlier(
+	struct player_datum const *player)
+{
+	struct data_iterator iterator;
+	struct player_datum const *other;
+	int earlier = 0;
+
+	if (!N64_PLAYER_COLOURS || n64_choice.firefight || n64_choice.campaign || n64_choice.online ||
+		(game_engine && game_engine_has_teams()) || player->local_player_index < 0 || player->local_player_index >= 4)
+		return 0;
+	data_iterator_new(&iterator, player_data);
+	while ((other = data_iterator_next(&iterator)) != NULL)
+		earlier += other->local_player_index >= 0 && other->local_player_index < player->local_player_index &&
+			other->network_player_data.primary_color_index == player->network_player_data.primary_color_index;
+	return earlier;
+}
+
+/* game_engine.c's game_engine_player_get_change_color, without teams: the
+colour of a player's Spartan (its model and first-person arms) in its shade */
+__attribute__((cold)) void n64_game_player_shade(
+	long player_index,
+	real_rgb_color *color)
+{
+	int earlier = n64_game_colour_earlier(player_get(player_index));
+	unsigned long rgb;
+
+	if (!N64_PLAYER_COLOURS || !earlier)
+		return;
+	rgb = (unsigned long)(PIN(color->red, 0.f, 1.f) * 255.f + 0.5f) << 16 |
+		(unsigned long)(PIN(color->green, 0.f, 1.f) * 255.f + 0.5f) << 8 |
+		(unsigned long)(PIN(color->blue, 0.f, 1.f) * 255.f + 0.5f);
+	rgb = n64_colour_shade(rgb, earlier);
+	color->red = ((rgb >> 16) & 0xFF) / 255.f;
+	color->green = ((rgb >> 8) & 0xFF) / 255.f;
+	color->blue = (rgb & 0xFF) / 255.f;
 }
 
 /* ---------- memory map */
@@ -1105,9 +1244,9 @@ struct n64_map_header
 
 #define N64_MAP_VERSION 2
 #ifdef HALO_N64_CAMPAIGN
-#define N64_MAP_FORMAT_KIND 0x43503136UL /* CP16: campaign compact collision */
+#define N64_MAP_FORMAT_KIND 0x43503137UL /* CP17: campaign, 16-bit collision */
 #else
-#define N64_MAP_FORMAT_KIND 0x4D503332UL /* MP32: multiplayer collision */
+#define N64_MAP_FORMAT_KIND 0x4D503137UL /* MP17: multiplayer, 16-bit collision */
 #endif
 
 typedef char n64_map_header_size_assert[sizeof(struct n64_map_header) == 64 ? 1 : -1];
@@ -1134,6 +1273,9 @@ static struct
 	unsigned long held;
 	/* ... and given to the heap: taken back at the game's end */
 	unsigned long given;
+	/* ... and its start, taken for the level's geometry (n64_map_held_take):
+	level bytes at home_size - held - level, before and after the give-back */
+	unsigned long level;
 } n64_map;
 
 /* The maps' images have a home of their own, made at boot (n64_main.c) from
@@ -1191,9 +1333,9 @@ void *n64_map_home_free_part(
 	if (!n64_map.home)
 		return NULL;
 	used = n64_map.image == n64_map.home ? (n64_map.image_size + 63) & ~63UL : 0;
-	if (used + n64_map.held >= n64_map.home_size)
+	if (used + n64_map.level + n64_map.held >= n64_map.home_size)
 		return NULL;
-	*size = n64_map.home_size - n64_map.held - used;
+	*size = n64_map.home_size - n64_map.held - n64_map.level - used;
 	return n64_map.home + used;
 }
 
@@ -1215,6 +1357,41 @@ void n64_map_give_back(void)
 	n64_map.given += n64_map.held;
 	n64_map.held = 0;
 	n64_display_set_home(home, n64_map.home_size);
+}
+
+/* size bytes of the held end of the home, for the level's geometry where the
+heap has no room to keep it whole (n64_render_load_level): NULL if there are
+not so many. They are the end's first, not the first after the map's image:
+display buffers can lie there already (n64_map_home_free_part). They are the
+level's until the next map's image, and the next load of this map's level
+finds them again; the rest is given to the heap as before */
+void *n64_map_held_take(unsigned long size)
+{
+	size = (size + 63) & ~63UL;
+	if (!n64_map.home || n64_map.image != n64_map.home || size > n64_map.level + n64_map.held)
+		return NULL;
+	if (size > n64_map.level)
+	{
+		n64_map.held -= size - n64_map.level;
+		n64_map.level = size;
+	}
+	return n64_map.home + n64_map.home_size - n64_map.held - n64_map.level;
+}
+
+/* the bytes held that a 640 HUD's surfaces may go in (n64_render.c's
+try_hud_detail): none where the level's geometry lies before them
+(n64_map_held_take) */
+unsigned long n64_map_held(void)
+{
+	return n64_map.home && n64_map.image == n64_map.home && !n64_map.level ? n64_map.held : 0;
+}
+
+/* size of them, a multiple of 64, the display's: the first ones, so that they
+are of the part of the home that no image is in (n64_map_home_free_part). The
+rest is given to the heap as before. Negative: held again */
+void n64_map_held_lend(long size)
+{
+	n64_map.held -= size;
 }
 
 /* where the bytes given to the heap (n64_map_give_back) lie, and how many
@@ -1290,6 +1467,13 @@ void n64_map_boot_complete(void)
 	}
 }
 
+/* the loading screen's progress through a map's load (n64_loading.c): the
+image read, then its relocations; the level's setup (n64_render_game.c) to
+LOAD_SETUP_PROGRESS, the round's held ticks the rest */
+#define LOAD_READ_STEP (64 * 1024UL)
+#define LOAD_READ_PROGRESS 0.45f
+#define LOAD_RELOCATED_PROGRESS 0.55f
+
 static void *n64_map_load(
 	char const *name)
 {
@@ -1327,6 +1511,9 @@ static void *n64_map_load(
 	/* Free the decoder and every transient render allocation before growing
 	the arena back into its original reserved span. */
 	n64_file_close(file);
+	/* (the loading screen out of the game's z-buffer, which closes with the
+	display: its own display and block once the arena is grown, below) */
+	n64_loading_map_close();
 	n64_render_prepare_map_image();
 	/* The reclaimable RSP reserve may sit in the arena's released tail. */
 	n64_uncached_reserve_release();
@@ -1388,7 +1575,7 @@ static void *n64_map_load(
 		n64_fatal("map header changed while reopening stream");
 
 	/* in the home (if it is not lent to the display), else from the heap */
-	n64_map.held = 0;
+	n64_map.held = n64_map.level = 0;
 	if (n64_map.home && n64_map.header.image_size <= n64_map.home_size && !n64_render_home_in_use())
 	{
 		n64_map.image = n64_map.home;
@@ -1415,8 +1602,24 @@ static void *n64_map_load(
 		n64_fatal(text);
 	}
 	n64_map.image_size = n64_map.header.image_size;
-	if (n64_file_read(file, n64_map.image, n64_map.header.image_size) != n64_map.header.image_size)
-		n64_fatal("could not read map image");
+	/* (the loading screen while the image is read: its own display and
+	block, taken now -- after the arena and the image, before the
+	relocations' 4 KB, leaving room for them -- and given back before the
+	game's display is made again; it moves with the read, 64 KB a step) */
+	n64_loading_read_begin();
+	{
+		unsigned long done = 0, step = n64_loading_shown() ? LOAD_READ_STEP : n64_map.header.image_size;
+
+		while (done < n64_map.header.image_size)
+		{
+			unsigned long count = n64_map.header.image_size - done < step ? n64_map.header.image_size - done : step;
+
+			if (n64_file_read(file, n64_map.image + done, count) != (long)count)
+				n64_fatal("could not read map image");
+			done += count;
+			n64_loading_step(LOAD_READ_PROGRESS * done / n64_map.header.image_size);
+		}
+	}
 
 	/* the relocations follow the image, 8-byte aligned */
 	offset = (sizeof(n64_map.header) + n64_map.header.image_size + 7) & ~7UL;
@@ -1439,10 +1642,15 @@ static void *n64_map_load(
 		for (i = 0; i < count; i++)
 			*(unsigned long *)(n64_map.image + relocations[i]) += base;
 		remaining -= count;
+		n64_loading_step(LOAD_READ_PROGRESS + (LOAD_RELOCATED_PROGRESS - LOAD_READ_PROGRESS) *
+			(float)(n64_map.header.relocation_count - remaining) / n64_map.header.relocation_count);
 	}
 	free(relocations);
 	n64_file_close(file);
+	n64_loading_read_end();
 	n64_render_finish_map_image();
+	/* (and in the game's new z-buffer until the round's first frame) */
+	n64_loading_map_open();
 
 	csstrncpy(n64_map.name, name, sizeof(n64_map.name) - 1);
 	n64_animation_open(name);
@@ -1493,7 +1701,7 @@ void n64_game_free_map(
 	/* (what was given to the heap taken back into the home, the map's
 	level, models and HUD sprites freed: n64_map_take_back; the menu's
 	display tries again) */
-	n64_map.held = 0;
+	n64_map.held = n64_map.level = 0;
 	n64_map_take_back(0);
 	n64_map.name[0] = 0;
 	n64_memory.tag_cache = NULL;
@@ -1555,7 +1763,7 @@ boolean n64_game_scenario_vehicle_allowed(
             ((unsigned int)row[90] << 8) | row[91]))
         return FALSE;
     /* PC maps contain several optional pads for each vehicle at each base.
-     * ALL MAP must not instantiate all of them on the N64's 256 KiB object
+     * ALL MAP must not instantiate all of them in the N64's small object
      * pool. Keep the first eligible pad per definition/team, without editing
      * scenario rows or relying on live objects (which die and respawn).
      * MAP DEFAULT, Xbox maps, scripted placements and Race retain their policy. */
@@ -1593,6 +1801,87 @@ boolean n64_game_scenario_vehicle_allowed(
         return FALSE; /* The initial-placement row must belong to this block. */
     }
     return TRUE;
+}
+#endif
+
+#ifdef HALO_PORT_OBJECT_MEMORY_BY_MAP
+/* The object memory of the match that starts (objects.c): `least` when what
+the match can need fits in it, else `most`. Garbage collection works from the
+same used size with either, so the match is the same. A match needs the map's
+own objects, all there at once, and for each player and bot a body, the ones
+left behind, and the weapons of them all. The sizes are measured (an item: two
+weapons of 1,110 bytes to one other of 640); the last is what matches took:
+8 to 12 KB a player or bot. (The most that was used, and the count here, with
+VEHICLES: ALL MAP: Danger Canyon 235 and 251 KB with 4 players and 4 bots, 275
+and 291 with 8 bots; Timberland 228 and 237 KB with 1 player and 5 bots, 258
+and 257 with 2 and 6.) */
+#define N64_OBJECT_MEMORY_SCENERY 500
+#define N64_OBJECT_MEMORY_VEHICLE 2680
+#define N64_OBJECT_MEMORY_ITEM 980
+#define N64_OBJECT_MEMORY_DEVICE 700
+#define N64_OBJECT_MEMORY_PLAYER (10 * 1024)
+
+/* Whether a row of the map's vehicles makes a vehicle as the match starts: the
+questions of object_new_from_scenario and object_new (objects.c), asked of the
+same functions, so that the game type's vehicles and the VEHICLES setting
+count (tests/test_n64_object_memory.py). (Race takes the map's away after two
+ticks and makes its own, one to a player at most, before anyone has left a
+body: the players' count has room for them) */
+static boolean n64_game_scenario_vehicle_made(
+	struct scenario *scenario,
+	long index)
+{
+	extern struct object_type_definition vehicle_data_definition;
+	struct scenario_object_datum const *vehicle = (void const *)((byte const *)scenario->vehicles.address +
+		index * vehicle_data_definition.placement_tag_block_element_size);
+	long definition_index;
+
+	if (vehicle->palette_entry_index == NONE ||
+		TEST_FLAG(vehicle->placement_flags, _scenario_object_placement_not_automatic_bit))
+		return FALSE;
+	definition_index = TAG_BLOCK_GET_ELEMENT(&scenario->vehicle_palette, vehicle->palette_entry_index,
+		struct scenario_object_palette_entry)->reference.index;
+#ifdef HALO_N64_PC_EXPANSION
+	if (!n64_game_scenario_vehicle_allowed(vehicle) ||
+		((vehicle->placement_flags & N64_PC_VEHICLE_FLAG) && !n64_game_pc_vehicle_enabled()))
+		return FALSE;
+#endif
+
+	return game_engine_remap_object_definition(definition_index) != NONE;
+}
+
+long n64_game_object_memory_size(
+	long most,
+	long least)
+{
+	struct scenario *scenario = global_scenario_get();
+	int const players = n64_choice.player_count + PIN(n64_choice.bots, 0, 8);
+	long vehicles = 0, need, size, i;
+	char line[160];
+
+	for (i = 0; i < scenario->vehicles.count; i++)
+	{
+		if (n64_game_scenario_vehicle_made(scenario, i))
+			vehicles++;
+	}
+	need = (scenario->scenery.count + scenario->sound_scenery.count) * N64_OBJECT_MEMORY_SCENERY +
+		vehicles * N64_OBJECT_MEMORY_VEHICLE +
+		(scenario->netgame_equipment.count + scenario->equipment.count + scenario->weapons.count) * N64_OBJECT_MEMORY_ITEM +
+		(scenario->machines.count + scenario->controls.count + scenario->light_fixtures.count) * N64_OBJECT_MEMORY_DEVICE +
+		players * N64_OBJECT_MEMORY_PLAYER;
+	/* (Firefight's Covenant and what a custom map's objects weigh are not
+	known here) */
+#ifdef HALO_N64_CUSTOM_MAPS
+	size = most;
+#else
+	size = !game_engine_running() || n64_choice.firefight || need > least ? most : least;
+#endif
+	snprintf(line, sizeof(line), "n64: %ld KB of object memory (about %ld KB for %ld scenery, %ld vehicles, %ld items, %d players and bots)",
+		size / 1024, need / 1024, (long)(scenario->scenery.count + scenario->sound_scenery.count), vehicles,
+		(long)scenario->netgame_equipment.count, players);
+	n64_log(line);
+
+	return size;
 }
 #endif
 
@@ -1778,6 +2067,101 @@ static struct
 ticks (its scores, then the menu) */
 static long n64_game_end_tick = -1;
 
+/* ---------- a round's start: its first ticks before its first picture
+
+A round's first second ran at a few frames a second, longer on the maps with
+vehicles: its first frame read every model and HUD image its views show at
+once (0.2-0.5 s on the N64, estimated), and the map's empty vehicles settled
+on their wheels, a few ms each a tick until at rest -- the first ~30 ticks
+cost 2-3 times the ticks after (Death Island with four views: 47 ms a tick
+against 18 in the emulator) -- up to 4 ticks a frame. Now a round's first
+ticks run before its first picture (the loading screen shows meanwhile):
+they run unseen and nobody acts in them (each player stands as its unit
+faces, the bots do not think yet, and the controllers read as untouched),
+until the map's empty vehicles are at rest or ROUND_HOLD_TICKS have passed
+(the engine marks a vehicle at rest after about a second without motion:
+game tick 28-38 on the maps measured); then its first frame is drawn (the
+loading screen shows until the frame is done) and the game's
+clock starts again from that frame, so that its own time is not played as
+4 ticks at once. Not in an online game (the Link's game keeps the
+clock) or the campaign; in Firefight only the first frame's part (its
+covenant act on their own) */
+#define ROUND_HOLD_TICKS 60
+
+/* the round's start: 0 played, 1 its first ticks held, 2 its first frame not
+yet shown */
+static int n64_round_state;
+/* objects.c's objects_update: the vehicles that it updated in the last tick
+and that are not at rest (not the items: they rest sooner and cost
+little, and one may never rest -- Area 54's overshield falls without end) */
+int n64_objects_settling;
+
+/* render_initialize_for_new_map's (n64_render_game.c), as a map's game
+begins */
+void n64_game_round_begin(
+	void)
+{
+	/* (and its sounds unheard until its first frame is shown: n64_sound.c) */
+	n64_sound_hold(0);
+	n64_round_state = 0;
+#ifndef HALO_N64_ONLINE
+	if (n64_choice.campaign)
+		return;
+	n64_round_state = n64_choice.firefight ? 2 : 1;
+	n64_sound_hold(1);
+#endif
+}
+
+/* main.c's and update_client_dequeue's: the round's first ticks, which no
+frame shows and in which nobody acts */
+boolean n64_game_round_held(
+	void)
+{
+	return n64_round_state == 1;
+}
+
+/* update_client_dequeue's (player_queues_new.c) while the round's first ticks
+are held, instead of the bots' actions: each player with a unit stands,
+facing as its unit faces, with the weapon, grenade and zoom it has. One not
+spawned yet keeps the action it would have had (it may spawn in this tick,
+players_update_before_game, and its unit takes the action's facing then): a
+controller's player its own, a bot the one the bots give a player without a
+unit (bots_actions: standing, facing 0) */
+void n64_game_round_hold_actions(
+	struct player_action *actions)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+
+	data_iterator_new(&iterator, player_data);
+	while ((player = data_iterator_next(&iterator)) != NULL)
+	{
+		struct player_action *action = &actions[DATUM_INDEX_TO_ABSOLUTE_INDEX(iterator.datum_index)];
+
+		if (player->unit_index == NONE && n64_bot_number(iterator.datum_index) < 0)
+			continue;
+		csmemset(action, 0, sizeof(*action));
+		action->desired_weapon_index = NONE;
+		action->desired_grenade_index = NONE;
+		action->desired_zoom_level = NONE;
+		if (player->unit_index != NONE)
+			euler_angles2d_from_vector3d(&action->desired_facing,
+				&unit_get(player->unit_index)->unit.desired_facing_vector);
+	}
+}
+
+/* render_frame_present's (n64_render_game.c), each frame before it is
+shown: the round's first frame, done -- the clock started again from it */
+void n64_game_round_frame(
+	void)
+{
+	if (n64_round_state != 2)
+		return;
+	n64_round_state = 0;
+	main_start_time();
+	n64_sound_hold(0);
+}
+
 void n64_game_tick(
 	void)
 {
@@ -1810,9 +2194,19 @@ void n64_game_tick(
 		n64_online_game_tick_end();
 	}
 #endif
+	/* (the loading screen through the round's first ticks: n64_loading.c) */
+	if (n64_round_state == 1)
+		n64_loading_held_tick(N64_LOAD_SETUP_PROGRESS + (1.f - N64_LOAD_SETUP_PROGRESS) *
+			(float)game_time_get() / ROUND_HOLD_TICKS);
+	/* (the round's first ticks: until its vehicles are at rest, or for
+	ROUND_HOLD_TICKS at most) */
+	if (n64_round_state == 1 && game_time_get() >= 3 &&
+		(!n64_objects_settling || game_time_get() >= ROUND_HOLD_TICKS))
+		n64_round_state = 2;
 	n64_profile_zone = 0;
 	/* (the audio fed between ticks too: a slow frame runs several) */
 	n64_sound_poll();
+	n64_animation_rests();
 	elapsed = n64_ticks() - start;
 	{
 		extern unsigned long n64_last_tick_us;
@@ -1963,6 +2357,47 @@ char const n64_colour_names[N64_COLOURS][7] =
 	"WHITE", "BLACK", "RED", "BLUE", "GRAY", "YELLOW", "GREEN", "PINK", "PURPLE", "CYAN", "COBALT", "ORANGE",
 	"TEAL", "SAGE", "BROWN", "TAN", "MAROON", "SALMON",
 };
+
+/* (n64.h) a chromatic colour's hue turned with its brightest and darkest
+parts kept (so its lightness and saturation, as hue is turned in HLS), in
+whole numbers: the hue in 256ths of 60 degrees (20 degrees: 85). A grey --
+under a fifth of full saturation, or nearly white or black -- lightness
+steps of 20, 35 and 50 percent: darker from white, lighter from black,
+lighter, darker, lighter again from a middle grey */
+__attribute__((cold)) unsigned long n64_colour_shade(
+	unsigned long rgb,
+	int k)
+{
+	static short const turns[4] = {0, 85, -85, 171};
+	static unsigned char const steps[4] = {0, 51, 89, 128};
+	int c[3] = {(int)((rgb >> 16) & 0xFF), (int)((rgb >> 8) & 0xFF), (int)(rgb & 0xFF)};
+	int high = MAX(c[0], MAX(c[1], c[2])), low = MIN(c[0], MIN(c[1], c[2])), sum = high + low, d = high - low, h, i;
+
+	k = PIN(k, 0, 3);
+	if (!k)
+		return rgb;
+	if (sum < 41 || sum > 469 || 5 * d < 255 - abs(sum - 255))
+	{
+		int step = sum > 433 ? -steps[k] : sum < 77 ? steps[k] : k == 2 ? -steps[1] : k == 3 ? steps[2] : steps[1];
+
+		for (i = 0; i < 3; i++)
+			c[i] = PIN(c[i] + step, 0, 255);
+	}
+	else
+	{
+		h = high == c[0] ? (c[1] - c[2]) * 256 / d : high == c[1] ? 512 + (c[2] - c[0]) * 256 / d :
+			1024 + (c[0] - c[1]) * 256 / d;
+		h = (h + turns[k] + 1536) % 1536;
+		/* (HSV's rebuild: each channel from the hue's distance to its own) */
+		for (i = 0; i < 3; i++)
+		{
+			int n = ((5 - 2 * i) * 256 + h) % 1536;
+
+			c[i] = high - (d * PIN(MIN(n, 1024 - n), 0, 256) + 128) / 256;
+		}
+	}
+	return (unsigned long)c[0] << 16 | (unsigned long)c[1] << 8 | (unsigned long)c[2];
+}
 #endif
 
 #ifdef HALO_N64_PC_EXPANSION

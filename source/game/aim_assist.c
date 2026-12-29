@@ -820,3 +820,49 @@ long local_player_aim_assist(
 
 	return target_index;
 }
+
+#ifdef HALO_N64
+/* the aim assist's level as the reticle shows it, red at 1 (for the HUD only:
+hud_weapon.c, in the tick's hud_update and at the draw). The game's own level
+is worked out before the frame's ticks, for the pose its target had then. A
+body drawn moved between its poses (port/n64/game/n64_body_smooth.c) is asked
+for again where this picture has it, so that the reticle is red over the body
+that is seen; for every other target it is the game's level. Aim and shots go
+by the game's */
+real n64_reticle_autoaim_level(
+	short local_player_index)
+{
+	extern int n64_body_smooth_way(long object_index, float *way);
+	real level= player_control_get_autoaim_level(local_player_index);
+	long target_index= player_control_get_target_object_index(local_player_index);
+	struct aim_assist_parameters parameters;
+	real_vector3d way;
+
+#ifdef HALO_N64_ONLINE
+	{
+		/* (an online game: the Link's, whose bodies are drawn as it sends
+		them, port/n64/game/n64_online_game.c) */
+		extern boolean n64_online_game_autoaim(short local_player_index, real *autoaim);
+
+		if (n64_online_game_autoaim(local_player_index, &level))
+			return level;
+	}
+#endif
+	if (target_index!=NONE && n64_body_smooth_way(target_index, &way.i) &&
+		unit_get_aim_assist_parameters(
+			unit_get_aiming_unit_index(player_get(local_player_get_player_index(local_player_index))->unit_index),
+			player_control_get_zoom_level(local_player_index), &parameters))
+	{
+		struct observer_result const *camera= observer_get_camera(local_player_index);
+		struct aim_assist_target target;
+		real_point3d position;
+
+		/* (the eye moved back, not the body on) */
+		set_real_point3d(&position, camera->position.x - way.i, camera->position.y - way.j, camera->position.z - way.k);
+		aim_assist_compute_target(&parameters, target_index, &position, &camera->forward, &target);
+		level= target.autoaim_level;
+	}
+
+	return level;
+}
+#endif

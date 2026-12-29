@@ -8,7 +8,7 @@ RAM and relocates (port/n64/src/n64_cache.c):
 
     header (64 bytes, big-endian)
         'H64M', version, name[32], image size, relocation count,
-        tag header offset, BSP header offset, format kind ('MP32'/'CP16'), reserved
+        tag header offset, BSP header offset, format kind ('MP17'/'CP17'), reserved
     image (tag data, big-endian; pointers are image offsets)
     relocations (image offsets of every non-null pointer, u32 each)
 
@@ -26,8 +26,8 @@ from .xboxmap import XboxMap
 
 MAGIC = b"H64M"
 VERSION = 2
-MAP_KIND_MULTIPLAYER = 0x4D503332  # MP32: original collision, native cluster-only leaves
-MAP_KIND_CAMPAIGN = 0x43503136     # CP16: upstream campaign's compact collision
+MAP_KIND_MULTIPLAYER = 0x4D503137  # MP17: 16-bit collision (collision.py), native cluster-only leaves
+MAP_KIND_CAMPAIGN = 0x43503137     # CP17: the campaign's own, 16-bit collision
 # The map image is loaded whole into the heap, so every byte of it the game
 # never reads is heap the model cache could use. Left out of the image:
 # - the blocks of bitmap tags that only shaders, or tags of a group the
@@ -39,11 +39,16 @@ MAP_KIND_CAMPAIGN = 0x43503136     # CP16: upstream campaign's compact collision
 #   not built on the N64.
 # - the names of tags the image leaves out (group NONE): one shared empty
 #   name.
+# - a third of the collision BSPs' bytes, the level's and the objects': their
+#   indices in 16 bits (collision.py compact_rows; not on the campaign's
+#   maps, whose image never had them wider).
 # The bytes left out go in the map's header (image_left_out): the game
 # sizes the maps' home and the map's arena, and makes the map's display and
 # level, for the image as it was, and gives the bytes to the heap after
 # (n64_game.c n64_map_give_back) -- the display's buffers and the HUD's
-# width stay as they were on every map, and the heap gains the bytes.
+# width stay as they were on every map, and the heap gains the bytes. Where
+# the heap has no room for the level's geometry whole, that takes its place in
+# them first (n64_map_held_take).
 SHADER_GROUPS = {"soso", "senv", "schi", "scex", "swat", "sgla", "smet", "spla", "sotr", "shdr"}
 SCRIPT_BLOCKS = {"Scenario.scripts[]", "Scenario.globals[]", "Scenario.references[]", "Scenario.source files[]"}
 PC_MAPS = {"dangercanyon", "deathisland", "gephyrophobia", "icefields", "infinity", "timberland"}
@@ -131,6 +136,38 @@ def swap_animation(raw, struct_raw, defs):
     return raw
 
 
+# The tables equal ones of which the image holds once, however many tags have
+# them (Repacker.shared): only tables that the game reads and never writes,
+# and whose address it neither compares nor keeps. A table that is not named
+# here has a copy for each tag. Before a path is added: every structure the
+# game reads it with made const in a build must give no error, and nothing
+# may write into it here after the tags are repacked. Tag numbers and the
+# tags' instances stay as they are: the online game names tags by number. The
+# tables the game writes: tests/test_n64_shared_tables.py WRITTEN_TABLES. The
+# tables of an object's collision BSPs are here, "bsps[]" itself is not (a
+# precaution: the game keeps the address of the level's BSP, collisions.c
+# n64_pill_caches).
+SHARED_TABLES = frozenset((
+    "Effect", "Effect.locations[]", "Effect.events[]", "Effect.events[].parts[]",
+    "MaterialEffects.effects[]", "MaterialEffects.effects[].materials[]",
+    "Projectile.projectile material response[]",
+    "Bitmap", "Bitmap.bitmap group sequence[]", "Bitmap.bitmap group sequence[].sprites[]",
+    "Model.nodes[]", "Model.markers[]", "Model.markers[].instances[]",
+    "Model.regions[]", "Model.regions[].permutations[]", "Model.geometries[]",
+    "ModelCollisionGeometry.materials[]", "ModelCollisionGeometry.regions[]",
+    "ModelCollisionGeometry.regions[].permutations[]", "ModelCollisionGeometry.pathfinding spheres[]",
+    *(f"ModelCollisionGeometry.nodes[].bsps[].{block}[]" for block in (
+        "bsp3d nodes", "planes", "leaves", "bsp2d references", "bsp2d nodes", "surfaces", "edges", "vertices")),
+    "ModelAnimations.units[].animations[]", "ModelAnimations.units[].ik points[]",
+    "ModelAnimations.units[].weapons[]", "ModelAnimations.units[].weapons[].animations[]",
+    "ModelAnimations.units[].weapons[].ik point[]", "ModelAnimations.units[].weapons[].weapon types[]",
+    "ModelAnimations.units[].weapons[].weapon types[].animations[]",
+    "Font.character tables[]", "Font.character tables[].character table[]",
+    *(f"{kind}.{block}[]" for block in ("functions", "attachments")
+      for kind in ("Biped", "Vehicle", "Weapon", "Equipment", "Projectile", "Scenery", "DeviceMachine", "DeviceControl",
+                   "DeviceLightFixture"))))
+
+
 class N64Policy(Policy):
     def __init__(self, xmap, defs):
         self.map = xmap
@@ -163,6 +200,9 @@ class N64Policy(Policy):
         if tag.group in SOUND_GROUPS:
             return self.sounds.blob(tag)
         return None
+
+    def share_key(self, tag, path):
+        return path if self.savings and path in SHARED_TABLES else None
 
     def array_data(self, tag, address, name, count, path):
         if name == "ScenarioStructureBSPLeaf":
@@ -226,6 +266,17 @@ class N64Policy(Policy):
                         break
             self._coarse = (flags, attachments)
         return self._coarse
+
+    def replace_block(self, tag, path, count, pointer):
+        """the collision BSPs, the level's and the objects', in the compact
+        layout (their tag's blocks, by name)"""
+        level = path.startswith("ScenarioStructureBSP.collision bsp[].")
+        if self.savings and (level or ".bsps[]." in path and tag.group_name == "coll"):
+            from .collision import BLOCK_NAMES, compact_block_from_map
+            field = path.rsplit(".", 1)[1][:-2]
+            if field in BLOCK_NAMES:
+                return compact_block_from_map(self.map, BLOCK_NAMES[field], count, pointer)
+        return None
 
     def override_bytes(self, tag, struct_name, field_name, address):
         if struct_name == "Flag" and field_name in ("width", "height", "cell width", "cell height",
@@ -430,6 +481,51 @@ class CampaignPolicy(N64Policy):
         return super().data(tag, path, parent, raw)
 
 
+# the flamethrower's flame, and the response of a projectile that is gone when it hits
+FLAME = r"weapons\flamethrower\flame"
+RESPONSE_DISAPPEAR = 0
+# the Xbox game's multiplayer maps: the ones that have an unfinished flame
+XBOX_MULTIPLAYER = ("beavercreek", "bloodgulch", "boardingaction", "carousel", "chillout", "damnation", "hangemhigh",
+                    "longest", "prisoner", "putput", "ratrace", "sidewinder", "wizard")
+
+
+def flame_hurts(xmap, defs):
+    """The Xbox's multiplayer maps have an unfinished flamethrower (Derelict lays one out): its flame has no impact
+    damage and disappears on all it hits; only a flame that hits nothing explodes, 2.5 units away. The explosion's
+    damage effect becomes the flame's impact damage too, in the loaded map: the game gives it to the object that is
+    hit, as a bullet's (projectiles.c), and the flame still disappears. Whether it was written"""
+    if xmap.name not in XBOX_MULTIPLAYER:
+        return False
+
+    def at(struct_name, field):
+        return next(o for o, f in defs.fields(struct_name) if f.name == field)
+
+    def reference(address):
+        return xmap.tag(xmap.u32(address + 12))
+
+    def rows(address, struct_name, field, row):
+        count, first = struct.unpack("<iI", xmap.read(address + at(struct_name, field), 8))
+        return [first + k * defs.size(row) for k in range(max(count, 0))]
+
+    flame = next((t for t in xmap.tags if t.group_name == "proj" and t.name == FLAME), None)
+    if flame is None:
+        return False
+    impact = flame.address + at("Projectile", "impact damage")
+    effect = reference(flame.address + at("Projectile", "effect"))
+    if reference(impact) is not None or effect is None or any(
+            struct.unpack("<h", xmap.read(row + at("ProjectileMaterialResponse", field), 2))[0] != RESPONSE_DISAPPEAR
+            for row in rows(flame.address, "Projectile", "projectile material response", "ProjectileMaterialResponse")
+            for field in ("default response", "potential response")):
+        return False
+    damage = [t for event in rows(effect.address, "Effect", "events", "EffectEvent")
+              for part in rows(event, "EffectEvent", "parts", "EffectPart")
+              if (t := reference(part + at("EffectPart", "type"))) is not None and t.group_name == "jpt!"]
+    if len(damage) != 1:
+        return False
+    xmap.write(impact + 12, struct.pack("<I", damage[0].datum & 0xFFFFFFFF))
+    return True
+
+
 def open_map(path, *, campaign=False, pc_expansion=False, pc_maps=None, custom=False):
     """Load a map and its explicitly selected additive content for exporters."""
     pc_folder = validate_pc_maps(pc_expansion, pc_maps, campaign)
@@ -442,17 +538,18 @@ def open_map(path, *, campaign=False, pc_expansion=False, pc_maps=None, custom=F
         decompress_animations(xmap)
     if pc_expansion and xmap.map_type != 1:
         raise ValueError("PC expansion imports require a multiplayer target map")
+    if xmap.map_type == 1 and not custom:
+        from .merge import finish_flamethrower_hud
+        if finish_flamethrower_hud(xmap):
+            print(f"{xmap.name}: the flamethrower's HUD made from the plasma weapons'")
     if pc_folder is not None and xmap.name != "timberland":
-        from .merge import merge_tags, merge_empty_weapon_hud
+        from .merge import merge_tags
         pc_map = XboxMap(pc_folder / "timberland.map")
         imported = merge_tags(xmap, pc_map, [
             ("weap", "weapons\\flamethrower\\flamethrower"),
             ("weap", "weapons\\plasma_cannon\\plasma_cannon"),
             ("vehi", "vehicles\\rwarthog\\rwarthog")])
         print(f"{xmap.name}: {len(imported)} additive PC tags")
-        hud = merge_empty_weapon_hud(xmap, pc_map, r"weapons\flamethrower\flamethrower")
-        if hud is not None:
-            print(f"{xmap.name}: additive PC Flamethrower HUD {hud.name}")
     source = Path(path).parent / f"{FIREFIGHT_SOURCE}.map"
     if (xmap.map_type == 1 and source.exists() and not campaign and
             not (pc_expansion and xmap.name in PC_MAPS)):
@@ -547,14 +644,17 @@ def convert(path, output, filesystem=None, campaign=False, pc_expansion=False, p
         repacker.policy.placements = closure.placements
         repacker.policy.model_collision = models
     else:
+        # (not a map author's flame, nor the PC maps', which has its own)
+        if xmap.map_type == 1 and not custom and flame_hurts(xmap, repacker.defs):
+            print(f"{xmap.name}: the unfinished flame hurts what it hits")
         repacker.policy = N64Policy(xmap, repacker.defs)
     repacker.policy.savings = savings
     if filesystem is not None:
         from .hud import HudExporter
-        # (the Custom Edition cartridge's meter images packed too: hud.py
-        # PACKED_METER_TEXELS)
-        repacker.policy.hud = HudExporter(xmap, repacker.defs, xmap.name, filesystem, pack_meters=custom,
-                                          custom=custom)
+        # (the Custom Edition and PC Expansion cartridges' meter images
+        # packed too: hud.py PACKED_METER_TEXELS)
+        repacker.policy.hud = HudExporter(xmap, repacker.defs, xmap.name, filesystem,
+                                          pack_meters=custom or pc_expansion, custom=custom)
         print(f"{xmap.name} hud: {repacker.policy.hud.collect()} images")
         if savings:
             repacker.policy.stub_bitmaps = bitmap_stubs(xmap, repacker.defs, repacker.policy.hud.reached)
@@ -657,7 +757,7 @@ def write_campaign_assets(xmap, repacker, filesystem):
     detail; one player's sets only (no lighter set for split screen)"""
     from .effects import EffectParticles
     from .level import LevelBuilder, write_list
-    from .models import ModelConverter
+    from .models import FIRST_PERSON_SHAPES, ModelConverter
     builder = LevelBuilder(xmap, repacker.defs, xmap.name, filesystem, split_depth=0)
     builder.greyscale = builder.terrain_detail = True
     builder.campaign_blue = True
@@ -687,6 +787,7 @@ def write_campaign_assets(xmap, repacker, filesystem):
         models.lod_preferences.update({i: highest for i in insides})
         models.budget_overrides.update({i: INTERIOR_BUDGET for i in insides})
         models.first_person_budget = int(models.first_person_budget * view_scale)
+        models.first_person_shape = FIRST_PERSON_SHAPES[quality]
         stats = models.write(filesystem / "levels" / f"{xmap.name}{suffix}.mdl")
         print(f"{xmap.name}{suffix} models: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
         model_sets.append(models)
@@ -719,6 +820,9 @@ def main():
                         help="a Custom Edition map made an Xbox map (tools/n64/ce_prepare.py) for the custom "
                         "cartridge: its compressed animations decoded, its big static models reduced")
     parser.add_argument("--tags-only", action="store_true", help="the tag image alone (measuring)")
+    parser.add_argument("--sight-tables", type=Path, default=Path(__file__).resolve().parents[2] / "sight_tables",
+                        help="a folder of the levels' sight tables (tools/n64/level_sight.py; default: the repository's "
+                        "sight_tables): those made from the same levels go onto the cartridge")
     args = parser.parse_args()
     if args.custom and (args.campaign or args.pc_expansion):
         parser.error("--custom is a cartridge of its own")
@@ -757,8 +861,11 @@ def main():
         low.custom = args.custom
         low.unlit_chicago = True
         stats = low.write(args.filesystem / "levels" / f"{xmap.name}-low.lvl", xmap.bsps[0][0])
+        # which of both levels' batches are seen from where (level_sight.py)
+        from . import level_sight
+        level_sight.install(args.filesystem, xmap.name, args.sight_tables)
         print(f"{xmap.name} low level: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
-        from .models import ModelConverter
+        from .models import FIRST_PERSON_SHAPES, FIRST_PERSON_SHAPES_SPLIT, ModelConverter
         # Firefight's Covenant (imported: merge.py): always their lowest
         # level of detail, few triangles
         covenant = [t.index for t in xmap.tags if getattr(getattr(t, "source", None), "name", None) == FIREFIGHT_SOURCE
@@ -773,6 +880,7 @@ def main():
             models.lod_preferences = {i: lowest for i in covenant}
             models.budget_overrides = {i: 250 for i in covenant}
             models.first_person_budget = int(models.first_person_budget * view_scale)
+            models.first_person_shape = FIRST_PERSON_SHAPES[quality]
             stats = models.write(args.filesystem / "levels" / f"{xmap.name}{suffix}.mdl")
             print(f"{xmap.name}{suffix} models: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
             # the lighter models of 3-4 player games (the objects at half
@@ -783,6 +891,7 @@ def main():
             low_models.budget_scale = 0.5
             low_models.first_person_budget = int(350 * view_scale)
             low_models.first_person_deviation = 0.06
+            low_models.first_person_shape = FIRST_PERSON_SHAPES_SPLIT[quality]
             low_models.detail_atlas = 64
             if (args.pc_expansion and xmap.name in SMALL_FIRST_PERSON_TEXTURE_MAPS or
                     args.custom and xmap.name in SMALL_FIRST_PERSON_TEXTURE_CUSTOM_MAPS):
@@ -808,6 +917,12 @@ def main():
         stats = dynamic.write(xmap, repacker.defs, args.filesystem / "fx" / f"{xmap.name}.dyn")
         print(f"{xmap.name} dynamic geometry: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
         write_shield_pop(xmap, repacker.defs, args.filesystem)
+        # a space map's sky (port/n64/src/n64_render.c draw_space_sky): the
+        # original game's maps
+        if not args.custom:
+            from . import sky
+            stats = sky.write(xmap, repacker.defs, args.filesystem, xmap.name)
+            print(f"{xmap.name} sky: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
         # the shared files the map uses (tools/n64/prune.py removes the rest)
         from .level import write_list
         # (the lighter level's own textures too: without them prune.py

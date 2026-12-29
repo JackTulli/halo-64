@@ -51,6 +51,14 @@ void cluster_partition_disconnect(
 	struct cluster_partition *partition,
 	long datum_index,
 	long *first_cluster_reference);
+#ifdef HALO_N64
+boolean n64_cluster_partition_reconnect_in_place(
+	struct cluster_partition *partition,
+	long datum_index,
+	long first_cluster_reference,
+	short const *cluster_indices,
+	short cluster_count);
+#endif
 long cluster_partition_get_first_datum(
 	struct cluster_partition const *partition,
 	long *reference_index,
@@ -65,9 +73,21 @@ long cluster_partition_get_first_cluster(
 long cluster_partition_get_next_cluster(
 	struct cluster_partition const *partition,
 	long *reference_index);
+#ifdef HALO_N64
+void n64_cluster_partition_refresh(
+	struct cluster_partition *partition,
+	long datum_index,
+	long first_cluster_reference);
+#endif
 
 
 /* ---------- globals */
+
+#ifdef HALO_N64
+/* counts every reconnect and disconnect: when it has moved, a vehicle
+step's near list (collisions.c) drops its cluster lists at its next lookup */
+extern unsigned long n64_cluster_partition_changes;
+#endif
 
 /* ---------- public code */
 
