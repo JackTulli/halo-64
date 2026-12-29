@@ -271,6 +271,13 @@ def online_kit_folder():
     return folder if folder and (folder / "play-sc64.bat").is_file() else None
 
 
+def sight_tables():
+    """convert.py's option for the package's sight tables (level_sight.py),
+    where it has them; else none: the converter's own default"""
+    root = payload_root()
+    return ["--sight-tables", str(root / "sight_tables")] if root and (root / "sight_tables").is_dir() else []
+
+
 def halo_font():
     """the fan-made Halo font for the menu logo's 64 (ui.py), if this PC has
     it installed (Windows' fonts folders) or as ~/n64/fonts/Halo.ttf"""
@@ -907,7 +914,7 @@ class RomBuilder:
         for name in names:
             source_maps = self.source_folder(cartridge, name, maps)
             arguments = [str(source_maps / f"{name}.map"), "-o", str(fsdir / "maps" / f"{name}.map"),
-                         "--filesystem", str(fsdir)]
+                         "--filesystem", str(fsdir), *sight_tables()]
             if cartridge == "campaign":
                 arguments.append("--campaign")
             elif cartridge == "custom":

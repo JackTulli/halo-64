@@ -1,0 +1,3 @@
+# The levels' sight tables in the ROM Builder's package. "sight_tables.py make"
+# writes this file: port/n64/docs/RELEASING.md, "Before a stable version".
+zip: none

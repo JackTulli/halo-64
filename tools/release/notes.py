@@ -24,9 +24,11 @@ import os
 import re
 import sys
 import urllib.request
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sight_tables  # noqa: E402
 from versions import NIGHTLY_TAG, STABLE_TAG, git, last_tag, main_commit, nightly_of  # noqa: E402
 
 REPOSITORY = os.environ.get("GITHUB_REPOSITORY", "JackTulli/halo-64")
@@ -144,8 +146,9 @@ NIGHTLY = """\
 A nightly build: what `main` was at [`{short}`]({url}/commit/{commit}), built automatically. **Nobody has played it.** \
 It has the newest changes and may have new faults; the last release is [{stable}]({url}/releases/tag/{stable}).
 
-> **No Halo data comes with this download.** The builder converts the maps from your own Xbox copy on your computer.
-
+> **No pictures, sounds, models or maps of Halo come with this download.** The builder converts the maps from your own \
+Xbox copy on your computer.
+{tables}
 ## New since {previous}
 
 {new}
@@ -171,13 +174,28 @@ its default.
 STABLE = """\
 <!-- A draft made by .github/workflows/release.yml from {short}: edit it, then publish it. Publishing makes the tag {tag}. -->
 
-> **No Halo data comes with this download.** The builder converts the maps from your own Xbox copy on your computer.
-
+> **No pictures, sounds, models or maps of Halo come with this download.** The builder converts the maps from your own \
+Xbox copy on your computer.
+{tables}
 {same}## New in {tag}
 
 {new}
 """
+TABLES = """
+**Sight tables:** for {count} of the {maps} multiplayer maps: numbers calculated from the game's maps, so that the N64 \
+does not draw what a hill or a wall hides.
+"""
+NO_TABLES = """
+**Sight tables:** none in this build. The game looks the same, but the N64 draws more of a level than it has to.
+"""
 SAME = "The same code as the nightly build [{nightly}]({url}/releases/tag/{nightly}).\n\n"
+
+
+def tables_in(package):
+    """the line about the package's sight tables"""
+    with zipfile.ZipFile(package) as archive:
+        count = sight_tables.maps_of(name.rpartition("/")[2] for name in archive.namelist() if "/payload/sight_tables/" in name)
+    return TABLES.format(count=count, maps=len(sight_tables.maps())) if count else NO_TABLES
 
 
 def notes(kind, version, commit="HEAD", pulls=None, package=None):
@@ -199,6 +217,7 @@ def notes(kind, version, commit="HEAD", pulls=None, package=None):
         url=URL, folder=REPOSITORY.split("/")[1], version=version, tag=f"v{version}", stable=stable,
         commit=commit, short=commit[:8], previous=nightly if recent else stable, everything=everything,
         new=listed(new, pulls, nightly if recent else stable, commit) or "Nothing.",
+        tables=tables_in(package) if package else "",
         same=SAME.format(url=URL, nightly=proven) if proven else "")
     if package:
         text += f"\n`{package.name}` SHA-256: `{hashlib.sha256(package.read_bytes()).hexdigest()}`\n"
@@ -210,7 +229,7 @@ def main():
     parser.add_argument("kind", choices=("nightly", "stable"))
     parser.add_argument("version")
     parser.add_argument("--commit", default="HEAD", help="the commit of main it is built from")
-    parser.add_argument("--zip", type=Path, help="the package, for its SHA-256")
+    parser.add_argument("--zip", type=Path, help="the package, for its SHA-256 and its sight tables")
     parser.add_argument("--pulls", type=Path, help="the pull requests, from a file and not from GitHub")
     args = parser.parse_args()
     pulls = {pull["number"]: pull for pull in json.loads(args.pulls.read_text("utf-8"))} if args.pulls else None
