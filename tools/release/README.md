@@ -34,8 +34,9 @@ nightly's notes, and `tests/test_n64_release.py` tests the scripts.
 ## What may be in the package
 
 `check_package.py` compares each file of the zip with the ones that the Linux
-steps and this repository made. Of what the packaging on Windows adds, it takes
-only the folders, names and kinds in its list `MADE`. A new version of Python,
+steps and this repository made, and takes of those only the names and kinds in
+its list `OURS`: a file of a new kind needs a line there. Of what the packaging
+on Windows adds, it takes only the folders, names and kinds in its list `MADE`. A new version of Python,
 PyInstaller, Pillow, sv-ttk or tkinterdnd2 may add others: the check names them.
 Look at each, then add its folder or kind to the list.
 

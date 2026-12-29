@@ -6,7 +6,8 @@ Each file of it has to be on the list of what may be there; anything else, such
 as a map, a disc image, a ROM or another zip, stops the build:
 
 - what this repository and the Linux steps make (tools/release/programs.sh,
-  windows_tools.sh): there, and the same bytes;
+  windows_tools.sh): there, the same bytes, and of the names and kinds in OURS,
+  so that a map or a ROM in one of our own folders does not pass either;
 - what the packaging on Windows adds, Python's parts for the most: MADE, by
   folder, name and kind. A new version of Python or PyInstaller may need a line
   more there.
@@ -54,8 +55,20 @@ def text(data):
 WINDOWS = starts(b"MZ")
 KINDS = {"dll": WINDOWS, "pyd": WINDOWS, "exe": WINDOWS, "lib": starts(b"!<arch>\n"), "so": starts(b"\x7fELF"),
          "dylib": starts(b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"), "png": starts(b"\x89PNG\r\n\x1a\n"), "gif": starts(b"GIF8"),
-         "ico": starts(b"\0\0\1\0"), "zip": python_archive}
-# what the packaging adds: the names, and their kinds by extension (the others are text)
+         "ico": starts(b"\0\0\1\0"), "zip": python_archive,
+         "stripped": starts(b"\x7fELF"), "sym": starts(b"SYMT"), "msym": starts(b"MSYM"), "dso": starts(b"DSO1"),
+         "bin": starts(b"H64T"), "halo64-link": starts(b"\x7fELF"), "chupathingyce-server": starts(b"\x7fELF"),
+         "p8_palette": lambda data: len(data) == 1024}
+# the names that may be there (KINDS has their kinds, by extension or whole name; the others are text). The files of
+# this repository and of the Linux steps:
+OURS = [re.compile(pattern) for pattern in (
+    PAYLOAD + r"(port\.json|version\.txt)", r"_internal/tools/n64/texture_choices\.json",
+    r"(invader|libdragon)-LICENSE\.md", r"custom-edition-tools-NOTICE\.txt", r"online-kit-licenses/[^/]+\.(md|txt)",
+    PAYLOAD + r"elf/[^/]+/(halo\.(elf\.stripped|elf\.sym|msym)|[^/]+\.dso)", PAYLOAD + r"(bin|ce-tools)/[^/]+\.exe",
+    PAYLOAD + r"art/([^/]+\.png|gametype/[^/]+\.png|hud64/[^/]+\.bin)",
+    PAYLOAD + r"invader/(include/invader/hek/fourcc\.hpp|src/bitmap/p8/p8_palette|src/tag/hek/definition/[^/]+\.json)",
+    PAYLOAD + r"online-kit/([^/]+/)*([^/]+\.(bat|exe|md|py|sh|txt)|halo64-link|chupathingyce-server)")]
+# and what the packaging adds:
 MADE = [re.compile(pattern) for pattern in (
     r"Halo64RomBuilder\.exe", r"README\.txt", PAYLOAD + r"(ce-tools\.json|rombuilder\.(ico|png))",
     r"_internal/base_library\.zip", r"_internal/[^/]+\.(dll|pyd)", r"_internal/PIL/[^/]+\.pyd",
@@ -108,11 +121,10 @@ def check(zip_path, programs, tools, version):
             kind = KINDS.get(name.rpartition("/")[2].rpartition(".")[2].lower(), text)
             if folder != package.NAME or name in seen:
                 wrong.append(f"{entry.filename} is there twice, or outside {package.NAME}")
-            elif name in ours:
-                if data != ours[name]:
-                    wrong.append(f"{name} is not the one that was built")
-            elif not any(pattern.fullmatch(name) for pattern in MADE):
+            elif not any(pattern.fullmatch(name) for pattern in (OURS if name in ours else MADE)):
                 wrong.append(f"{name} is not on the list of what may be in the package")
+            elif data != ours.get(name, data):
+                wrong.append(f"{name} is not the one that was built")
             elif not kind(data):
                 wrong.append(f"{name} is not what its name says")
             seen.add(name)

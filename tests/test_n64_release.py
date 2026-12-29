@@ -287,7 +287,7 @@ cd "$(dirname "$0")/releases"
 echo "$*" >> ../said
 [ "$2" != "${GH_FAILS-}" ] || exit 1
 case $2 in
-view) [ -f "$3" ];;
+view) [ -f "$3" ] && if [ "$(cat "$3")" = draft ]; then echo true; else echo false; fi;;
 create) [ ! -f "$3" ] && if [[ " $* " = *" --draft "* ]]; then echo draft; else echo public; fi > "$3";;
 edit) [ -f "$3" ] && if [[ " $* " = *" --draft=false "* ]]; then echo public > "$3"; fi;;
 delete) [ -f "$3" ] && /bin/rm "$3";;
@@ -311,10 +311,12 @@ class PublishTests(Repository):
         self.gh.chmod(0o755)
 
     def publish(self, kind, version, fails=""):
-        """publish.sh in the repository; its code"""
-        return subprocess.run(["bash", str(self.repo / "tools" / "release" / "publish.sh"), kind, version, "a.zip", "notes.md"],
-                              env={**os.environ, "PATH": f"{self.gh.parent}:{os.environ['PATH']}", "GH_FAILS": fails},
-                              capture_output=True).returncode
+        """publish.sh in the repository; its code (and its text, self.text)"""
+        run = subprocess.run(["bash", str(self.repo / "tools" / "release" / "publish.sh"), kind, version, "a.zip", "notes.md"],
+                             env={**os.environ, "PATH": f"{self.gh.parent}:{os.environ['PATH']}", "GH_FAILS": fails},
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.text = run.stdout
+        return run.returncode
 
     def there(self):
         """GitHub's tags and releases"""
@@ -354,6 +356,53 @@ class PublishTests(Repository):
         (self.gh.parent / "releases" / f"v{NIGHTLY}").write_text("draft")
         self.assertEqual(self.publish("nightly", NIGHTLY), 0)
         self.assertEqual(self.there()[1], {"v" + NIGHTLY: "public"})
+
+    def test_undo_names_what_stays(self):
+        tag = "v" + NIGHTLY
+        self.publish("nightly", NIGHTLY, "edit")
+        refuses = self.origin / "hooks" / "pre-receive"
+        refuses.parent.mkdir(exist_ok=True)
+        refuses.write_text("#!/bin/sh\nexit 1\n")
+        refuses.chmod(0o755)
+        self.assertNotEqual(self.publish("undo", NIGHTLY), 0)
+        self.assertRegex(self.text, f"::error::The tag {tag} .* gh release edit {tag} --draft=false .* gh release delete {tag} --cleanup-tag")
+        # (the draft stays with its tag: it can still be published)
+        self.assertEqual(self.there(), (["v0.8.0", tag], {tag: "draft"}))
+        refuses.unlink()
+        self.assertNotEqual(self.publish("undo", NIGHTLY, "delete"), 0)
+        self.assertRegex(self.text, f"::error::A draft of {tag} stays, .* gh release delete {tag}")
+        self.assertEqual(self.there(), (["v0.8.0"], {tag: "draft"}))
+
+    def test_undo_takes_only_what_the_run_made(self):
+        tag = "v" + NIGHTLY
+        release = self.gh.parent / "releases" / tag
+        # cut off while it sent the zip: a draft that nobody has seen complete is named, not taken
+        self.publish("nightly", NIGHTLY, "create")
+        release.write_text("draft")
+        self.assertNotEqual(self.publish("undo", NIGHTLY), 0)
+        self.assertRegex(self.text, f"::error::A draft of {tag} stays")
+        self.assertEqual(self.there()[1], {tag: "draft"})
+        # somebody else's tag of that name came first: the push fails, and their tag stays
+        self.git("push", "-q", "origin", f"main:refs/tags/{tag}")
+        self.git("checkout", "-q", "-f", "main")
+        made = self.repo / "build" / "release" / f"{tag}.made"
+        made.write_text(f"draft\ntag {self.git('rev-parse', 'main~1')}\n")
+        self.assertEqual(self.publish("undo", NIGHTLY), 0)
+        self.assertEqual(self.there(), (["v0.8.0", tag], {}))
+        # made public, but the answer was lost: it is complete
+        release.write_text("public")
+        made.write_text(f"draft\ntag {self.git('rev-parse', 'main')}\n")
+        self.assertEqual(self.publish("undo", NIGHTLY), 0)
+        self.assertEqual(self.there(), (["v0.8.0", tag], {tag: "public"}))
+
+    def test_no_answer_is_not_no_tag(self):
+        tag = "v" + NIGHTLY
+        (self.gh.parent / "releases" / tag).write_text("public")
+        self.git("remote", "set-url", "origin", str(self.repo.parent / "nowhere.git"))
+        for kind in ("nightly", "stable", "undo"):
+            self.assertEqual(self.publish(kind, NIGHTLY) == 0, kind == "undo")
+        self.assertEqual(self.there()[1], {tag: "public"})
+        self.assertFalse((self.gh.parent / "said").exists())
 
     def test_a_release_is_a_draft_without_a_tag(self):
         self.assertEqual(self.publish("stable", "0.9.0"), 0)
@@ -397,6 +446,12 @@ class WorkflowTests(Repository):
             for commit in ("another", "behind"):
                 self.assertFalse(self.allowed(commit, "stable", publish))
                 self.assertFalse(self.allowed(commit, "nightly", publish))
+        # what was only inside a merged pull request, and a nightly's stamp
+        self.nightly("20261228", "main")
+        for kind in ("nightly", "stable"):
+            self.assertFalse(self.allowed("main~2^2", kind))
+            self.assertFalse(self.allowed("v0.9.0-nightly.20261228", kind))
+        self.assertTrue(self.allowed("v0.9.0-nightly.20261228~1"))
         # a branch here with the right name that origin does not have
         self.git("branch", "release-1.0", "another")
         self.assertFalse(self.allowed("release-1.0", "stable"))
@@ -425,15 +480,18 @@ class PackageTests(unittest.TestCase):
         self.folder = Path(folder.name)
         self.programs, self.tools = self.folder / "programs", self.folder / "tools"
         for place in check_package.PROGRAMS.values():
-            for name in ("halo.elf", "halo.elf.stripped", "halo.elf.sym", "halo.msym", "bots.dso"):
-                self.write(self.programs / place / name, f"{place} {name}")
+            for name, start in {"halo.elf": "", "halo.elf.stripped": "\x7fELF", "halo.elf.sym": "SYMT", "halo.msym": "MSYM",
+                                "bots.dso": "DSO1"}.items():
+                self.write(self.programs / place / name, f"{start}\0{place} {name}")
         for name in check_package.package.TOOLS:
-            self.write(self.tools / "tools" / f"{name}.exe", name)
+            self.write(self.tools / "tools" / f"{name}.exe", "MZ\0" + name)
         for name in check_package.package.CE_TOOLS:
-            self.write(self.tools / "ce-tools" / f"{name}.exe", name)
-        for name in ("tools/libdragon-LICENSE.md", "invader/LICENSE.md", "invader/src/bitmap/p8/p8_palette",
+            self.write(self.tools / "ce-tools" / f"{name}.exe", "MZ\0" + name)
+        for name in ("tools/libdragon-LICENSE.md", "invader/LICENSE.md", "invader/src/tag/hek/definition/actor.json",
                      "online-kit/README.txt", "online-kit/link/licenses/a-LICENSE.txt"):
             self.write(self.tools / name, name)
+        self.write(self.tools / "invader/src/bitmap/p8/p8_palette", "\0" * 1024)
+        self.write(self.tools / "online-kit/link/halo64-link", "\x7fELF\0")
         self.version = check_package.unix.VERSION
         library = io.BytesIO()
         with zipfile.ZipFile(library, "w") as archive:
@@ -467,10 +525,26 @@ class PackageTests(unittest.TestCase):
                            "_internal/payload/online-kit/halo-online.v64": rom, "_internal/payload/art/hud64/more.bin": rom,
                            "_internal/payload/maps.zip": inner.getvalue(), "_internal/base_library.zip": inner.getvalue(),
                            "_internal/_tk_data/images/logo.gif": rom, "_internal/PIL/_imaging.pyd": rom,
-                           "_internal/_tcl_data/tzdata/Europe/Oslo": rom, "../outside.dll": b"MZ"}.items():
+                           "_internal/_tcl_data/tzdata/Europe/Oslo": rom, "../outside.dll": b"MZ",
+                           # (the right name and kind, but nothing that was built)
+                           "_internal/payload/elf/online/more.dso": b"DSO1", "_internal/payload/online-kit/more.txt": b"x"}.items():
             with self.subTest(name), patch.dict(self.files, {name: data}):
                 self.assertEqual(len(self.check()), 1)
                 self.assertIn(name, self.check()[0])
+
+    def test_a_map_or_a_rom_in_our_own_folders(self):
+        """built, committed or in the kit, so the same in both, but nothing that belongs there"""
+        rom, disc = bytes.fromhex("80371240") + bytes(60), bytes(64)
+        expected = check_package.expected
+        for name, data in {"art/hud64/bloodgulch.map": b"daeh", "art/hud64/c400.bin": rom, "art/gametype/more.png": rom,
+                           "invader/src/tag/hek/definition/more.json": disc, "invader/src/bitmap/p8/p8_palette": rom,
+                           "online-kit/halo-online.z64": rom, "online-kit/maps/a.txt": rom, "online-kit/link/halo64-link": rom,
+                           "online-kit/more.iso": disc, "elf/online/more.dso": rom, "elf/online/maps.zip": b"PK\3\4"}.items():
+            name = "_internal/payload/" + name
+            with (self.subTest(name), patch.dict(self.files, {name: data}),
+                  patch.object(check_package, "expected", lambda *a, extra={name: data}: {**expected(*a), **extra})):
+                self.assertEqual(len(self.check()), 1)
+                self.assertRegex(self.check()[0], f"{name} is not (on the list|what its name says)")
 
     def test_another_program_tool_version_or_port_json(self):
         for name in ("elf/online/halo.elf.sym", "bin/mkasset.exe", "invader/src/bitmap/p8/p8_palette", "port.json"):

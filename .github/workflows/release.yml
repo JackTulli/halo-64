@@ -78,7 +78,8 @@ jobs:
           persist-credentials: false
       # Before anything of that commit runs. The builds run its scripts, and what
       # they leave in main's caches goes into the next nightly: so it has to be
-      # code that is in this repository's main, or on a stable version's branch.
+      # a state that this repository's main has had, or a stable version's branch
+      # (--first-parent: not what was only inside a merged pull request).
       # (A pull request's caches are its own: main's runs never see them.)
       - name: The commit is main's or a release's
         if: github.event_name != 'pull_request'
@@ -89,14 +90,14 @@ jobs:
             echo "::error::Only main's own workflow publishes: choose main in 'Use workflow from'."
             exit 1
           fi
-          branches=refs/remotes/origin/main
+          commit=$(git rev-parse HEAD) branches=refs/remotes/origin/main
           if [ "$KIND" = stable ]; then
             branches="$branches $(git for-each-ref --format='%(refname)' 'refs/remotes/origin/release-*')"
           fi
           for branch in $branches; do
-            if git merge-base --is-ancestor HEAD "$branch"; then exit 0; fi
+            if git rev-list --first-parent "$branch" | grep -qx "$commit"; then exit 0; fi
           done
-          echo "::error::$(git rev-parse HEAD) is not in main (nor, for stable, on a branch release-...): nothing of it is run."
+          echo "::error::$commit was never main's last commit (nor, for stable, that of a branch release-...): nothing of it is run."
           exit 1
       - id: plan
         env:

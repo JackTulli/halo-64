@@ -22,7 +22,8 @@ such as 1.0.0, raise `VERSION` on `main`: the nightlies lead to it from then on.
 A nightly's tag is one commit on top of `main`'s that only stamps the version.
 `main` itself is not changed. The tag comes after the draft with the zip, so a
 tag always means a complete release. A publishing that fails or is cancelled
-takes both away again, and the next night builds the same code.
+takes both away again, and the next night builds the same code. What it cannot
+take away, the run names, with the command that does it.
 
 ## The notes
 
@@ -39,16 +40,18 @@ pictures or mentions, and ends after 200 characters. When a
 list is too long for GitHub, its oldest lines give way to a link to the
 comparison. A pull request counts when it is on `main` as a merge with GitHub's
 words (`Merge pull request #12 from ...`, by the button or by hand) or as one
-commit that ends in `(#12)`, also behind the merge that `git pull` makes. Any
-other commit has a line of its own.
+commit that ends in `(#12)`, also behind the merge that `git pull` makes. One
+that was merged only into another pull request's branch has no line of its own: it
+came to `main` with that one. Any other commit has a line of its own.
 
 ## What may be built
 
-Only code of this repository's `main`, for a stable version also of a branch
-`release-...`. The workflow checks this before it runs anything of the code,
-because the next nightly uses what the builds leave in GitHub's cache. Only
-`main`'s workflow publishes. To try other code, open a pull request: it gets the
-same build with a cache of its own.
+Only a state that this repository's `main` has had, for a stable version also
+one of a branch `release-...`; not a commit from inside a merged pull request.
+The workflow checks this before it runs anything of the code, because the next
+nightly uses what the builds leave in GitHub's cache. Only `main`'s workflow
+publishes. To try other code, open a pull request: it gets the same build with a
+cache of its own.
 
 ## A nightly becomes stable
 
