@@ -2776,7 +2776,7 @@ class LevelBuilder:
             self.add_material(-1, MATERIAL_MIST)
         clusters, surface_info = self.build(bsp_tag)
         # (the multiplayer maps' light as Halo's own renderer has it)
-        looks, directions = level_light.light_walls(self, surface_info) if self.detail_light and not self.custom else ({}, {})
+        looks = level_light.light_walls(self, surface_info) if self.detail_light and not self.custom else {}
         misty = level_mist.add(self, clusters, surface_info, self.mist) if self.mist else 0
         self.fit_detail_scales(surface_info)
         # the panels, drawn nearer, or the walls cut out under them
@@ -2797,7 +2797,7 @@ class LevelBuilder:
                     if self.materials[t[0]][1] & MATERIAL_TILED:
                         light = tiles.light_of(self.material_terrain[t[0]])
                         light.add(t[1:])
-                        light.shown_by(looks.get(t[0]), directions, self.detail_light)
+                        light.shown_by(looks.get(t[0]), self.directions, self.detail_light)
         out_batches = []
         out_clusters = []
         out_owners = []

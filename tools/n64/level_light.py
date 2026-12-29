@@ -171,8 +171,10 @@ def look(xmap, defs, fields, tag, colour):
 
 def light_walls(builder, surface_info):
     """puts it on the level's vertices (level.py build's surfaces, split by
-    the lightmap before); returns each material's Look and the vertices'
-    directions, for the light between them (terrain_tiles.py)"""
+    the lightmap before); returns each material's Look. builder.directions
+    are the new vertices' then, for the light between them (terrain_tiles.py):
+    a step after this one that makes new corners of tiled ground gives them
+    theirs (level_mist.py empty)"""
     fields = builder.fields("ShaderEnvironment")
     looks = {}
     for datum, material in builder.material_by_shader.items():
@@ -187,6 +189,7 @@ def light_walls(builder, surface_info):
         terrain = builder.material_terrain[material]
         for m in terrain.variants if terrain else (material,):
             looks[m] = found
+    # (the vertices kept with their numbers: a later one never gets the same)
     made, directions = {}, {}
     for triangles in surface_info:
         for i, (material, *corners) in enumerate(triangles or ()):
@@ -201,4 +204,5 @@ def light_walls(builder, surface_info):
                     made[id(found), id(v)] = lit, v
                     directions[id(lit)] = known
             triangles[i] = (material, *(made[id(found), id(v)][0] for v in corners))
-    return looks, directions
+    builder.directions, builder.lit = directions, [lit for lit, _ in made.values()]
+    return looks

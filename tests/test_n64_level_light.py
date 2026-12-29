@@ -172,14 +172,16 @@ class RendererLightTests(unittest.TestCase):
             map=types.SimpleNamespace(tag=tags.get, read=lambda at, size: bytes(size)), wall_colours=lambda tag, base: ([1.0] * 3, [1.0] * 3),
             directions={id(v): (1.0, 0.6) for v in (a, b, c, d)})
         with mock.patch.object(level_light, "look", lambda *a: level_light.Look([1.0] * 3, 1.0, None)):
-            looks, directions = level_light.light_walls(builder, surfaces)
+            looks = level_light.light_walls(builder, surfaces)
         (_, a1, b1, c1), (_, b2, d2, c2) = surfaces[0]
         self.assertIs(b1, b2)
         self.assertIs(c1, c2)
         self.assertIs(surfaces[2][0], glass)
         self.same(a1[3], [0.3] * 3)
         self.assertEqual(a1[:3] + a1[4:], a[:3] + a[4:])
-        self.assertEqual(directions[id(d2)], (1.0, 0.6))
+        self.assertEqual(builder.directions[id(d2)], (1.0, 0.6))
+        # (kept: a corner made later does not get the number of one that is gone)
+        self.assertEqual(set(builder.directions), {id(v) for v in builder.lit})
         self.assertEqual(sorted(looks), [0])
 
 

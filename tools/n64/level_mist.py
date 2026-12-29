@@ -675,8 +675,11 @@ def empty(builder, surface_info, height):
                 if v[0][2] < height:
                     edges.setdefault(corner(v), []).extend(u for u in t[1:] if u[0][2] > height)
 
+    def share(v, u):
+        return (height - v[0][2]) / (u[0][2] - v[0][2])
+
     def along(v, u):
-        k = (height - v[0][2]) / (u[0][2] - v[0][2])
+        k = share(v, u)
         mixed = [tuple(a + (b - a) * k for a, b in zip(v[i], u[i])) for i in (0, 2, 3)]
         page = v[4]
         if page is not None and u[4] is not None and u[4][0] is page[0]:
@@ -686,7 +689,7 @@ def empty(builder, surface_info, height):
     def steepness(v, u):
         return (u[0][2] - v[0][2]) / (math.dist(u[0][:2], v[0][:2]) + 1e-3)
 
-    raised = {}
+    raised, directions = {}, builder.directions
 
     def up(v, triangle):
         if v[0][2] >= height:
@@ -697,6 +700,12 @@ def empty(builder, surface_info, height):
             own = next((u for u in triangle if corner(u) == corner(best)), None)
             moved = along(v, own or best)
             raised[id(v)] = moved if own else moved[:2] + v[2:]
+            # (and its light's direction: level_light.py)
+            here, there = (directions.get(id(e)) for e in (v, own or v))
+            if here and there:
+                k = share(v, own) if own else 0.0
+                here = tuple(a + (b - a) * k for a, b in zip(here, there))
+            directions[id(raised[id(v)])] = here
         return raised[id(v)]
 
     crossings, touched = [], set()

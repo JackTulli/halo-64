@@ -38,7 +38,7 @@ def builder(tint=(1.0, 1.0, 1.0), detail=1.0, doubling=2.0):
     b.material_by_shader = {7: 0}
     same = ([1.0] * 3, [0.0] * 3)
     b.detail_tint = lambda tag, blended: (([detail] * 3, [0.0] * 3), same, same)
-    b.mist_on_walls = False
+    b.mist_on_walls, b.directions = False, {}
     return b
 
 
@@ -197,7 +197,13 @@ class MistTests(unittest.TestCase):
         """and the wall beside it is moved to the same place: no gap"""
         foot, near, far, side = vertex(-10, 0, -60), vertex(-20, 0, 5), vertex(20, 0, 5), vertex(20, 30, 5)
         surfaces = [[(0, foot, far, near)], [(0, foot, side, far)]]
-        crossings, touched = level_mist.empty(builder(), surfaces, -34.0)
+        b = builder()
+        b.directions = {id(foot): (0.0, 1.0), id(near): (1.0, 0.5), id(far): (0.4, 0.2), id(side): None}
+        crossings, touched = level_mist.empty(b, surfaces, -34.0)
+        # (its light's direction moved with it: 26 of the 65 units up that edge)
+        for (_, moved, *_), in surfaces:
+            for a, c in zip(b.directions[id(moved)], (0.4, 0.8), strict=True):
+                self.assertAlmostEqual(a, c)
         self.assertEqual(touched, {0, 1})
         for ((_, *corners),), kept in zip(surfaces, ((far, near), (side, far))):
             self.assertEqual(tuple(corners[1:]), kept)
@@ -497,7 +503,7 @@ class WriteTests(unittest.TestCase):
         b.build = build
         b.make_sprite = lambda png, fmt, mipmaps=False: "sprite"
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(level_mist, "grain", grain), \
-                mock.patch.object(level_light, "light_walls", return_value=({}, {})), \
+                mock.patch.object(level_light, "light_walls", return_value={}), \
                 mock.patch.object(level_mist, "read", return_value=mist) as read:
             b.out_dir = Path(folder)
             path = Path(folder) / "level.lvl"
