@@ -1294,6 +1294,7 @@ void render_frame(
 			view.y1 = (short)(camera->viewport_bounds.y1 * scale_y);
 		}
 		view.local_player_index = window->local_player_index;
+		view.tick = game_time_get();
 		view.visible_clusters = NULL;
 		view.cluster_count = 0;
 		if (window_index == 0 && n64_debug_flag("debug_chase"))

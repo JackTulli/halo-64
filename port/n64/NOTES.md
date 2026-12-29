@@ -220,10 +220,32 @@ running notebook. Paths are relative to `source/`.
   planes). What lies under it takes the mist's colour by depth under the
   plane and by distance. The N64 draws no second fog;
   tools/n64/level_mist.py puts a map's mist into the level file.
-- Chill Out (`MAPS`, bake): in the light on the lower floor's vertices. Most
-  of that floor is seen from further than the mist's distance, 2 units, and
-  from there on the share depends on the place alone. Same batches, no more
-  vertices, no code in the renderer.
+- Chill Out (`MAPS`, lay): the lower floor has a material of its own
+  (MATERIAL_MISTY | MATERIAL_SLIDE, record_mist_floor): one pass of two cycles
+  over the same pixels, Halo's texture x light, then toward the mist's colour
+  by a second texture, the mist's share. Most of that floor is seen from
+  further than the mist's distance, 2 units, and from there on Halo's share
+  depends on the place alone. Halo's is even and stands still; drawn so it
+  looked like paint. So the share is a soft pattern that drifts and that moves
+  with the eye, as a layer over the floor does. Its place goes by the eye and
+  the game's tick alone (slide_mist): it stands still in a pause. Near the eye
+  the share is even (MIST_NEAR); the pattern begins by the RDP's level of
+  detail, at 1.1 to 1.6 units, because this floor's coordinates are twice
+  finer than its texels (FINER; else at 1.6 to 2.2). The floor and
+  the walls' feet take no distance fog. That begins at 27.5 units with one
+  view, 22.5 with two and 16 with three or four; the longest line of sight to
+  that floor is about 18.5.
+- What stands in that mist (cut): a wall is cut at the mist's top, and the part
+  under it has a misty copy of its material, whose vertices' alpha is what is
+  left of the wall: the distance's fog blend, in the mist's colour
+  (set_mist_fog). The level file of 3-4 player games has the floor alone; a
+  slope has the mist in its vertices' light there (bake).
+  A corner within one step of the file (1/64) of the mist's top is on it, for
+  each triangle that has it, and a cut's point goes by the corners' places in
+  the file: so neighbours keep the edge that they share (side_of). Else the
+  background shows through between them, a pale line on a ramp.
+- All of it is left out of the Custom Edition's and the campaign's programs
+  (LEVEL_MISTS): none of their maps has such a mist.
 - Not taken: Battle Creek's lies in low tunnels, where Halo shows the floor
   at the player's feet without it: in the light it was further from Halo's
   picture than none. Damnation's fills the bottom of a deep shaft, seen from

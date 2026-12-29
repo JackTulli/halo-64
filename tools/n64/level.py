@@ -11,7 +11,9 @@ colour and two distant lights), against the vertex normal.
 
 The output file (big-endian):
 
-    header         'H64L', version, counts and offsets (struct below)
+    header         'H64L', version, counts and offsets (struct below); in a level
+                   with a ground mist on its floor four bytes more: 0, the
+                   mist's colour (level_mist.py lay)
     textures[]     name[24] (rom:/tex/<map>/<name>.sprite), width, height
     materials[]    texture index, flags
     clusters[]     bounds min[3], max[3] (floats, world units), first batch, batch count,
@@ -114,11 +116,13 @@ MATERIAL_TILED = 4096
 # a chicago water's falls (its first map a mask: Damnation's and Timberland's
 # waterfalls; not the campaign's): water drawn at the renderer's FALLS_ALPHA,
 # about 0.70 -- Halo's sheet over its middle, from the shader's data -- in
-# place of WATER_ALPHA
+# place of WATER_ALPHA. On an opaque material: what a ground mist lies on
+# (level_mist.py MATERIAL_MISTY)
 MATERIAL_FALLS = 8192
 # a texture the renderer slides each frame, at its rate in the file's slide
 # table (Halo's map animation "slide": a teleporter's field, the shields'
-# noise, the falls' streaks; slide_rates)
+# noise, the falls' streaks; slide_rates), or the pattern of a ground mist
+# (level_mist.py lay)
 MATERIAL_SLIDE = 16384
 # a shield's energy (a model batch: is_energy_shield): drawn more opaque than
 # the other glows (the renderer's SHIELD_ALPHA)
@@ -804,8 +808,14 @@ class LevelBuilder:
         # (those soft maps' colours, by texture: their vertices')
         self.unlit_colour = {}
         # the map's ground mist, baked into the level (level_mist.py; write), or
-        # None
+        # None; whether it is on the feet of the walls too (not in the lighter
+        # level of 3-4 player games), and its floor's height
         self.mist = None
+        self.mist_on_walls = split_depth != 0
+        self.mist_floor = None
+        # a material's texture size where its coordinates repeat with more
+        # than its texture (level_mist.py lay)
+        self.material_size = {}
 
     def fields(self, struct_name):
         return {f.name: o for o, f in self.defs.fields(struct_name)}
@@ -2334,6 +2344,7 @@ class LevelBuilder:
         material = triangles[0][0] if triangles else 0
         texture, _ = self.materials[material]
         size = (self.textures[texture].width, self.textures[texture].height) if texture >= 0 else (32, 32)
+        size = self.material_size.get(material, size)
         uv_limit = GREYSCALE_UV_EXTENT if self.greyscale else MAXIMUM_UV_EXTENT
         scale = self.material_uv_scale[material]
         # (a material with an overlay: its batches are the overlay's too,
@@ -2551,11 +2562,15 @@ class LevelBuilder:
         # (not a Custom Edition map that has the name of one of its maps)
         self.mist = None if self.custom else level_mist.read(self.map, self.defs)
         clusters, surface_info = self.build(bsp_tag)
-        misty = level_mist.bake(self, surface_info, self.mist) if self.mist else 0
+        # (a slope in the mist: in its light where nothing is cut, lay)
+        misty = level_mist.bake(self, surface_info, self.mist) if self.mist and not self.mist_on_walls else 0
         self.fit_detail_scales(surface_info)
         # the panels, drawn nearer, or the walls cut out under them
         # (level_panels.py, level_cut.py)
         self.panel_stats = self.fix_panels(surface_info, bsp_tag, clusters)
+        # the mist on its floor and on what stands in it (level_mist.py)
+        if self.mist:
+            misty += level_mist.lay(self, clusters, surface_info, self.mist)
         streamed = getattr(self, "streamed", False)
         # natural terrain's tiles: every terrain triangle, for the light
         # under each tile texel (the batches' own and their neighbours')
@@ -2616,6 +2631,7 @@ class LevelBuilder:
         for material, verts, tris in out_batches:
             texture, flags = self.materials[material]
             tw, th = (self.textures[texture].width, self.textures[texture].height) if texture >= 0 else (32, 32)
+            tw, th = self.material_size.get(material, (tw, th))
             shade = self.material_shade[material]
             # (a tinted grey's colour, on its vertices)
             tint = self.material_tint[material]
@@ -2624,6 +2640,8 @@ class LevelBuilder:
             top = DOUBLE_SHADE_LIMIT if flags & MATERIAL_DOUBLE else 255
             terrain = self.material_terrain[material]
             su, sv = self.material_uv_scale[material]
+            # (the foot of what stands in a mist: the mist's share by the height)
+            in_mist = flags & (MATERIAL_FALLS | MATERIAL_WATER) == MATERIAL_FALLS and not flags & MATERIAL_SLIDE
             # a tiled terrain batch's coordinates in its detail map's texels
             # at the level the renderer draws (terrain_tiles.py)
             tiled = tiles is not None and flags & MATERIAL_TILED
@@ -2660,7 +2678,8 @@ class LevelBuilder:
                         colour = terrain.tinted(terrain.sampler.sample(v[2]))
                         light = [min(1.0, max(0.0, l * c)) for l, c in zip(light, colour)]
                     r, g, b_, = fit_shade([c * shade * t * 255 for c, t in zip(light, tint)], top)
-                    return (r << 24) | (g << 16) | (b_ << 8) | 255
+                    seen = 255 - round(255 * self.mist.foot(v[0][2], self.mist_floor)) if in_mist else 255
+                    return (r << 24) | (g << 16) | (b_ << 8) | seen
                 vertex_data += struct.pack(">3hH3hHII2h2h", *pos(a), pack_normal(a[1]), *pos(b), pack_normal(b[1]),
                                            rgba(a), rgba(b), *st(a), *st(b))
             index_offset = len(index_data)
@@ -2692,7 +2711,7 @@ class LevelBuilder:
             hi = [max(p[k] for p in positions) for k in range(3)]
             chunk_records.append((lo, hi, first, count, v_from, v_to - v_from, i_from, i_to - i_from))
         streamed = getattr(self, "streamed", False)
-        header_size = 64
+        header_size = 64 if self.mist_floor is None else 68
         textures_size = len(self.textures) * 28
         materials_size = len(self.materials) * 4
         clusters_size = len(out_clusters) * 32
@@ -2723,7 +2742,10 @@ class LevelBuilder:
                                      vertices_offset, len(vertex_data), indices_offset, len(index_data),
                                      owners_offset, len(out_owners), len(slides))
         out += struct.pack(">I", cluster_data_offset)
-        out += b"\0" * (header_size - len(out))
+        out += b"\0" * (64 - len(out))
+        if self.mist_floor is not None:
+            out += struct.pack(">x3B", *(round(255 * c) for c in self.mist.colour))
+        assert len(out) == header_size
         for t in self.textures:
             name = t.name.encode()
             out += name + b"\0" * (24 - len(name)) + struct.pack(">HH", t.width, t.height)

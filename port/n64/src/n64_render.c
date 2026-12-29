@@ -151,11 +151,12 @@ enum
 	detail), with MATERIAL_DETAIL's texture its detail map */
 	MATERIAL_TILED = 4096,
 	/* a chicago water's falls (Damnation's and Timberland's waterfalls):
-	MATERIAL_WATER drawn at FALLS_ALPHA (tools/n64/level.py) */
+	MATERIAL_WATER drawn at FALLS_ALPHA (tools/n64/level.py); without
+	MATERIAL_WATER, what a ground mist lies on (MATERIAL_MISTY) */
 	MATERIAL_FALLS = 8192,
 	/* a texture that slides, at its rate in the file's slide table (Halo's
 	map animation "slide": a teleporter's field, a shield's noise, the falls'
-	streaks; slide_tile) */
+	streaks; slide_tile), or the pattern of a ground mist (slide_mist) */
 	MATERIAL_SLIDE = 16384,
 	/* a model glow that is a shield's energy (a stand's, a Jackal's): drawn at
 	SHIELD_ALPHA, not GLOW_ALPHA (tools/n64/level.py is_energy_shield) */
@@ -182,6 +183,20 @@ MATERIAL_CHANGE_COLOR and MATERIAL_GLOW, model flags no level material has */
 1/64 to 1/16 unit out, a fifth of a step 18 units away; each vertex's
 depth is rounded to a whole step, so one step was not always enough */
 #define NEARER_STEPS 2
+
+/* what a map's ground mist lies on (tools/n64/level_mist.py lay: Chill Out's;
+no map of the other two cartridges has one): MATERIAL_FALLS on an opaque
+material. It is the foot of what stands in the mist: its vertices' alpha is
+how much of it is seen, the rest the mist (the distance's fog blend, in the
+mist's colour, set_mist_fog). With MATERIAL_SLIDE it is the floor
+(record_mist_floor): its texture is followed by the pattern of the mist's
+share */
+#if !defined(HALO_N64_CUSTOM_MAPS) && !defined(HALO_N64_CAMPAIGN)
+#define LEVEL_MISTS 1
+#else
+#define LEVEL_MISTS 0
+#endif
+#define MATERIAL_MISTY(flags) (LEVEL_MISTS && ((flags) & (MATERIAL_FALLS | MATERIAL_WATER)) == MATERIAL_FALLS)
 
 /* the water's opacity (MATERIAL_WATER) */
 #define WATER_ALPHA 128
@@ -216,6 +231,9 @@ struct level_header
 	uint16_t owner_total, slide_count;
 	/* (version 5, a streamed level: its chunks, level_chunk) */
 	uint32_t stream_offset;
+	/* (only in the file of a level with a ground mist, MATERIAL_MISTY: its
+	colour) */
+	uint8_t unused, mist[3];
 };
 
 /* A streamed level (version 5: a campaign level, too big to keep in memory
@@ -338,6 +356,10 @@ static struct
 	frame a table was full in */
 	struct nearer_trees *nearer_trees;
 	unsigned long nearer_trees_frame, nearer_trees_full;
+#if LEVEL_MISTS
+	/* its floor in a mist (MATERIAL_MISTY): its material, or -1 */
+	int mist_material;
+#endif
 	/* each material's render mode and texture, recorded once without fog
 	and once with (set_material) */
 	rspq_block_t **material_blocks[2];
@@ -443,6 +465,9 @@ struct nearer_trees
 #define NEARER_MARKED(trees, key) (((trees)->marked[((key) >> 5) & 7] >> ((key) & 31)) & 1)
 
 static void link_nearer_materials(void);
+#if LEVEL_MISTS
+static void find_mist(void);
+#endif
 
 struct level_group
 {
@@ -827,6 +852,10 @@ static struct
 	int unstretched;
 	/* the current view's width over its height */
 	float aspect;
+#if LEVEL_MISTS
+	/* the game's tick (n64_view.tick) */
+	long tick;
+#endif
 	/* the views this frame (n64_render_set_view_count) */
 	int view_total;
 	/* the next frame's views in the game's 640x480 layout
@@ -5575,6 +5604,9 @@ int n64_render_load_level(const char *map_name, int low)
 		snprintf(path, sizeof(path), "rom:/tex/%.24s.sprite", level.textures[i].name);
 		level.sprites[i] = sprite_load(path);
 	}
+#if LEVEL_MISTS
+	find_mist();
+#endif
 	/* the objects' models (with low, their lighter set): the set made with
 	the view models' quality first, the plain one if there is none */
 	{
@@ -5857,6 +5889,107 @@ void n64_render_frame_begin(void)
 
 static void record_material(int index);
 
+
+#if LEVEL_MISTS
+/* a level's material that is its floor in a mist */
+#define MIST_FLOOR(material) (level.mist_material >= 0 && !debug_untextured && MATERIAL_MISTY((material)->flags) && \
+	((material)->flags & MATERIAL_SLIDE))
+
+/* The mist on a floor. Halo's is the same everywhere on it and stands still;
+near the eye there is none. Here its share is a soft pattern that drifts, and
+that moves with the eye by MIST_MOVES of the eye's way, as a layer over the
+floor does (0.1 over it for a player who stands there, 0.2 for one on the next
+floor): so it reads as mist and not as paint. All in the floor's own two
+cycles: no pixel more. The same share from every height: a share that became
+less with the height would move the pattern by the eye's whole way from the
+level's zero times that change, and the mist would rush in every jump. So the
+pattern's place goes by the eye's and the game's tick alone: it stands still
+in a pause, and one view of one match is one picture */
+#define MIST_MOVES 0.2f
+/* its drift, world units a second (30 ticks, n64_view.tick), and how much of
+it across */
+#define MIST_DRIFT 0.2f
+#define MIST_DRIFT_ACROSS 0.45f
+/* the pattern's texels in a world unit, and how many steps coarser they are
+than the grain's (level_mist.py PATTERN_STEP; Halo's floor repeats its 64
+texels 0.885 times in a unit) */
+#define MIST_TEXELS 7.08f
+#define MIST_STEP 3
+/* how many steps finer than the grain's texels the floor's coordinates are
+(level_mist.py FINER) */
+#define MIST_FINER 1
+/* its share at the player's feet: more than Halo's there, so that the floor
+near the eye is not another one than the floor around it */
+#define MIST_NEAR 0.38f
+
+/* The floor's material: its colour (texel x light: the light doubled on the
+vertices), then toward the mist's by the share: the pattern's texel (TILE1),
+MIST_NEAR near the eye. Between the two goes the grain's (TILE0) LOD fraction,
+as for the tiled terrain's detail (record_material). It goes by the
+coordinates, so with MIST_FINER 0 is where one of its texels covers two pixels
+or more, 1 where it covers one: about 1.1 and 1.6 units from a player's eye */
+static void record_mist_floor(const struct level_material *material)
+{
+	surface_t grain = sprite_get_pixels(level.sprites[material->texture]);
+	surface_t pattern = sprite_get_pixels(level.sprites[material->texture + 1]);
+	rdpq_texparms_t parms = {.s.repeats = REPEAT_INFINITE, .t.repeats = REPEAT_INFINITE};
+	const uint8_t *mist = level.header->mist;
+
+	rdpq_sync_pipe();
+	rdpq_sync_tile();
+	rdpq_mode_begin();
+	rdpq_set_mode_standard();
+	rdpq_mode_zbuf(true, true);
+	rdpq_mode_persp(true);
+	rdpq_mode_filter(FILTER_BILINEAR);
+	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
+	rdpq_mode_combiner(RDPQ_COMBINER2((TEX0, 0, SHADE, 0), (TEX1, PRIM, LOD_FRAC, PRIM),
+		(PRIM, COMBINED, COMBINED_ALPHA, COMBINED), (0, 0, 0, 1)));
+	rdpq_mode_mipmap(MIPMAP_NONE, 0);
+	__rdpq_mode_change_som(SOMX_NUMLODS_MASK, 1ULL << SOMX_NUMLODS_SHIFT);
+	if (want_antialias)
+		rdpq_mode_antialias(AA_STANDARD);
+	rdpq_mode_end();
+	rdpq_set_prim_color(RGBA32(mist[0], mist[1], mist[2], (int)(255.f * MIST_NEAR)));
+	rdpq_tex_multi_begin();
+	parms.s.scale_log = parms.t.scale_log = MIST_FINER;
+	rdpq_tex_upload(TILE0, &grain, &parms);
+	parms.s.scale_log = parms.t.scale_log = MIST_FINER + MIST_STEP;
+	rdpq_tex_upload(TILE1, &pattern, &parms);
+	rdpq_tex_multi_end();
+	t3d_state_set_drawflags(T3D_FLAG_SHADED | T3D_FLAG_DEPTH | T3D_FLAG_TEXTURED |
+		(debug_cull_front ? T3D_FLAG_CULL_FRONT : T3D_FLAG_CULL_BACK));
+}
+
+static void slide_mist(const struct level_material *material)
+{
+	/* the tile's origin in its 10.2 fixed point, with 16 bits more. Its sides
+	are powers of two, so the drift goes on for ever without a jump: what
+	leaves the 32 bits is whole patterns */
+	const float unit = 4.f * MIST_TEXELS * 65536.f;
+	const uint32_t drift_s = (uint32_t)(MIST_DRIFT / 30.f * unit + 0.5f);
+	const uint32_t drift_t = (uint32_t)(MIST_DRIFT / 30.f * MIST_DRIFT_ACROSS * unit + 0.5f);
+	int width = level.textures[material->texture + 1].width * 4, height = level.textures[material->texture + 1].height * 4;
+	uint32_t tick = (uint32_t)renderer.tick;
+	int s = (int)((-(uint32_t)(int32_t)(renderer.eye[0] * (MIST_MOVES * unit)) - tick * drift_s) >> 16) & (width - 1);
+	int t = (int)(((uint32_t)(int32_t)(renderer.eye[1] * (MIST_MOVES * unit)) + tick * drift_t) >> 16) & (height - 1);
+
+	rdpq_set_tile_size_fx(TILE1, s, t, s + width, t + height);
+}
+
+/* the fog blend for the materials in the mist (their vertices' own alpha),
+and back */
+static void set_mist_fog(int misty)
+{
+	const uint8_t *mist = level.header->mist;
+
+	if (renderer.fog)
+		t3d_fog_set_enabled(!misty);
+	rdpq_sync_pipe();
+	rdpq_set_fog_color(misty ? RGBA32(mist[0], mist[1], mist[2], 255) : renderer.fog_color);
+}
+#endif
+
 /* a sliding texture (MATERIAL_SLIDE) after its setup -- a material's or a
 model batch's recorded block, which uploaded it with its tile at 0: the
 tile's origin at its rates (texture_slide, 1/32 texel a second) times the
@@ -5883,10 +6016,18 @@ static void slide_tile(const struct texture_slide *slides, int count, int textur
 	}
 }
 
-/* (a level material's: its texture drawn, MATERIAL_SLIDE) */
+/* (a level material's: its texture drawn, MATERIAL_SLIDE; a ground mist's
+floor: the mist's pattern) */
 __attribute__((cold, noinline))
 static void slide_level_material(int index)
 {
+#if LEVEL_MISTS
+	if (MIST_FLOOR(&level.materials[index]))
+	{
+		slide_mist(&level.materials[index]);
+		return;
+	}
+#endif
 	int texture = level.materials[index].texture;
 
 	if (texture >= 0 && level.sprites[texture] && !debug_untextured)
@@ -6042,7 +6183,16 @@ static void record_material(int index)
 	int textured = tiled || (material->texture >= 0 && level.sprites[material->texture] && !debug_untextured &&
 		/* (TERRAIN DETAIL low: the terrain's colour alone) */
 		!(terrain_detail == TERRAIN_LOW && (material->flags & MATERIAL_DETAIL)));
+	/* (the feet of what stands in a ground mist: always the fog's blend) */
+	int fog = renderer.fog || MATERIAL_MISTY(material->flags);
 
+#if LEVEL_MISTS
+	if (MIST_FLOOR(material))
+	{
+		record_mist_floor(material);
+		return;
+	}
+#endif
 	if (material->flags & MATERIAL_OVERLAY)
 	{
 		if (textured)
@@ -6059,7 +6209,7 @@ static void record_material(int index)
 	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
 	/* (rdpq keeps the shade's alpha, the fog, out of the standard
 	combiners' alpha) */
-	rdpq_mode_fog(renderer.fog ? RDPQ_FOG_STANDARD : 0);
+	rdpq_mode_fog(fog ? RDPQ_FOG_STANDARD : 0);
 	/* Halo's environment shader doubles texture x light; the converter
 	doubled the textures, so one combiner cycle does */
 	if (material->flags & (MATERIAL_WATER | MATERIAL_BLEND))
@@ -6137,7 +6287,7 @@ static void record_material(int index)
 
 	if (antialias)
 		rdpq_mode_antialias(AA_STANDARD);
-	else if (renderer.fog && textured && !(material->flags & MATERIAL_TRANSPARENT) &&
+	else if (fog && textured && !(material->flags & MATERIAL_TRANSPARENT) &&
 		(material->flags & (MATERIAL_DOUBLE | MATERIAL_DETAIL)))
 		rdpq_mode_blender(RDPQ_BLENDER((IN_RGB, ZERO, IN_RGB, ONE)));
 	rdpq_mode_end();
@@ -6687,6 +6837,22 @@ static __attribute__((noinline)) int batch_in_frustum(const T3DFrustum *frustum,
 	}
 	return 1;
 }
+
+#if LEVEL_MISTS
+/* the level's floor in a mist, if it has one */
+static void find_mist(void)
+{
+	level.mist_material = -1;
+	for (int m = level.header->material_count - 1; m >= 0 && level.mist_material < 0; m--)
+	{
+		int flags = level.materials[m].flags, texture = level.materials[m].texture;
+
+		if (MATERIAL_MISTY(flags) && (flags & MATERIAL_SLIDE) && texture + 1 < level.header->texture_count &&
+			level.sprites[texture] && level.sprites[texture + 1])
+			level.mist_material = m;
+	}
+}
+#endif
 
 /* A nearer panel's material (MATERIAL_NEARER) is drawn right after the
 material it copies -- the same texture and mode, so no change of material
@@ -7283,6 +7449,9 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	world's place: loaded under the camera's matrix as the viewport left it
 	(an identity pushed on it made the same numbers on the RSP, its 16.16
 	product by 1 and 0 exact, at a matrix push and pop a view) */
+#if LEVEL_MISTS
+	int misty = 0;
+#endif
 	for (int pass = 0; pass < 3; pass++)
 	{
 		for (int m = 0; m < material_count; m++)
@@ -7303,6 +7472,10 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				!level.sprites[level.materials[m].texture] || n64_debug_flag("debug_no_overlay") ||
 				terrain_detail == TERRAIN_MEDIUM || terrain_detail == TERRAIN_LOW))
 				continue;
+#if LEVEL_MISTS
+			if (level.mist_material >= 0 && MATERIAL_MISTY(flags) != misty)
+				set_mist_fog(misty = MATERIAL_MISTY(flags));
+#endif
 			set_material(m);
 			tiled = material_tiled(&level.materials[m]);
 			draw_material_batches(m, tiled);
@@ -7310,6 +7483,10 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				draw_material_batches(c, tiled);
 		}
 	}
+#if LEVEL_MISTS
+	if (misty)
+		set_mist_fog(0);
+#endif
 }
 
 /* the current view as the particles and the paint project (n64_particles.c,
@@ -7456,6 +7633,9 @@ void n64_render_view(const struct n64_view *view)
 	renderer.z_near = view->z_near;
 	renderer.z_far = view->z_far;
 	renderer.local_player = view->local_player_index;
+#if LEVEL_MISTS
+	renderer.tick = view->tick;
+#endif
 	renderer.world_particles_drawn = 0;
 	renderer.eye[0] = view->position[0];
 	renderer.eye[1] = view->position[1];

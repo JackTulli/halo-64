@@ -364,6 +364,9 @@ struct n64_view
 	set: a bit per cluster), or NULL for all of them */
 	short cluster_count;
 	const unsigned long *visible_clusters;
+	/* the game's time in ticks: a ground mist drifts by it, so that it stands
+	still when the game does */
+	long tick;
 };
 
 /* An object drawn away from where the game keeps it (n64_vehicle_smooth.c:
