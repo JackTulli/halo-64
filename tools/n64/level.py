@@ -37,7 +37,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import dither as dithering
-from . import level_mist, toolpaths
+from . import level_light, level_mist, toolpaths
 from .bitmaps import bitmap_images, decode
 
 POSITION_SCALE = 64.0
@@ -85,19 +85,19 @@ MATERIAL_OVERLAY = 512
 # one channel or all wrapped. Halo's own min(1, 2 x texture x light) is kept
 # up to 0.75, 1.5 x texture past it (the brightest texels clip to white)
 DOUBLE_SHADE_LIMIT = 191
-# how near a map's walls and floors come to the brightness of Halo's
-# (LevelBuilder.detail_factor): 1, its own; 0, twice texture x light whatever
-# the shader. That "twice" is a detail map's (double multiply about its grey): a
-# surface without one was twice too bright. 1 but where that hides players: of a
-# player before a wall, 12 to 22 units away (nearer on small maps), 9 to 20
-# points in 100 more were within 12 of the wall's colour in CIE Lab on these
-# four maps, on the others 6.4 at most. They go half way (0.5: the square root
-# of the factor)
+# how near a map's walls and floors come to the light that Halo's own renderer
+# shows on them, the Xbox's (LevelBuilder.detail_factor, level_light.py): 1, the
+# same; 0, twice texture x light whatever the shader. That "twice" is a detail
+# map's (double multiply about its grey): a surface without one was twice too
+# bright. 1 but where that hides players: of 18 colours before the walls near the
+# starts, 17 to 19 in 100 more came within 12 (CIE Lab) of the wall on these three
+# maps, on the others 13 at most. They go half way (0.5: the square root of
+# the factor)
 DETAIL_LIGHT = {
     **dict.fromkeys(("bloodgulch", "carousel", "chillout", "damnation", "dangercanyon", "deathisland", "gephyrophobia",
                      "hangemhigh", "icefields", "infinity", "longest", "prisoner", "putput", "ratrace",
-                     "timberland"), 1.0),
-    **dict.fromkeys(("beavercreek", "boardingaction", "sidewinder", "wizard"), 0.5),
+                     "timberland", "beavercreek"), 1.0),
+    **dict.fromkeys(("boardingaction", "sidewinder", "wizard"), 0.5),
 }
 
 
@@ -652,6 +652,8 @@ class LevelBuilder:
         self.detail_light = DETAIL_LIGHT.get(map_name, 0.0)
         self.bitmap_brightness = {}
         self.shader_doubling = {}
+        # the level's vertices' light's directions (level_light.py), by id
+        self.directions = {}
         # the level's environment textures in greyscale from the larger
         # original images (grey_texture), the colour left to the lighting
         self.greyscale = False
@@ -1411,12 +1413,10 @@ class LevelBuilder:
         shader.tint = self.detail_tint(tag, False)
         return shader.tinted([*colour, 1.0])
 
-    def detail_factor(self, tag, base):
-        """an environment shader's brightness as Halo has it, over the
-        doubled texture x light of the N64's level, per channel: Halo's
-        detail functions over the maps' mean colours (detail_tint), and a
-        shader without a detail map leaves texture x light as it is. As far
-        as the map takes it (DETAIL_LIGHT); None where the map cannot be read"""
+    def wall_colours(self, tag, base):
+        """an environment shader's base map's mean colour, and what a light
+        of 1 shows of it in Halo: its detail functions over the maps' mean
+        colours (detail_tint); None where the map cannot be read"""
         f = self.fields("ShaderEnvironment")
         kind = struct.unpack("<H", self.map.read(tag.address + f["shader environment type"], 2))[0]
         base_tag = self.map.tag(base)
@@ -1431,7 +1431,16 @@ class LevelBuilder:
         mean = [max(1.0, sum(channel.getdata()) / n) / 255.0 for channel in img.split()]
         terrain = Terrain(None, [])
         terrain.tint = self.detail_tint(tag, kind in (1, 2))
-        return [(max(0.0, c) / m / 2.0) ** self.detail_light for c, m in zip(terrain.tinted(mean), mean)]
+        return mean, terrain.tinted(mean)
+
+    def detail_factor(self, tag, base):
+        """an environment shader's brightness as Halo has it, over the
+        doubled texture x light of the N64's level, per channel
+        (wall_colours); a shader without a detail map leaves texture x light
+        as it is. As far as the map takes it (DETAIL_LIGHT); None where the
+        map cannot be read"""
+        colours = self.wall_colours(tag, base)
+        return colours and [(max(0.0, c) / m / 2.0) ** self.detail_light for m, c in zip(*colours)]
 
     def detail_texture(self, bitmap_datum, micro=None):
         """a detail map as an I4 texture with mipmaps, DETAIL_SIZE a side,
@@ -1737,6 +1746,7 @@ class LevelBuilder:
                 if page is not None and lv_count >= rv_count:
                     lv_data = x.read(cv_ptr + rv_count * 32, rv_count * 8)
                     lightmap_uvs = [struct.unpack_from("<Ihh", lv_data, v * 8)[1:] for v in range(rv_count)]
+                    towards = [unpack_normal(struct.unpack_from("<I", lv_data, v * 8)[0]) for v in range(rv_count)]
                 for v in range(rv_count):
                     px, py, pz, normal, binormal, tangent, u, vv = struct.unpack_from("<3fIII2f", data, v * 32)
                     n = unpack_normal(normal)
@@ -1769,6 +1779,8 @@ class LevelBuilder:
                     key = (tuple(round(c, 4) for c in vertex[0]), tuple(round(c, 5) for c in vertex[2]),
                            tuple(round(c, 5) for c in lightmap[1:]) if lightmap else None)
                     verts.append(same_vertex.setdefault(key, vertex))
+                    if lightmap:
+                        self.directions[id(verts[-1])] = level_light.direction(verts[-1][1], towards[v])
                 self.split_terrain = self.material_terrain[material]
                 if self.materials[material][1] & MATERIAL_TILED:
                     self.split_terrain = None
@@ -1988,6 +2000,9 @@ class LevelBuilder:
                     color = tuple(min(1.0, max(0.0, c)) for c in sampled)
             vertex = (position, tuple(c / length for c in n), uv, color, lightmap)
             self.midpoints[key] = vertex
+            if lightmap:
+                self.directions[id(vertex)] = tuple(
+                    (a + b) / 2 for a, b in zip(self.directions[id(p)], self.directions[id(q)]))
         return vertex
 
     def light(self, page, u, v):
@@ -2156,6 +2171,8 @@ class LevelBuilder:
             # (the first material is drawn first)
             self.add_material(-1, MATERIAL_MIST)
         clusters, surface_info = self.build(bsp_tag)
+        # (the multiplayer maps' light as Halo's own renderer has it)
+        looks, directions = level_light.light_walls(self, surface_info) if self.detail_light and not self.custom else ({}, {})
         misty = level_mist.add(self, clusters, surface_info, self.mist) if self.mist else 0
         self.fit_detail_scales(surface_info)
         streamed = getattr(self, "streamed", False)
@@ -2168,7 +2185,9 @@ class LevelBuilder:
             for triangles in surface_info:
                 for t in triangles or ():
                     if self.materials[t[0]][1] & MATERIAL_TILED:
-                        tiles.light_of(self.material_terrain[t[0]]).add(t[1:])
+                        light = tiles.light_of(self.material_terrain[t[0]])
+                        light.add(t[1:])
+                        light.shown_by(looks.get(t[0]), directions, self.detail_light)
         out_batches = []
         out_clusters = []
         out_owners = []

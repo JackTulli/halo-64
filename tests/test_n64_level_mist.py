@@ -9,7 +9,7 @@ from unittest import mock
 
 from PIL import Image
 
-from tools.n64 import level, level_mist
+from tools.n64 import level, level_light, level_mist
 from tools.n64.level import LevelBuilder, Terrain, Texture
 
 CURVE = [0.0, 0.25, 0.75, 1.0]
@@ -130,6 +130,7 @@ class MistTests(unittest.TestCase):
         for mist, pieces in ((None, 4), (self.mist, 1)):
             b = builder()
             b.mist, b.split_depth, b.split_terrain, b.edge_splits, b.midpoints = mist, 1, None, {}, {}
+            b.directions = {id(v): (0.0, 1.0) for v in floor + wall}
             b.light = lambda page, u, v: (0.65, 0.65, 0.65)
             self.assertEqual(len(b.split_by_lightmap(floor)), pieces)
             self.assertEqual(len(b.split_by_lightmap(wall)), 4)
@@ -252,6 +253,7 @@ class WriteTests(unittest.TestCase):
             return clusters or [([0], [0])], info
         b.build = build
         with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(level_light, "light_walls", return_value=({}, {})), \
                 mock.patch.object(level_mist, "read", return_value=mist) as read:
             path = Path(folder) / "level.lvl"
             stats = b.write(path, None)

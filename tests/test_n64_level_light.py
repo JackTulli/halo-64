@@ -7,7 +7,7 @@ from unittest import mock
 
 from PIL import Image
 
-from tools.n64 import level
+from tools.n64 import level, level_light
 from tools.n64.ce_prepare import PC_ORDER, XBOX_ORDER
 from tools.n64.level import DETAIL_LIGHT, LevelBuilder
 
@@ -19,6 +19,7 @@ class DetailLightTests(unittest.TestCase):
             detail_light=light, defs=None, fields=lambda name: {"shader environment type": 0},
             map=types.SimpleNamespace(read=lambda address, size: bytes((kind, 0)), tag=lambda datum: datum),
             detail_tint=lambda tag, blended: tuple(([m] * 3, [a] * 3) for m, a in (primary, secondary, micro)))
+        builder.wall_colours = types.MethodType(LevelBuilder.wall_colours, builder)
         with mock.patch.object(level, "bitmap_images", lambda *a: [None]), \
                 mock.patch.object(level, "decode", lambda *a: Image.new("RGBA", (4, 4), colour)):
             return LevelBuilder.detail_factor(builder, types.SimpleNamespace(address=0), "base")
@@ -96,7 +97,90 @@ class DetailLightTests(unittest.TestCase):
         maps = [name for name in XBOX_ORDER[:XBOX_ORDER.index("ui")] + PC_ORDER if name != "ui"]
         self.assertEqual(sorted(DETAIL_LIGHT), sorted(maps))
         self.assertEqual({name for name, light in DETAIL_LIGHT.items() if light != 1.0},
-                         {"beavercreek", "boardingaction", "sidewinder", "wizard"})
+                         {"boardingaction", "sidewinder", "wizard"})
+
+
+class RendererLightTests(unittest.TestCase):
+    """the light as Halo's renderer comes to it (tools/n64/level_light.py)"""
+    GREY = [([0.5] * 3, [0.5 ** 8] * 3)] * 6
+    UP, NORTH = (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)
+
+    def reflection(self, faces=GREY, brightness=(1.0, 1.0), colours=((1.0,) * 3, (1.0,) * 3), scale=0.0, mask=1.0):
+        return level_light.Reflection(faces, brightness, colours, scale, mask)
+
+    def same(self, a, b, places=5):
+        for x, y in zip(a, b, strict=True):
+            self.assertAlmostEqual(x, y, places=places)
+
+    def test_direction(self):
+        """light x (1 - a + a x cosine), a the vector's length twice"""
+        for towards, directed, facing, share in (((0.0, 0.0, 1.0), 1.0, 1.0, 1.0), ((1.0, 0.0, 0.0), 1.0, 0.0, 0.0),
+                                                 ((0.0, 0.0, -1.0), 1.0, -1.0, 0.0), ((0.5, 0.0, 0.0), 0.25, 0.0, 0.75),
+                                                 ((0.6, 0.0, 0.8), 1.0, 0.8, 0.8), ((0.0, 0.0, 0.0), 0.0, 0.0, 1.0)):
+            found = level_light.direction(self.UP, towards)
+            self.same(found, (directed, facing))
+            self.assertAlmostEqual(level_light.share(*found, 1.0), share)
+        # (a bump map's normals lean: less of it)
+        self.assertAlmostEqual(level_light.share(1.0, 1.0, 0.9), 0.9)
+        with mock.patch.object(level_light, "DIRECTION", False):
+            self.assertEqual(level_light.share(1.0, 0.0, 1.0), 1.0)
+
+    def test_reflection_light(self):
+        self.assertAlmostEqual(level_light.reflection_light((0.2,) * 3, 0.0), 0.2 * (0x80 + 0xB0 + 0x50) / 255)
+        self.assertAlmostEqual(level_light.reflection_light((0.0,) * 3, 0.25), 0.25)
+        self.assertAlmostEqual(level_light.reflection_light((0.9,) * 3, 0.0), 1.0)
+
+    def test_reflection(self):
+        # (one grey all round: the same whatever the view)
+        self.same(self.reflection(brightness=(0.4, 0.4), mask=0.5).added(self.NORTH), [0.5 * 0.4 * 0.5] * 3)
+        # (without a tint its eighth power is left)
+        self.same(self.reflection(colours=((0.0,) * 3, (0.0,) * 3)).added(self.UP), [0.5 ** 8] * 3)
+        # a level view never looks along a floor's normal, often along a wall's
+        steep = self.reflection(brightness=(1.0, 0.0))
+        self.same(steep.added(self.UP), [0.0] * 3)
+        self.assertTrue(0.25 < steep.added(self.NORTH)[0] < 0.4)
+        # a floor shows what is above it, a wall what is before it
+        sky = self.reflection([([0.0] * 3, [0.0] * 3)] * 4 + [([1.0] * 3, [1.0] * 3), ([0.0] * 3, [0.0] * 3)])
+        self.assertGreater(sky.added(self.UP)[0], 0.0)
+        self.same(sky.added((0.0, 0.0, -1.0)), [0.0] * 3)
+        north = self.reflection([([0.0] * 3, [0.0] * 3)] * 2 + [([1.0] * 3, [1.0] * 3), ([0.0] * 3, [0.0] * 3)] + [([0.0] * 3, [0.0] * 3)] * 2)
+        self.assertGreater(north.added(self.NORTH)[0], 0.5)
+        self.same(north.added((0.0, -1.0, 0.0)), [0.0] * 3)
+
+    def test_shown(self):
+        """a light that shows the shader's colour as Halo's sum does"""
+        shader = level_light.Look([0.5, 0.25, 0.1], 1.0, self.reflection(brightness=(0.4, 0.4)))
+        light = (0.3, 0.3, 0.3)
+        left = level_light.reflection_light(light, 0.0)
+        out = shader.shown(light, self.UP, (1.0, 0.8))
+        self.same([o * c for o, c in zip(out, shader.colour)], [0.3 * 0.8 * c + 0.2 * left for c in shader.colour])
+        # half way: the middle of the two as factors
+        self.same(shader.shown(light, self.UP, (1.0, 0.8), 0.5), [(0.3 * o) ** 0.5 for o in out])
+        # no lightmap: nothing is dimmed
+        self.same([o * c for o, c in zip(shader.shown(light, self.UP, None), shader.colour)], [0.3 * c + 0.2 for c in shader.colour])
+        # neither part: the lightmap
+        self.assertEqual(level_light.Look([0.5] * 3, 1.0, None).shown(light, self.UP, (0.0, 0.0)), light)
+
+    def test_on_the_level(self):
+        """the triangles stay, a vertex that two of them share stays one"""
+        a, b, c, d = [((float(k), 0.0, 0.0), self.UP, (0.0, 0.0), (0.5, 0.5, 0.5), ("page", 0.0, 0.0)) for k in range(4)]
+        glass = (1, a, b, c)
+        surfaces = [[(0, a, b, c), (0, b, d, c)], None, [glass]]
+        tags = {7: types.SimpleNamespace(group_name="senv", address=0), 8: types.SimpleNamespace(group_name="schi")}
+        builder = types.SimpleNamespace(
+            fields=lambda name: {"base map": 0}, material_by_shader={7: 0, 8: 1}, material_terrain=[None, None], detail_light=1.0, defs=None,
+            map=types.SimpleNamespace(tag=tags.get, read=lambda at, size: bytes(size)), wall_colours=lambda tag, base: ([1.0] * 3, [1.0] * 3),
+            directions={id(v): (1.0, 0.6) for v in (a, b, c, d)})
+        with mock.patch.object(level_light, "look", lambda *a: level_light.Look([1.0] * 3, 1.0, None)):
+            looks, directions = level_light.light_walls(builder, surfaces)
+        (_, a1, b1, c1), (_, b2, d2, c2) = surfaces[0]
+        self.assertIs(b1, b2)
+        self.assertIs(c1, c2)
+        self.assertIs(surfaces[2][0], glass)
+        self.same(a1[3], [0.3] * 3)
+        self.assertEqual(a1[:3] + a1[4:], a[:3] + a[4:])
+        self.assertEqual(directions[id(d2)], (1.0, 0.6))
+        self.assertEqual(sorted(looks), [0])
 
 
 if __name__ == "__main__":
