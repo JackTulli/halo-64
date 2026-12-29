@@ -1281,10 +1281,8 @@ static void space_sky_load(const char *map_name)
 			continue;
 		}
 		f->vertices = (const float *)p;
-		p += f->vertex_count * 20;
-		f->triangles = p;
-		p += (f->triangle_count * 3 + 3) & ~3;
-		if (p > end)
+		f->triangles = p + f->vertex_count * 20;
+		if (!(p = (uint8_t *)space_part_end(p, end, f->vertex_count, f->triangle_count)))
 		{
 			space.count = i;
 			break;

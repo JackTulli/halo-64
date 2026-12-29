@@ -96,6 +96,27 @@ static int painted_sky_file(const uint8_t *file)
 	return file[4] || file[5] != 2;
 }
 
+/* a space map's sky (version 2): the end of a part's body that is no planet's
+(its corners, 20 bytes each, then its triangles, three corner numbers each,
+filled up to 4 bytes), or NULL when the file ends before it, tiny3d cannot
+hold its corners at once, or a triangle names a corner that is not there */
+static __attribute__((cold)) const uint8_t *space_part_end(const uint8_t *body, const uint8_t *file_end,
+	int vertex_count, int triangle_count)
+{
+	const uint8_t *triangles;
+	int triangle_bytes = (triangle_count * 3 + 3) & ~3;
+
+	if (vertex_count < 3 || vertex_count > PAINTED_CACHE || file_end - body < vertex_count * 20 + triangle_bytes)
+		return NULL;
+	triangles = body + vertex_count * 20;
+	for (int k = 0; k < triangle_count * 3; k++)
+	{
+		if (triangles[k] >= vertex_count)
+			return NULL;
+	}
+	return triangles + triangle_bytes;
+}
+
 /* the file's header when all of it can be drawn as it is, or NULL (cold: once
 a map, so small before fast) */
 static __attribute__((cold)) const struct painted_header *painted_sky_check(const void *data, uint32_t bytes)

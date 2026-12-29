@@ -931,11 +931,46 @@ static void test_planes(void)
 	assert(inside > 100);
 }
 
+/* a space map's sky: a part of four corners and two triangles, whole and
+damaged */
+static void test_space_part(void)
+{
+	uint8_t body[4 * 20 + 8 + 4];
+	const uint8_t numbers[6] = {0, 1, 2, 1, 3, 2}, *end = body + 4 * 20 + 8;
+
+	memset(body, 0xFF, sizeof(body));
+	memcpy(body + 4 * 20, numbers, sizeof(numbers));
+	/* (whole; with more after it; without a triangle) */
+	assert(space_part_end(body, end, 4, 2) == end);
+	assert(space_part_end(body, end + 4, 4, 2) == end);
+	assert(space_part_end(body, end, 4, 0) == body + 4 * 20);
+	/* (the file ends inside its triangles, its corners, or before it) */
+	assert(!space_part_end(body, end - 1, 4, 2));
+	assert(!space_part_end(body, body + 4 * 20 - 1, 4, 0));
+	assert(!space_part_end(body, body, 4, 2));
+	assert(!space_part_end(body, end, 4, 0xFFFF));
+	/* (a corner that is not there: the last one, one far off) */
+	body[4 * 20 + 4] = 4;
+	assert(!space_part_end(body, end, 4, 2));
+	body[4 * 20 + 4] = 0xFF;
+	assert(!space_part_end(body, end, 4, 2));
+	/* (more corners than tiny3d holds at once, or none) */
+	{
+		static uint8_t many[(PAINTED_CACHE + 1) * 20 + 4];
+
+		assert(space_part_end(many, many + sizeof(many), PAINTED_CACHE, 1) == many + PAINTED_CACHE * 20 + 4);
+		assert(!space_part_end(many, many + sizeof(many), PAINTED_CACHE + 1, 1));
+		assert(!space_part_end(many, many + sizeof(many), 0, 1));
+		assert(!space_part_end(many, many + sizeof(many), 0xFFFF, 1));
+	}
+}
+
 int main(void)
 {
 	assert(sizeof(struct painted_header) == 72 && sizeof(struct painted_piece) == 32);
 	assert(sizeof(struct painted_texture) == 16 && sizeof(struct painted_window) == 28);
 	test_check();
+	test_space_part();
 	test_tile();
 	test_boxes();
 	test_rays();
