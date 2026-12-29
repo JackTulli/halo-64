@@ -171,6 +171,9 @@ def main(argv=None):
                         help="release programs (the ROM Builder's): the test flags left out, each use folded to its "
                              "value with no flag file (N64_STRIP_TEST_FLAGS, port/n64/include/n64_debug_flags.h); "
                              "62 to 80 KB less program, so more heap. Developer and test builds leave it off")
+    parser.add_argument("--programs-only", action="store_true",
+                        help="the cartridges' programs alone, as tools/n64/package_rombuilder.py takes them: no maps "
+                             "are read and no ROM is made (tools/release/programs.sh)")
     args = parser.parse_args(argv)
     os.chdir(ROOT)
     BUILD_DIR = args.build_dir
@@ -654,8 +657,13 @@ def main(argv=None):
 
     targets = []
     main_rom, game_count, object_count = variant(BUILD_DIR, [], port.get("maps", []), port.get("flags", []),
-                                                 "halo.z64", "HALO N64", False, compression=port.get("rom_elf_compression", 1))
-    targets.append(main_rom)
+                                                 "halo.z64", "HALO N64", False, compression=port.get("rom_elf_compression", 1),
+                                                 program_only=args.programs_only)
+    # (a cartridge's products: its ROM or, program_only, its program's files)
+    def products(built):
+        return built if isinstance(built, list) else [posix(built)]
+    targets += products(main_rom)
+    main_count = len(targets)
     # the campaign's cartridge (port.json "campaign"): its own build of the
     # game (HALO_N64_CAMPAIGN: the compact collision of tools/n64/
     # collision.py) and its levels converted as campaign maps
@@ -663,9 +671,10 @@ def main(argv=None):
     if campaign:
         rom, _, _ = variant(BUILD_DIR / "campaign", campaign.get("defines", []), campaign.get("maps", []),
                             campaign.get("flags", []), campaign.get("rom", "halo-campaign.z64"),
-                            campaign.get("title", "HALO N64 CAMPAIGN"), True, compression=campaign.get("rom_elf_compression", 1))
-        targets.append(rom)
-    n.build("campaign", "phony", [posix(t) for t in targets[1:]])
+                            campaign.get("title", "HALO N64 CAMPAIGN"), True, compression=campaign.get("rom_elf_compression", 1),
+                            program_only=args.programs_only)
+        targets += products(rom)
+    n.build("campaign", "phony", targets[main_count:])
     # the online cartridge (port.json "online"): the multiplayer cartridge's
     # maps unless it names its own; not built by default
     online = port.get("online")
@@ -673,8 +682,8 @@ def main(argv=None):
         rom, _, _ = variant(BUILD_DIR / "online", online.get("defines", []), online.get("maps") or port.get("maps", []),
                             online.get("flags", []), online.get("rom", "halo-online.z64"),
                             online.get("title", "HALO 64 ONLINE"), False,
-                            compression=online.get("rom_elf_compression", 1))
-        n.build("online", "phony", posix(rom))
+                            compression=online.get("rom_elf_compression", 1), program_only=args.programs_only)
+        n.build("online", "phony", products(rom))
     # the Custom Edition cartridge's program (port.json "custom"): not built by
     # default; the ROM Builder makes its ROMs from the player's maps
     custom = port.get("custom")
@@ -696,7 +705,7 @@ def main(argv=None):
     n.default([escape_path(posix(t)) for t in targets])
     out.close()
     print(f"wrote {BUILD_DIR / 'build.ninja'}: {game_count} game units, {object_count} objects a cartridge, "
-          f"{len(targets)} cartridges")
+          f"{'programs only' if args.programs_only else f'{len(targets)} cartridges'}")
 
 
 if __name__ == "__main__":
