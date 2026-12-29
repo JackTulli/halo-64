@@ -352,7 +352,7 @@ static int box_outside(const struct n64_particle_view *view, const float *low, c
 			reach += fabsf(normal[k]) * half[k];
 		}
 		if (plane == 4)
-			distance -= view->z_near;
+			distance -= view->z_least * 0.5f; /* (the game's, also in a scope whose near plane is farther out) */
 		if (distance + reach < 0.f)
 			return 1;
 	}

@@ -111,7 +111,7 @@ static filter_options_t wide_display_filters(int width, interlace_mode_t interla
 /* an object smaller than this on screen is drawn in its far version */
 #define FAR_PIXELS 24.0f
 #ifndef GUARD_BAND_SCALE
-#define GUARD_BAND_SCALE 2
+#define GUARD_BAND_SCALE N64_GUARD_BAND
 #endif
 
 enum
@@ -6555,6 +6555,40 @@ static void geometry_next_region(void)
 	level.geometry_region = next;
 }
 
+/* a batch's vertices and strips where they are in memory; 0: not there (a
+level read as it is drawn) */
+static int batch_in_memory(int b, const T3DVertPacked **vertices, const uint8_t **strips)
+{
+	const struct level_batch *batch = &level.batches[b];
+
+	if (level.geometry_cache)
+	{
+		long place = geometry_place(b);
+
+		if (place < 0)
+			return 0;
+		*vertices = (const T3DVertPacked *)(level.geometry_cache + place);
+		*strips = (const uint8_t *)(*vertices + (batch->vertex_count + 1) / 2);
+	}
+	else if (level.stream)
+	{
+		int k = level.batch_chunk[b];
+		const struct level_chunk *data = &level.chunks[k];
+
+		if (!level.resident[k])
+			return 0;
+		*vertices = (const T3DVertPacked *)(level.resident[k] + batch->vertex_pair_offset * sizeof(T3DVertPacked) -
+			data->vertex_offset);
+		*strips = level.resident[k] + data->vertex_size + (batch->index_offset - data->index_offset);
+	}
+	else
+	{
+		*vertices = level.vertices + batch->vertex_pair_offset;
+		*strips = level.indices + batch->index_offset;
+	}
+	return 1;
+}
+
 static void draw_batch(int b)
 {
 	const struct level_batch *batch = &level.batches[b];
@@ -6908,6 +6942,164 @@ static int vertex_number(uint16_t converted)
 	int place = (converted & 0x3FFF) - index_base;
 
 	return index_step > 0 && place >= 0 ? (int)(((unsigned long)place * (unsigned long)index_inverse) >> 16) : -1;
+}
+
+/* A narrow view's first bit (n64_render_level_clear), from its eye and in N64
+units: its far end's corners, the way to its middle and that squared, its four
+sides' planes (inside: above 0), its box */
+struct view_bit
+{
+	float eye[3], corner[4][3], way[3], far, side[4][3], low[3], high[3];
+};
+
+static int bit_box(const struct view_bit *bit, const float *minimum, const float *maximum, float scale)
+{
+	for (int k = 0; k < 3; k++)
+	{
+		if (minimum[k] * scale > bit->high[k] || maximum[k] * scale < bit->low[k])
+			return 0;
+	}
+	return 1;
+}
+
+/* whether each of a batch's triangles is wholly past one of the bit's planes,
+or has all of the bit on one side of its own */
+static int bit_batch_clear(const struct view_bit *bit, int b)
+{
+	const struct level_batch *batch = &level.batches[b];
+	const T3DVertPacked *pairs;
+	const uint8_t *strips;
+	unsigned char past[256], all = 0xFF;
+
+	for (int k = 0; k < 3; k++)
+	{
+		if (batch->minimum[k] > bit->high[k] || batch->maximum[k] < bit->low[k])
+			return 1;
+	}
+	if (!batch_in_memory(b, &pairs, &strips))
+		return 0;
+	for (int v = 0; v < batch->vertex_count; v++)
+	{
+		const int16_t *q = v & 1 ? pairs[v >> 1].posB : pairs[v >> 1].posA;
+		float x = q[0] - bit->eye[0], y = q[1] - bit->eye[1], z = q[2] - bit->eye[2];
+		float along = x * bit->way[0] + y * bit->way[1] + z * bit->way[2];
+
+		past[v] = (along < 0.f ? 16 : 0) | (along > bit->far ? 32 : 0);
+		for (int i = 0; i < 4; i++)
+			past[v] |= (x * bit->side[i][0] + y * bit->side[i][1] + z * bit->side[i][2] < 0.f) << i;
+		all &= past[v];
+	}
+	for (int more = !all; more; strips += 8 + ((((const uint16_t *)strips)[0] * 2 + 7) & ~7))
+	{
+		const uint16_t *strip = (const uint16_t *)(strips + 8);
+		int count = ((const uint16_t *)strips)[0], run = 0, corner[3] = { 0, 0, 0 };
+
+		more = ((const uint16_t *)strips)[1];
+		/* (the strips as mark_on_batch reads them) */
+		for (int i = 0; i < count; i++)
+		{
+			const int16_t *p[3];
+			float n[3], u[3], w[3], eye;
+			int front = 0;
+
+			run = strip[i] & 0x8000 ? 1 : run + 1;
+			corner[0] = corner[1];
+			corner[1] = corner[2];
+			corner[2] = vertex_number(strip[i]);
+			if (corner[2] < 0 || corner[2] >= batch->vertex_count)
+				return 0;
+			if (run < 3 || (past[corner[0]] & past[corner[1]] & past[corner[2]]))
+				continue;
+			for (int k = 0; k < 3; k++)
+				p[k] = corner[k] & 1 ? pairs[corner[k] >> 1].posB : pairs[corner[k] >> 1].posA;
+			for (int k = 0; k < 3; k++)
+			{
+				u[k] = p[1][k] - p[0][k];
+				w[k] = p[2][k] - p[0][k];
+			}
+			n[0] = u[1] * w[2] - u[2] * w[1];
+			n[1] = u[2] * w[0] - u[0] * w[2];
+			n[2] = u[0] * w[1] - u[1] * w[0];
+			eye = n[0] * (bit->eye[0] - p[0][0]) + n[1] * (bit->eye[1] - p[0][1]) + n[2] * (bit->eye[2] - p[0][2]);
+			for (int k = 0; k < 4; k++)
+				front += (eye + n[0] * bit->corner[k][0] + n[1] * bit->corner[k][1] + n[2] * bit->corner[k][2]) * eye > 0.f;
+			if (front < 4)
+				return 0;
+		}
+	}
+	return 1;
+}
+
+/* (a scope's near plane moves out only where this says yes: n64_render_game.c
+scope_clear.) The level as it is drawn, not the game's collision: that does
+not have what nobody can touch, a teleporter's field or a lamp's glow. A batch
+of a level read as it is drawn that is not in memory counts by its box */
+int n64_render_level_clear(const float eye[3], const float corners[4][3])
+{
+	static const unsigned char round[5] = { 0, 1, 3, 2, 0 };
+	struct view_bit bit;
+
+	if (!level.data)
+		return 0;
+	bit.far = 0.f;
+	for (int k = 0; k < 3; k++)
+	{
+		bit.eye[k] = eye[k] * WORLD_SCALE;
+		bit.way[k] = 0.f;
+		bit.low[k] = bit.high[k] = bit.eye[k];
+		for (int i = 0; i < 4; i++)
+		{
+			bit.corner[i][k] = corners[i][k] * WORLD_SCALE;
+			bit.way[k] += bit.corner[i][k] * 0.25f;
+			bit.low[k] = n64_min_f(bit.low[k], bit.eye[k] + bit.corner[i][k]);
+			bit.high[k] = n64_max_f(bit.high[k], bit.eye[k] + bit.corner[i][k]);
+		}
+		bit.far += bit.way[k] * bit.way[k];
+		/* (a vertex is on whole units, the boxes in floats are not) */
+		bit.low[k] -= 1.f;
+		bit.high[k] += 1.f;
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		const float *a = bit.corner[round[i]], *c = bit.corner[round[i + 1]];
+		float *n = bit.side[i], in;
+
+		n[0] = a[1] * c[2] - a[2] * c[1];
+		n[1] = a[2] * c[0] - a[0] * c[2];
+		n[2] = a[0] * c[1] - a[1] * c[0];
+		in = n[0] * bit.way[0] + n[1] * bit.way[1] + n[2] * bit.way[2];
+		for (int k = 0; k < 3 && in < 0.f; k++)
+			n[k] = -n[k];
+	}
+	for (int c = 0; c < level.header->cluster_count; c++)
+	{
+		const struct level_cluster *cluster = &level.clusters[c];
+
+		if (!cluster->batch_count || !bit_box(&bit, cluster->minimum, cluster->maximum, WORLD_SCALE))
+			continue;
+		if (level.cluster_group_count && level.cluster_group_count[c])
+		{
+			for (int g = level.cluster_first_group[c]; g < level.cluster_first_group[c] + level.cluster_group_count[c]; g++)
+			{
+				const struct level_group *group = &level.groups[g];
+
+				if (!bit_box(&bit, group->minimum, group->maximum, WORLD_SCALE))
+					continue;
+				for (int i = group->first; i < group->first + group->count; i++)
+				{
+					if (!bit_batch_clear(&bit, level.group_batches[i]))
+						return 0;
+				}
+			}
+			continue;
+		}
+		for (int b = cluster->first_batch; b < cluster->first_batch + cluster->batch_count; b++)
+		{
+			if (!bit_batch_clear(&bit, b))
+				return 0;
+		}
+	}
+	return 1;
 }
 
 /* whether a mark (its centre in N64 units, its plane's unit normal) lies
@@ -7416,6 +7608,11 @@ static void particle_view(struct n64_particle_view *view, int first_person)
 	view->center_y = (rect[1] + rect[3]) * 0.5f;
 	view->z_near = first_person ? 0.01171875f : renderer.z_near;
 	view->z_far = first_person ? 16.f : renderer.z_far;
+	/* (a view's near plane without a scope) */
+	const float usual_near = 0.0625f;
+
+	view->z_least = n64_min_f(view->z_near, usual_near) * 2.f;
+	view->depth_pull = view->z_near > usual_near ? view->z_near * (1.f / (usual_near * 32768.f)) : 0.f;
 	view->fog_start = renderer.fog && !first_person ? renderer.fog_start : 0.f;
 	view->fog_end = renderer.fog && !first_person ? renderer.fog_end : 0.f;
 	view->local_player = renderer.local_player;
@@ -7578,6 +7775,9 @@ void n64_render_view(const struct n64_view *view)
 		{
 			fx /= length, fy /= length, fz /= length;
 			viewport->viewFrustum.planes[5] = (T3DVec4){{-fx, -fy, -fz, fx * eye.v[0] + fy * eye.v[1] + fz * eye.v[2] + far}};
+			if (view->z_near_game > 0.f)
+				viewport->viewFrustum.planes[4] = (T3DVec4){{fx, fy, fz,
+					-(fx * eye.v[0] + fy * eye.v[1] + fz * eye.v[2]) - view->z_near_game * WORLD_SCALE}};
 		}
 	}
 	/* (after the frustum: it and matCamProj keep the unscaled projection,

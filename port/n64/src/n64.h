@@ -362,6 +362,10 @@ struct n64_view
 	float up[3];
 	float vertical_field_of_view;
 	float z_near, z_far;
+	/* 0, or in a scope the game's own near plane, where z_near is farther out:
+	what is in view is asked with it, because the game goes by that (a bot's
+	pose rate, a body at rest) */
+	float z_near_game;
 	short x0, y0, x1, y1;
 	short local_player_index;
 	/* the level's clusters seen from the eye's (Halo's potentially visible
@@ -480,6 +484,12 @@ void n64_render_view(const struct n64_view *view);
 /* the eye the view's objects are culled from, if not the drawn eye (after
 n64_render_view: n64_render.c) */
 void n64_render_view_cull_eye(const float *eye);
+/* how much wider than the picture tiny3d draws triangles before it cuts them */
+#define N64_GUARD_BAND 2
+/* whether nothing of the level as it is drawn is in a narrow view's first bit:
+its eye and, from there, the four corners of the bit's far end (the lower two,
+the upper two), in the world's units; 0 in doubt */
+int n64_render_level_clear(const float eye[3], const float corners[4][3]);
 /* after n64_render_view: objects in that view */
 /* returns whether it is in the view (not culled) */
 int n64_render_object(const struct n64_object *object);
@@ -743,6 +753,11 @@ struct n64_particle_view
 	float x_scale;
 	float x0, y0, x1, y1;
 	float z_near, z_far; /* world units, this pass's */
+	float z_least; /* nearer than this no effect is drawn; also where a scope's
+	view has its near plane farther off (what is before that has depth 0) */
+	float depth_pull; /* 0, or in such a view: how much nearer an effect's depth
+	is, as much as the coarse steps without it hid (the wall a glow sits on
+	cut it) */
 	float fog_start, fog_end; /* 0: no fog */
 	int local_player, first_person, chunky;
 	/* chunky's or medium's: the drawn width over the view's (1/2, 4/5) */

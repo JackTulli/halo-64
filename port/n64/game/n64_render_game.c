@@ -17,6 +17,7 @@ renderer's (port/n64/src/n64_render.c).
 #include "camera/director.h"
 #include "game/game.h"
 #include "game/players.h"
+#include "game/player_control.h"
 #include "game/local_players.h"
 #include "interface/hud.h"
 #include "interface/first_person_weapons.h"
@@ -37,6 +38,7 @@ renderer's (port/n64/src/n64_render.c).
 #include "scenario/scenario_definitions.h"
 #include "items/item_definitions.h"
 #include "game/game_engine.h"
+#include "game/game_engine_king.h"
 #include "structures/structures.h"
 #include "structures/structure_bsp_definitions.h"
 #include "scenario/sky_definitions.h"
@@ -1182,6 +1184,121 @@ static void render_frame_begin(
 	}
 }
 
+/* A scope's view: its near plane. tiny3d rounds each corner's depth to a whole
+step, distance^2 / (32768 x the near plane's distance): .4 unit at 30 with
+Halo's plane, .0625 unit off, so that far off a thin wall and what stands behind
+it share a step, and a scope makes it large enough to see (the inside of a
+teleporter's frame, lit green, through its back). A scope's view is so narrow
+that hardly anything stands in it close by: where nothing does, the plane moves
+out to where the view is SCOPE_PICTURE units from its middle to a corner -- 1.15
+unit off at 8 times, .28 at 2 times -- or half as far (a wall or a rail beside
+the eye) or a quarter, but only where that is still more than twice Halo's
+plane: at 2 times no quarter, and with two players (.19) no half.
+tiny3d does not cut at its near plane. A corner that is nearer has depth 0, and
+a triangle with one gets a wrong depth all over: it is drawn too far off, and
+what stands behind it shows through. Corners are drawn as far out as the guard
+band, so "nothing" is all of that, not only the picture, from the eye to a tenth
+past the plane, and is never answered yes where it is in doubt: the frame's
+objects by their spheres, King of the Hill's band, the level as it is drawn
+(n64_render_level_clear) */
+#define SCOPE_PICTURE .11f
+
+static boolean scope_clear(
+	const struct n64_view *view,
+	float up,
+	float across,
+	float far,
+	long unit_index)
+{
+	const float *f = view->forward, *u = view->up;
+	float right[3] = { f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2], f[0] * u[1] - f[1] * u[0] };
+	float wide = far * sqrtf(up * up + across * across), corners[4][3];
+	real_point3d points[5];
+
+	for (int i = 0; i < 5; i++)
+	{
+		float x = i & 1 ? across : -across, y = i & 2 ? up : -up, way = i < 4 ? far : 0.f;
+
+		points[i].x = view->position[0] + (f[0] + right[0] * x + u[0] * y) * way;
+		points[i].y = view->position[1] + (f[1] + right[1] * x + u[1] * y) * way;
+		points[i].z = view->position[2] + (f[2] + right[2] * x + u[2] * y) * way;
+	}
+	if (game_engine_running() && game_engine_get_variant()->game_engine_index == game_engine_king &&
+		!n64_king_band_clear(points, 5))
+		return FALSE;
+	if (frame_objects_frame != render.frame_index || frame_objects_stale)
+		gather_frame_objects();
+	/* (a full list: what did not fit is not known) */
+	if (frame_object_count == MAXIMUM_FRAME_OBJECTS)
+		return FALSE;
+	for (int i = 0; i < frame_object_count; i++)
+	{
+		struct frame_object const *entry = &frame_objects[i];
+		float d[3], along, reach = entry->n64.radius + wide;
+		struct n64_motion const *motion;
+
+		for (int k = 0; k < 3; k++)
+			d[k] = entry->n64.center[k] - view->position[k];
+		/* (a vehicle between its physics steps, and what rides it, is drawn
+		moved on, a turret held on its aim less: in doubt all of the way) */
+		if ((motion = n64_vehicle_smooth_motion(entry->motion)) != NULL)
+		{
+			float moved[3];
+
+			n64_motion_point(motion, N64_MOTION_RIDER, entry->n64.center, moved);
+			for (int k = 0; k < 3; k++)
+				moved[k] -= entry->n64.center[k];
+			reach += sqrtf(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]);
+		}
+		/* (nearly all are too far off, whatever they are: no more of them read) */
+		if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > (reach + far + 1.f) * (reach + far + 1.f))
+			continue;
+		/* (the player's own body and what it holds: no scope's view has them) */
+		if ((entry->hidden && !entry->n64.flare) || (unit_index != NONE && entry->ultimate_parent == unit_index))
+			continue;
+		/* (a flag's cloth reaches past its sphere) */
+		if (entry->widgets)
+			reach += 1.f;
+		along = n64_min_f(n64_max_f(d[0] * f[0] + d[1] * f[1] + d[2] * f[2], 0.f), far);
+		for (int k = 0; k < 3; k++)
+			d[k] -= f[k] * along;
+		if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < reach * reach)
+			return FALSE;
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		corners[i][0] = points[i].x - points[4].x;
+		corners[i][1] = points[i].y - points[4].y;
+		corners[i][2] = points[i].z - points[4].z;
+	}
+	return n64_render_level_clear(view->position, corners);
+}
+
+static float scope_near(
+	const struct n64_view *view,
+	short local_player_index)
+{
+	long player_index = local_player_get_player_index(local_player_index);
+	long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+	float up = view_tangent(view->vertical_field_of_view * .5f);
+	/* (as wide as it is drawn: a pixel's shape at 512x480, and WIDESCREEN) */
+	float across = up * (float)(view->x1 - view->x0) / (float)(view->y1 - view->y0) *
+		n64_render_layout_scale_y() / n64_render_layout_scale_x() / n64_render_hud_squeeze();
+	float near = SCOPE_PICTURE / sqrtf(up * up + across * across);
+
+#ifdef HALO_N64_ONLINE
+	/* (an online game: what the Link sends is not among the frame's objects) */
+	if (n64_online_active())
+		return view->z_near;
+#endif
+	for (int tries = 0; tries < 3 && near > view->z_near * 2.f; tries++, near *= .5f)
+	{
+		if (scope_clear(view, up * N64_GUARD_BAND, across * N64_GUARD_BAND, near * 1.1f, unit_index))
+			return near;
+	}
+	return view->z_near;
+}
+
 void render_frame(
 	struct render_window *windows,
 	short window_count,
@@ -1412,6 +1529,12 @@ void render_frame(
 		frustum_camera.up.k = view.up[2];
 		frustum_camera.vertical_field_of_view = view.vertical_field_of_view;
 		frustum_view++;
+		view.z_near_game = 0.f;
+		if (player_control_get_zoom_level(window->local_player_index) != NONE)
+		{
+			view.z_near_game = view.z_near;
+			view.z_near = scope_near(&view, window->local_player_index);
+		}
 		n64_render_view(&view);
 		n64_render_view_cull_eye(cull_eye);
 		render_objects_for_view(window->local_player_index, window_index == 0 && n64_debug_flag("debug_chase"));

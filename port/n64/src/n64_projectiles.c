@@ -288,7 +288,7 @@ HOT static int projectile_point(const struct n64_particle_view *view, const floa
 	for (int k = 0; k < 3; k++)
 		d[k] = point[k] - view->eye[k];
 	*z = d[0] * view->forward[0] + d[1] * view->forward[1] + d[2] * view->forward[2];
-	if (!(*z > view->z_near * 2.f))
+	if (!(*z > view->z_least))
 		return 0;
 	*per_z = 1.f / *z;
 	s = view->pixels_per_unit * *per_z;
@@ -533,7 +533,7 @@ HOT static int trail(const struct n64_particle_view *view, const float start[3],
 	int most = *bars;
 
 	*bars = 0;
-	float p[2][3], z[2], s[2][2], range[2] = { 0.f, 1.f }, near = view->z_near * 2.f * 1.01f, far = view->fog_end > 0.f ? view->fog_end : view->z_far;
+	float p[2][3], z[2], s[2][2], range[2] = { 0.f, 1.f }, near = view->z_least * 1.01f, far = view->fog_end > 0.f ? view->fog_end : view->z_far;
 
 	for (int i = 0; i < 2; i++)
 	{
@@ -813,7 +813,7 @@ HOT static void draw(const struct n64_particle_view *view, int views, int *mode)
 
 	/* (this view's constants; the RDP's colour set again at the first bar,
 	whatever the program's dots set) */
-	projectile_view.depth_a = (view->z_far + view->z_near) / (view->z_far - view->z_near) * 0.5f + 0.5f;
+	projectile_view.depth_a = (view->z_far + view->z_near) / (view->z_far - view->z_near) * 0.5f + 0.5f - view->depth_pull;
 	projectile_view.depth_b = view->z_far * view->z_near / (view->z_far - view->z_near) / 0.995f;
 	projectile_view.fog_start = view->fog_start;
 	projectile_view.fog_per = view->fog_end > view->fog_start ? 1.f / (view->fog_end - view->fog_start) : 0.f;
