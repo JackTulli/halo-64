@@ -341,6 +341,21 @@ class BuilderTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 6)
         self.assertEqual(builder.processes, set())
 
+    def test_window_says_why_the_bar_stands_still_at_first(self):
+        try:
+            from tools.n64 import rombuilder_gui as gui
+        except ImportError as error:
+            self.skipTest(str(error))
+        waiting = "the first maps take several minutes"
+        self.assertEqual(gui.clock_text(0.0, 5), "0%    0:05")
+        # (Multiplayer and Campaign from a disc image: 10 of 244 shares when
+        # the disc is copied, and nothing more until a map is ready)
+        self.assertEqual(gui.clock_text(10 / 244, 151), f"4%    2:31    {waiting}")
+        self.assertEqual(gui.clock_text(20 / 244, 200), "8%    3:20    about 37 min left")
+        self.assertEqual(gui.clock_text(0.5, 59), "50%    0:59")
+        self.assertEqual(gui.clock_text(0.99, 600), "99%    10:00    about a minute left")
+        self.assertEqual(gui.clock_text(1.0, 600), "100%    10:00")
+
     def test_real_tk_source_gui_constructs_and_toggles_optional_panel(self):
         import tkinter as tk
         from tools.n64 import rombuilder_gui as gui
