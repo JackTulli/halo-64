@@ -305,7 +305,7 @@ running notebook. Paths are relative to `source/`.
 - Halo's second fog is a plane with mist under it (the structure's fog
   planes). What lies under it takes the mist's colour by depth under the
   plane and by distance. The N64 draws no second fog;
-  tools/n64/level_mist.py puts a map's mist into the level file.
+  tools/n64/level_mist.py puts two maps' mist into the level file.
 - Chill Out (`MAPS`, lay): the lower floor has a material of its own
   (MATERIAL_MISTY | MATERIAL_SLIDE, record_mist_floor): one pass of two cycles
   over the same pixels, Halo's texture x light, then toward the mist's colour
@@ -349,6 +349,14 @@ running notebook. Paths are relative to `source/`.
   its whole leg's share smaller.
 - All of it is left out of the Custom Edition's and the campaign's programs
   (LEVEL_MISTS): none of their maps has such a mist.
+- Gephyrophobia (`PITS`, pit): the level ends a little under the plane; the
+  353 triangles wholly below that height are left out. A room of 88 takes
+  their place: walls from the level's colour into the mist's, a floor where
+  the mist is whole, a pier. Its material is the level's first, so
+  draw_level draws it first, untextured, without depth, anti-aliasing and
+  the distance's fog (record_material); its boxes in the file hold every eye,
+  so it is drawn at any distance. For a sight table and the panels it covers
+  nothing and is no ground (level.py is_mist).
 - Not taken: Battle Creek's lies in low tunnels, where Halo shows the floor
   at the player's feet without it: in the light it was further from Halo's
   picture than none. Damnation's fills the bottom of a deep shaft, seen from

@@ -6753,6 +6753,11 @@ void n64_render_frame_begin(void)
 #endif
 }
 
+/* (once a material and level: the PC Expansion's program, short of room, has
+it built for size) */
+#ifdef HALO_N64_PC_EXPANSION
+__attribute__((cold))
+#endif
 static void record_material(int index);
 
 /* An object drawn moved as a whole (a body between its poses): its nodes'
@@ -7092,8 +7097,16 @@ static void record_material(int index)
 	int textured = tiled || (material->texture >= 0 && level.sprites[material->texture] && !debug_untextured &&
 		/* (TERRAIN DETAIL low: the terrain's colour alone) */
 		!(terrain_detail == TERRAIN_LOW && (material->flags & MATERIAL_DETAIL)));
+#ifdef HALO_N64_PC_EXPANSION
+	/* a pit's mist (tools/n64/level_mist.py: an untextured material that says
+	"detail", the level's first): without depth or the distance's fog, the
+	level over it. Only Gephyrophobia has one */
+	int mist = !(~material->flags & (MATERIAL_UNTEXTURED | MATERIAL_DETAIL));
+#else
+	enum { mist = 0 };
+#endif
 	/* (the feet of what stands in a ground mist: always the fog's blend) */
-	int fog = renderer.fog || MATERIAL_MISTY(material->flags);
+	int fog = (renderer.fog || MATERIAL_MISTY(material->flags)) && !mist;
 
 #if LEVEL_MISTS
 	if (MIST_FLOOR(material))
@@ -7112,7 +7125,7 @@ static void record_material(int index)
 	rdpq_sync_tile();
 	rdpq_mode_begin();
 	rdpq_set_mode_standard();
-	rdpq_mode_zbuf(debug_fog_test != 4, true);
+	rdpq_mode_zbuf(debug_fog_test != 4 && !mist, !mist);
 	rdpq_mode_persp(true);
 	rdpq_mode_filter(FILTER_BILINEAR);
 	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
@@ -7191,8 +7204,9 @@ static void record_material(int index)
 	blender together are two cycles) */
 	/* (Settings: ANTI-ALIASING, on the opaque surfaces: the blender's second
 	step is then the anti-aliasing's, the fog kept in the first, so the
-	pass-through below is not needed) */
-	int antialias = want_antialias && !(material->flags & (MATERIAL_TRANSPARENT | MATERIAL_WATER));
+	pass-through below is not needed. Not a pit's mist: it has no depth to
+	tell its edges by, and the level covers them) */
+	int antialias = want_antialias && !mist && !(material->flags & (MATERIAL_TRANSPARENT | MATERIAL_WATER));
 
 	if (antialias)
 		rdpq_mode_antialias(AA_STANDARD);
@@ -7232,7 +7246,7 @@ static void record_material(int index)
 			.s.repeats = REPEAT_INFINITE, .t.repeats = REPEAT_INFINITE,
 		});
 	}
-	t3d_state_set_drawflags(T3D_FLAG_SHADED | T3D_FLAG_DEPTH |
+	t3d_state_set_drawflags(T3D_FLAG_SHADED | (mist ? 0 : T3D_FLAG_DEPTH) |
 		(textured ? T3D_FLAG_TEXTURED : 0) |
 		(debug_cull_front ? T3D_FLAG_CULL_FRONT : (material->flags & MATERIAL_TWO_SIDED) ? 0 : T3D_FLAG_CULL_BACK));
 }

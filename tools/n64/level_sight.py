@@ -46,7 +46,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .level import MATERIAL_OVERLAY, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED
+from .level import MATERIAL_FALLS, MATERIAL_OVERLAY, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_WATER, is_mist
 
 # the cells (world units: sideways, up)
 CELL = (8, 2)
@@ -96,6 +96,16 @@ def strip_triangles(data, at):
     return faces
 
 
+def cover_flags(flags):
+    """a material's flags for the proof (sight_table.c FLAGS_NOT_COVER). A
+    pit's mist, drawn without depth, hides nothing, though untextured and
+    opaque. What a ground mist lies on (level_mist.py MATERIAL_MISTY: the falls'
+    flag without the water's) is as opaque as any floor or wall"""
+    if is_mist(flags):
+        return flags | MATERIAL_TRANSPARENT
+    return flags if flags & MATERIAL_WATER else flags & ~MATERIAL_FALLS
+
+
 class Level:
     """a converted level's batches (level.py LevelBuilder.write): their
     records, materials' flags and triangles in 1/64 unit"""
@@ -129,7 +139,7 @@ class Level:
         return strip_triangles(self.data, at)
 
     def triangles(self):
-        """by batch: (its material's flags, its box, its triangles)"""
+        """by batch: (its material's flags (cover_flags), its box, its triangles)"""
         materials, = struct.unpack_from(">I", self.data, 20 + 4)
         vertices, _, indices = struct.unpack_from(">3I", self.data, 36)
         for i in range(self.batch_count):
@@ -140,7 +150,7 @@ class Level:
             pairs = vertices + vertex_offset * 32
             points = [struct.unpack_from(">3h", self.data, pairs + v // 2 * 32 + v % 2 * 8) for v in range(count)]
             faces = self.strip_triangles(indices + index_offset)
-            yield flags, box, [[points[v] for v in face] for face in faces]
+            yield cover_flags(flags), box, [[points[v] for v in face] for face in faces]
 
 
 def start_places(xmap, definitions):
