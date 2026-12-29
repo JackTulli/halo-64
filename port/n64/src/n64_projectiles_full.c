@@ -215,7 +215,7 @@ static int piece_geometry(const struct n64_particle_view *view, const float star
 	for (int i = 0; i < 2; i++)
 		quick &= camera[i][2] >= near && camera[i][2] <= far;
 	if (!quick)
-		return sniper_ribbon_geometry(view, start, end, half, out);
+		return sniper_ribbon_geometry(view, start, end, half, out, 0);
 	for (int i = 0; i < 2; i++)
 	{
 		inv[i] = 1.f / camera[i][2];
@@ -238,7 +238,7 @@ static int piece_geometry(const struct n64_particle_view *view, const float star
 
 		if (cx < view->x0 - PIECE_GUARD || cx > view->x1 + PIECE_GUARD || cy < view->y0 - PIECE_GUARD ||
 			cy > view->y1 + PIECE_GUARD)
-			return sniper_ribbon_geometry(view, start, end, half, out);
+			return sniper_ribbon_geometry(view, start, end, half, out, 0);
 		out[v][0] = view->chunky ? view->x0 + (cx - view->x0) * view->chunky_scale : cx;
 		out[v][1] = cy;
 		out[v][2] = n64_max_f(0.f, n64_min_f(1.f, (-m22 + m32 * inv[at]) * .5f + .5f));
@@ -261,10 +261,14 @@ static void draw(const struct n64_particle_view *view, int views, int *mode)
 	float inv_py = view->pixels_per_unit > 0.f ? 1.f / view->pixels_per_unit : 0.f;
 	float inv_chunky = view->chunky && view->chunky_scale > 0.f ? 1.f / view->chunky_scale : 1.f;
 
-	for (int k = 1; k <= PROJECTILE_PIECES && drawn < share; k++)
+	/* (twice with a scope's near plane that is farther out: what is before it,
+	then the rest; the two count as one trail) */
+	int parts = view->z_near > view->z_least * 0.5f ? 2 : 1, last = -1;
+
+	for (int k = parts; k < parts * (PROJECTILE_PIECES + 1) && (drawn < share || k / parts == last); k++)
 	{
 		struct projectile_piece const *piece =
-			&pieces.piece[(pieces.next + PROJECTILE_PIECES - k) & (PROJECTILE_PIECES - 1)];
+			&pieces.piece[(pieces.next + PROJECTILE_PIECES - k / parts) & (PROJECTILE_PIECES - 1)];
 
 		if (!piece->style)
 			continue;
@@ -323,8 +327,10 @@ static void draw(const struct n64_particle_view *view, int views, int *mode)
 		if (seen[0] < 8.f && seen[1] < 8.f && !(dp[0] < 0.f && dp[1] > 0.f))
 			continue;
 		float projected[N64_SNIPER_CLIP][6];
-		int quick, count = piece_geometry(view, piece->start, piece->end, a->half + (b->half - a->half) * f,
-			(const float (*)[3])camera, projected, &quick);
+		float half = a->half + (b->half - a->half) * f;
+		int quick = 0, count = parts == 2 && !(k & 1) ?
+			sniper_ribbon_geometry(view, piece->start, piece->end, half, projected, 1) :
+			piece_geometry(view, piece->start, piece->end, half, (const float (*)[3])camera, projected, &quick);
 
 		if (count < 3)
 			continue;
@@ -372,7 +378,9 @@ static void draw(const struct n64_particle_view *view, int views, int *mode)
 		rdpq_set_prim_color(RGBA32((int)channel[0], (int)channel[1], (int)channel[2], 255));
 		for (int v = 1; v < count - 1; v++)
 			rdpq_triangle(&piece_format, vertex[0], vertex[v], vertex[v + 1]);
-		drawn++;
+		if (k / parts != last)
+			drawn++;
+		last = k / parts;
 	}
 }
 

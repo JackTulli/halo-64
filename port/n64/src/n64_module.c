@@ -356,6 +356,12 @@ void *n64_module_load_into(const char *path, const char *name, unsigned long mar
 	return base;
 }
 
+void n64_module_forget(void *module)
+{
+	if (module && module == module_home)
+		module_home = NULL;
+}
+
 void n64_module_free(void *module)
 {
 	if (module && module != module_home)
