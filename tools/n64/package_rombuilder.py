@@ -263,8 +263,8 @@ def main():
         if args.online_kit:
             shutil.copytree(args.online_kit, payload / "online-kit", ignore=shutil.ignore_patterns("data"))
         for table in sight_tables:
-            (stage / "sight_tables").mkdir(exist_ok=True)
-            shutil.copy2(table, stage / "sight_tables" / table.name)
+            (payload / "sight_tables").mkdir(exist_ok=True)
+            shutil.copy2(table, payload / "sight_tables" / table.name)
         print(f"sight tables: {len(sight_tables)} files, {sum(t.stat().st_size for t in sight_tables)} bytes, from {args.sight_tables}"
               if sight_tables else "sight tables: none (--sight-tables)")
         png, ico = make_icon(payload)
@@ -313,8 +313,6 @@ def main():
             # (the texture picker's choices, beside level.py, which reads them)
             *(["--add-data", f"{source / 'tools' / 'n64' / 'texture_choices.json'}{os.pathsep}tools/n64"]
               if (source / "tools" / "n64" / "texture_choices.json").is_file() else []),
-            # (where convert.py looks for them: its --sight-tables)
-            *(["--add-data", f"{stage / 'sight_tables'}{os.pathsep}sight_tables"] if sight_tables else []),
             "--collect-all", "tkinterdnd2", "--collect-all", "sv_ttk",
             "--collect-submodules", "tools.n64",
             *[f"--hidden-import=tools.n64.{m}" for m in CONVERTERS],

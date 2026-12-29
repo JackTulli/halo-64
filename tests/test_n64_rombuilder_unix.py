@@ -43,6 +43,7 @@ def release_zip(path, port=PORT, programs=("multiplayer", "campaign", "custom"),
                 archive.writestr(f"{PREFIX}elf/{name}/{other}", f"{name} {other} fixture")
         archive.writestr(PREFIX + "invader/src/tag/hek/definition/actor.json", "{}")
         archive.writestr(PREFIX + "art/hud64/c000.bin", b"art fixture")
+        archive.writestr(PREFIX + "sight_tables/bloodgulch.vis", b"table fixture")
         archive.writestr(PREFIX + "bin/mkdfs.exe", b"MZ fixture")
         archive.writestr(PREFIX + "ce-tools/invader-build.exe", b"MZ fixture")
         archive.writestr(PREFIX + "online-kit/play-sc64.bat", b"fixture")
@@ -96,7 +97,7 @@ class UnixBuilderTests(unittest.TestCase):
         unix.extract_payload(release, payload, ["multiplayer", "campaign"])
         found = files(payload)
         for name in ("port.json", "version.txt", "elf/campaign/halo.elf.stripped", "elf/custom/hud64.dso",
-                     "invader/src/tag/hek/definition/actor.json", "art/hud64/c000.bin"):
+                     "invader/src/tag/hek/definition/actor.json", "art/hud64/c000.bin", "sight_tables/bloodgulch.vis"):
             self.assertIn(name, found)
         self.assertFalse([f for f in found if f.startswith(("bin/", "ce-tools/", "online-kit/")) or f.endswith(".exe")])
 

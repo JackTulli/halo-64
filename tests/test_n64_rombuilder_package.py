@@ -110,6 +110,22 @@ class PackageTests(unittest.TestCase):
         self.assertIn("bin/mkasset.exe", self.payload)
         self.assertFalse(any(k.endswith(".map") for k in self.payload))
 
+    def test_sight_tables_go_where_the_builder_looks(self):
+        self.run_package()
+        self.assertFalse(any(k.startswith("sight_tables") for k in self.payload))
+        tables = self.root / "tables"
+        tables.mkdir()
+        (tables / "bloodgulch.vis").write_bytes(b"table fixture")
+        (tables / "README.txt").write_text("not a table")
+        self.run_package(["--sight-tables", str(tables)])
+        self.assertEqual([k for k in self.payload if k.startswith("sight_tables")], ["sight_tables/bloodgulch.vis"])
+        from tools.n64 import rombuilder
+        payload = self.root / "payload"
+        with patch.dict("os.environ", HALO64_PAYLOAD=str(payload)):
+            self.assertEqual(rombuilder.sight_tables(), [])
+            (payload / "sight_tables").mkdir(parents=True)
+            self.assertEqual(rombuilder.sight_tables(), ["--sight-tables", str(payload / "sight_tables")])
+
     def test_package_missing_mkasset_fails_before_pyinstaller(self):
         (self.tools / "mkasset.exe").unlink()
         with self.assertRaises(SystemExit) as context:
