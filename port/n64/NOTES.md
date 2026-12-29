@@ -98,6 +98,68 @@ running notebook. Paths are relative to `source/`.
   pointers once the HUD's allocations reached that far). The game now runs
   on its own 256 KB stack.
 
+## Far hills (December 2026)
+
+- `levels/<map>.hzn` is a level's horizon (`tools/n64/level_horizon.py`, which
+  has the file's format): the same level simplified for the distance. With it a
+  view shows all of the level, in Halo's own fog and not in ours. The converter
+  makes it with the map, for the maps of `LEVELS`; without a C compiler, or where
+  the program that makes the mesh fails, it says why and the level has none. The
+  game's side is `port/n64/src/n64_horizon.h`.
+- The mesh's triangles are joined within .45 unit of the level (.08 for
+  structures), and then the ground sinks wherever it lies above the level's, which
+  would hide who stands there. So .45 does not bound the finished mesh: in Blood
+  Gulch its ground is .22 units off on the mean and 1.09 at most, its rock .06 and
+  1.09, its structures .01 and .70.
+- The level's own batches are drawn near the eye, the mesh from 30 units on (21.6
+  with two views, and nearer with fewer pixels a unit, never under 21.6). The
+  mesh is cut into cells; a batch is drawn until every cell that it lies in is far
+  enough, so a piece changes whole and no gap opens. Side by side both are drawn:
+  there the mesh has .3 unit more depth and the same place on the screen, so that
+  the level stands before it.
+- From 20 units on (12 with two views) an overlay is left out, a second pass over
+  its batch's pixels: the batch is drawn darker by its mean instead.
+- The game does not know of it. `n64_render_visible_range` and the objects that
+  count as seen are those of the fog without hills; what is drawn past that is only
+  drawn (`n64_render_object_far`): players to 90 units (45 with two
+  views), as Halo's own cutoff in pixels has it; vehicles from 2.5 pixels (5 with
+  two views); scenery and items from 5. A body there is never drawn narrower than
+  a pixel: half a pixel wide it came and went as it moved.
+- Three and four players get the hills only on a machine that draws faster than
+  the N64 (`n64_render_slow`), four not at 640 pixels across.
+- The hills are loaded only where 256 KB of the heap stay free past them
+  (`HORIZON_HEAP_MARGIN`). That is asked right after the level's geometry, before
+  its textures and the models are loaded, so it does not say what the models have in
+  the match: the rules below do.
+- The screen's resolution comes before them: a display that has too little room
+  because of them alone has theirs (`horizon_give_way`). That goes by the heap's
+  total. Where the display then finds no piece large enough, and the game keeps its
+  320x240, the hills are loaded again (`display_hills`); where a smaller one of the
+  high detail modes is made instead, they stay away for the match. A level without
+  them, or with a file of another level, is drawn as before.
+- The models come before them too. A body past the old range loads its model into
+  spare heap only (`FAR_MODEL_MARGIN`), pushes nothing out, and what it loaded does
+  not count in the models' byte budget for anything nearer (`models.far_bytes`): a
+  grenade had found the budget full of vehicles far away. Where something nearer
+  finds no heap all the same, the hills give theirs back at the next frame's start,
+  and what was held back for want of room is asked for again: the arms, pushed out
+  in between, else stayed away for `ARMS_HOLD_FRAMES`.
+- An object past the old range has its node matrices in a room of the hills' own
+  (`HORIZON_MATRICES`, in their block), not in the frame's 640. Those are for all
+  views and are given in the order of drawing: with the far objects among them they
+  could run out, and an object that finds none is left out whole, a player beside
+  the eye or the gun in the hand of the second view. When the hills' room is full
+  the far object is left out. In the other tables of a frame, too, nothing far
+  keeps a place from anything near: `converted`, `long_objects`,
+  `standin_pending`.
+- A sight table (`level_sight.py`) and the hills work together: the table leaves
+  out batches and objects of the level, never a cell of the mesh, which goes by the
+  distance alone. The level's file is the same with hills and without, so the
+  table's check takes it.
+- Marks (bullet holes, scorch, blood) fade out where a view without hills ends:
+  past it each is a pixel or two, and a fight leaves dozens.
+- "debug_no_horizon": the level without its hills.
+
 ## Simplified models (October 2026)
 
 - Each part of a model (one per shader: glove, hand, gun body...) is

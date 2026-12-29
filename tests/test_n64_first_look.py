@@ -1,13 +1,15 @@
 """A view's first look at the objects (port/n64/src/n64_render.c, n64_render_sift) against render_object's own tests, which it stands
-before: on random views and objects it must keep every object that render_object finds in the view, and few of the others. Both are cut
-from the file and compiled for this machine; no map is needed. Faults put into the code on purpose must be found."""
+before: on random views and objects it must keep every object that render_object finds in the view, and few of the others. Half of the views
+have far hills (n64_horizon.h). Both are cut from the file and compiled for this machine; no map is needed. Faults put into the code on purpose must be found."""
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-RENDER = Path(__file__).resolve().parents[1] / 'port/n64/src/n64_render.c'
+SOURCES = Path(__file__).resolve().parents[1] / 'port/n64/src'
+RENDER = SOURCES / 'n64_render.c'
 CC = shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
 
 PRELUDE = r'''
@@ -21,10 +23,10 @@ PRELUDE = r'''
 typedef struct { float v[3]; } T3DVec3; typedef struct { float v[4]; } T3DVec4; typedef struct { T3DVec4 planes[6]; } T3DFrustum;
 struct viewport { T3DFrustum viewFrustum; };
 /* (the last two: the eye that objects are culled from, when a view is drawn from one moved with a vehicle, and the drawn eye minus it) */
-static struct { struct viewport *viewport; float eye[3], pixels_per_unit, fog_end; int fog, view_total, first_person; float cull_eye[3], cull_shift[3]; } renderer;
-struct n64_object { float center[3], radius; char rest[48]; };
+static struct { struct viewport *viewport; float eye[3], pixels_per_unit, fog_end, visible_range; int fog, horizon, view_total, first_person; float cull_eye[3], cull_shift[3]; } renderer;
+struct n64_object { float center[3], radius; int tier; unsigned char least_pixels; char rest[40]; };
 struct model_record { int far_count; };
-static float const screen_height = 240.f; static int object_in_view;
+static float const screen_height = 240.f; static int object_in_view, object_past_range;
 /* (tiny3d's) */
 static int t3d_frustum_vs_sphere(const T3DFrustum *frustum, const T3DVec3 *center, const float radius)
 {
@@ -44,14 +46,14 @@ static void unit(float *v) { float l; do { for (int k = 0; k < 3; k++) v[k] = rn
 static void cross(const float *a, const float *b, float *c) { c[0] = a[1] * b[2] - a[2] * b[1]; c[1] = a[2] * b[0] - a[0] * b[2]; c[2] = a[0] * b[1] - a[1] * b[0]; }
 int main(void)
 {
-	static struct n64_object objects[256]; static struct viewport viewport; uint32_t kept[8]; int64_t drawn = 0, looked = 0, all = 0; int near_edge = 0;
+	static struct n64_object objects[256]; static struct viewport viewport; uint32_t kept[8]; int64_t drawn = 0, looked = 0, all = 0, past = 0; int near_edge = 0;
 	for (int view = 0; view < 20000; view++)
 	{
 		float forward[3], right[3], up[3], other[3], tall = tanf(rnd(0.1f, 0.6f)), wide = tall * rnd(0.6f, 2.7f), shift = view % 3 ? 0.f : rnd(0.f, 4.f); int const count = (int)rnd(1, 256.99f);
 		do { unit(forward); unit(other); cross(forward, other, right); } while (fabsf(right[0]) + fabsf(right[1]) + fabsf(right[2]) < 0.3f);
 		{ float l = sqrtf(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]); for (int k = 0; k < 3; k++) right[k] /= l; }
 		cross(right, forward, up); unit(other);
-		renderer.viewport = &viewport; renderer.fog = rnd(0, 1) < 0.7f; renderer.fog_end = rnd(20, 200); renderer.view_total = 1 + (int)rnd(0, 3.99f);
+		renderer.viewport = &viewport; renderer.fog = rnd(0, 1) < 0.7f; renderer.fog_end = rnd(20, 200); renderer.horizon = renderer.fog && view & 1; renderer.visible_range = renderer.horizon ? renderer.fog_end * rnd(0.2f, 0.9f) : renderer.fog_end; renderer.view_total = 1 + (int)rnd(0, 3.99f);
 		renderer.pixels_per_unit = (renderer.view_total > 1 ? 60.f : 120.f) / tall;
 		for (int k = 0; k < 3; k++) renderer.eye[k] = rnd(-150, 150), renderer.cull_shift[k] = other[k] * shift, renderer.cull_eye[k] = renderer.eye[k] - renderer.cull_shift[k];
 		for (int p = 0; p < 6; p++) /* the sides, the near and the far plane, their insides positive */
@@ -66,7 +68,7 @@ int main(void)
 		{
 			float const away = rnd(0, 1) < 0.5f ? rnd(0, 20) : rnd(0, 260); unit(other);
 			for (int k = 0; k < 3; k++) objects[i].center[k] = renderer.eye[k] + other[k] * away;
-			objects[i].radius = rnd(0, 1) < 0.5f ? rnd(0.005f, 0.4f) : rnd(0.1f, 6.f);
+			objects[i].radius = rnd(0, 1) < 0.5f ? rnd(0.005f, 0.4f) : rnd(0.1f, 6.f); objects[i].tier = (int)rnd(0, 4.99f); objects[i].least_pixels = "\0\5\7\36"[(int)rnd(0, 3.99f)]; /* (Blood Gulch's models') */
 			if (rnd(0, 1) < 0.5f) /* at the very edge of one of the tests */
 			{
 				int const p = (int)rnd(0, 7.99f); float d = 0.f, want = -objects[i].radius + rnd(-0.2f, 0.2f);
@@ -87,12 +89,12 @@ int main(void)
 		for (int i = 0; i < count; i++)
 		{
 			int const in = kept[i >> 5] >> (i & 31) & 1;
-			object_in_view = 0; tests(&objects[i]); all++, drawn += object_in_view, looked += in; near_edge += in && !object_in_view;
+			object_in_view = object_past_range = 0; tests(&objects[i]); all++, drawn += object_in_view, looked += in, past += object_in_view && object_past_range; near_edge += in && !object_in_view;
 			if (object_in_view && !in) return printf("view %d: object %d is in it and was left out\n", view, i), 1;
 		}
 	}
-	printf("%" PRId64 " objects, %" PRId64 " in the view, %" PRId64 " kept\n", all, drawn, looked);
-	return drawn < 200000 || looked - drawn > (all - drawn) * 4 / 10 ? 2 : 0;
+	printf("%" PRId64 " objects, %" PRId64 " in the view, %" PRId64 " kept, %" PRId64 " in the view past the range\n", all, drawn, looked, past);
+	return drawn < 200000 || past < 20000 || looked - drawn > (all - drawn) * 4 / 10 ? 2 : 0;
 }
 '''
 
@@ -106,7 +108,11 @@ class FirstLookTests(unittest.TestCase):
         cls.sift = code[start:code.index('\n}\n', start) + 3]
         body = code[code.index('\nstatic void render_object(const struct n64_object *object)\n{'):]
         first, last = body.index('\tif (!renderer.first_person)\n\t{\n'), body.index('\tobject_in_view = 1;\n')
-        cls.tests = ('static void tests(const struct n64_object *object)\n{\n\tstruct model_record record = {1}, *model = &record; T3DVec3 center; int far = 0; float flare_distance_squared = 0.f;\n'
+        horizon = (SOURCES / 'n64_horizon.h').read_text(encoding='latin-1').replace('\r\n', '\n')
+        start = horizon.index('static float horizon_least_pixels(')
+        names = r'#define (?:N64_TIER_ACTOR|HORIZON_(?:ACTOR|OBJECT)_PIXELS) .*\n'
+        least = ''.join(re.findall(names, (SOURCES / 'n64.h').read_text(encoding='latin-1') + horizon)) + horizon[start:horizon.index('\n}\n', start) + 3]
+        cls.tests = (least + 'static void tests(const struct n64_object *object)\n{\n\tstruct model_record record = {1}, *model = &record; T3DVec3 center; int far = 0; float flare_distance_squared = 0.f;\n'
                      + body[first:last] + '\tobject_in_view = 1; (void)far; (void)flare_distance_squared;\n}\n')
 
     def run_c(self, sift):
@@ -129,6 +135,7 @@ class FirstLookTests(unittest.TestCase):
                 ('/ WORLD_SCALE + 1.f;', '/ WORLD_SCALE - 0.5f;'),
                 ('+ planes[p][3] + radius < 0.f', '+ planes[p][3] < 0.f'),
                 ('renderer.fog_end + 1.f', 'renderer.fog_end - 1.f'),
+                ('renderer.fog && !renderer.horizon', 'renderer.fog'),
                 ('(range + radius) * (range + radius)', 'range * range'),
                 ('/ 1.5f;', '/ 1.6f;'),
                 ('? 0.6f : 1.f)', '? 0.5f : 1.f)'),
