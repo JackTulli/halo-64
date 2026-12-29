@@ -382,6 +382,10 @@ the [ares](https://ares-emu.net) emulator (v148):
   `ares.exe --system "Nintendo 64" --setting Nintendo64/ExpansionPak=true halo.z64`
 - On Linux, with ares from Flathub:
   `flatpak run dev.ares.ares --system "Nintendo 64" --setting Nintendo64/ExpansionPak=true build/n64/halo.z64`
+- Project64 did not run the game: 3.0.1 and the test version 4.0.0-6988
+  stopped before the title when tried in December 2026 (on a Mac, through
+  a Windows compatibility layer), and a small libdragon program stopped
+  there too. The game needs an emulator that runs libdragon homebrew.
 
 At the title, **MULTIPLAYER** sets up a game: each controller presses A to
 join (Z changes team in team games, B leaves), then the game type, the map,

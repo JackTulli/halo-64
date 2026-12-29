@@ -94,6 +94,21 @@ def default_output():
     return str((documents if documents.is_dir() else Path.home()) / "Halo 64")
 
 
+def clock_text(fraction, elapsed):
+    """the share done, the time so far, and the time left from both: rough,
+    as the shares are, so only once a twentieth is done. The bar moves when a
+    map is ready: until the first ones are it stands still for minutes, and
+    the text says so (a player took that for a hang)"""
+    text = f"{int(fraction * 100)}%    {elapsed // 60}:{elapsed % 60:02d}"
+    if fraction < 0.05:
+        if elapsed >= 30:
+            text += "    the first maps take several minutes"
+    elif elapsed >= 60 and fraction < 1.0:
+        left = elapsed * (1.0 - fraction) / fraction
+        text += f"    about {int(left / 60 + 0.5)} min left" if left >= 90 else "    about a minute left"
+    return text
+
+
 def open_folder(path):
     if sys.platform == "win32":
         os.startfile(str(path))  # noqa: S606 (the user's own folder)
@@ -141,7 +156,7 @@ class App:
         # the header
         ttk.Label(outer, text="HALO 64", style="Title.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(outer, style="Subtitle.TLabel", wraplength=700, justify="left",
-                  text="Makes the Halo 64 cartridges for your Nintendo 64 or emulator from your own copy of "
+                  text="Makes the Halo 64 cartridges for your Nintendo 64 or the ares emulator from your own copy of "
                        "Halo: Combat Evolved for the original Xbox, and Halo Custom Edition maps you add."
                   ).grid(row=1, column=0, sticky="w", pady=(0, 12))
 
@@ -692,13 +707,7 @@ class App:
             pass
         if self.busy() and self.started:
             elapsed = int(time.time() - self.started)
-            text = f"{int(self.fraction * 100)}%    {elapsed // 60}:{elapsed % 60:02d}"
-            # (the time left from the share done so far: rough, as the
-            # shares are, so only once a twentieth is done)
-            if self.fraction >= 0.05 and elapsed >= 60 and self.fraction < 1.0:
-                left = elapsed * (1.0 - self.fraction) / self.fraction
-                text += f"    about {int(left / 60 + 0.5)} min left" if left >= 90 else "    about a minute left"
-            self.clock.configure(text=text)
+            self.clock.configure(text=clock_text(self.fraction, elapsed))
         self.root.after(150, self.poll)
 
     def finished(self, success, text):
