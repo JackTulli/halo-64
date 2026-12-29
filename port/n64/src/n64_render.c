@@ -8290,6 +8290,8 @@ static void long_objects_draw(void)
 			if (!attached)
 				long_viewport_attach(shift);
 			attached = 1;
+			/* (each says anew whether it is past the game's range) */
+			object_past_range = 0;
 			render_object(&long_objects[i]);
 		}
 		if (attached)
