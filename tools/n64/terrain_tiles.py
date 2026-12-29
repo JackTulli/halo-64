@@ -42,6 +42,7 @@ in memory for the distance. The file, levels/<map>.tiles (big-endian):
 
 import math
 import struct
+from collections import OrderedDict
 from pathlib import Path
 
 from PIL import Image
@@ -57,6 +58,10 @@ TILE_DETAIL_LEVEL = 1
 # a tile's texels at most (RGBA16: 2 KB of TMEM), and a side's
 TILE_MAX_TEXELS = 1024
 TILE_MAX_SIDE = 64
+# the repeated colour maps (tiled_image) kept for the next batches, in
+# texels of 5 bytes: 40 MB, or the last one alone where it is larger. All
+# of a level's were kept once: Yoyorast Island's took 3.8 GB
+TILED_IMAGES_TEXELS = 8 << 20
 # tiles of up to this many texels are kept in memory whole; bigger ones are
 # read when near, and kept for the distance at most TILE_SMALL_SIDE a side
 # (coarser by a power of two each way)
@@ -175,7 +180,8 @@ class TerrainTiles:
     def __init__(self, light_tint=None):
         self.entries = []
         self.lights = {}
-        self.tiled_images = {}
+        self.tiled_images = OrderedDict()
+        self.tiled_texels = 0
         self.stats = {"tiles": 0, "big": 0, "texels": 0}
         # the map's light's tint (level.py LIGHT_TINTS), or None
         self.light_tint = light_tint
@@ -259,14 +265,25 @@ class TerrainTiles:
         an RGBA image premultiplied, and where the alpha is 0 (Blood Gulch's
         grass: its secondary detail) the colour came out black"""
         key = (id(terrain), repeats_x, repeats_y)
-        if key not in self.tiled_images:
-            base = terrain.image
-            bw, bh = base.size
-            img = Image.new("RGBA", (bw * repeats_x, bh * repeats_y))
-            for ry in range(repeats_y):
-                for rx in range(repeats_x):
-                    img.paste(base, (rx * bw, ry * bh))
-            self.tiled_images[key] = (img.convert("RGB"), img.getchannel("A"))
+        if key in self.tiled_images:
+            self.tiled_images.move_to_end(key)
+        else:
+            bw, bh = terrain.image.size
+            size = (bw * repeats_x, bh * repeats_y)
+            # room first (the one used longest ago goes first): one of
+            # Yoyorast Island's alone takes 1.1 GB
+            self.tiled_texels += size[0] * size[1]
+            while self.tiled_images and self.tiled_texels > TILED_IMAGES_TEXELS:
+                # (no name for it: one would hold its memory while the next is made)
+                self.tiled_texels -= math.prod(self.tiled_images.popitem(last=False)[1][0].size)
+            pair = []
+            for base in (terrain.image.convert("RGB"), terrain.image.getchannel("A")):
+                img = Image.new(base.mode, size)
+                for ry in range(repeats_y):
+                    for rx in range(repeats_x):
+                        img.paste(base, (rx * bw, ry * bh))
+                pair.append(img)
+            self.tiled_images[key] = tuple(pair)
         return self.tiled_images[key]
 
     def canvas(self, terrain, verts, x0, y0, n, m, ks, kt, su, sv, u0, v0, tw, th, shade):
