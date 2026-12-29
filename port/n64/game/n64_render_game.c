@@ -226,6 +226,10 @@ static struct
 	unsigned long color;
 	real opaque_distance;
 	real start;
+	/* Halo's own, for a level with its far hills: its colour, where it starts
+	and where it would be opaque, as dense as it grows */
+	unsigned long halo_color;
+	real halo_start, halo_end;
 } n64_fog;
 
 static void n64_fog_for_new_map(
@@ -238,6 +242,9 @@ static void n64_fog_for_new_map(
 	n64_fog.color = 0x60708C;
 	n64_fog.opaque_distance = 0.f;
 	n64_fog.start = N64_FOG_START;
+	n64_fog.halo_color = n64_fog.color;
+	n64_fog.halo_start = 1000.f;
+	n64_fog.halo_end = 2000.f;
 	n64_render_set_sky(NULL);
 	if (sky)
 	{
@@ -255,6 +262,13 @@ static void n64_fog_for_new_map(
 		if (r + g + b > 48)
 #endif
 			n64_fog.color = (r << 16) | (g << 8) | b;
+		n64_fog.halo_color = (r << 16) | (g << 8) | b;
+		if (sky->outdoor_fog.maximum_density > 0.f && sky->outdoor_fog.opaque_distance > sky->outdoor_fog.start_distance)
+		{
+			n64_fog.halo_start = sky->outdoor_fog.start_distance;
+			n64_fog.halo_end = n64_fog.halo_start +
+				(sky->outdoor_fog.opaque_distance - n64_fog.halo_start) / PIN(sky->outdoor_fog.maximum_density, 0.01f, 1.f);
+		}
 		if (sky->outdoor_fog.maximum_density >= 1.f && sky->outdoor_fog.opaque_distance > 1.f)
 			n64_fog.opaque_distance = sky->outdoor_fog.opaque_distance;
 		snprintf(line, sizeof(line), "n64: fog %06lx (Halo's: density %.2f, %.1f to %.1f)", n64_fog.color,
@@ -291,6 +305,7 @@ static void n64_fog_for_views(
 	if (n64_fog.opaque_distance > 0.f && n64_fog.opaque_distance < distance)
 		distance = n64_fog.opaque_distance;
 	n64_render_set_fog(n64_fog.color, distance * n64_fog.start, distance);
+	n64_render_set_horizon_fog(n64_fog.halo_color, n64_fog.halo_start, n64_fog.halo_end);
 }
 
 /* the dots' colours found, by projectile definition (n64_projectile_dot_color;
@@ -704,6 +719,7 @@ static void gather_frame_objects(
 		n64->key = (unsigned long)iterator.index;
 		n64->region_permutations = object->object.region_permutations;
 		n64->region_count = MAXIMUM_REGIONS_PER_OBJECT;
+		n64->least_pixels = (unsigned char)PIN(model_definition_get(definition->object.model.index)->detail_cutoff_pixels[0], 0.f, 255.f);
 		n64->center[0] = object->object.bounding_sphere_center.x;
 		n64->center[1] = object->object.bounding_sphere_center.y;
 		n64->center[2] = object->object.bounding_sphere_center.z;
@@ -945,8 +961,11 @@ static void render_objects_for_view(
 			n64_render_set_flare_color(shield_flare_color(entry->object_index));
 		if (draw_frame_object(entry, FALSE))
 		{
-			n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(entry->object_index) & (N64_SEEN_SLOTS - 1)] =
-				(unsigned short)render.frame_index;
+			/* (one past the game's own range, before far hills, is drawn and no
+			more: the game goes on as without) */
+			if (!n64_render_object_far())
+				n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(entry->object_index) & (N64_SEEN_SLOTS - 1)] =
+					(unsigned short)render.frame_index;
 			/* (a projectile whose model had no room -- its model ranks
 			lowest: a grenade in flight, a rocket where memory is short --
 			shown by a dot in its colour, n64_particles.c) */
@@ -1090,6 +1109,7 @@ void n64_first_person_model_draw(
 	n64.flare = 0;
 	n64.region_permutations = no_permutations;
 	n64.region_count = 0;
+	n64.least_pixels = 0;
 	n64.center[0] = render.camera.position.x;
 	n64.center[1] = render.camera.position.y;
 	n64.center[2] = render.camera.position.z;

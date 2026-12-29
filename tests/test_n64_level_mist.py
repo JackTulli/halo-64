@@ -609,7 +609,9 @@ int main(int count, char **at)
 enum { TERRAIN_LOW = 1, TERRAIN_MEDIUM };
 struct level_material { int texture, flags; };
 static struct { int mist_material; struct level_material *materials; void **sprites; struct { int base, first, next; } *nearer; } level;
+static struct { int horizon; } renderer;
 static int fog, material_count, tiled, debug_untextured, terrain_detail;
+#define draw_horizon(horizon, viewport)
 #define material_in_view(m) (level.materials[m].texture >= 0)
 #define n64_debug_flag(name) 0
 #define material_tiled(m) 0

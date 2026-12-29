@@ -73,7 +73,8 @@ both is out: that nightly is the candidate.
    ```
 
    "nothing": the tables still fit. "make them all": there are none to start from.
-   Else get the ones that there are into the converter's own folder:
+   Else get the ones that there are into the converter's own folder
+   (`build/named-tables` must not be there yet):
 
    ```sh
    python3 tools/release/sight_tables.py fetch nightly build/named-tables
@@ -116,7 +117,9 @@ Else nothing is built or published: no nightly, no stable version, no trial. The
 run's error says why, and the next night tries again.
 
 - **It cannot be fetched.** If GitHub had a bad night, do nothing. If the zip is
-  not on the page, upload it again: the same tables make the same zip.
+  not on the page, upload the kept zip again. Without it, make a new one and bring
+  the changed text to `main`: the zip names the converter's commit, so another
+  commit gives another zip.
 - **It is another file, too large, or has a table that is not whole.** Make a new
   zip with `sight_tables.py make`, upload it and bring the changed text to `main`.
 - **A table is of a map that the package does not have any more**
