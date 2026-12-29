@@ -13,8 +13,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from .level import (MATERIAL_ALPHA_TEST, MATERIAL_DOUBLE, MATERIAL_FALLS, MATERIAL_MIST, MATERIAL_SLIDE,
+                    MATERIAL_TRANSPARENT, MATERIAL_WATER)
 from .level_sight import (AT_REST, MODEL_SCALE, NO_GROUND, PACKED_STEPS, Level, air_batches, boxes_about, build_tool,
-                          cropped, fits, ground_squares, item_box, model_boxes, objects_part, packed, packed_rows,
+                          cover_flags, cropped, fits, ground_squares, item_box, model_boxes, objects_part, packed, packed_rows,
                           piece_box, table_end)
 from .models import transform_point
 
@@ -884,6 +886,16 @@ class SightTableTests(RowsTests):
     def test_a_wall_seen_through_hides_nothing(self):
         rows = self.rows(level(door=False, wall_flags=TRANSPARENT))
         self.assertTrue(rows and all(ROOM_B in seen for _, seen in rows))
+
+    def test_what_a_ground_mist_lies_on_hides_and_a_pits_mist_does_not(self):
+        """the falls' flag is on both a waterfall and a floor or wall in a
+        mist: the water is seen through, the other two are not"""
+        for flags, hides in ((MATERIAL_FALLS | MATERIAL_SLIDE, True), (MATERIAL_FALLS | MATERIAL_DOUBLE, True),
+                             (MATERIAL_FALLS | MATERIAL_WATER | MATERIAL_TRANSPARENT, False),
+                             (MATERIAL_FALLS | MATERIAL_ALPHA_TEST, False), (MATERIAL_MIST, False)):
+            rows = self.rows(level(door=False, wall_flags=cover_flags(flags)))
+            self.assertTrue(rows)
+            self.assertEqual({ROOM_B not in seen for _, seen in rows}, {hides}, flags)
 
     def test_joined_rows_only_add(self):
         self.assertTrue(all({ROOM_A, ROOM_B} <= seen for _, seen in self.rows(level(door=True), limit=1)))
