@@ -141,7 +141,9 @@ running notebook. Paths are relative to `source/`.
   spare heap only (`FAR_MODEL_MARGIN`), pushes nothing out, and what it loaded does
   not count in the models' byte budget for anything nearer (`models.far_bytes`): a
   grenade had found the budget full of vehicles far away. Where something nearer
-  finds no heap all the same, the hills give theirs back at the next frame's start.
+  finds no heap all the same, the hills give theirs back at the next frame's start,
+  and what was held back for want of room is asked for again: the arms, pushed out
+  in between, else stayed away for `ARMS_HOLD_FRAMES`.
 - An object past the old range has its node matrices in a room of the hills' own
   (`HORIZON_MATRICES`, in their block), not in the frame's 640. Those are for all
   views and are given in the order of drawing: with the far objects among them they

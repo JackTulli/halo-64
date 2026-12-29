@@ -6726,6 +6726,11 @@ void n64_render_frame_begin(void)
 	{
 		rspq_wait();
 		horizon_give_way(0);
+		/* (what was held back for want of that room is asked for again at
+		once: the gun's arms, pushed out for another model, were gone for
+		ARMS_HOLD_FRAMES) */
+		for (int i = 0; models.loaded && i < models.header->model_count; i++)
+			models.loaded[i].texture_refused = models.loaded[i].push_held = 0;
 	}
 	renderer.horizon_unwanted = 0;
 	tiles.big_drawn_last = tiles.big_drawn;
