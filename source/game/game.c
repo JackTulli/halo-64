@@ -857,6 +857,13 @@ void game_unload(
 	if (game_globals->map_loaded)
 	{
 		scenario_unload();
+#ifdef HALO_PORT_OBJECT_MEMORY_BY_MAP
+		{
+			extern void objects_free_memory(void);
+
+			objects_free_memory();
+		}
+#endif
 		random_seed_debug_log(FALSE);
 		game_globals->map_loaded = FALSE;
 	}

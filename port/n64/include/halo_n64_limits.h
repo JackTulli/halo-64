@@ -17,7 +17,8 @@ here is only the Xbox's, kept for code that names it.
 /* ---------- game state */
 
 #define HALO_PORT_GAME_STATE_BASE_ADDRESS 0x80061000
-/* Native pools use about 432 KiB. Avoid a 1 MiB temporary ceiling at boot,
+/* Native pools use about 426 KiB online, and about 170 where the objects'
+memory is each map's own (below). Avoid a 1 MiB temporary ceiling at boot,
 which competes with the expanded map arena and initial display buffers.
 The campaign's pools (its AI, encounters and bigger object pool) are more:
 0x70000 stopped it at boot in effects_initialize ("a game state allocation
@@ -26,8 +27,10 @@ ceiling it had before; either way the buffer is trimmed to what was
 allocated when the first map locks it (n64_game_state_trim). */
 #ifdef HALO_N64_CAMPAIGN
 #define HALO_PORT_GAME_STATE_CPU_SIZE 0x100000
-#else
+#elif defined(HALO_N64_ONLINE)
 #define HALO_PORT_GAME_STATE_CPU_SIZE 0x70000
+#else
+#define HALO_PORT_GAME_STATE_CPU_SIZE 0x38000
 #endif
 #define HALO_PORT_GAME_STATE_GPU_SIZE 0
 #define HALO_PORT_GAME_STATE_SIZE (HALO_PORT_GAME_STATE_CPU_SIZE+HALO_PORT_GAME_STATE_GPU_SIZE)
@@ -40,12 +43,28 @@ allocated when the first map locks it (n64_game_state_trim). */
 /* ---------- pools */
 
 #define HALO_PORT_MAXIMUM_OBJECTS_PER_MAP 512
-#ifdef HALO_N64_CAMPAIGN
+/* The objects' memory: 320 KB at most (the Xbox has 1 MB). With 256 KB the scenery,
+vehicles, weapons and bodies of a big map filled it (Infinity, 4 players and
+8 bots: 147 trees and rocks, 10 vehicles, 72 weapons, 18 bodies): a player
+came back without a weapon, a shot was not made, a new body came a tick
+late. The last part is a reserve: garbage collection still starts where it
+did when the memory was that much smaller (objects.h), so that a full map
+does not keep more bodies and dropped weapons to update; what cannot be
+collected, because a player sees it, finds room in the reserve */
+#ifdef HALO_N64_ONLINE
+#define HALO_PORT_OBJECT_MEMORY_POOL_SIZE 0x40000
+#define HALO_PORT_OBJECT_MEMORY_RESERVE 0
+#elif defined(HALO_N64_CAMPAIGN)
 /* (a campaign level: its encounters' actors, ~7 KB a biped, beside the
 scenery near the players -- port/n64/game/n64_campaign.c) */
-#define HALO_PORT_OBJECT_MEMORY_POOL_SIZE 0x48000
+#define HALO_PORT_OBJECT_MEMORY_POOL_SIZE 0x50000
+#define HALO_PORT_OBJECT_MEMORY_RESERVE 0x8000
 #else
-#define HALO_PORT_OBJECT_MEMORY_POOL_SIZE 0x40000
+#define HALO_PORT_OBJECT_MEMORY_POOL_SIZE 0x50000
+#define HALO_PORT_OBJECT_MEMORY_RESERVE 0x10000
+/* taken at each map's start, and without the reserve for a match that does
+not need it (objects.c, n64_object_memory_new); the campaign has one size */
+#define HALO_PORT_OBJECT_MEMORY_BY_MAP
 #endif
 #define HALO_PORT_MAXIMUM_CLUSTER_REFERENCES 512
 /* Timberland's large scenery spans several collision clusters per object.

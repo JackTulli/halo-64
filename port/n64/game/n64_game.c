@@ -1600,7 +1600,7 @@ boolean n64_game_scenario_vehicle_allowed(
             ((unsigned int)row[90] << 8) | row[91]))
         return FALSE;
     /* PC maps contain several optional pads for each vehicle at each base.
-     * ALL MAP must not instantiate all of them on the N64's 256 KiB object
+     * ALL MAP must not instantiate all of them in the N64's small object
      * pool. Keep the first eligible pad per definition/team, without editing
      * scenario rows or relying on live objects (which die and respawn).
      * MAP DEFAULT, Xbox maps, scripted placements and Race retain their policy. */
@@ -1638,6 +1638,64 @@ boolean n64_game_scenario_vehicle_allowed(
         return FALSE; /* The initial-placement row must belong to this block. */
     }
     return TRUE;
+}
+#endif
+
+#ifdef HALO_PORT_OBJECT_MEMORY_BY_MAP
+/* The object memory of the match that starts (objects.c): `least` when what
+the match can need fits in it, else `most`. Garbage collection works from the
+same used size with either, so the match is the same. A match needs the map's
+own objects, all there at once, and for each player and bot a body, the ones
+left behind, and the weapons of them all. The sizes are measured (an item: two
+weapons of 1,110 bytes to one other of 640); the last is what matches took:
+8 to 12 KB a player or bot. (The most that was used, and the count here:
+Danger Canyon 235 and 251 KB with 4 players and 4 bots, 275 and 291 with 8
+bots; Timberland 228 and 237 KB with 1 player and 5 bots, 258 and 257 with 2
+and 6.) */
+#define N64_OBJECT_MEMORY_SCENERY 500
+#define N64_OBJECT_MEMORY_VEHICLE 2680
+#define N64_OBJECT_MEMORY_ITEM 980
+#define N64_OBJECT_MEMORY_DEVICE 700
+#define N64_OBJECT_MEMORY_PLAYER (10 * 1024)
+
+long n64_game_object_memory_size(
+	long most,
+	long least)
+{
+	struct scenario *scenario = global_scenario_get();
+	int const players = n64_choice.player_count + PIN(n64_choice.bots, 0, 8);
+	long vehicles = 0, need, size, i;
+	char line[160];
+
+	for (i = 0; i < scenario->vehicles.count; i++)
+	{
+#ifdef HALO_N64_PC_EXPANSION
+		extern struct object_type_definition vehicle_data_definition;
+
+		if (!n64_game_scenario_vehicle_allowed((byte const *)scenario->vehicles.address +
+			i * vehicle_data_definition.placement_tag_block_element_size))
+			continue;
+#endif
+		vehicles++;
+	}
+	need = (scenario->scenery.count + scenario->sound_scenery.count) * N64_OBJECT_MEMORY_SCENERY +
+		vehicles * N64_OBJECT_MEMORY_VEHICLE +
+		(scenario->netgame_equipment.count + scenario->equipment.count + scenario->weapons.count) * N64_OBJECT_MEMORY_ITEM +
+		(scenario->machines.count + scenario->controls.count + scenario->light_fixtures.count) * N64_OBJECT_MEMORY_DEVICE +
+		players * N64_OBJECT_MEMORY_PLAYER;
+	/* (Firefight's Covenant and what a custom map's objects weigh are not
+	known here) */
+#ifdef HALO_N64_CUSTOM_MAPS
+	size = most;
+#else
+	size = !game_engine_running() || n64_choice.firefight || need > least ? most : least;
+#endif
+	snprintf(line, sizeof(line), "n64: %ld KB of object memory (about %ld KB for %ld scenery, %ld vehicles, %ld items, %d players and bots)",
+		size / 1024, need / 1024, (long)(scenario->scenery.count + scenario->sound_scenery.count), vehicles,
+		(long)scenario->netgame_equipment.count, players);
+	n64_log(line);
+
+	return size;
 }
 #endif
 
