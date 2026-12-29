@@ -38,7 +38,7 @@ nightly's notes, and `tests/test_n64_release.py` tests the scripts.
 
 ## The maps' sight tables
 
-They say what part of a level can be seen from where, so the console draws less.
+They say what part of a level can be seen from where, so the N64 draws less.
 They are calculated from the game's maps, so GitHub cannot make them. The
 package may have them, the repository does not. `sight_tables.txt` names a zip on
 the release page `sight-tables`, with its SHA-256, the number of tables and the

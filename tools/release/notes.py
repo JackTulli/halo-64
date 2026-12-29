@@ -182,11 +182,11 @@ Xbox copy on your computer.
 {new}
 """
 TABLES = """
-**Sight tables:** for {count} of the {maps} multiplayer maps: numbers calculated from the game's maps, so that the console \
+**Sight tables:** for {count} of the {maps} multiplayer maps: numbers calculated from the game's maps, so that the N64 \
 does not draw what a hill or a wall hides.
 """
 NO_TABLES = """
-**Sight tables:** none in this build. The game looks the same, but the console draws more of a level than it has to.
+**Sight tables:** none in this build. The game looks the same, but the N64 draws more of a level than it has to.
 """
 SAME = "The same code as the nightly build [{nightly}]({url}/releases/tag/{nightly}).\n\n"
 
