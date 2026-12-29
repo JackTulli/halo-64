@@ -11,9 +11,10 @@ line, it is shown as plain text of at most LONGEST characters.
 
 A nightly's notes list what is new since the last nightly, then everything
 since the last release; a release's, everything since the last one, for its
-maker to edit, and the nightly that has the same code. The titles, texts and labels are read from GitHub (GH_TOKEN,
-if set, is used; none is needed) or from --pulls: a JSON list of pull
-requests as GitHub's API gives them, or [] for the titles in the history.
+maker to edit, and the nightly that has the same code. The titles, texts and
+labels are read from GitHub (GH_TOKEN, if set, is used; none is needed) or from
+--pulls: a JSON list of pull requests as GitHub's API gives them, or [] for the
+titles in the history.
 """
 
 import argparse
@@ -160,7 +161,7 @@ It has the newest changes and may have new faults; the last release is [{stable}
   python3 -m tools.n64.rombuilder_unix --release ~/Downloads/Halo64RomBuilder.zip <disc image or maps folder> -o <folder>
   ```
 
-The title page shows `NIGHTLY {day}`. Please name it when you [report a fault]({url}/issues).
+The title page shows this version, `V{version}`. Please name it when you [report a fault]({url}/issues).
 
 **Back to the release:** make your ROMs again with [{stable}'s ROM Builder]({url}/releases/tag/{stable}). Your saved \
 settings are kept both ways: a version ignores what it does not know in them, and a setting it cannot read starts at \
@@ -195,7 +196,7 @@ def notes(kind, version, commit="HEAD", pulls=None, package=None):
                       f"{listed(since_stable, pulls, stable, commit)}\n\n</details>\n")
     proven = nightly_of(commit, tags) if kind == "stable" else None
     text = (NIGHTLY if kind == "nightly" else STABLE).format(
-        url=URL, folder=REPOSITORY.split("/")[1], day=version.partition("-nightly.")[2], tag=f"v{version}", stable=stable,
+        url=URL, folder=REPOSITORY.split("/")[1], version=version, tag=f"v{version}", stable=stable,
         commit=commit, short=commit[:8], previous=nightly if recent else stable, everything=everything,
         new=listed(new, pulls, nightly if recent else stable, commit) or "Nothing.",
         same=SAME.format(url=URL, nightly=proven) if proven else "")

@@ -103,7 +103,7 @@ HOT void n64_screen_cheat_shadows_draw(
 {
 	float m22 = (view->z_far + view->z_near) / (view->z_near - view->z_far);
 	float m32 = -2.f * view->z_far * view->z_near / (view->z_far - view->z_near);
-	float pull_rate = SHADOW_PULL_STEPS / (n64_max_f(view->z_near, 0.001f) * 32768.f);
+	float pull_rate = SHADOW_PULL_STEPS / (n64_max_f(view->z_least * 0.5f, 0.001f) * 32768.f);
 	int begun = 0;
 
 	for (int i = 0; i < count; i++)

@@ -407,26 +407,15 @@ class WorkflowTests(Repository):
 
 
 class ProgramsTests(unittest.TestCase):
-    def graph(self, version):
-        """the build's ninja file for the programs alone, of a version"""
-        with tempfile.TemporaryDirectory() as folder:
-            code = (f"import sys; sys.path.insert(0, {str(REPO)!r}); import tools.n64.version as v; v.VERSION = {version!r}; "
-                    f"from tools import n64_build; n64_build.main(['--release', '--programs-only', '--build-dir', {folder!r}])")
-            subprocess.run([sys.executable, "-B", "-c", code], check=True, capture_output=True,
-                           env={**os.environ, "N64_INST": "/nowhere/toolchain", "TINY3D": "/nowhere/tiny3d"})
-            return " ".join((Path(folder) / "build.ninja").read_text("utf-8").replace("$\n", " ").split())
-
     def test_the_programs_need_no_maps(self):
-        graph = self.graph("0.9.0")
-        for rule in ("convert_map", "z64", "mkdfs"):
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run([sys.executable, "-B", str(REPO / "tools" / "n64_build.py"), "--release", "--programs-only",
+                            "--build-dir", folder], check=True, capture_output=True,
+                           env={**os.environ, "N64_INST": "/nowhere/toolchain", "TINY3D": "/nowhere/tiny3d"})
+            graph = " ".join((Path(folder) / "build.ninja").read_text("utf-8").replace("$\n", " ").split())
+        for rule in ("convert_map", "loading_image", "z64", "mkdfs"):
             self.assertNotIn(f": {rule} ", graph)
         self.assertEqual(graph.count(": program "), 4)
-
-    def test_a_nightly_shows_its_version_and_its_day(self):
-        self.assertIn("-DHALO64_VERSION='\"0.9.0\"'", self.graph("0.9.0"))
-        self.assertNotIn("HALO64_NIGHTLY", self.graph("0.9.0"))
-        nightly = self.graph("0.9.0-nightly.20261228")
-        self.assertIn("-DHALO64_VERSION='\"0.9.0\"' -DHALO64_NIGHTLY='\"20261228\"'", nightly)
 
 
 class PackageTests(unittest.TestCase):
