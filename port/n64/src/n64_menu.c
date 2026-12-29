@@ -317,8 +317,12 @@ static struct
 	int hud_standard;
 	/* OBSTACLE STAND-INS off (n64_render_set_standins) */
 	int no_standins;
-	/* TEAMMATE MARKERS off (n64_render_set_markers) */
+	/* TEAMMATE MARKERS off (n64_render_set_markers; CONTENT OPTIONS, the
+	online cartridge's SETTINGS; saved) */
 	int no_markers;
+	/* MOTION TRACKER off (n64_menu_choice.no_tracker at a game's start;
+	CONTENT OPTIONS; saved) */
+	int no_tracker;
 	/* HIGH DETAIL VIDEO STANDARD; 0, SAFE, the default (a temporary
 	workaround: n64_render_set_standard_video) */
 	int standard_video;
@@ -1136,7 +1140,10 @@ static void read_pads(void)
 enum { SCREEN_RESULTS, SCREEN_TITLE, SCREEN_SETUP, SCREEN_SETTINGS, SCREEN_CONTROLS, SCREEN_CONTENT, SCREEN_TEAMS,
 	SCREEN_ONLINE, SCREEN_LAYOUT };
 enum { ROW_GAME_TYPE, ROW_MAP, ROW_SCORE, ROW_BOTS, ROW_OPTIONS, ROW_START, ROW_COUNT };
-enum { CONTENT_WEAPONS, CONTENT_VEHICLES, CONTENT_SHIELDS,
+/* CONTENT OPTIONS' rows, in the page's order: its groups (content_groups):
+RULES, the match's own; UI, what the players' screens show of it, kept with
+the settings; EXTRAS, the optional modifiers */
+enum { CONTENT_WEAPONS, CONTENT_VEHICLES, CONTENT_SHIELDS, CONTENT_MARKERS, CONTENT_TRACKER,
 	CONTENT_FEEDBACK, CONTENT_BIG_HEAD, CONTENT_PAINTBALL, CONTENT_BACK, CONTENT_COUNT };
 static const char *const weapon_sets[] = {"MAP DEFAULT", "PISTOL + AR",
 #ifdef HALO_N64_PC_EXPANSION
@@ -1188,36 +1195,48 @@ enum { TITLE_MULTIPLAYER, TITLE_FIREFIGHT, TITLE_CONTROLS, TITLE_SETTINGS, TITLE
 #define CAMPAIGN_CARTRIDGE 0
 #define ONLINE_CARTRIDGE 0
 #endif
+/* MOTION TRACKER's row and its saved bit: the cartridges with a game setup
+of their own (on the online cartridge the Link's game decides) */
+#define TRACKER_ROW (!CAMPAIGN_CARTRIDGE && !ONLINE_CARTRIDGE)
 /* a game played at a difficulty, not to a score: Firefight, a campaign */
 #define DIFFICULTY_GAME(c) ((c)->firefight || (c)->campaign)
 /* the buzz a controller gives when its rumble is turned on (frames) */
 #define RUMBLE_PULSE_FRAMES 12
 static const char *const difficulties[4] = {"EASY", "NORMAL", "HEROIC", "LEGENDARY"};
-enum { SETTING_CHUNKY, SETTING_HUD, SETTING_VIDEO, SETTING_HUD_STYLE, SETTING_ZOOM_SHADE, SETTING_MARKERS, SETTING_FIELD_OF_VIEW,
-	SETTING_WIDESCREEN, SETTING_ANIMATIONS, SETTING_PARTICLES, SETTING_PROJECTILES, SETTING_SHIELD_FLARE, SETTING_DECALS, SETTING_VIEW_MODEL,
-	SETTING_ARMS, SETTING_TERRAIN, SETTING_STANDINS, SETTING_ANTIALIAS, SETTING_DEDITHER, SETTING_HUD_INSET,
-	SETTING_COUNTER, SETTING_SOUND_QUALITY, SETTING_BACK, SETTING_COUNT };
+/* the SETTINGS rows, in the page's order: its groups (settings_groups),
+each from its first row. TEAMMATE MARKERS is on the online cartridge's
+alone: the other cartridges have it in CONTENT OPTIONS (its UI group) */
+enum { SETTING_CHUNKY, SETTING_HUD, SETTING_VIDEO, SETTING_WIDESCREEN, SETTING_HUD_INSET, SETTING_ANTIALIAS,
+	SETTING_DEDITHER, SETTING_FIELD_OF_VIEW, SETTING_HUD_STYLE, SETTING_ZOOM_SHADE, SETTING_MARKERS, SETTING_ANIMATIONS,
+	SETTING_PARTICLES, SETTING_PROJECTILES, SETTING_SHIELD_FLARE, SETTING_DECALS, SETTING_VIEW_MODEL, SETTING_ARMS,
+	SETTING_TERRAIN, SETTING_STANDINS, SETTING_SOUND_QUALITY, SETTING_COUNTER, SETTING_BACK, SETTING_COUNT };
 /* (the speed measure's answer kept in the record: none yet, fast, slow) */
 enum { SOUND_MEASURE_NONE, SOUND_MEASURE_FAST, SOUND_MEASURE_SLOW };
 
 /* the Settings rows shown: HUD RESOLUTION is not on the campaign cartridge
 (its level leaves no room for a 640x240 HUD after the menu: the row would do
-nothing); ZOOM SHADE only with HUD STYLE 64 (it is that style's). setting_place
-counts the rows hidden here: change both */
+nothing); ZOOM SHADE only with HUD STYLE 64 (it is that style's); TEAMMATE
+MARKERS only on the online cartridge (it has no game setup: the Link's game
+decides whether markers exist, the row hides them) */
 static int setting_shown(int s)
 {
-	return (!CAMPAIGN_CARTRIDGE || s != SETTING_HUD) && (s != SETTING_ZOOM_SHADE || menu.hud_style);
-}
-
-/* a row's place in the list (the rows shown before it: those before it, but
-for the hidden ones of setting_shown) */
-static int setting_place(int s)
-{
-	return s - (CAMPAIGN_CARTRIDGE && s > SETTING_HUD) - (s > SETTING_ZOOM_SHADE && !menu.hud_style);
+	return (!CAMPAIGN_CARTRIDGE || s != SETTING_HUD) && (s != SETTING_ZOOM_SHADE || menu.hud_style) &&
+		(s != SETTING_MARKERS || ONLINE_CARTRIDGE);
 }
 #define SETTING_SHOWN(s) setting_shown(s)
-#define SETTINGS_SHOWN setting_place(SETTING_COUNT)
-#define SETTING_PLACE(s) setting_place(s)
+
+/* a list's groups (SETTINGS, CONTENT OPTIONS): each one's first row and
+name, in the rows' order */
+struct row_group
+{
+	signed char first;
+	const char *name;
+};
+
+static const struct row_group settings_groups[] = {
+	{SETTING_CHUNKY, "DISPLAY"}, {SETTING_FIELD_OF_VIEW, "VIEW AND HUD"}, {SETTING_ANIMATIONS, "DETAIL AND SPEED"},
+	{SETTING_SOUND_QUALITY, "SOUND AND SYSTEM"},
+};
 
 /* ZOOM SHADE's values, in the order the row steps through them, and their
 names (n64.h's N64_ZOOM_SHADE_*) */
@@ -1390,6 +1409,11 @@ static __attribute__((cold)) void settings_pack(unsigned char *bytes)
 		bytes[45] = (unsigned char)(colours >> 8);
 		bytes[46] = (unsigned char)(colours >> 16);
 	}
+	/* (byte 46's bit 4, past the colours' 20 bits: MOTION TRACKER off; 0,
+	on, in the records kept before the row. A build from before it reads
+	only the colours' bits) */
+	if (TRACKER_ROW)
+		bytes[46] |= (unsigned char)((menu.no_tracker != 0) << 4);
 	bytes[SAVED_BYTES - 1] = saved_checksum(bytes, SAVED_BYTES);
 }
 
@@ -1446,6 +1470,7 @@ static __attribute__((cold)) int settings_unpack(const unsigned char *bytes)
 	menu.terrain_detail = (bytes[14] & 0x3F) <= 3 ? bytes[14] & 0x3F : 0;
 	menu.standard_video = (bytes[14] >> 6) & 1;
 	menu.no_markers = bytes[14] >> 7;
+	menu.no_tracker = TRACKER_ROW && ((bytes[46] >> 4) & 1);
 	menu.no_decals = bytes[15] & 1;
 	menu.antialias = (bytes[15] >> 1) & 1;
 	menu.dedither = (bytes[15] >> 2) & 1;
@@ -1782,9 +1807,12 @@ static void draw_naming(void)
 		for (int column = 0; column < KEY_COLUMNS; column++)
 		{
 			char key[2] = {keys[row][column], 0};
-			int selected = row == naming.row && column == naming.column;
+			int selected = row == naming.row && column == naming.column, x = x0 + column * 36 + 18, y = 230 + row * 44;
 
-			text_centered(menu.large, x0 + column * 36 + 18, 230 + row * 44, selected ? pulsing() : TEXT_COLOR, key);
+			/* (the chosen key as the menu's chosen rows: a band in a frame) */
+			if (selected)
+				chosen(x - 15, y - 22, x + 15, y + 10);
+			text_centered(menu.large, x, y, selected ? pulsing() : TEXT_COLOR, key);
 		}
 	}
 	text_centered(menu.small, SCREEN_W / 2, 400, TEXT_DIM, "THE NAME OTHER PLAYERS SEE, FROM THE NEXT GAME YOU JOIN");
@@ -1909,22 +1937,46 @@ static void draw_title(int item)
 		blit(menu.logo, (SCREEN_W - menu.logo->width) / 2, 30, 1.f);
 	for (int i = 0; i < TITLE_COUNT; i++)
 		list_item(SCREEN_W / 2, 306 + i * 36, 280, i == item, items[i]);
-	text_centered(menu.small, SCREEN_W / 2, 450, TEXT_DIM,
-		CAMPAIGN_CARTRIDGE ? "THE SECOND MISSION" :
-#ifdef HALO_N64_PC_EXPANSION
-		"PC EXPANSION   -   EXPERIMENTAL BUILD"
+	/* the foot, as the pages' legends but without their band (the title
+	draws its scene every frame): a rule, A SELECT in the middle of it
+	and the release at its right end. Over the rule at the right, as a
+	page's note over its title's rule, what the cartridge is: its name
+	and its note (the multiplayer cartridge needs neither). A row beside
+	the list's bands is narrowed to the room to their right */
+	{
+#ifdef HALO_N64_CAMPAIGN
+		static const char *const cartridge[2] = {"", "THE SECOND MISSION"};
+#elif defined(HALO_N64_PC_EXPANSION)
+		static const char *const cartridge[2] = {"PC EXPANSION", "EXPERIMENTAL BUILD"};
 #elif defined(HALO_N64_CUSTOM_MAPS)
-		"CUSTOM EDITION MAPS   -   UP TO 4 PLAYERS"
+		static const char *const cartridge[2] = {"", "CUSTOM EDITION MAPS"};
 #elif defined(HALO_N64_ONLINE)
-		"ONLINE   -   WITH HALO 64 LINK ON YOUR COMPUTER"
+		static const char *const cartridge[2] = {"ONLINE", "WITH HALO 64 LINK ON YOUR COMPUTER"};
 #else
-		"SPLIT SCREEN   -   UP TO 4 PLAYERS"
+		static const char *const cartridge[2] = {"", ""};
 #endif
-	);
+		float key = line(menu.small, 0.f, HINT_Y, 0, N64_TEXT_A, 1.f, HINT_BUTTON(menu.small), 0);
+		float x = floorf((SCREEN_W - key - 8 - n64_text_width(menu.small, "SELECT")) * 0.5f);
+		/* (the list's last band's foot) */
+		int bands = 306 + (TITLE_COUNT - 1) * 36 + 10;
+
+		panel(SAFE_LEFT, HINT_Y - 22, SAFE_RIGHT, HINT_Y - 22 + LINE, 0x608CC0FF);
+		line(menu.small, x, HINT_Y, TEXT_BRIGHT, N64_TEXT_A, 1.f, HINT_BUTTON(menu.small), 1);
+		menu_text(menu.small, (int)(x + key + 8), HINT_Y, TEXT_COLOR, "SELECT");
+		for (int i = 0; i < 2; i++)
+		{
+			int y = HINT_Y - 46 + i * 16, width = n64_text_width(menu.small, cartridge[i]);
+			int room = y - n64_font_cap_height(menu.small) - 4 < bands ? SAFE_RIGHT - 8 - (SCREEN_W / 2 + 280 / 2 + 8) :
+				SAFE_RIGHT - SAFE_LEFT - 16;
+
+			if (cartridge[i][0])
+				text_fit(menu.small, SAFE_RIGHT - 8 - (width < room ? width : room), y, TEXT_DIM, cartridge[i], room);
+		}
 #ifdef HALO64_VERSION
-	/* (the release this program is from: tools/n64/version.py) */
-	text_right(menu.small, SAFE_RIGHT, 450, TEXT_DIM, "V" HALO64_VERSION);
+		/* (the release this program is from: tools/n64/version.py) */
+		text_right(menu.small, SAFE_RIGHT - 8, HINT_Y, TEXT_DIM, "V" HALO64_VERSION);
 #endif
+	}
 }
 
 /* text at most width wide, condensed across to fit: from x, centred on
@@ -1959,6 +2011,249 @@ void controls_owners(signed char pairs[4], int owner[4])
 			owner[pairs[p]] = p;
 }
 
+/* a group's line in a list: its name, dim, and a rule after it to the
+list's right (baseline y) */
+static void group_line(int x0, int x1, int y, const char *name)
+{
+	menu_text(menu.small, x0 + 4, y, TEXT_DIM, name);
+	panel(x0 + 12 + n64_text_width(menu.small, name), y - 6, x1, y - 6 + LINE, 0x605880B0);
+}
+
+/* a row of a grouped list, pitch lines tall from top: its name on the
+left, its value on the right; chosen, a band in a frame and the value
+between arrows, as setting_row's. The band is the row's height, the
+capitals in its middle: as many lines above them as under them (an odd
+spare line under) */
+static void group_row(int x0, int x1, int top, int pitch, int selected, int fixed, const char *label,
+	const char *value)
+{
+	char arrows[96];
+	int y = top + (pitch + n64_font_cap_height(menu.large)) / 2;
+
+	if (selected)
+		chosen(x0, top, x1, top + pitch);
+	if (selected && !fixed)
+	{
+		snprintf(arrows, sizeof(arrows), "<  %s  >", value);
+		value = arrows;
+	}
+	menu_text(menu.large, x0 + 14, y, selected ? TEXT_BRIGHT : TEXT_COLOR, label);
+	text_right(menu.large, x1 - 14, y, fixed ? TEXT_DIM : selected ? pulsing() : TEXT_COLOR, value);
+}
+
+/* a list of rows in groups (SETTINGS, CONTENT OPTIONS) between top and end:
+each group's name over its first row; row_text gives a row's name and
+value (GROUP_ROW; GROUP_FIXED: a value that cannot change now, dim and
+without arrows), BACK (GROUP_BACK) or that it is hidden (GROUP_HIDDEN).
+Scrolled to keep the chosen row in view with the next one under it (and the
+group's name over a group's first row); a bar at the right shows where when
+the rows do not all fit */
+enum { GROUP_HIDDEN, GROUP_ROW, GROUP_BACK, GROUP_FIXED };
+#define GROUP_BACK_PITCH 34
+#define GROUP_LINES 40
+
+static __attribute__((cold, noinline)) void group_list(int x0, int x1, int top, int end, int group_pitch, int pitch,
+	const struct row_group *groups, int group_count, int count, int item,
+	int (*row_text)(const void *context, int row, const char **label, char *value, int size), const void *context)
+{
+	/* (each line: a row, or -1 - a group; its place from the list's top) */
+	signed char lines[GROUP_LINES];
+	short at[GROUP_LINES + 1];
+	int n = 0, g = 0, chosen_line = 0, first = 0, want, last;
+	const char *label;
+	char value[48];
+
+	for (int r = 0; r < count && n < GROUP_LINES - 1; r++)
+	{
+		if (row_text(context, r, &label, value, sizeof(value)) == GROUP_HIDDEN)
+			continue;
+		while (g < group_count && r >= groups[g].first)
+			lines[n++] = (signed char)(-1 - g++);
+		if (r == item)
+			chosen_line = n;
+		lines[n++] = (signed char)r;
+	}
+	at[0] = 0;
+	for (int k = 0; k < n; k++)
+		at[k + 1] = (short)(at[k] + (lines[k] < 0 ? group_pitch :
+			row_text(context, lines[k], &label, value, sizeof(value)) == GROUP_BACK ? GROUP_BACK_PITCH : pitch));
+	/* (the line under the chosen row: the next row, with its group's name) */
+	want = chosen_line + 1 < n ? chosen_line + 1 : chosen_line;
+	if (lines[want] < 0 && want + 1 < n)
+		want++;
+	while (first < chosen_line && at[want + 1] - at[first] > end - top)
+		first++;
+	if (first > 0 && lines[first - 1] < 0 && at[want + 1] - at[first - 1] <= end - top)
+		first--;
+	for (last = first; last < n; last++)
+	{
+		int y = top + at[last] - at[first];
+
+		/* (a group's name only with its first row under it) */
+		if (top + at[last + 1] - at[first] > end ||
+			(lines[last] < 0 && last + 1 < n && top + at[last + 2] - at[first] > end))
+			break;
+		/* (a group's name in the middle of its line: as clear of the band
+		over it as of the band under it) */
+		if (lines[last] < 0)
+			group_line(x0, x1, y + (group_pitch + n64_font_cap_height(menu.small)) / 2, groups[-1 - lines[last]].name);
+		else
+		{
+			int kind = row_text(context, lines[last], &label, value, sizeof(value));
+
+			if (kind == GROUP_BACK)
+				list_item((x0 + x1) / 2, y + GROUP_BACK_PITCH - 10, 180, lines[last] == item, "BACK");
+			else
+				group_row(x0, x1, y, pitch, lines[last] == item, kind == GROUP_FIXED, label, value);
+		}
+	}
+	if (first > 0 || last < n)
+	{
+		int span = end - top;
+
+		panel(x1 + 12, top, x1 + 16, end, 0x60608CC0);
+		panel(x1 + 12, top + span * at[first] / at[n], x1 + 16, top + span * at[last] / at[n], 0xE08CC0FF);
+	}
+}
+
+/* a SETTINGS row's name and value (group_list's row_text) */
+static __attribute__((cold, noinline)) int setting_text(const void *context, int s, const char **label_out, char *value,
+	int size)
+{
+	const char *label = "";
+
+	(void)context;
+	if (!SETTING_SHOWN(s))
+		return GROUP_HIDDEN;
+	value[0] = 0;
+	switch (s)
+	{
+	case SETTING_CHUNKY:
+		label = "3D RESOLUTION";
+		snprintf(value, size, "%s", menu.chunky == RESOLUTION_ULTRA ? "ULTRA DETAIL" :
+			menu.chunky == RESOLUTION_HIGH ? "HIGH DETAIL" : menu.chunky == 2 ? "CHUNKY" :
+			menu.chunky == 1 ? "MEDIUM" : "STANDARD");
+		break;
+	case SETTING_HUD:
+		label = "HUD RESOLUTION";
+		/* (high and ultra detail draw the HUD at their own resolution:
+		nothing to choose) */
+		snprintf(value, size, "%s", menu.chunky >= RESOLUTION_HIGH ? "SAME AS 3D" :
+			menu.hud_standard ? "STANDARD" : "HIGH DETAIL");
+		break;
+	case SETTING_VIDEO:
+		label = "HIGH DETAIL VIDEO";
+		snprintf(value, size, "%s", menu.standard_video ? "STANDARD" : "SAFE");
+		break;
+	case SETTING_HUD_STYLE:
+		label = "HUD STYLE";
+		snprintf(value, size, "%s", menu.hud_style ? "64" : "ORIGINAL");
+		break;
+	case SETTING_ZOOM_SHADE:
+		label = "ZOOM SHADE";
+		/* (AUTO with the look it chose; AUTO alone until the first
+		game, which makes the choice) */
+		if (menu.zoom_shade == N64_ZOOM_SHADE_AUTO && !n64_render_speed_known())
+			snprintf(value, size, "AUTO");
+		else if (menu.zoom_shade == N64_ZOOM_SHADE_AUTO)
+			snprintf(value, size, "AUTO (%s)", zoom_shade_names[n64_hud_zoom_shade_auto()]);
+		else
+			snprintf(value, size, "%s", zoom_shade_names[menu.zoom_shade]);
+		break;
+	case SETTING_FIELD_OF_VIEW:
+		label = "FIELD OF VIEW";
+		snprintf(value, size, "%d DEGREES", menu.field_of_view);
+		break;
+	case SETTING_WIDESCREEN:
+		label = "WIDESCREEN";
+		snprintf(value, size, "%s", menu.widescreen ? "ANAMORPHIC" : "OFF");
+		break;
+	case SETTING_ANIMATIONS:
+		label = "ANIMATIONS";
+		snprintf(value, size, "%s", menu.half_animation ? "HALF RATE" : "FULL RATE");
+		break;
+	case SETTING_PARTICLES:
+		label = "PARTICLES";
+		snprintf(value, size, "%s", menu.no_particles ? "OFF" : "ON");
+		break;
+	case SETTING_PROJECTILES:
+		label = "PROJECTILES";
+		snprintf(value, size, "%s", projectile_values[menu.projectiles]);
+		break;
+	case SETTING_SHIELD_FLARE:
+		label = "SHIELD FLARE";
+		snprintf(value, size, "%s", shield_flare_values[menu.shield_flare <= N64_SHIELD_FLARE_STANDARD ?
+			menu.shield_flare : N64_SHIELD_FLARE_STANDARD]);
+		break;
+	case SETTING_DECALS:
+		label = "DECALS";
+		snprintf(value, size, "%s", menu.no_decals ? "OFF" : "ON");
+		break;
+	case SETTING_VIEW_MODEL:
+		label = "VIEW MODEL";
+		snprintf(value, size, "%s", menu.view_model == 3 ? "OFF IN SPLIT" : menu.view_model == 2 ? "HIGH" :
+			menu.view_model == 1 ? "MEDIUM" : "LOW");
+		break;
+	case SETTING_ARMS:
+		label = "ARMS";
+		/* (AUTO with what it chose; AUTO alone until the first game,
+		as ZOOM SHADE) */
+		if (menu.arms == N64_ARMS_AUTO && !n64_render_speed_known())
+			snprintf(value, size, "AUTO");
+		else if (menu.arms == N64_ARMS_AUTO)
+			snprintf(value, size, "AUTO (%s)", n64_render_slow() ? "OFF" : "ON");
+		else
+			snprintf(value, size, "%s", menu.arms == N64_ARMS_OFF ? "OFF" : "ON");
+		break;
+	case SETTING_TERRAIN:
+		label = "TERRAIN DETAIL";
+		snprintf(value, size, "%s",
+			terrain_details[menu.terrain_detail >= 0 && menu.terrain_detail <= 3 ? menu.terrain_detail : 0]);
+		break;
+	case SETTING_MARKERS:
+		label = "TEAMMATE MARKERS";
+		snprintf(value, size, "%s", menu.no_markers ? "OFF" : "ON");
+		break;
+	case SETTING_STANDINS:
+		label = "OBSTACLE STAND-INS";
+		snprintf(value, size, "%s", menu.no_standins ? "OFF" : "ON");
+		break;
+	case SETTING_ANTIALIAS:
+		label = "ANTI-ALIASING";
+		snprintf(value, size, "%s", menu.antialias ? "ON" : "OFF");
+		break;
+	case SETTING_DEDITHER:
+		label = "DEDITHER";
+		snprintf(value, size, "%s", menu.dedither ? "ON" : "OFF");
+		break;
+	case SETTING_HUD_INSET:
+		label = "HUD INSET";
+		if (menu.hud_inset)
+			snprintf(value, size, "%d PIXELS", menu.hud_inset);
+		else
+			snprintf(value, size, "OFF");
+		break;
+	case SETTING_COUNTER:
+		label = "FPS COUNTER";
+		snprintf(value, size, "%s", menu.fps_counter ? "ON" : "OFF");
+		break;
+	case SETTING_SOUND_QUALITY:
+	{
+		/* (AUTO with the rate in force, which start-up set; the rate
+		in the help: with it, AUTO's chosen value is wider than the row) */
+		static const char *const values[4] = {"AUTO (CLEAN)", "CLEAN (22 KHZ)", "CRUNCHY (11 KHZ)", "AUTO (CRUNCHY)"};
+
+		label = "SOUND QUALITY";
+		snprintf(value, size, "%s", values[menu.sound_quality ? menu.sound_quality : n64_sound_crunchy() * 3]);
+		break;
+	}
+	default:
+		return GROUP_BACK;
+	}
+	*label_out = label;
+	return GROUP_ROW;
+}
+
 static void draw_settings(int item)
 {
 	/* what the chosen row does, under the list */
@@ -1969,7 +2264,7 @@ static void draw_settings(int item)
 		[SETTING_ZOOM_SHADE] = {"OUTSIDE A ZOOMED SCOPE: BLEND SHADES (SLOWER),", "DITHER STIPPLES; AUTO MEASURES THE DRAWING SPEED"},
 		[SETTING_FIELD_OF_VIEW] = {"HOW WIDE YOU SEE IN FIRST PERSON, IN DEGREES", "ACROSS (70 AS IN HALO; WIDER DRAWS MORE: SLOWER)"},
 		[SETTING_ANIMATIONS] = {"HALF: POSES, YOUR GUN'S TOO, AT HALF THE RATE", "(HALVED AGAIN WITH 3 OR 4 PLAYERS)"},
-		[SETTING_PARTICLES] = {"MUZZLE FLASHES, SPARKS, DUST AND BLOOD", ""},
+		[SETTING_PARTICLES] = {"MUZZLE FLASHES, SPARKS, DUST AND BLOOD", "(OFF: NONE AT ALL, IMPACT FX'S TOO)"},
 		[SETTING_PROJECTILES] = {"TRACERS AND GLOWING BOLTS; HEAVY: SHORT TRAILS,", "FULL: LONG TRAILS TOO (SLOWER; LESS IF NO ROOM)"},
 		[SETTING_SHIELD_FLARE] = {"THE GOLD VEINS AND WISPS OVER A SHIELD THAT IS", "HIT; SIMPLE: A GOLD FLASH (FASTER); OFF: NONE"},
 		[SETTING_DECALS] = {"BULLET HOLES, BLOOD AND SCORCH MARKS ON", "WALLS AND FLOORS (OFF: A LITTLE FASTER)"},
@@ -1992,160 +2287,14 @@ static void draw_settings(int item)
 		[SETTING_SOUND_QUALITY] = {"CRUNCHY MIXES AT 11 KHZ: A ROUGHER SOUND; AUTO:", "11 KHZ AT THE N64'S DRAWING SPEED, ELSE 22 KHZ"},
 		[SETTING_BACK] = {"BACK TO THE TITLE", ""},
 	};
-	/* (in a framed list, eight rows at a time, 30 apart, scrolled to keep the
-	chosen one in view with the next under it; a bar beside it shows where) */
-	enum { VISIBLE = 8, STEP = 30, TOP = 110, X0 = 104, X1 = 524 };
-	int first = SETTING_PLACE(item) - (VISIBLE - 2), bottom = TOP + (VISIBLE - 1) * STEP;
+	/* (in a framed list, scrolled: group_list) */
+	enum { TOP = 110, X0 = 104, X1 = 524 };
+	int bottom = TOP + 7 * 30;
 
-	if (first > SETTINGS_SHOWN - VISIBLE)
-		first = SETTINGS_SHOWN - VISIBLE;
-	if (first < 0)
-		first = 0;
-	page("SETTINGS", NULL);
+	page("SETTINGS", "THIS N64");
 	box(X0 - 12, TOP - 30, X1 + 28, bottom + 18);
-	for (int s = 0; s < SETTING_COUNT; s++)
-	{
-		int y = TOP + (SETTING_PLACE(s) - first) * STEP;
-		const char *label = "";
-		char value[32];
-
-		if (!SETTING_SHOWN(s) || SETTING_PLACE(s) < first || SETTING_PLACE(s) >= first + VISIBLE)
-			continue;
-		value[0] = 0;
-		switch (s)
-		{
-		case SETTING_CHUNKY:
-			label = "3D RESOLUTION";
-			snprintf(value, sizeof(value), "%s", menu.chunky == RESOLUTION_ULTRA ? "ULTRA DETAIL" :
-				menu.chunky == RESOLUTION_HIGH ? "HIGH DETAIL" : menu.chunky == 2 ? "CHUNKY" :
-				menu.chunky == 1 ? "MEDIUM" : "STANDARD");
-			break;
-		case SETTING_HUD:
-			label = "HUD RESOLUTION";
-			/* (high and ultra detail draw the HUD at their own resolution:
-			nothing to choose) */
-			snprintf(value, sizeof(value), "%s", menu.chunky >= RESOLUTION_HIGH ? "SAME AS 3D" :
-				menu.hud_standard ? "STANDARD" : "HIGH DETAIL");
-			break;
-		case SETTING_VIDEO:
-			label = "HIGH DETAIL VIDEO";
-			snprintf(value, sizeof(value), "%s", menu.standard_video ? "STANDARD" : "SAFE");
-			break;
-		case SETTING_HUD_STYLE:
-			label = "HUD STYLE";
-			snprintf(value, sizeof(value), "%s", menu.hud_style ? "64" : "ORIGINAL");
-			break;
-		case SETTING_ZOOM_SHADE:
-			label = "ZOOM SHADE";
-			/* (AUTO with the look it chose; AUTO alone until the first
-			game, which makes the choice) */
-			if (menu.zoom_shade == N64_ZOOM_SHADE_AUTO && !n64_render_speed_known())
-				snprintf(value, sizeof(value), "AUTO");
-			else if (menu.zoom_shade == N64_ZOOM_SHADE_AUTO)
-				snprintf(value, sizeof(value), "AUTO (%s)", zoom_shade_names[n64_hud_zoom_shade_auto()]);
-			else
-				snprintf(value, sizeof(value), "%s", zoom_shade_names[menu.zoom_shade]);
-			break;
-		case SETTING_FIELD_OF_VIEW:
-			label = "FIELD OF VIEW";
-			snprintf(value, sizeof(value), "%d DEGREES", menu.field_of_view);
-			break;
-		case SETTING_WIDESCREEN:
-			label = "WIDESCREEN";
-			snprintf(value, sizeof(value), "%s", menu.widescreen ? "ANAMORPHIC" : "OFF");
-			break;
-		case SETTING_ANIMATIONS:
-			label = "ANIMATIONS";
-			snprintf(value, sizeof(value), "%s", menu.half_animation ? "HALF RATE" : "FULL RATE");
-			break;
-		case SETTING_PARTICLES:
-			label = "PARTICLES";
-			snprintf(value, sizeof(value), "%s", menu.no_particles ? "OFF" : "ON");
-			break;
-		case SETTING_PROJECTILES:
-			label = "PROJECTILES";
-			snprintf(value, sizeof(value), "%s", projectile_values[menu.projectiles]);
-			break;
-		case SETTING_SHIELD_FLARE:
-			label = "SHIELD FLARE";
-			snprintf(value, sizeof(value), "%s", shield_flare_values[menu.shield_flare <= N64_SHIELD_FLARE_STANDARD ?
-				menu.shield_flare : N64_SHIELD_FLARE_STANDARD]);
-			break;
-		case SETTING_DECALS:
-			label = "DECALS";
-			snprintf(value, sizeof(value), "%s", menu.no_decals ? "OFF" : "ON");
-			break;
-		case SETTING_VIEW_MODEL:
-			label = "VIEW MODEL";
-			snprintf(value, sizeof(value), "%s", menu.view_model == 3 ? "OFF IN SPLIT" : menu.view_model == 2 ? "HIGH" :
-				menu.view_model == 1 ? "MEDIUM" : "LOW");
-			break;
-		case SETTING_ARMS:
-			label = "ARMS";
-			/* (AUTO with what it chose; AUTO alone until the first game,
-			as ZOOM SHADE) */
-			if (menu.arms == N64_ARMS_AUTO && !n64_render_speed_known())
-				snprintf(value, sizeof(value), "AUTO");
-			else if (menu.arms == N64_ARMS_AUTO)
-				snprintf(value, sizeof(value), "AUTO (%s)", n64_render_slow() ? "OFF" : "ON");
-			else
-				snprintf(value, sizeof(value), "%s", menu.arms == N64_ARMS_OFF ? "OFF" : "ON");
-			break;
-		case SETTING_TERRAIN:
-			label = "TERRAIN DETAIL";
-			snprintf(value, sizeof(value), "%s",
-				terrain_details[menu.terrain_detail >= 0 && menu.terrain_detail <= 3 ? menu.terrain_detail : 0]);
-			break;
-		case SETTING_MARKERS:
-			label = "TEAMMATE MARKERS";
-			snprintf(value, sizeof(value), "%s", menu.no_markers ? "OFF" : "ON");
-			break;
-		case SETTING_STANDINS:
-			label = "OBSTACLE STAND-INS";
-			snprintf(value, sizeof(value), "%s", menu.no_standins ? "OFF" : "ON");
-			break;
-		case SETTING_ANTIALIAS:
-			label = "ANTI-ALIASING";
-			snprintf(value, sizeof(value), "%s", menu.antialias ? "ON" : "OFF");
-			break;
-		case SETTING_DEDITHER:
-			label = "DEDITHER";
-			snprintf(value, sizeof(value), "%s", menu.dedither ? "ON" : "OFF");
-			break;
-		case SETTING_HUD_INSET:
-			label = "HUD INSET";
-			if (menu.hud_inset)
-				snprintf(value, sizeof(value), "%d PIXELS", menu.hud_inset);
-			else
-				snprintf(value, sizeof(value), "OFF");
-			break;
-		case SETTING_COUNTER:
-			label = "FPS COUNTER";
-			snprintf(value, sizeof(value), "%s", menu.fps_counter ? "ON" : "OFF");
-			break;
-		case SETTING_SOUND_QUALITY:
-		{
-			/* (AUTO with the rate in force, which start-up set; the rate
-			in the help: with it, AUTO's chosen value is wider than the row) */
-			static const char *const values[4] = {"AUTO (CLEAN)", "CLEAN (22 KHZ)", "CRUNCHY (11 KHZ)", "AUTO (CRUNCHY)"};
-
-			label = "SOUND QUALITY";
-			snprintf(value, sizeof(value), "%s", values[menu.sound_quality ? menu.sound_quality : n64_sound_crunchy() * 3]);
-			break;
-		}
-		default:
-			list_item((X0 + X1) / 2, y, 180, item == s, "BACK");
-			continue;
-		}
-		setting_row(X0, X1, y, item == s, menu.large, label, value);
-	}
-	{
-		int top = TOP - 22, end = bottom + 10, span = end - top;
-
-		panel(X1 + 12, top, X1 + 16, end, 0x60608CC0);
-		panel(X1 + 12, top + span * first / SETTINGS_SHOWN, X1 + 16, top + span * (first + VISIBLE) / SETTINGS_SHOWN,
-			0xE08CC0FF);
-	}
+	group_list(X0, X1, TOP - 22, bottom + 12, 20, 28, settings_groups,
+		(int)(sizeof(settings_groups) / sizeof(settings_groups[0])), SETTING_COUNT, item, setting_text, NULL);
 	box(X0 - 12, bottom + 32, X1 + 28, bottom + 86);
 	{
 		const char *lines[2] = {help[item][0], help[item][1]};
@@ -2182,27 +2331,66 @@ static void draw_settings(int item)
 	hints("A, LEFT, RIGHT  CHANGE        B  BACK");
 }
 
+/* CONTENT OPTIONS' groups (the rows' enum) */
+static const struct row_group content_groups[] = {
+	{CONTENT_WEAPONS, "RULES"}, {CONTENT_MARKERS, "UI"}, {CONTENT_FEEDBACK, "EXTRAS"},
+};
+
+/* whether the game type chosen is a Screen Cheat one: no motion tracker and
+no teammates' markers in it (n64_game.c), whatever the UI group says */
+static int screen_cheat_chosen(const struct n64_menu_choice *c)
+{
+	return strstr(game_types[c->game_type].variant, "screen_cheat") != NULL;
+}
+
+/* a CONTENT OPTIONS row's name and value (group_list's row_text; context:
+the choice) */
+static __attribute__((cold, noinline)) int content_text(const void *context, int r, const char **label, char *value,
+	int size)
+{
+	const struct n64_menu_choice *c = context;
+	const char *text;
+
+	switch (r)
+	{
+	case CONTENT_WEAPONS:
+		*label = "WEAPONS";
+		text = weapon_sets[c->weapon_set >= 0 && c->weapon_set < WEAPON_SET_COUNT ? c->weapon_set : 0];
+		break;
+	case CONTENT_VEHICLES:
+		*label = "VEHICLES";
+		text = vehicle_sets[vehicle_choices[vehicle_choice(c->vehicle_set)]];
+		break;
+	case CONTENT_SHIELDS: *label = "SHIELDS"; text = c->no_shields ? "OFF" : "ON"; break;
+	/* (Screen Cheat: off, whatever was chosen; the choice kept for the
+	other game types) */
+	case CONTENT_MARKERS:
+	case CONTENT_TRACKER:
+		*label = r == CONTENT_MARKERS ? "TEAMMATE MARKERS" : "MOTION TRACKER";
+		snprintf(value, size, "%s", screen_cheat_chosen(c) || (r == CONTENT_MARKERS ? menu.no_markers : menu.no_tracker) ?
+			"OFF" : "ON");
+		return screen_cheat_chosen(c) ? GROUP_FIXED : GROUP_ROW;
+	case CONTENT_FEEDBACK:
+		*label = "IMPACT FX";
+		text = c->enhanced_fx == N64_IMPACT_FX_ENHANCED ? "ENHANCED" : "ORIGINAL";
+		break;
+	case CONTENT_BIG_HEAD: *label = "BIG HEAD"; text = c->big_head ? "ON" : "OFF"; break;
+	case CONTENT_PAINTBALL: *label = "PAINTBALL"; text = c->paintball ? "ON" : "OFF"; break;
+	default: return GROUP_BACK;
+	}
+	snprintf(value, size, "%s", text);
+	return GROUP_ROW;
+}
+
 static void draw_content(const struct n64_menu_choice *c, int item)
 {
-	const char *help;
+	const char *help, *note = "OPTIONAL MODIFIERS; ORIGINAL WEAPON DAMAGE";
 	int vehicle = vehicle_choices[vehicle_choice(c->vehicle_set)];
 
 	page("CONTENT OPTIONS", "MULTIPLAYER");
-	box(68, 92, 572, 360);
-	/* (the rows 36 apart, BACK where it was with five: six rows in the same
-	frame) */
-#define CONTENT_Y(row) (122 + (row) * 36)
-	setting_row(80, 560, CONTENT_Y(CONTENT_WEAPONS), item == CONTENT_WEAPONS, menu.large,
-		"WEAPONS", weapon_sets[c->weapon_set >= 0 && c->weapon_set < WEAPON_SET_COUNT ? c->weapon_set : 0]);
-	setting_row(80, 560, CONTENT_Y(CONTENT_VEHICLES), item == CONTENT_VEHICLES, menu.large, "VEHICLES", vehicle_sets[vehicle]);
-	setting_row(80, 560, CONTENT_Y(CONTENT_SHIELDS), item == CONTENT_SHIELDS, menu.large, "SHIELDS",
-		c->no_shields ? "OFF" : "ON");
-	setting_row(80, 560, CONTENT_Y(CONTENT_FEEDBACK), item == CONTENT_FEEDBACK, menu.large, "IMPACT FX",
-		c->enhanced_fx == N64_IMPACT_FX_ENHANCED ? "ENHANCED" : c->enhanced_fx == N64_IMPACT_FX_OFF ? "OFF" : "ORIGINAL");
-	setting_row(80, 560, CONTENT_Y(CONTENT_BIG_HEAD), item == CONTENT_BIG_HEAD, menu.large, "BIG HEAD", c->big_head ? "ON" : "OFF");
-	setting_row(80, 560, CONTENT_Y(CONTENT_PAINTBALL), item == CONTENT_PAINTBALL, menu.large, "PAINTBALL", c->paintball ? "ON" : "OFF");
-	list_item(SCREEN_W / 2, CONTENT_Y(CONTENT_BACK) + 6, 180, item == CONTENT_BACK, "BACK");
-#undef CONTENT_Y
+	box(68, 80, 572, 362);
+	group_list(80, 560, 84, 356, 18, 23, content_groups, (int)(sizeof(content_groups) / sizeof(content_groups[0])),
+		CONTENT_COUNT, item, content_text, c);
 	box(68, 372, 572, 424);
 	help = item == CONTENT_WEAPONS ?
 #ifdef HALO_N64_PC_EXPANSION
@@ -2214,12 +2402,25 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 		item == CONTENT_VEHICLES ? vehicle_help[vehicle] :
 		item == CONTENT_SHIELDS ? c->no_shields ? "NO SHIELDS: HITS TAKE HEALTH; HEALTH PACKS HEAL" :
 			"ENERGY SHIELDS FOR PLAYERS AND BOTS" :
-		item == CONTENT_FEEDBACK ? c->enhanced_fx == N64_IMPACT_FX_OFF ? "NO PARTICLES FROM WEAPONS, GRENADES OR IMPACTS" :
-			"WEAPON, GRENADE AND IMPACT FEEDBACK" :
+		item == CONTENT_MARKERS || item == CONTENT_TRACKER ? screen_cheat_chosen(c) ?
+			"SCREEN CHEAT HAS NO MOTION TRACKER AND NO MARKERS" : item == CONTENT_TRACKER ?
+			"THE MOTION TRACKER, FOR EVERY PLAYER AND BOT" : "A GREEN TRIANGLE OVER EACH TEAMMATE IN TEAM GAMES" :
+		item == CONTENT_FEEDBACK ? c->enhanced_fx == N64_IMPACT_FX_ENHANCED ?
+			"MORE WEAPON, GRENADE AND IMPACT FEEDBACK" : "HALO'S OWN WEAPON, GRENADE AND IMPACT FEEDBACK" :
 		item == CONTENT_BIG_HEAD ? "LARGER HEADS; ORIGINAL HIT DETECTION" :
 		item == CONTENT_PAINTBALL ? "COLORED IMPACTS AT EACH WEAPON'S DECAL SIZE" : "BACK TO GAME SETUP";
+	/* (the UI group's rows are kept in the settings record, as SETTINGS'
+	are: the rest of the page holds until power-off) */
+	if ((item == CONTENT_MARKERS || item == CONTENT_TRACKER) && screen_cheat_chosen(c))
+		note = "YOUR CHOICE HOLDS IN THE OTHER GAME TYPES";
+	else if (item == CONTENT_MARKERS)
+		note = "HALO'S FRIEND INDICATORS; SAVED WITH THE SETTINGS";
+	else if (item == CONTENT_TRACKER)
+		note = "HALO'S OTHER PLAYERS ON RADAR; SAVED WITH THE SETTINGS";
+	else if (item == CONTENT_FEEDBACK)
+		note = "NO PARTICLES AT ALL: PARTICLES OFF IN SETTINGS";
 	text_centered(menu.small, SCREEN_W / 2, 394, TEXT_COLOR, help);
-	text_centered(menu.small, SCREEN_W / 2, 414, TEXT_DIM, "OPTIONAL MODIFIERS; ORIGINAL WEAPON DAMAGE");
+	text_centered(menu.small, SCREEN_W / 2, 414, TEXT_DIM, note);
 	hints("A, LEFT, RIGHT  CHANGE        B  BACK");
 }
 
@@ -2453,13 +2654,17 @@ static void draw_player_cards(const struct n64_menu_choice *c, int teams, int ch
 				partner[p] >= 0 ? value : "NO 2ND CONTROLLER", w - 12);
 		}
 		else
-			/* (the player's own buttons: with names, C-left / C-right for
-			the name; then in a team game R, which moves the player to the
-			other team (Z for TEAM SETUP is on the foot line), else B as it
-			acts) */
-			line_fit(menu.small, center, y + 82, 2, TEXT_DIM, choosing_team ? N64_TEXT_DPAD_LEFT_RIGHT " TEAM" :
-				N64_PLAYER_NAMES ? teams ? N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_R " TEAM" : c->player_count > 1 ?
-				N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_B " LEAVE" : N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_B " BACK" :
+			/* (the player's own buttons: on TEAM SETUP, left to the red
+			team, right to the blue (the page's buttons are on its foot
+			line). Else, with names, C-left / C-right for the name; then in a
+			team game R, which moves the player to the other team (Z for TEAM
+			SETUP is on the foot line), else B as it acts: LEAVE takes the
+			player out; with one player, BACK goes back to the title, as the
+			foot line says) */
+			line_fit(menu.small, center, y + 82, 2, TEXT_DIM, choosing_team ? N64_TEXT_DPAD_LEFT " RED   "
+				N64_TEXT_DPAD_RIGHT " BLUE" : N64_PLAYER_NAMES ? teams ? N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_R " TEAM" :
+				c->player_count > 1 ? N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_B " LEAVE" :
+				N64_TEXT_C_LEFT_RIGHT " NAME   " N64_TEXT_B " BACK" :
 				teams ? N64_TEXT_R " TEAM" : c->player_count > 1 ? N64_TEXT_B " LEAVE" : N64_TEXT_B " BACK",
 				w - 8, ROW_BUTTON(menu.small));
 	}
@@ -2505,8 +2710,9 @@ static void draw_teams(const struct n64_menu_choice *c)
 			text_centered(menu.small, center, 189, TEXT_DIM, "NO PLAYERS");
 	}
 	draw_player_cards(c, 1, 1);
-	/* (the bots' warning on the roster line above) */
-	hints("LEFT  RED     RIGHT  BLUE     A/B  BACK     START  PLAY");
+	/* (the bots' warning on the roster line above; each player's LEFT /
+	RIGHT on their card) */
+	hints("A/B  BACK     START  PLAY");
 }
 
 /* the setup page's foot line, as the chosen row: A only where a joined
@@ -2532,7 +2738,9 @@ static __attribute__((cold, noinline)) void setup_hints(const struct n64_menu_ch
 
 static void draw_setup(const struct n64_menu_choice *c, int row, int score_index)
 {
-	static const char *labels[ROW_COUNT] = {"GAME TYPE", "MAP", "SCORE TO WIN", "BOTS        A  SKILL", "CONTENT OPTIONS", "START GAME"};
+	/* (BOTS with the button that steps their skill) */
+	static const char *labels[ROW_COUNT] = {"GAME TYPE", "MAP", "SCORE TO WIN", "BOTS   " N64_TEXT_A " SKILL", "CONTENT OPTIONS",
+		"START GAME"};
 	char value[48];
 	/* (Firefight: the difficulty in the game type's row, no score; the
 	players one team) */
@@ -2561,8 +2769,8 @@ static void draw_setup(const struct n64_menu_choice *c, int row, int score_index
 				selected && !type_supported(c) ? TEXT_DIM_CHOSEN : TEXT_DIM, labels[r]);
 			continue;
 		}
-		menu_text(menu.small, x0 + 14, y + 13, selected ? TEXT_COLOR : TEXT_DIM,
-			DIFFICULTY_GAME(c) && r == ROW_GAME_TYPE ? "DIFFICULTY" : labels[r]);
+		line(menu.small, x0 + 14, y + 13, selected ? TEXT_COLOR : TEXT_DIM,
+			DIFFICULTY_GAME(c) && r == ROW_GAME_TYPE ? "DIFFICULTY" : labels[r], 1.f, ROW_BUTTON(menu.small), 1);
 		if (r == ROW_GAME_TYPE && DIFFICULTY_GAME(c))
 			snprintf(value, sizeof(value), "%s", difficulties[c->difficulty & 3]);
 		else if (r == ROW_GAME_TYPE)
@@ -2733,7 +2941,17 @@ static void draw_results(const char *const *lines, int count)
 		else
 			text_centered(menu.small, SCREEN_W / 2, 200 + i * 26, TEXT_COLOR, lines[i]);
 	}
-	line_fit(menu.small, SCREEN_W / 2, bottom - 12, 2, TEXT_DIM, "PRESS " N64_TEXT_A, SCREEN_W, HINT_BUTTON(menu.small));
+	/* (A, which goes on, as a notice on the card's bottom edge: the button,
+	then the word) */
+	{
+		float width = line(menu.small, 0.f, bottom, 0, N64_TEXT_A " CONTINUE", 1.f, HINT_BUTTON(menu.small), 0);
+		int x0 = (int)(SCREEN_W / 2 - width / 2) - 12, x1 = (int)(SCREEN_W / 2 + width / 2) + 12;
+
+		panel(x0, bottom - 14, x1, bottom + 14, 0xFF00081C);
+		frame_line(x0, bottom - 14, x1, bottom + 14, FRAME_COLOR);
+		line_fit(menu.small, SCREEN_W / 2, bottom + 5, 2, TEXT_COLOR, N64_TEXT_A " CONTINUE", SCREEN_W,
+			HINT_BUTTON(menu.small));
+	}
 }
 
 /* the loading screen: on the menu's screen, and once more on the game's
@@ -2842,6 +3060,8 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 	if (c->weapon_set < 0 || c->weapon_set >= WEAPON_SET_COUNT)
 		c->weapon_set = 0;
 	c->vehicle_set = vehicle_choices[vehicle_choice(c->vehicle_set)];
+	if (c->enhanced_fx != N64_IMPACT_FX_ORIGINAL)
+		c->enhanced_fx = N64_IMPACT_FX_ENHANCED;
 	if (c->game_type < 0 || c->game_type >= GAME_TYPE_COUNT)
 		c->game_type = 0;
 	if (score_index < 0)
@@ -3082,15 +3302,14 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 				if (step && content == CONTENT_WEAPONS) c->weapon_set = (c->weapon_set + WEAPON_SET_COUNT + step) % WEAPON_SET_COUNT;
 				if (step && content == CONTENT_VEHICLES)
 					c->vehicle_set = vehicle_choices[(vehicle_choice(c->vehicle_set) + VEHICLE_CHOICE_COUNT + step) % VEHICLE_CHOICE_COUNT];
+				/* (ENHANCED or ORIGINAL; no particles at all is SETTINGS'
+				PARTICLES OFF) */
 				if (step && content == CONTENT_FEEDBACK)
-				{
-					/* (ENHANCED, ORIGINAL, OFF, round) */
-					static const int order[3] = {N64_IMPACT_FX_ENHANCED, N64_IMPACT_FX_ORIGINAL, N64_IMPACT_FX_OFF};
-					int at = c->enhanced_fx == N64_IMPACT_FX_ORIGINAL ? 1 : c->enhanced_fx == N64_IMPACT_FX_OFF ? 2 : 0;
-
-					c->enhanced_fx = order[(at + 3 + step) % 3];
-				}
+					c->enhanced_fx = c->enhanced_fx == N64_IMPACT_FX_ENHANCED ? N64_IMPACT_FX_ORIGINAL :
+						N64_IMPACT_FX_ENHANCED;
 				if (step && content == CONTENT_SHIELDS) c->no_shields = !c->no_shields;
+				if (step && content == CONTENT_MARKERS && !screen_cheat_chosen(c)) menu.no_markers = !menu.no_markers;
+				if (step && content == CONTENT_TRACKER && !screen_cheat_chosen(c)) menu.no_tracker = !menu.no_tracker;
 				if (step && content == CONTENT_BIG_HEAD) c->big_head = !c->big_head;
 				if (step && content == CONTENT_PAINTBALL) c->paintball = !c->paintball;
 				if (pad->pressed.b || pad->pressed.start || (pad->pressed.a && content == CONTENT_BACK)) screen = SCREEN_SETUP;
@@ -3351,9 +3570,11 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		for (int i = 0; i < c->player_count; i++)
 			c->colors[i] = player_colour(c, i);
 
-		/* (the settings kept when their page is left; the players' names
-		and colours when the setup page is left for the title) */
+		/* (the settings kept when their page is left, CONTENT OPTIONS' UI
+		group's too; the players' names and colours when the setup page is
+		left for the title) */
 		if (screen != previous_screen && (previous_screen == SCREEN_SETTINGS || previous_screen == SCREEN_CONTROLS ||
+			previous_screen == SCREEN_CONTENT ||
 			previous_screen == SCREEN_LAYOUT || (previous_screen == SCREEN_SETUP && screen == SCREEN_TITLE)))
 			settings_save();
 #ifdef HALO_N64_CUSTOM_MAPS
@@ -3409,7 +3630,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			n64_render_frame_end();
 			/* the game in chunky mode or not from its first frame */
 			n64_render_set_chunky(menu.chunky >= RESOLUTION_HIGH ? 0 : menu.chunky);
-			n64_particles_set_enabled(!menu.no_particles && c->enhanced_fx != N64_IMPACT_FX_OFF);
+			n64_particles_set_enabled(!menu.no_particles);
 			n64_particles_set_enhanced(c->enhanced_fx == N64_IMPACT_FX_ENHANCED);
 			n64_render_set_view_model_quality(menu.view_model);
 			n64_hud_set_inset(menu.hud_inset);
@@ -3417,7 +3638,10 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			n64_render_set_terrain_detail(menu.terrain_detail);
 			/* (read at the map's load) */
 			n64_render_set_standins(!menu.no_standins);
-			n64_render_set_markers(!menu.no_markers);
+			/* (Firefight's setup has no CONTENT OPTIONS: its games keep
+			TEAMMATE MARKERS on, as they keep their shields) */
+			n64_render_set_markers(c->firefight || !menu.no_markers);
+			c->no_tracker = TRACKER_ROW && menu.no_tracker;
 			n64_projectiles_set_mode(menu.projectiles);
 			n64_render_set_shield_flare(menu.shield_flare);
 			n64_paint_set_decals(!menu.no_decals);

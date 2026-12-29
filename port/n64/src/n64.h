@@ -541,7 +541,8 @@ void n64_render_hud_end(void);
 markers are drawn, and drawn: outside the view's HUD recording, which is
 shown again between its turns (n64_render_game.c) */
 int n64_render_hud_markers_wanted(void);
-/* TEAMMATE MARKERS on or off (n64_render_game.c; the menu's SETTINGS) */
+/* TEAMMATE MARKERS on or off (n64_render_game.c; the menu's CONTENT
+OPTIONS, the online cartridge's SETTINGS) */
 void n64_render_set_markers(int on);
 void n64_render_hud_markers(void);
 /* (short of room, after the projectiles' module) the teammates' markers'
@@ -966,12 +967,12 @@ void n64_icon_cache(int on);
 /* ---------- the menu (n64_menu.c): split screen multiplayer's setup */
 
 /* the CONTENT page's IMPACT FX (n64_menu_choice.enhanced_fx): the weapons',
-grenades' and impacts' particles enhanced, as they were, or none at all */
+grenades' and impacts' particles enhanced, or as Halo has them (none at
+all: SETTINGS' PARTICLES OFF) */
 enum n64_impact_fx
 {
 	N64_IMPACT_FX_ORIGINAL = 0,
-	N64_IMPACT_FX_ENHANCED = 1,
-	N64_IMPACT_FX_OFF = 2
+	N64_IMPACT_FX_ENHANCED = 1
 };
 
 enum n64_vehicle_selection
@@ -1017,6 +1018,10 @@ struct n64_menu_choice
 	/* SHIELDS OFF: Halo's own no-shields game option, for the whole game
 	(0, the default: shields on) */
 	int no_shields;
+	/* MOTION TRACKER OFF: Halo's OTHER PLAYERS ON RADAR off, for the whole
+	game (0, the default: on). The menu's CONTENT OPTIONS, kept with the
+	settings; not on the online cartridge */
+	int no_tracker;
 	/* an online game (the online cartridge, HALO_N64_ONLINE): the Link's
 	game played, the map its; whether it has teams and the player's team.
 	to_online: the next menu opens on ONLINE */
