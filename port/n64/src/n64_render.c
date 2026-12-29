@@ -3759,7 +3759,7 @@ static void load_models(const char *map_name)
 	for (int i = 0; i < models.header->model_count; i++)
 		models.by_tag[models.models[i].tag_index] = &models.models[i];
 	mark_batch_runs();
-	/* (one attach a view and size, and one for stand-ins: the views' of the
+	/* (one attach a view and size, and one for the world again: the views' of the
 	frames in flight and one more; its matrices' memory taken by the maps with
 	a long model alone) */
 	{
@@ -5829,6 +5829,7 @@ int n64_render_dynamic_view(struct n64_particle_view *view, unsigned long *fog_r
 void n64_render_dynamic_begin(void)
 {
 	flush_draws();
+	long_objects_draw();
 	current_model_mode = -1;
 	renderer.current_texture = -2;
 	current_color = 0xFFFFFFFF;
@@ -5839,8 +5840,8 @@ void n64_render_view_particles(void)
 	flush_draws();
 	if (!renderer.world_particles_drawn)
 	{
-		draw_particles(0);
 		long_objects_draw();
+		draw_particles(0);
 		renderer.world_particles_drawn = 1;
 	}
 	else if (renderer.first_person)
@@ -5858,8 +5859,8 @@ void n64_render_first_person_begin(void)
 	flush_draws();
 	if (!renderer.world_particles_drawn)
 	{
-		draw_particles(0);
 		long_objects_draw();
+		draw_particles(0);
 		renderer.world_particles_drawn = 1;
 	}
 	/* the game's first-person near and far planes (rasterizer.c), and the
@@ -5908,10 +5909,12 @@ static int object_in_view;
 
 /* The objects whose model is longer than the vertices' 16 bits reach
 (model_record.scale_shift: a beam emitter's pulse, 341 units long, that rises
-1,089 units), kept for the end of the view's world. Their nodes' places pass
-the 512 units a matrix holds and their corners the clip space's 16 bits, so
-they are drawn in a space 1 / 2^scale_shift as large about the eye: the same
-picture, and with the near and far planes as much nearer the same depth */
+1,089 units), kept for the end of the view's objects: before what writes no
+depth (the hill's band, the particles), which a solid one would cover. Their
+nodes' places pass the 512 units a matrix holds and their corners the clip
+space's 16 bits, so they are drawn in a space 1 / 2^scale_shift as large about
+the eye: the same picture, and with the near and far planes as much nearer the
+same depth */
 #define LONG_OBJECTS 12
 static struct n64_object long_objects[LONG_OBJECTS];
 /* those whose model was pushed out after they were kept and found no room
@@ -5968,10 +5971,11 @@ static void long_objects_draw(void)
 			flush_draws();
 	}
 	long_drawing = 0;
-	/* (an obstacle is always shown: by its stand-in, in the world's space) */
+	/* (the world's space and fog again, for what the view draws next) */
+	long_viewport_attach(0);
+	/* (an obstacle is always shown: by its stand-in) */
 	if (long_refused)
 	{
-		long_viewport_attach(0);
 		for (int i = 0; i < count; i++)
 		{
 			if (long_refused & (1UL << i))
