@@ -5,13 +5,20 @@ draws the whole level, to its end, in Halo's own fog.
 tools/n64/convert.py makes levels/<map>.hzn beside levels/<map>.lvl, and
 <map>-low.hzn beside the lighter level of three and four players, for the maps
 of LEVELS. The mesh is level_horizon/horizon.c's work: the ROM builder for
-Windows brings that program, any other build compiles it. A level without a
-horizon is drawn as before.
+Windows brings that program, any other build compiles it. Where that cannot be
+done the level has no horizon (NoHorizon) and is drawn as before.
 
 Near the eye the level's own batches are drawn. From a distance on the mesh
-stands for them (within ERROR of the level, PIECE_ERROR for structures). It is
-cut into cells; a batch is drawn until every cell that it lies in is far
-enough, so a piece changes whole and the ground never has a gap.
+stands for them. Its triangles are joined within MESH.error of the level
+(MESH.piece_error for structures; TEST_SLACK in horizon.c lets a point of a new
+triangle be a tenth further off). That does not bound the finished mesh: after it
+the ground sinks wherever it lies above the level's, which would hide who stands
+there, and so do the cells' borders. Measured on Blood Gulch's finished mesh: the
+ground .22 units from the level on the mean, 1.09 at most; its rock .06 and 1.09;
+its structures .01 and .70.
+
+The mesh is cut into cells; a batch is drawn until every cell that it lies in is
+far enough, so a piece changes whole and the ground never has a gap.
 
 The mesh has three kinds of surface: the ground, all of it in one small colour
 map of the level from above, its light baked in; surfaces of a texture that
@@ -42,10 +49,10 @@ The file, levels/<map>.hzn (big-endian):
 
 import math
 import os
+import shlex
 import shutil
 import statistics
 import struct
-import subprocess
 import tempfile
 from collections import Counter, namedtuple
 from pathlib import Path
@@ -63,10 +70,10 @@ LEVELS = {"bloodgulch"}
 # the program that makes the mesh (in N64_TOOLS), and its source
 TOOL = "horizon"
 SOURCE = Path(__file__).parent / "level_horizon" / "horizon.c"
-# world units: the mesh's error, its structures', how far a texture's seam may
-# move, the cells' size, the least distance that the mesh is seen from (what
-# nobody sees from there is left out), how far a batch reaches into the cells
-# beside its own, how far the light on it may be off (of 1)
+# world units: the error that triangles are joined within, the structures', how
+# far a texture's seam may move, the cells' size, the least distance that the mesh
+# is seen from (what nobody sees from there is left out), how far a batch reaches
+# into the cells beside its own, how far the light on it may be off (of 1)
 Settings = namedtuple("Settings", "error piece_error seam cell distance reach light")
 MESH = Settings(0.45, 0.08, 4.5, 18.0, 18.0, 1.0, 0.15)
 GROUND, PLAIN = -2, -1
@@ -421,17 +428,43 @@ def write_input(level, kept, tints, tops, lights, dimmed, starts, skies, path):
     return kinds
 
 
+class NoHorizon(Exception):
+    """the mesh could not be made, and why: the level goes without a horizon"""
+
+
+def c_compiler():
+    """the C compiler's command, $CC or cc, in words ("ccache gcc"); None without
+    one"""
+    command = os.environ.get("CC") or "cc"
+    # (a path with a space in it, or Windows' backslashes, is one word)
+    words = [command] if shutil.which(command) else shlex.split(command)
+    found = shutil.which(words[0]) if words else None
+    return [found] + words[1:] if found else None
+
+
+def run_or_leave(command):
+    """runs a program that the mesh needs; NoHorizon with the program's own
+    message where it fails"""
+    try:
+        result = run(command, capture_output=True)
+    except OSError as error:
+        raise NoHorizon(f"{command[0]} did not start: {error}") from error
+    if result.returncode:
+        said = result.stderr.decode("utf-8", "replace").strip()
+        raise NoHorizon(f"{command[0]} failed ({result.returncode}): {said or 'it gave no message'}")
+
+
 def mesh_program(folder):
     """the program that makes the mesh: the one among the ROM builder's tools, or
-    compiled here; None without a compiler"""
+    compiled here"""
     if os.environ.get("N64_TOOLS") and Path(tool(TOOL)).is_file():
         return tool(TOOL)
-    compiler = shutil.which(os.environ.get("CC", "cc"))
+    compiler = c_compiler()
     if not compiler:
-        return None
+        raise NoHorizon("it needs a C compiler (cc)")
     # (no fused multiply-add, which some machines have and some not)
     made = Path(folder) / TOOL
-    subprocess.run([compiler, "-O3", "-ffp-contract=off", "-o", str(made), str(SOURCE), "-lm"], check=True)
+    run_or_leave(compiler + ["-O3", "-ffp-contract=off", "-o", str(made), str(SOURCE), "-lm"])
     return str(made)
 
 
@@ -791,7 +824,8 @@ def sky_triangles(xmap):
 
 def make(xmap, definitions, filesystem, name):
     """levels/<name>.hzn for the converted level levels/<name>.lvl; returns what
-    is in it, or None without a compiler"""
+    is in it. NoHorizon where the mesh cannot be made: then there is no file, an
+    older one neither"""
     folder = Path(filesystem) / "levels"
     target = folder / f"{name}.hzn"
     target.unlink(missing_ok=True)
@@ -801,11 +835,9 @@ def make(xmap, definitions, filesystem, name):
     tops, lights = texture_tops(level, kept, tints, dimmed), texture_lights(level, kept, dimmed)
     with tempfile.TemporaryDirectory() as work:
         program, source, made = mesh_program(work), Path(work) / "level", Path(work) / "mesh"
-        if not program:
-            return None
         kinds = write_input(level, kept, tints, tops, lights, dimmed, start_places(xmap, definitions),
                             sky_triangles(xmap), source)
-        run([program, str(source), str(made)], check=True, capture_output=True)
+        run_or_leave([program, str(source), str(made)])
         with open(made, "rb") as file:
             mesh = Mesh(file, kinds)
         whole = Path(work) / target.name

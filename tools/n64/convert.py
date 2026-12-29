@@ -904,9 +904,11 @@ def main():
         # the level simplified for the distance (level_horizon.py)
         from . import level_horizon
         for name in (xmap.name, f"{xmap.name}-low") if xmap.name in level_horizon.LEVELS and not args.custom else ():
-            stats = level_horizon.make(xmap, repacker.defs, args.filesystem, name)
-            print(f"{name} horizon: " + (", ".join(f"{k} {v}" for k, v in stats.items()) if stats else
-                                         "none, it needs a C compiler (cc): this level ends in fog as before"))
+            try:
+                stats = level_horizon.make(xmap, repacker.defs, args.filesystem, name)
+                print(f"{name} horizon: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+            except level_horizon.NoHorizon as why:
+                print(f"{name} horizon: none, this level ends in fog as before: {why}")
         # the effects' particles (port/n64/src/n64_particles.c)
         from .effects import EffectParticles
         stats = EffectParticles(xmap, repacker.defs).write(args.filesystem / "fx" / f"{xmap.name}.fx")

@@ -1,18 +1,19 @@
 /*
 HORIZON.C
 
-A level simplified for its distance: one mesh within a given error of it, cut
-into cells, for load_level_horizon (port/n64/src/n64_horizon.h). Made and read
+A level simplified for its distance: one mesh joined within a given error of it
+(steps 2 and 4 then sink parts of it further), cut into cells, for load_level_horizon (port/n64/src/n64_horizon.h). Made and read
 by tools/n64/level_horizon.py.
 
 	horizon <in> <out>
 
 1. Edges collapse into one of their ends, the cheapest first. Every corner of
    the level stays a sample: it must lie within the error of the new surface,
-   and points of each new triangle within it of the level's. An edge between
+   and points of each new triangle within 1.1 times it of the level's. An edge between
    two kinds of surface, or an open one, only shortens along itself.
 2. The mesh, which players stand behind, sinks wherever it lies above the
-   level's ground: a dip filled in would hide who stands in it. Then its
+   level's ground: a dip filled in would hide who stands in it. No error bounds
+   how far a corner sinks; the program prints it. Then its
    triangles are halved into cells.
 3. Triangles that nobody sees from the mesh's distance are left out (rays from
    places where people are, some of them flown up), and structure pieces that

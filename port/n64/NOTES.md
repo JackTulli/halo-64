@@ -101,10 +101,16 @@ running notebook. Paths are relative to `source/`.
 ## Far hills (December 2026)
 
 - `levels/<map>.hzn` is a level's horizon (`tools/n64/level_horizon.py`, which
-  has the file's format): the same level simplified for the distance, within .45
-  unit of it. With it a view shows all of the level, in Halo's own fog and not
-  in ours. The converter makes it with the map, for the maps of `LEVELS`. The
+  has the file's format): the same level simplified for the distance. With it a
+  view shows all of the level, in Halo's own fog and not in ours. The converter
+  makes it with the map, for the maps of `LEVELS`; without a C compiler, or where
+  the program that makes the mesh fails, it says why and the level has none. The
   game's side is `port/n64/src/n64_horizon.h`.
+- The mesh's triangles are joined within .45 unit of the level (.08 for
+  structures), and then the ground sinks wherever it lies above the level's, which
+  would hide who stands there. So .45 does not bound the finished mesh: in Blood
+  Gulch its ground is .22 units off on the mean and 1.09 at most, its rock .06 and
+  1.09, its structures .01 and .70.
 - The level's own batches are drawn near the eye, the mesh from 30 units on (21.6
   with two views, and nearer with fewer pixels a unit, never under 21.6). The
   mesh is cut into cells; a batch is drawn until every cell that it lies in is far

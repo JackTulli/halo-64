@@ -5,6 +5,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,9 +16,9 @@ from PIL import Image
 
 from . import level_horizon
 from .level import MATERIAL_DOUBLE, MATERIAL_OVERLAY, MATERIAL_TILED, MAXIMUM_BATCH_VERTICES, strip_chunks
-from .level_horizon import (GROUND, HEADER_SIZE, MESH, PLAIN, TOOL, VERTEX_LIGHT, Mesh, Surfaces, batches, can_dim,
-                            cell_words, corner_tones, joined_corners, mesh_program, steep_textures, strip_triangles,
-                            texture_lights, texture_tints, texture_tops, write_input)
+from .level_horizon import (GROUND, HEADER_SIZE, MESH, PLAIN, TOOL, VERTEX_LIGHT, Mesh, NoHorizon, Surfaces, batches,
+                            c_compiler, can_dim, cell_words, corner_tones, joined_corners, mesh_program,
+                            steep_textures, strip_triangles, texture_lights, texture_tints, texture_tops, write_input)
 from .toolpaths import tool
 
 SIDE, STEP = 40, 3.0
@@ -178,7 +179,6 @@ class ColourTests(unittest.TestCase):
             self.assertAlmostEqual(off, 0)
 
 
-@unittest.skipUnless(shutil.which(os.environ.get("CC", "cc")), "needs a C compiler")
 class WallTests(unittest.TestCase):
     def test_a_wall_of_tiles_keeps_its_own_light(self):
         """a cliff has the ground's tiles, but the picture from above shows
@@ -200,6 +200,7 @@ class WallTests(unittest.TestCase):
                 self.assertAlmostEqual(channel, 0.04 * 0.8)
 
 
+@unittest.skipUnless(c_compiler(), "needs a C compiler")
 class HorizonTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -223,6 +224,22 @@ class HorizonTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.folder.cleanup()
+
+    def test_a_failed_mesh(self):
+        """the level goes without: no file, an older one neither, and the reason
+        in the program's own words"""
+        made = {name: mock.DEFAULT for name in ("Surfaces", "kept_textures", "overlay_means", "texture_tints",
+                                                "texture_tops", "texture_lights", "start_places", "sky_triangles")}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(level_horizon, **made), \
+                mock.patch.object(level_horizon, "mesh_program", lambda work: str(self.program)), \
+                mock.patch.object(level_horizon, "write_input", lambda *a: a[-1].write_bytes(b"no level")):
+            levels = Path(folder) / "levels"
+            levels.mkdir()
+            (levels / "valley.lvl").write_bytes(b"")
+            (levels / "valley.hzn").write_bytes(b"an older one")
+            with self.assertRaisesRegex(NoHorizon, "the input is too short"):
+                level_horizon.make(None, None, folder, "valley")
+            self.assertEqual([path.name for path in levels.iterdir()], ["valley.lvl"])
 
     def test_fewer_triangles(self):
         self.assertLess(len(self.mesh.triangles), len(self.triangles) / 3)
@@ -411,12 +428,36 @@ class FileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ), \
                 mock.patch.object(shutil, "which", lambda name: None):
             os.environ.pop("N64_TOOLS", None)
-            self.assertIsNone(mesh_program(folder))
+            self.assertRaisesRegex(NoHorizon, "needs a C compiler", mesh_program, folder)
             os.environ["N64_TOOLS"] = folder
-            self.assertIsNone(mesh_program(folder))
+            self.assertRaisesRegex(NoHorizon, "needs a C compiler", mesh_program, folder)
             brought = Path(tool(TOOL))
             brought.write_bytes(b"")
             self.assertEqual(mesh_program(folder), str(brought))
+
+    def test_the_compiler_named(self):
+        """$CC may have more than one word; a path with a space is one"""
+        there = {"cc", "ccache", "clang", "/a tool/gcc"}
+        for named, words in ((None, ["cc"]), ("", ["cc"]), ("ccache gcc", ["ccache", "gcc"]),
+                             ("clang -arch arm64", ["clang", "-arch", "arm64"]), ("/a tool/gcc", ["/a tool/gcc"]),
+                             ("'/a tool/gcc' -m64", ["/a tool/gcc", "-m64"]), ("tcc", None), (" ", None)):
+            with self.subTest(named), mock.patch.dict(os.environ), \
+                    mock.patch.object(shutil, "which", lambda name: name if name in there else None):
+                os.environ.pop("CC", None)
+                if named is not None:
+                    os.environ["CC"] = named
+                self.assertEqual(c_compiler(), words)
+
+    def test_a_compiler_that_fails(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ), \
+                mock.patch.object(level_horizon, "c_compiler",
+                                  lambda: [sys.executable, "-c", "import sys; sys.exit('no such header')"]):
+            os.environ.pop("N64_TOOLS", None)
+            self.assertRaisesRegex(NoHorizon, "no such header", mesh_program, folder)
+        with mock.patch.object(level_horizon, "c_compiler", lambda: [os.path.join(os.sep, "no", "compiler")]), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("N64_TOOLS", None)
+            self.assertRaisesRegex(NoHorizon, "did not start", mesh_program, "")
 
 
 if __name__ == "__main__":
