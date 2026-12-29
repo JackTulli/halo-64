@@ -2022,12 +2022,12 @@ static unsigned long hud_surfaces_on_heap(unsigned long *room)
 
 /* Where the HUD at 640x240 leaves the models too little: the same with the
 bytes the converter left out of the map's image, held until the display is
-made (n64_map_give_back) and so not counted at first. On Sidewinder those are
-80 KB, and the models got them all after a choice that had refused the HUD for
-66. Counted, they take the surfaces that fit in them, and the heap gets the
-rest; the models' room (hud_detail_models_room) is the same. The bytes the
-surfaces take of them, or -1 where the models have too little then, too. Only
-this choice counts them: the other display modes have more pixels to draw */
+made (n64_map_give_back) and so not counted at first. On Ice Fields those are
+830 KB, which the heap got right after a choice that had refused the HUD.
+Counted, they take the surfaces that fit in them, and the heap gets the rest;
+the models' room (hud_detail_models_room) is the same. The bytes the surfaces
+take of them, or -1 where the models have too little then, too. Only this
+choice counts them: the other display modes have more pixels to draw */
 static __attribute__((cold)) long hud_detail_held(unsigned long free_bytes, unsigned long need)
 {
 	unsigned long held = n64_map_held(), room, rest, on_heap;
