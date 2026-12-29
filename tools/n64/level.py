@@ -712,6 +712,11 @@ def is_energy_shield(shader_name):
     return shader_name.lower().rsplit("\\", 1)[-1] in SHIELD_LEAST
 
 
+def is_mist(flags):
+    """a pit's mist: neither ground nor a cover, though untextured and opaque"""
+    return flags == MATERIAL_MIST
+
+
 def is_teleporter_field(shader_name):
     """a teleporter's energy field by its shader's name
     (scenery\\teleporter_shield\\shaders\\teleporter_shield: the teleporters'
@@ -2605,8 +2610,10 @@ class LevelBuilder:
                                 MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND | MATERIAL_GLOW) and \
                 material not in self.overlay_of and self.material_terrain[material] is None
         def occludes(material):
-            # (what is drawn without depth -- blended -- hides nothing)
-            return not self.materials[material][1] & (MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND)
+            # (what is drawn without depth -- blended, a pit's mist -- hides
+            # nothing)
+            flags = self.materials[material][1]
+            return not flags & (MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND) and not is_mist(flags)
 
         def two_sided(material):
             return bool(self.materials[material][1] & MATERIAL_TWO_SIDED)
@@ -2744,7 +2751,7 @@ class LevelBuilder:
                             hi[k] = max(hi[k], v[0][k])
             if lo[0] == math.inf:
                 lo = hi = [0.0, 0.0, 0.0]
-            elif self.materials[out_batches[first][0]][1] == MATERIAL_MIST:
+            elif is_mist(self.materials[out_batches[first][0]][1]):
                 lo, hi = [-EVERYWHERE] * 3, [EVERYWHERE] * 3
             if streamed:
                 # (the cluster's batches in chunks of near ones: chunk_batches)
@@ -2819,7 +2826,7 @@ class LevelBuilder:
             index_data += strip_chunks(tris)
             lo = [max(-32768, min(32767, int(math.floor(min(v[0][k] for v in verts) * POSITION_SCALE)))) for k in range(3)]
             hi = [max(-32768, min(32767, int(math.ceil(max(v[0][k] for v in verts) * POSITION_SCALE)))) for k in range(3)]
-            if flags == MATERIAL_MIST:
+            if is_mist(flags):
                 lo, hi = [int(-EVERYWHERE * POSITION_SCALE)] * 3, [int(EVERYWHERE * POSITION_SCALE)] * 3
             batch_records.append((material, len(verts), len(tris), pair_offset, index_offset, lo, hi))
 

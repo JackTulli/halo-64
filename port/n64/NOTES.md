@@ -293,7 +293,8 @@ running notebook. Paths are relative to `source/`.
   the mist is whole, a pier. Its material is the level's first, so
   draw_level draws it first, untextured, without depth, anti-aliasing and
   the distance's fog (record_material); its boxes in the file hold every eye,
-  so it is drawn at any distance.
+  so it is drawn at any distance. For a sight table and the panels it covers
+  nothing and is no ground (level.py is_mist).
 - Not taken: Battle Creek's lies in low tunnels, where Halo shows the floor
   at the player's feet without it: in the light it was further from Halo's
   picture than none. Damnation's fills the bottom of a deep shaft, seen from

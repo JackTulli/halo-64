@@ -46,7 +46,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .level import MATERIAL_OVERLAY, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED
+from .level import MATERIAL_OVERLAY, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, is_mist
 
 # the cells (world units: sideways, up)
 CELL = (8, 2)
@@ -140,7 +140,8 @@ class Level:
             pairs = vertices + vertex_offset * 32
             points = [struct.unpack_from(">3h", self.data, pairs + v // 2 * 32 + v % 2 * 8) for v in range(count)]
             faces = self.strip_triangles(indices + index_offset)
-            yield flags, box, [[points[v] for v in face] for face in faces]
+            # (a pit's mist hides nothing: sight_table.c's FLAGS_NOT_COVER)
+            yield flags | MATERIAL_TRANSPARENT * is_mist(flags), box, [[points[v] for v in face] for face in faces]
 
 
 def start_places(xmap, definitions):

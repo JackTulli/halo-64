@@ -13,7 +13,7 @@ from unittest import mock
 
 from PIL import Image
 
-from tools.n64 import level, level_mist
+from tools.n64 import level, level_mist, level_sight
 from tools.n64.level import LevelBuilder, Terrain, Texture
 
 RENDERER = Path(__file__).resolve().parents[1] / "port/n64/src/n64_render.c"
@@ -578,6 +578,10 @@ class WriteTests(unittest.TestCase):
             self.assertEqual(order, sorted(order, reverse=True))
             self.assertEqual(order.count(0), 2)
             self.assertEqual(stats["triangles in the mist"], 3 * level_mist.RING + 2 * level_mist.PIER)
+            # (without depth: it hides nothing behind it, and is no ground)
+            seen_through = [bool(flags & level.MATERIAL_TRANSPARENT)
+                            for flags, _, _ in level_sight.Level(data).triangles()]
+            self.assertEqual(seen_through, [material == 0 for material in order])
 
     def test_a_custom_edition_map_of_the_same_name_has_none(self):
         data, _, reads = self.write(MIST, custom=True)
