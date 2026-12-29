@@ -17,6 +17,7 @@ renderer's (port/n64/src/n64_render.c).
 #include "camera/director.h"
 #include "game/game.h"
 #include "game/players.h"
+#include "game/player_control.h"
 #include "game/local_players.h"
 #include "interface/hud.h"
 #include "interface/first_person_weapons.h"
@@ -37,6 +38,7 @@ renderer's (port/n64/src/n64_render.c).
 #include "scenario/scenario_definitions.h"
 #include "items/item_definitions.h"
 #include "game/game_engine.h"
+#include "game/game_engine_king.h"
 #include "structures/structures.h"
 #include "structures/structure_bsp_definitions.h"
 #include "scenario/sky_definitions.h"
@@ -48,6 +50,7 @@ renderer's (port/n64/src/n64_render.c).
 #include "../src/n64_score_table.h"
 #include "../src/n64_projectiles_module.h"
 #include "n64_screen_cheat_module.h"
+#include "n64_vehicle_smooth.h"
 
 /* HUD STYLE 64's game side (n64_hud64_game.c) */
 extern void n64_hud64_game_begin(int active);
@@ -241,8 +244,14 @@ static void n64_fog_for_new_map(
 		unsigned long g = (unsigned long)(PIN(color->green, 0.f, 1.f) * 255.f);
 		unsigned long b = (unsigned long)(PIN(color->blue, 0.f, 1.f) * 255.f);
 
-		/* (a sky without fog has a black colour: the default then) */
+		/* (a black one too: a sky whose fog is black or near black is
+		space -- Derelict's, with no fog at all, and Boarding Action's --
+		whose open sky and windows the default grey filled; the distance
+		fades to it too. Custom Edition keeps v0.8.0's rule: such a sky
+		the default grey, Rainbow Road black by name below) */
+#ifdef HALO_N64_CUSTOM_MAPS
 		if (r + g + b > 48)
+#endif
 			n64_fog.color = (r << 16) | (g << 8) | b;
 		if (sky->outdoor_fog.maximum_density >= 1.f && sky->outdoor_fog.opaque_distance > 1.f)
 			n64_fog.opaque_distance = sky->outdoor_fog.opaque_distance;
@@ -299,9 +308,17 @@ void render_initialize_for_new_map(
 
 	for (i = 0; i < N64_DOT_COLORS; i++)
 		n64_dot_colors[i].definition = NONE;
+	/* (the round's start, its first ticks before its first picture:
+	n64_game.c) */
+	{
+		extern void n64_game_round_begin(void);
+
+		n64_game_round_begin();
+	}
 	/* (SCREEN CHEAT's module, with the map and before the level's models:
 	n64_screen_cheat_stub.c) */
 	n64_screen_cheat_map_begin();
+	n64_vehicle_smooth_new_map();
 	n64_fog_for_new_map();
 	/* Keep room for the held weapon and player models on the largest maps,
 	using the existing lighter geometry/model set under the 8 MiB ceiling. */
@@ -389,6 +406,10 @@ static struct frame_object
 	short hidden;
 	/* (it has widgets: a flag's cloth, widgets.c) */
 	short widgets;
+	/* drawn moved: its vehicle's motion this frame (n64_vehicle_smooth.c;
+	0: none) and its rule -- kept here, beside the n64_object, in room the
+	struct had spare */
+	signed char motion, motion_group;
 	struct n64_object n64;
 } frame_objects[MAXIMUM_FRAME_OBJECTS];
 static short frame_object_count;
@@ -518,6 +539,8 @@ static void gather_frame_objects(
 
 		if (TEST_FLAG(object->object.flags, _object_invisible_bit))
 			continue;
+		/* (drawn where the game keeps it unless n64_vehicle_smooth_object says) */
+		entry->motion = 0;
 		definition = object_definition_get(object->definition_index);
 		if (definition->object.model.index == NONE)
 			continue;
@@ -607,6 +630,9 @@ static void gather_frame_objects(
 		n64->center[1] = object->object.bounding_sphere_center.y;
 		n64->center[2] = object->object.bounding_sphere_center.z;
 		n64->radius = object->object.bounding_sphere_radius + (n64->head_node >= 0 ? 0.35f : 0.f);
+		/* (a vehicle between its physics steps, and what rides it: drawn
+		moved on, n64_vehicle_smooth.c) */
+		n64_vehicle_smooth_object(iterator.index, entry->ultimate_parent, &entry->motion, &entry->motion_group);
 		n64->tint[0] = n64->tint[1] = n64->tint[2] = n64->tint[3] = 0xFF;
 		n64->flare = 0;
 		/* (a beam emitter's own sphere, 50 units, is its base's: its pulse
@@ -627,14 +653,37 @@ static void gather_frame_objects(
 			n64->tint[1] = (unsigned char)PIN(color->green * 255.f, 0.f, 255.f);
 			n64->tint[2] = (unsigned char)PIN(color->blue * 255.f, 0.f, 255.f);
 		}
+		/* (a rider, a gunner, what a unit carries and what they hang on:
+		one tree, drawn as near as the nearest of its objects beside a
+		panel drawn nearer, n64_render_object_tree) */
+		if (object->object.parent_object_index != NONE || object->object.first_child_object_index != NONE)
+			n64_render_object_tree(n64, (unsigned long)entry->ultimate_parent);
 		frame_object_count++;
 	}
+}
+
+/* a frame object drawn in the view (or its shield's flare alone): moved, if
+it is a vehicle between its physics steps or rides one (n64_vehicle_smooth.c) */
+static int draw_frame_object(
+	struct frame_object const *entry,
+	boolean flare_only)
+{
+	int drawn;
+
+	if (entry->motion)
+		n64_render_set_motion(n64_vehicle_smooth_motion(entry->motion), entry->motion_group);
+	drawn = flare_only ? n64_render_object_flare_only(&entry->n64) : n64_render_object(&entry->n64);
+	if (entry->motion)
+		n64_render_set_motion(NULL, 0);
+	return drawn;
 }
 
 /* the view's objects with widgets (render_objects_for_view), whose widgets
 are drawn after its objects (render_widgets_for_view) */
 #define MAXIMUM_VIEW_WIDGET_OBJECTS 4
 static long view_widget_objects[MAXIMUM_VIEW_WIDGET_OBJECTS];
+/* (each one's frame entry: drawn moved, n64_vehicle_smooth.c, its widgets too) */
+static struct frame_object const *view_widget_entries[MAXIMUM_VIEW_WIDGET_OBJECTS];
 static short view_widget_object_count;
 
 /* the frame each object was last in a view, by its absolute index (a
@@ -648,6 +697,19 @@ boolean n64_object_recently_seen(
 {
 	return (unsigned short)((unsigned short)render.frame_index -
 		n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (N64_SEEN_SLOTS - 1)]) <= 2;
+}
+
+/* (a new map, objects.c: every object counts as seen just now, as in a
+program's first match. Its first ticks come before its first picture, and
+the marks of the last match's objects told them which of the new ones to
+pose less often) */
+void n64_objects_seen_reset(
+	void)
+{
+	short slot;
+
+	for (slot = 0; slot < N64_SEEN_SLOTS; slot++)
+		n64_object_seen[slot] = (unsigned short)render.frame_index;
 }
 
 /* whether any cluster an object's bounding sphere reaches (Halo's cluster
@@ -781,13 +843,13 @@ static void render_objects_for_view(
 			if (entry->n64.flare)
 			{
 				n64_render_set_flare_color(shield_flare_color(entry->object_index));
-				n64_render_object_flare_only(&entry->n64);
+				draw_frame_object(entry, TRUE);
 			}
 			continue;
 		}
 		if (entry->n64.flare)
 			n64_render_set_flare_color(shield_flare_color(entry->object_index));
-		if (n64_render_object(&entry->n64))
+		if (draw_frame_object(entry, FALSE))
 		{
 			n64_object_seen[DATUM_INDEX_TO_ABSOLUTE_INDEX(entry->object_index) & (N64_SEEN_SLOTS - 1)] =
 				(unsigned short)render.frame_index;
@@ -797,7 +859,10 @@ static void render_objects_for_view(
 			if (entry->n64.lowest && n64_render_lowest_refused())
 				frame_object_dots[i >> 5] |= 1UL << (i & 31);
 			if (entry->widgets && view_widget_object_count < MAXIMUM_VIEW_WIDGET_OBJECTS)
+			{
+				view_widget_entries[view_widget_object_count] = entry;
 				view_widget_objects[view_widget_object_count++] = entry->object_index;
+			}
 		}
 	}
 }
@@ -819,7 +884,12 @@ static void render_widgets_for_view(
 	animation.colors = colors;
 	animation.values = values;
 	for (i = 0; i < view_widget_object_count; i++)
+	{
+		/* (a flag a rider carries: its cloth moved as its pole is) */
+		n64_dynamic_motion(n64_vehicle_smooth_motion(view_widget_entries[i]->motion), view_widget_entries[i]->motion_group);
 		widgets_render(view_widget_objects[i], &lighting, &animation);
+		n64_dynamic_motion(NULL, 0);
+	}
 }
 
 /* the view's dots, for n64_particles.c (n64.h): every projectile of this
@@ -857,6 +927,11 @@ the model's remapping table, the model's node n being the graph's node
 node_remap[n]) */
 
 static boolean first_person_begun;
+/* the view's first-person models moved as its eye is (a passenger's eye
+moved with its vehicle, n64_vehicle_smooth.c), or NULL: the game places
+them from its own eye (render.camera, which the flamethrower's nozzle
+reads: weapons.c), so they are moved as they are drawn */
+static struct n64_motion const *first_person_motion;
 
 /* whether a first-person model is the arms: the game's first-person hands
 (the game globals' first-person interface), which hold every weapon */
@@ -935,7 +1010,11 @@ void n64_first_person_model_draw(
 		struct unit_datum *unit = unit_index != NONE ? object_tint_unit(object_try_and_get(unit_index)) : NULL;
 		if (unit) n64.tint[3] = camouflage_opacity(unit->unit.active_camouflage);
 	}
+	if (first_person_motion)
+		n64_render_set_motion(first_person_motion, N64_MOTION_RIDER);
 	n64_render_object_remapped(&n64, node_remap);
+	if (first_person_motion)
+		n64_render_set_motion(NULL, 0);
 }
 
 /* ---------- the view's frustum */
@@ -1103,6 +1182,121 @@ static void render_frame_begin(
 	}
 }
 
+/* A scope's view: its near plane. tiny3d rounds each corner's depth to a whole
+step, distance^2 / (32768 x the near plane's distance): .4 unit at 30 with
+Halo's plane, .0625 unit off, so that far off a thin wall and what stands behind
+it share a step, and a scope makes it large enough to see (the inside of a
+teleporter's frame, lit green, through its back). A scope's view is so narrow
+that hardly anything stands in it close by: where nothing does, the plane moves
+out to where the view is SCOPE_PICTURE units from its middle to a corner -- 1.15
+unit off at 8 times, .28 at 2 times -- or half as far (a wall or a rail beside
+the eye) or a quarter, but only where that is still more than twice Halo's
+plane: at 2 times no quarter, and with two players (.19) no half.
+tiny3d does not cut at its near plane. A corner that is nearer has depth 0, and
+a triangle with one gets a wrong depth all over: it is drawn too far off, and
+what stands behind it shows through. Corners are drawn as far out as the guard
+band, so "nothing" is all of that, not only the picture, from the eye to a tenth
+past the plane, and is never answered yes where it is in doubt: the frame's
+objects by their spheres, King of the Hill's band, the level as it is drawn
+(n64_render_level_clear) */
+#define SCOPE_PICTURE .11f
+
+static boolean scope_clear(
+	const struct n64_view *view,
+	float up,
+	float across,
+	float far,
+	long unit_index)
+{
+	const float *f = view->forward, *u = view->up;
+	float right[3] = { f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2], f[0] * u[1] - f[1] * u[0] };
+	float wide = far * sqrtf(up * up + across * across), corners[4][3];
+	real_point3d points[5];
+
+	for (int i = 0; i < 5; i++)
+	{
+		float x = i & 1 ? across : -across, y = i & 2 ? up : -up, way = i < 4 ? far : 0.f;
+
+		points[i].x = view->position[0] + (f[0] + right[0] * x + u[0] * y) * way;
+		points[i].y = view->position[1] + (f[1] + right[1] * x + u[1] * y) * way;
+		points[i].z = view->position[2] + (f[2] + right[2] * x + u[2] * y) * way;
+	}
+	if (game_engine_running() && game_engine_get_variant()->game_engine_index == game_engine_king &&
+		!n64_king_band_clear(points, 5))
+		return FALSE;
+	if (frame_objects_frame != render.frame_index || frame_objects_stale)
+		gather_frame_objects();
+	/* (a full list: what did not fit is not known) */
+	if (frame_object_count == MAXIMUM_FRAME_OBJECTS)
+		return FALSE;
+	for (int i = 0; i < frame_object_count; i++)
+	{
+		struct frame_object const *entry = &frame_objects[i];
+		float d[3], along, reach = entry->n64.radius + wide;
+		struct n64_motion const *motion;
+
+		for (int k = 0; k < 3; k++)
+			d[k] = entry->n64.center[k] - view->position[k];
+		/* (a vehicle between its physics steps, and what rides it, is drawn
+		moved on, a turret held on its aim less: in doubt all of the way) */
+		if ((motion = n64_vehicle_smooth_motion(entry->motion)) != NULL)
+		{
+			float moved[3];
+
+			n64_motion_point(motion, N64_MOTION_RIDER, entry->n64.center, moved);
+			for (int k = 0; k < 3; k++)
+				moved[k] -= entry->n64.center[k];
+			reach += sqrtf(moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]);
+		}
+		/* (nearly all are too far off, whatever they are: no more of them read) */
+		if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > (reach + far + 1.f) * (reach + far + 1.f))
+			continue;
+		/* (the player's own body and what it holds: no scope's view has them) */
+		if ((entry->hidden && !entry->n64.flare) || (unit_index != NONE && entry->ultimate_parent == unit_index))
+			continue;
+		/* (a flag's cloth reaches past its sphere) */
+		if (entry->widgets)
+			reach += 1.f;
+		along = n64_min_f(n64_max_f(d[0] * f[0] + d[1] * f[1] + d[2] * f[2], 0.f), far);
+		for (int k = 0; k < 3; k++)
+			d[k] -= f[k] * along;
+		if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < reach * reach)
+			return FALSE;
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		corners[i][0] = points[i].x - points[4].x;
+		corners[i][1] = points[i].y - points[4].y;
+		corners[i][2] = points[i].z - points[4].z;
+	}
+	return n64_render_level_clear(view->position, corners);
+}
+
+static float scope_near(
+	const struct n64_view *view,
+	short local_player_index)
+{
+	long player_index = local_player_get_player_index(local_player_index);
+	long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+	float up = view_tangent(view->vertical_field_of_view * .5f);
+	/* (as wide as it is drawn: a pixel's shape at 512x480, and WIDESCREEN) */
+	float across = up * (float)(view->x1 - view->x0) / (float)(view->y1 - view->y0) *
+		n64_render_layout_scale_y() / n64_render_layout_scale_x() / n64_render_hud_squeeze();
+	float near = SCOPE_PICTURE / sqrtf(up * up + across * across);
+
+#ifdef HALO_N64_ONLINE
+	/* (an online game: what the Link sends is not among the frame's objects) */
+	if (n64_online_active())
+		return view->z_near;
+#endif
+	for (int tries = 0; tries < 3 && near > view->z_near * 2.f; tries++, near *= .5f)
+	{
+		if (scope_clear(view, up * N64_GUARD_BAND, across * N64_GUARD_BAND, near * 1.1f, unit_index))
+			return near;
+	}
+	return view->z_near;
+}
+
 void render_frame(
 	struct render_window *windows,
 	short window_count,
@@ -1129,16 +1323,38 @@ void render_frame(
 		n64_online_game_frame();
 	}
 #endif
+	{
+		/* START: the pause's input, before the views (their HUD leaves
+		Halo's messages out under a pause screen: n64_game.c) */
+		extern void n64_game_pause_input(void);
+
+		n64_game_pause_input();
+	}
 	render.frame_index++;
 	render.time_delta_since_tick_sec = time_delta_since_tick_sec;
 	{
 		short views = 0;
+		short bounds[4][4];
 
 		for (window_index = 0; window_index < window_count; window_index++)
-			views += !windows[window_index].console_window;
+		{
+			rectangle2d const *r = &windows[window_index].render_camera.viewport_bounds;
+
+			if (windows[window_index].console_window)
+				continue;
+			if (views < 4)
+			{
+				bounds[views][0] = r->x0;
+				bounds[views][1] = r->y0;
+				bounds[views][2] = r->x1;
+				bounds[views][3] = r->y1;
+			}
+			views++;
+		}
 		n64_fog_for_views(views);
 		n64_hud_set_view_count(views);
 		n64_render_set_view_count(views);
+		n64_render_set_view_bounds(&bounds[0][0], views <= 4 ? views : 0);
 	}
 	render_frame_begin();
 	for (window_index = 0; window_index < window_count; window_index++)
@@ -1148,12 +1364,27 @@ void render_frame(
 		struct n64_view view;
 		/* (the view is the Link's, an online game's: no first-person weapon) */
 		int online_view = 0;
+		/* (the eye moved with the vehicle its player rides, n64_vehicle_smooth.c;
+		the game's eye, which the view culls from; the first-person models
+		moved as far) */
+		float eye_moved[3], smoothed[3], cull_eye[3];
+		struct n64_motion eye_motion;
 
 		if (window->console_window)
 			continue;
 		view.position[0] = camera->position.x;
 		view.position[1] = camera->position.y;
 		view.position[2] = camera->position.z;
+		cull_eye[0] = view.position[0];
+		cull_eye[1] = view.position[1];
+		cull_eye[2] = view.position[2];
+		/* (a player riding a vehicle drawn moved on: the eye moved with it) */
+		n64_vehicle_smooth_view(window->local_player_index, view.position);
+		for (int k = 0; k < 3; k++)
+		{
+			smoothed[k] = view.position[k];
+			eye_moved[k] = view.position[k] - cull_eye[k];
+		}
 		view.forward[0] = camera->forward.i;
 		view.forward[1] = camera->forward.j;
 		view.forward[2] = camera->forward.k;
@@ -1251,15 +1482,24 @@ void render_frame(
 		/* (an online game's player in a vehicle: the Link's view of it) */
 		online_view = n64_online_view(window->local_player_index, &view);
 #endif
+		/* (a test's view or an online game's replaced the eye: not moved) */
+		if (view.position[0] != smoothed[0] || view.position[1] != smoothed[1] || view.position[2] != smoothed[2])
+			for (int k = 0; k < 3; k++)
+			{
+				cull_eye[k] = view.position[k];
+				eye_moved[k] = 0.f;
+			}
 		{
-			/* the clusters the eye can see (Halo's potentially visible set) */
+			/* the clusters the eye can see (Halo's potentially visible set):
+			the game's eye's, as the objects are culled from it (a view draws
+			what it would draw from there; only the drawing moves) */
 			struct location location;
 			struct structure_bsp *bsp = global_structure_bsp_get();
 			real_point3d eye;
 
-			eye.x = view.position[0];
-			eye.y = view.position[1];
-			eye.z = view.position[2];
+			eye.x = cull_eye[0];
+			eye.y = cull_eye[1];
+			eye.z = cull_eye[2];
 			scenario_location_from_point(&location, &eye);
 			if (bsp && location.cluster_index != NONE && bsp->cluster_data.size > 0 && !n64_debug_flag("debug_no_pvs"))
 			{
@@ -1287,7 +1527,14 @@ void render_frame(
 		frustum_camera.up.k = view.up[2];
 		frustum_camera.vertical_field_of_view = view.vertical_field_of_view;
 		frustum_view++;
+		view.z_near_game = 0.f;
+		if (player_control_get_zoom_level(window->local_player_index) != NONE)
+		{
+			view.z_near_game = view.z_near;
+			view.z_near = scope_near(&view, window->local_player_index);
+		}
 		n64_render_view(&view);
+		n64_render_view_cull_eye(cull_eye);
 		render_objects_for_view(window->local_player_index, window_index == 0 && n64_debug_flag("debug_chase"));
 #ifdef HALO_N64_ONLINE
 		/* (an online game: everything the Link's game has but the player's
@@ -1305,7 +1552,21 @@ void render_frame(
 		{
 			first_person_begun = FALSE;
 			first_person_weapon_render_update();
+			first_person_motion = NULL;
+			if (eye_moved[0] != 0.f || eye_moved[1] != 0.f || eye_moved[2] != 0.f)
+			{
+				/* (moved only: the eye's offset) */
+				for (int k = 0; k < 3; k++)
+				{
+					eye_motion.pivot[k] = 0.f;
+					eye_motion.move[k] = eye_moved[k];
+				}
+				eye_motion.turns = 0;
+				eye_motion.held_count = 0;
+				first_person_motion = &eye_motion;
+			}
 			first_person_weapon_draw();
+			first_person_motion = NULL;
 		}
 		/* the view's particles (the world's, if the first-person weapon did
 		not already; then the first-person ones) */
@@ -1408,7 +1669,10 @@ void render_frame_present(
 	{
 		/* START: the pause menu, over the frame (n64_game.c) */
 		extern void n64_game_pause_frame(void);
+		/* (a round's first frame: n64_game.c) */
+		extern void n64_game_round_frame(void);
 
+		n64_game_round_frame();
 		n64_game_pause_frame();
 	}
 	n64_render_frame_end();

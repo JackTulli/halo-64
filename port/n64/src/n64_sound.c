@@ -20,14 +20,17 @@ priority (mixer_ch_alloc: lower priority, quieter, older).
 
 The mixer is fed at the end of every frame (n64_sound_poll, from
 n64_render_frame_end) and between the game's ticks and views, in the menu
-and in games alike, so the audio never runs dry; with nothing playing it
-plays silence.
+and in games alike; with nothing playing it plays silence. A game's load
+(its map's read and its level's setup) feeds it nothing for seconds: the
+output ends on silence before it and starts again from silence after it
+(sound_end_on_silence).
 */
 
 #include <libdragon.h>
 #include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "n64.h"
@@ -35,6 +38,8 @@ plays silence.
 #define SOUND_RATE 22050
 /* SOUND QUALITY CRUNCHY's (n64_sound_set_crunchy) */
 #define CRUNCHY_RATE 11025
+/* the mixer's volume ramp (libdragon's MIXER_DECLICK_SAMPLES) */
+#define VOLUME_RAMP_SAMPLES 128
 /* the music: a stereo pair */
 #define MUSIC_CHANNEL 0
 #define LOOP_VERSIONS 3
@@ -43,6 +48,8 @@ plays silence.
 #define VOICE_COUNT 12
 /* a voice's highest pitch (its buffer is sized for it) */
 #define MAXIMUM_PITCH 2.0f
+/* a round's sounds fading in after its hold (n64_sound_hold) */
+#define HOLD_FADE_MS 40
 
 /* libdragon's (audio/wav64_internal.h): a wav64 file read from where an
 open file is (the bank's offset) */
@@ -51,6 +58,9 @@ wav64_t *wav64_loadfd(int fd, const char *debug_file_name, wav64_loadparms_t *pa
 static struct
 {
 	int ready;
+	/* a game's load begun: its first feed starts on silence
+	(sound_end_on_silence) */
+	int restart;
 	/* SOUND QUALITY: mixed at CRUNCHY_RATE (set before the sound is made) */
 	int crunchy;
 	/* the music: playing at all, past its start, the track streaming */
@@ -64,8 +74,11 @@ static struct
 	int bank;
 	unsigned long *offsets;
 	int file_count;
-	/* the game paused (n64_sound_pause): its voices silent */
+	/* its voices silent: bit 0 the game paused (n64_sound_pause), bit 1 a
+	round's start (n64_sound_hold) */
 	int paused;
+	/* the output samples still to fade in after a round's hold */
+	int fade;
 	struct
 	{
 		wav64_t *wav;
@@ -189,16 +202,70 @@ void n64_music_start(void)
 	music_play("rom:/music/title_in.wav64");
 }
 
+/* Before a game's load (n64_music_stop, as the game starts): the output
+ends on silence, what the mixer gives faded out over one buffer, then a
+buffer of silence. The load feeds the mixer nothing for seconds, and the
+audio interface runs dry at the end of what was queued; it used to run dry
+on a sample of the music's waveform, which a low thump seconds into the
+load, outside the emulator, followed (n64_sound_poll, after the load).
+What the interface outputs while dry is not documented: ending on silence
+makes it silence for each of its likely ways (the last sample held, zero,
+the last buffer again) */
+static void sound_end_on_silence(void)
+{
+	int length = audio_get_buffer_length();
+	short *buffer = audio_write_begin();
+
+	mixer_poll(buffer, length);
+	for (int i = 0; i < length; i++)
+	{
+		int gain = (length - 1 - i) * 32768 / length;
+
+		buffer[2 * i] = (short)(buffer[2 * i] * gain >> 15);
+		buffer[2 * i + 1] = (short)(buffer[2 * i + 1] * gain >> 15);
+	}
+	audio_write_end();
+	audio_write_silence();
+	sound.restart = 1;
+}
+
+/* (as a game starts, just before its load) */
 void n64_music_stop(void)
 {
 	if (!sound.music_on)
 		return;
 	sound.music_on = 0;
+	sound_end_on_silence();
 	if (sound.track)
 	{
 		mixer_ch_stop(MUSIC_CHANNEL);
 		wav64_close(sound.track);
 		sound.track = NULL;
+	}
+}
+
+/* A round's first output after its hold (n64_sound_hold): mixed here at
+once, so that it is done before it is queued, and faded in from silence to
+full over HOLD_FADE_MS. The whole output, not each voice: only the held
+voices are heard then, and libdragon's gain ramps (a voice's own fade)
+would add about 2.5 KB of code */
+static void sound_fade_in(void)
+{
+	int length = audio_get_buffer_length(), total = audio_get_frequency() * HOLD_FADE_MS / 1000;
+
+	while (sound.fade > 0 && audio_can_write())
+	{
+		short *buffer = audio_write_begin();
+
+		mixer_poll(buffer, length);
+		for (int i = 0; i < length && sound.fade > 0; i++, sound.fade--)
+		{
+			int gain = (total - sound.fade) * 32768 / total;
+
+			buffer[2 * i] = (short)(buffer[2 * i] * gain >> 15);
+			buffer[2 * i + 1] = (short)(buffer[2 * i + 1] * gain >> 15);
+		}
+		audio_write_end();
 	}
 }
 
@@ -229,6 +296,32 @@ void n64_sound_poll(void)
 	time sampled) */
 	if (n64_debug_flag("profile_sound"))
 		n64_profile_zone = 1;
+	/* The first feed after a game's load (where the thump was heard): the
+	output starts again from silence. In the emulator (ares) that feed
+	brought three things. The audio interface, run dry, starts on a buffer
+	as soon as it is queued, and mixer_try_play queues each one before the
+	RSP has mixed it: the interface played the buffer's old samples, the
+	menu's music from a turn of the ring back, until the mix landed (17-25
+	samples). The mix's first 128 samples held every sound started in the
+	load (up to 12 voices) at the volume its channel had in the last game,
+	through the mixer's volume ramp: the mixer's clock does not move in a
+	load, so the ramp ran there (peaks of 6,100-13,700 of 32,767, also where
+	a round's start holds its sounds silent). And the output stepped from
+	the music's last sample.
+	Now those 128 samples are mixed and dropped (into the first buffer,
+	then cleared) and every free buffer is filled with silence before the
+	mixer's: the buffers the mixer fills next have played silence */
+	if (sound.restart)
+	{
+		short *buffer = audio_write_begin();
+
+		sound.restart = 0;
+		mixer_poll(buffer, VOLUME_RAMP_SAMPLES);
+		memset(buffer, 0, audio_get_buffer_length() * 2 * sizeof(short));
+		audio_write_end();
+		while (audio_can_write())
+			audio_write_silence();
+	}
 	if (n64_debug_flag("debug_sound_level"))
 	{
 		/* (measuring: mixed here, synchronously, and the output's loudest
@@ -252,7 +345,14 @@ void n64_sound_poll(void)
 		}
 	}
 	else
-		mixer_try_play();
+	{
+		if (sound.fade)
+			sound_fade_in();
+		/* (and on only when the fade is queued: a buffer freed meanwhile
+		would take unfaded output before it) */
+		if (!sound.fade)
+			mixer_try_play();
+	}
 	n64_profile_zone = zone;
 	sound.poll_ticks += TICKS_READ() - start;
 }
@@ -395,6 +495,8 @@ long n64_voice_play(int file, float volume, float pan, float pitch, int priority
 			sound.voices[reuse].wav = wav;
 			sound.voices[reuse].file = old_file;
 			sound.voices[reuse].loop = old_loop;
+			sound.voices[slot].file = file;
+			sound.voices[slot].loop = loop;
 			sound.voices[reuse].generation++;
 		}
 		if (reuse < 0 && sound.voices[slot].wav)
@@ -473,12 +575,14 @@ void n64_voice_stop_all(void)
 		mixer_ch_stop(FIRST_VOICE + i);
 }
 
-/* The pause menu's: the voices go on playing (a looping sound where it
-was when the game goes on; a shot's sound runs out), unheard; a volume set
-meanwhile is kept for after */
-void n64_sound_pause(int paused)
+/* The voices silent for one reason more (quiet) or one less, and heard
+again when no reason is left: they go on playing (a looping sound where it
+was when they are heard again; a shot's sound runs out), unheard; a volume
+set meanwhile is kept for after */
+static void sound_quiet(int reason, int quiet)
 {
-	paused = paused != 0;
+	int paused = quiet ? sound.paused | reason : sound.paused & ~reason;
+
 	if (!sound.ready || paused == sound.paused)
 		return;
 	sound.paused = paused;
@@ -487,6 +591,35 @@ void n64_sound_pause(int paused)
 		if (sound.voices[i].wav)
 			voice_volume(i, sound.voices[i].volume, sound.voices[i].pan);
 	}
+}
+
+/* the pause menu's */
+void n64_sound_pause(int paused)
+{
+	sound_quiet(1, paused);
+}
+
+/* A round's start (port/n64/game/n64_game.c): from the round's beginning
+until its first frame is shown. The mixer is fed once after each game tick
+and at a frame's views and end; the held ticks can take longer than the
+audio one feed gives (130-160 ms each on Infinity with every vehicle, in the
+emulator (ares)), and the first frame reads every model in view between two
+feeds, so the audio ran dry there, again and again, while the round's first
+sounds (its vehicles, the map's ambience) played: a buzz just before the
+first picture. Now those sounds play on unheard until then, and the round
+is heard from its first picture.
+
+Heard again, they fade in over HOLD_FADE_MS (sound_fade_in): they go on
+from the middle of their waveforms (the map's ambience loops, an engine),
+and the mixer's own volume ramp (128 samples, 6 ms) brought them in from
+silence nearly at once: a small pop */
+void n64_sound_hold(int held)
+{
+	/* (when the hold is the last reason left: the pause menu's end is not
+	faded) */
+	if (!held && sound.ready && sound.paused == 2)
+		sound.fade = audio_get_frequency() * HOLD_FADE_MS / 1000;
+	sound_quiet(2, held);
 }
 
 void n64_sound_statistics(unsigned long *started, unsigned long *stolen, unsigned long *refused)

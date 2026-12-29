@@ -24,6 +24,7 @@ units" everything here is drawn in), already lit.
 #include <t3d/t3dmath.h>
 
 #include "n64.h"
+#include "n64_painted_sky.h"
 
 /* the screen: the game's 320x240, or the menu's 640x480 interlaced
 (n64_render_set_menu_display), or the game's in more detail (Settings: 3D
@@ -110,7 +111,7 @@ static filter_options_t wide_display_filters(int width, interlace_mode_t interla
 /* an object smaller than this on screen is drawn in its far version */
 #define FAR_PIXELS 24.0f
 #ifndef GUARD_BAND_SCALE
-#define GUARD_BAND_SCALE 4
+#define GUARD_BAND_SCALE N64_GUARD_BAND
 #endif
 
 enum
@@ -139,8 +140,11 @@ enum
 	/* Halo's water: untextured, one flat colour on its vertices, blended at
 	WATER_ALPHA (tools/n64/level.py) */
 	MATERIAL_WATER = 1024,
-	/* a model glow of one emitted colour (a teleporter's energy), drawn
-	translucent at GLOW_ALPHA (tools/n64/models.py glow_texture) */
+	/* a model glow of one emitted colour, drawn translucent at GLOW_ALPHA
+	(tools/n64/models.py glow_texture; a teleporter's field at ENERGY_ALPHA);
+	in the level, a teleporter's field: drawn as water is, at ENERGY_ALPHA,
+	its vertices' colour toward white by its texture (tools/n64/level.py
+	field_colour) */
 	MATERIAL_BLEND = 2048,
 	/* natural terrain whose colour map is in tiles, a batch's own with the
 	light baked in (tools/n64/terrain_tiles.py): drawn tile x (0.5 +
@@ -149,7 +153,35 @@ enum
 	/* a chicago water's falls (Damnation's and Timberland's waterfalls):
 	MATERIAL_WATER drawn at FALLS_ALPHA (tools/n64/level.py) */
 	MATERIAL_FALLS = 8192,
+	/* a texture that slides, at its rate in the file's slide table (Halo's
+	map animation "slide": a teleporter's field, a shield's noise, the falls'
+	streaks; slide_tile) */
+	MATERIAL_SLIDE = 16384,
+	/* a model glow that is a shield's energy (a stand's, a Jackal's): drawn at
+	SHIELD_ALPHA, not GLOW_ALPHA (tools/n64/level.py is_energy_shield) */
+	MATERIAL_SHIELD = 32768,
 };
+
+/* a sliding texture's record (MATERIAL_SLIDE): its rates, the tile's origin
+moving 1/32 texel a second in s and t. A level's or the models' file has
+slide_count of them, after its batches (a level's) or its segments (the
+models') */
+struct texture_slide
+{
+	int16_t texture, s_rate, t_rate, pad;
+};
+
+/* a panel that lies just in front of a wall (tools/n64/level_panels.py):
+drawn NEARER_LAYER(flags) layers nearer, a copy of its material with
+MATERIAL_NEARER times that added (draw_level). Its two bits are those of
+MATERIAL_CHANGE_COLOR and MATERIAL_GLOW, model flags no level material has */
+#define MATERIAL_NEARER 16
+#define MATERIAL_NEARER_LAYERS 0x30
+#define NEARER_LAYER(flags) (((flags) & MATERIAL_NEARER_LAYERS) >> 4)
+/* a nearer layer (MATERIAL_NEARER) in tiny3d's depth steps: the panels sit
+1/64 to 1/16 unit out, a fifth of a step 18 units away; each vertex's
+depth is rounded to a whole step, so one step was not always enough */
+#define NEARER_STEPS 2
 
 /* the water's opacity (MATERIAL_WATER) */
 #define WATER_ALPHA 128
@@ -158,6 +190,14 @@ shader's data); at WATER_ALPHA they were a thin veil */
 #define FALLS_ALPHA 179
 /* a translucent glow's (MATERIAL_BLEND) */
 #define GLOW_ALPHA 112
+/* a shield's (MATERIAL_SHIELD): Halo adds its light, brightest where its
+noise is; blended, at GLOW_ALPHA it read as smoke over dark walls */
+#define SHIELD_ALPHA 160
+/* a teleporter's field's (a sliding MATERIAL_BLEND that is not a shield): its
+texture's alpha is the noise over 0 to 1, its colour paler where the noise is
+strong (tools/n64/level.py FIELD_PALE): Halo adds it, which the blender cannot
+without wrapping past 255 */
+#define ENERGY_ALPHA 255
 
 /* ---------- the level file */
 
@@ -173,7 +213,7 @@ struct level_header
 	uint32_t indices_offset, indices_size;
 	/* the clusters' owners: BSP cluster indices (level_cluster) */
 	uint32_t owners_offset;
-	uint16_t owner_total, pad;
+	uint16_t owner_total, slide_count;
 	/* (version 5, a streamed level: its chunks, level_chunk) */
 	uint32_t stream_offset;
 };
@@ -245,6 +285,8 @@ struct level_batch
 static struct
 {
 	uint8_t *data;
+	/* (data in the maps' home: n64_map_held_take) */
+	uint8_t data_held;
 	struct level_header *header;
 	struct level_texture *textures;
 	struct level_material *materials;
@@ -263,6 +305,9 @@ static struct
 	cache (GEOMETRY_PLACE) and its region's emptying count when it was read
 	from the cartridge, or NONE */
 	uint32_t geometry_rom;
+	/* the level file in ROM, for a mark's look at a streamed level's panels
+	(mark_on_batch); 0 if not found */
+	uint32_t rom;
 	uint8_t *geometry_cache;
 	uint32_t *geometry_offsets, *index_sizes;
 	uint32_t geometry_used[GEOMETRY_REGIONS], geometry_emptied[GEOMETRY_REGIONS];
@@ -274,6 +319,25 @@ static struct
 	/* a view's batches in view, then in material order (draw_level) */
 	uint16_t *visible, *sorted;
 	uint16_t *material_starts;
+	/* a level with nearer panels (MATERIAL_NEARER): by material, the
+	material a nearer copy is drawn with (its own: -1), and the copies
+	drawn with a material as a list (first, next); NULL without any */
+	struct level_nearer *nearer;
+	/* and its batches drawn nearer, for the marks and the objects near
+	them (nearer_layer_met): their boxes in runs of NEARER_RUN, first the
+	runs' boxes, then the batches'; NULL without any (or without the
+	memory: every batch is tested, nearer_batch_count is the level's) */
+	struct nearer_box *nearer_boxes;
+	int nearer_batch_count, nearer_run_count;
+	/* the objects' last look-ups (object_nearer_layer), and their count
+	less one; NULL without */
+	struct nearer_cached *nearer_cache;
+	unsigned long nearer_cache_mask;
+	/* the frame's attachment trees (n64_render_object_tree), with the
+	cache; NULL without. The frame whose tree pass ran last, and the last
+	frame a table was full in */
+	struct nearer_trees *nearer_trees;
+	unsigned long nearer_trees_frame, nearer_trees_full;
 	/* each material's render mode and texture, recorded once without fog
 	and once with (set_material) */
 	rspq_block_t **material_blocks[2];
@@ -308,7 +372,77 @@ static struct
 	int stream_waiting, stream_waited;
 	int16_t *slot_chunk;
 	int16_t *chunk_slot;
+	/* (its sliding textures' rates, texture_slide: last, so that no
+	member before it moves) */
+	struct texture_slide *slides;
 } level;
+
+struct level_nearer
+{
+	int16_t base, first, next;
+};
+
+/* a queued object draw's batch number (flush_draws), and above it the
+object's nearer layer (object_nearer_layer) */
+#define QUEUED_BATCH 0x3FFF
+#define QUEUED_LAYER_SHIFT 14
+
+/* a nearer batch's box in N64 units and its layer; a run's (NEARER_RUN
+batches in the level's order): the box around theirs, their highest layer */
+#define NEARER_RUN 8
+
+struct nearer_box
+{
+	int16_t minimum[3], maximum[3];
+	uint16_t layer;
+	/* the batch's number (a run's: unused), for the marks (mark_on_batch) */
+	uint16_t batch;
+};
+
+/* a look-up's sphere and the layer found (radius -1: none), at the
+object's index in the game's object table (its key's low bits: the
+objects of a view rarely share one): NEARER_CACHE of them in a level of
+NEARER_CACHE_RUNS runs or more (Boarding Action, Chiron TL-34, Ice
+Fields), NEARER_CACHE_SMALL in the others (a few panels, but a look-up's
+own work is most of its cost: Blood Gulch's 4 panel batches cost 0.3 ms
+a frame at 4 players in the emulator without it) */
+#define NEARER_CACHE 128
+#define NEARER_CACHE_SMALL 32
+#define NEARER_CACHE_RUNS 4
+
+struct nearer_cached
+{
+	float center[3], radius;
+	unsigned long layer;
+};
+
+/* a frame's attachment trees (n64_render_object_tree), kept only on a
+level with nearer panels: each tree's highest layer met (key: the tree's
+root), and each object of a tree (key: the object's, value: its tree), at
+the key's low bits and the next free entries, an entry of an earlier
+frame free. NEARER_TREES trees that meet a panel (a few players and
+vehicles) and NEARER_TREE_OBJECTS objects of trees (two a player, a
+vehicle and its riders); with more, the frame's objects keep their own
+layers. A bit for each tree object's key's low 8 bits spares most other
+objects the look-up in the views */
+#define NEARER_TREES 32
+#define NEARER_TREE_OBJECTS 64
+
+struct nearer_slot
+{
+	unsigned long key, frame, value;
+};
+
+struct nearer_trees
+{
+	struct nearer_slot trees[NEARER_TREES], objects[NEARER_TREE_OBJECTS];
+	uint32_t marked[8];
+};
+
+/* whether a key's low 8 bits are marked in this frame's tree objects */
+#define NEARER_MARKED(trees, key) (((trees)->marked[((key) >> 5) & 7] >> ((key) & 31)) & 1)
+
+static void link_nearer_materials(void);
 
 struct level_group
 {
@@ -455,7 +589,7 @@ struct models_header
 	char magic[4];
 	uint32_t version;
 	uint16_t texture_count, model_count, region_count, permutation_count;
-	uint16_t geometry_count, batch_count, segment_count, pad;
+	uint16_t geometry_count, batch_count, segment_count, slide_count;
 	uint32_t textures_offset, models_offset, regions_offset, permutations_offset;
 	uint32_t geometries_offset, batches_offset, segments_offset;
 	uint32_t vertices_offset, indices_offset;
@@ -606,6 +740,9 @@ static struct
 	/* by batch: the batches alike from it on (RUN_LENGTH) and whether a run
 	starts there (RUN_HEAD) -- see mark_batch_runs */
 	uint8_t *runs;
+	/* (the sliding textures' rates, texture_slide: last, so that no member
+	before it moves) */
+	struct texture_slide *slides;
 } models;
 
 #define RUN_HEAD 0x80
@@ -666,6 +803,9 @@ static struct
 	/* the view's eye (world units) and how many pixels a unit at distance
 	one covers, for leaving out objects too small to see */
 	float eye[3], pixels_per_unit;
+	/* the eye its objects are culled from, and the drawn eye minus it
+	(n64_render_view_cull_eye; else the drawn eye and 0) */
+	float cull_eye[3], cull_shift[3];
 	color_t clear_color;
 	T3DMat4FP *matrices[FRAMES_IN_FLIGHT];
 	int matrix_count, matrix_room;
@@ -692,6 +832,12 @@ static struct
 	float aspect;
 	/* the views this frame (n64_render_set_view_count) */
 	int view_total;
+	/* the next frame's views in the game's 640x480 layout
+	(n64_render_set_view_bounds), and whether this frame's colour clear
+	was left out, and for which sky (CLEAR_BY_SPACE, CLEAR_BY_GRADIENT) */
+	short view_bounds[MAXIMUM_VIEWS][4];
+	int view_bounds_count;
+	int clear_left_out;
 	/* the draw distance and its fog (n64_render_set_fog) */
 	int fog;
 	color_t fog_color;
@@ -773,6 +919,58 @@ void n64_render_set_view_count(int count)
 	n64_particles_set_view_count(count);
 }
 
+void n64_render_set_view_bounds(const short *bounds, int count)
+{
+	renderer.view_bounds_count = count < 0 || count > MAXIMUM_VIEWS ? 0 : count;
+	for (int i = 0; i < renderer.view_bounds_count * 4; i++)
+		renderer.view_bounds[i / 4][i % 4] = bounds[i];
+}
+
+/* the frame's colour clear left out: each view's stars write every pixel
+of it (draw_space_sky); each view's sky gradient and a fill of the rows
+below its horizon do (draw_sky) */
+#define CLEAR_BY_SPACE 1
+#define CLEAR_BY_GRADIENT 2
+
+/* whether the views given for this frame (n64_render_set_view_bounds),
+placed as render_frame places them (n64_render_layout_scale_x, _y), cover
+the whole picture: inside it, none over another, their areas adding up to
+its area. Halo's layouts for one to four players all do (three: a half
+over two quarters); a layout that does not keeps its clear. full_width:
+whether every view is as wide as the picture (one and two views) */
+static int views_tile_picture(int *full_width)
+{
+	float scale_x = n64_render_layout_scale_x(), scale_y = n64_render_layout_scale_y();
+	short rects[MAXIMUM_VIEWS][4];
+	long area = 0;
+	int count = renderer.view_bounds_count;
+
+	*full_width = 0;
+	if (count < 1 || !renderer.surface)
+		return 0;
+	*full_width = 1;
+	for (int i = 0; i < count; i++)
+	{
+		short *r = rects[i];
+
+		r[0] = (short)(renderer.view_bounds[i][0] * scale_x);
+		r[1] = (short)(renderer.view_bounds[i][1] * scale_y);
+		r[2] = (short)(renderer.view_bounds[i][2] * scale_x);
+		r[3] = (short)(renderer.view_bounds[i][3] * scale_y);
+		if (r[0] < 0 || r[1] < 0 || r[2] > renderer.surface->width || r[3] > renderer.surface->height ||
+			r[2] <= r[0] || r[3] <= r[1])
+			return 0;
+		for (int j = 0; j < i; j++)
+		{
+			if (r[0] < rects[j][2] && rects[j][0] < r[2] && r[1] < rects[j][3] && rects[j][1] < r[3])
+				return 0;
+		}
+		area += (long)(r[2] - r[0]) * (r[3] - r[1]);
+		*full_width &= r[0] == 0 && r[2] == renderer.surface->width;
+	}
+	return area == (long)renderer.surface->width * renderer.surface->height;
+}
+
 void n64_render_set_fog(unsigned long rgb, float start, float end)
 {
 	/* (measuring, "debug_fog_test": 2 no fog, 3 fog far away) */
@@ -827,10 +1025,16 @@ static void sky_color_at(float degrees, float *rgb)
 sky's colour at their height (the eye's up is the world's, but for a
 vehicle's tilt). Below the horizon the frame is cleared to the fog's
 colour, the sky's at the horizon (the game's table: n64_render_game.c),
-so the level fades into it where it ends */
+so the level fades into it where it ends. In one and two views (as wide
+as the picture) the frame's clear is left out (CLEAR_BY_GRADIENT): the
+rows no strip draws are filled with that colour here, as the clear would
+have left them, a row more into the strips, which draw over it -- the
+same pixels; the fill-mode clear then writes only below the horizon, not
+again under the strips */
 #define SKY_STRIPS 12
 
 static int chunky_width(int width);
+static void clear_view_color(const struct n64_view *view);
 
 static void draw_sky(const struct n64_view *view)
 {
@@ -840,7 +1044,13 @@ static void draw_sky(const struct n64_view *view)
 	float rows[SKY_STRIPS + 1], degrees[SKY_STRIPS + 1], colors[SKY_STRIPS + 1][3];
 
 	if (!sky_set || !renderer.fog || renderer.pixels_per_unit <= 0.f)
+	{
+		/* (the frame's clear left out for a gradient that cannot be
+		drawn: the view cleared as the frame would have been) */
+		if (renderer.clear_left_out == CLEAR_BY_GRADIENT)
+			clear_view_color(view);
 		return;
+	}
 	for (int k = 0; k <= SKY_STRIPS; k++)
 	{
 		/* the row's direction: forward, and up by its distance from the
@@ -853,6 +1063,26 @@ static void draw_sky(const struct n64_view *view)
 		sky_color_at(degrees[k], colors[k]);
 	}
 	rdpq_mode_push();
+	if (renderer.clear_left_out == CLEAR_BY_GRADIENT)
+	{
+		/* each run of strips left out (below the horizon), filled */
+		rdpq_set_mode_fill(renderer.fog_color);
+		for (int k = 0; k < SKY_STRIPS;)
+		{
+			int end = k;
+
+			while (end < SKY_STRIPS && degrees[end] <= 0.f && degrees[end + 1] <= 0.f)
+				end++;
+			if (end > k)
+			{
+				int top = (int)floorf(rows[k]) - 1, bottom = (int)ceilf(rows[end]) + 1;
+
+				rdpq_fill_rectangle(view->x0, top < view->y0 ? view->y0 : top, view->x1,
+					bottom > view->y1 ? view->y1 : bottom);
+			}
+			k = end + 1;
+		}
+	}
 	rdpq_set_mode_standard();
 	rdpq_mode_combiner(RDPQ_COMBINER_SHADE);
 	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
@@ -869,6 +1099,760 @@ static void draw_sky(const struct n64_view *view)
 			continue;
 		rdpq_triangle(&TRIFMT_SHADE, v0, v1, v2);
 		rdpq_triangle(&TRIFMT_SHADE, v1, v3, v2);
+	}
+	rdpq_mode_pop();
+}
+
+/* a view's colour cleared as the frame's start clears the picture (when
+that clear was left out for a sky that cannot draw): a 1-cycle rectangle
+under the view's scissor, its colour the fill's (no dither, the coverage
+bit set), as clear_depth's narrow rectangle */
+static void clear_view_color(const struct n64_view *view)
+{
+	rdpq_mode_push();
+	rdpq_set_other_modes_raw(SOM_CYCLE_1 | SOM_RGBDITHER_NONE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP);
+	rdpq_set_combiner_raw(RDPQ_COMBINER_FLAT);
+	rdpq_set_prim_color(renderer.fog ? renderer.fog_color : renderer.clear_color);
+	rdpq_fill_rectangle(view->x0, view->y0, view->x1, view->y1);
+	rdpq_mode_pop();
+}
+
+/* ---------- a space map's sky (levels/<map>.sky, tools/n64/sky.py)
+
+Halo draws Boarding Action's and Derelict's sky model about the eye: a dome
+of stars, the planet Threshold, the moon Basis and a galaxy band. Here: the
+dome as one repeating star tile (its bands of rows side by side), screen-
+space rectangles across each view (copy mode: four pixels a clock, as the
+frame's clear), slid by the view's yaw and pitch; the other parts with
+their own geometry and small textures, projected with the camera's
+rotation alone (no depth test or write), in front of the
+stars, before the level: the galaxy (which Halo adds to what is behind it)
+blended over the stars by its texels' intensity, its colour on a ramp
+between two colours by the same intensity; Threshold and Basis each an
+opaque disc and a soft rim blended over what is behind it. The stars write
+every pixel of the view, so the frame's colour clear is left out where they
+cover every view (n64_render_set_view_bounds). Memory: the file, its sprites
+and recorded blocks, only on a map that has one, taken once the map's
+display is settled (the high and ultra detail buffers are made at the first
+frame) and only with room to spare. */
+
+/* a feature's flags (levels/<map>.sky):
+- the galaxy's soft blend: an intensity texture, I, as the blend's alpha,
+  the colour (ENV - PRIM) x I + PRIM: out = colour x I + behind x (1 - I);
+- a planet: an opaque disc (a polygon, its CI8 texture loaded in strips
+  that fit TMEM beside the palette, dithered), then its rim: rings of
+  corners about the disc, their colours and alphas Halo's bitmap's there
+  (a thin glow), blended over what is behind it. The rim's first ring is
+  the disc's outline: the same corners, so no crack opens between them */
+#define SPACE_GLOW 2
+#define SPACE_PLANET 4
+
+struct space_feature
+{
+	sprite_t *sprite;
+	int vertex_count, triangle_count, flags, width, height;
+	/* (SPACE_GLOW) the colour at intensity 0 (PRIM) and 1 (ENV) */
+	color_t low, high;
+	const float *vertices; /* x y z s t */
+	const uint8_t *triangles;
+	float center[3], cosine;
+	/* the vertices for tiny3d (uncached): position x SPACE_FIXED, uv; a
+	planet's disc: its outline's corners */
+	T3DVertPacked *pairs;
+	/* (SPACE_PLANET) its rings' count, its strips (u16 s0 t0 s1 t1, the
+	texels to load, and the count of the triangles that follow), and its
+	rim's corners: corner after corner (the first again at the end), each
+	ring's, with its colour */
+	int rings, strip_count;
+	const uint8_t *strips;
+	T3DVertPacked *rim;
+	/* recorded once: its texture, vertices and triangles; a planet's rim */
+	rspq_block_t *block, *rim_block;
+};
+
+/* the features' positions (the model's / 20,000: about 0.3 to 1.4) in
+tiny3d's 16 bits, and the radius (world units) the matrix puts them at,
+about the eye: inside the far plane, no depth tested or written, no fog */
+#define SPACE_FIXED 16384.f
+#define SPACE_RADIUS 30.f
+
+static struct
+{
+	int count;
+	color_t backdrop;
+	sprite_t *stars;
+	struct space_feature *features;
+	uint8_t *data;
+	/* a painted sky's header (the file is drawn from as it is), or NULL */
+	const struct painted_header *painted;
+	/* whether this view shows it, and the planes about its boxes there (the
+	batches' units; the near and the far one hold everything): draw_level's
+	walls past the fog's end */
+	int in_view;
+	T3DFrustum sight;
+	unsigned long bytes;
+	/* each view's matrix, a set a frame in flight (the RSP may still read
+	an earlier frame's while this one is built) */
+	T3DMat4FP *matrices;
+	/* recorded once: the stars' mode and texture (copy mode), the
+	features' modes (SPACE_MODE_*) */
+	rspq_block_t *stars_block, *modes[3];
+	/* the map whose sky is still to be loaded (space_sky_load_pending) */
+	char pending[32];
+} space;
+
+static void space_sky_unload(void)
+{
+	if (!space.data)
+		return;
+	rspq_wait();
+	for (int i = 0; space.features && i < space.count; i++)
+	{
+		if (space.features[i].sprite)
+			sprite_free(space.features[i].sprite);
+		if (space.features[i].pairs)
+			free_uncached(space.features[i].pairs);
+		if (space.features[i].rim)
+			free_uncached(space.features[i].rim);
+		if (space.features[i].block)
+			rspq_block_free(space.features[i].block);
+		if (space.features[i].rim_block)
+			rspq_block_free(space.features[i].rim_block);
+	}
+	if (space.stars_block)
+		rspq_block_free(space.stars_block);
+	for (int i = 0; i < 3; i++)
+	{
+		if (space.modes[i])
+			rspq_block_free(space.modes[i]);
+	}
+	if (space.stars)
+		sprite_free(space.stars);
+	if (space.matrices)
+		free_uncached(space.matrices);
+	free(space.features);
+	free(space.data);
+	memset(&space, 0, sizeof(space));
+}
+
+/* the features' modes: the galaxy's blend, a planet's disc, its rim */
+enum
+{
+	SPACE_MODE_GLOW,
+	SPACE_MODE_DISC,
+	SPACE_MODE_RIM
+};
+
+/* vertex v of a tiny3d pair array: a position (x SPACE_FIXED), texture
+coordinates (texels) and a colour (0xRRGGBBAA) */
+static void space_vertex(T3DVertPacked *pairs, int v, const float *x, float s, float t, uint32_t rgba)
+{
+	T3DVertPacked *pair = &pairs[v / 2];
+	int16_t *pos = v & 1 ? pair->posB : pair->posA;
+	int16_t *st = v & 1 ? pair->stB : pair->stA;
+
+	for (int k = 0; k < 3; k++)
+		pos[k] = (int16_t)(x[k] * SPACE_FIXED);
+	st[0] = (int16_t)(s * 32.f);
+	st[1] = (int16_t)(t * 32.f);
+	*(v & 1 ? &pair->normB : &pair->normA) = 0;
+	*(v & 1 ? &pair->rgbaB : &pair->rgbaA) = rgba;
+}
+
+/* a cone about its directions that holds these points (x y z, stride
+floats apart), for the views' culling */
+static void space_cone(struct space_feature *f, const float *points, int count, int stride)
+{
+	float sum[3] = {0, 0, 0}, length;
+
+	for (int v = 0; v < count; v++)
+	{
+		const float *x = points + v * stride;
+		float n = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+
+		for (int k = 0; k < 3; k++)
+			sum[k] += x[k] / n;
+	}
+	length = sqrtf(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+	for (int k = 0; k < 3; k++)
+		f->center[k] = length > 0.f ? sum[k] / length : 0.f;
+	f->cosine = 1.f;
+	for (int v = 0; v < count; v++)
+	{
+		const float *x = points + v * stride;
+		float n = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+		float c = (x[0] * f->center[0] + x[1] * f->center[1] + x[2] * f->center[2]) / n;
+
+		if (c < f->cosine)
+			f->cosine = c;
+	}
+}
+
+/* a planet's body (levels/<map>.sky, tools/n64/sky.py): its corners made
+on its quad's plane (O + u U + v V, u and v 0 to 1 over its bitmap): the
+disc's (its outline, with texture coordinates: texel k's value at k + 0.5,
+as Halo's) and the rim's (each ring's, with its colour); the cone that
+holds the outer ring. The body's end, or NULL when it does not fit or its
+strips or triangles do not fit the texture and the outline; without its
+texture, or memory for the corners, f->pairs or f->rim stays NULL (not
+drawn) */
+static uint8_t *space_planet_load(struct space_feature *f, uint8_t *p, const uint8_t *end)
+{
+	int corners = f->vertex_count, rings, total = 0;
+	const float *plane, *radius, *cs;
+	const uint8_t *colours, *strip, *triangle;
+	float outer[T3D_VERTEX_CACHE_SIZE * 3];
+
+	if (p + 4 > end)
+		return NULL;
+	rings = (p[0] << 8) | p[1];
+	f->strip_count = (p[2] << 8) | p[3];
+	plane = (const float *)(p + 4);
+	radius = plane + 9;
+	cs = radius + rings;
+	colours = (const uint8_t *)(cs + corners * 2);
+	f->strips = colours + rings * corners * 4;
+	triangle = f->strips + ((f->strip_count * 10 + 3) & ~3);
+	p = (uint8_t *)triangle + ((f->triangle_count * 3 + 3) & ~3);
+	if (p > end || rings < 2 || rings > T3D_VERTEX_CACHE_SIZE / 3 || corners < 3 || corners > T3D_VERTEX_CACHE_SIZE)
+		return NULL;
+	f->rings = rings;
+	/* (each strip inside the texture, its load within TMEM's 2 KB beside
+	the palette; every triangle's corners on the outline) */
+	strip = f->strips;
+	for (int s = 0; s < f->strip_count; s++, strip += 10)
+	{
+		int s0 = (strip[0] << 8) | strip[1], t0 = (strip[2] << 8) | strip[3];
+		int s1 = (strip[4] << 8) | strip[5], t1 = (strip[6] << 8) | strip[7];
+
+		if (s0 >= s1 || t0 >= t1 || s1 > f->width || t1 > f->height || ((s1 - s0 + 7) & ~7) * (t1 - t0) > 2048)
+			return NULL;
+		total += (strip[8] << 8) | strip[9];
+	}
+	if (total != f->triangle_count)
+		return NULL;
+	for (int t = 0; t < f->triangle_count * 3; t++)
+	{
+		if (triangle[t] >= corners)
+			return NULL;
+	}
+	f->triangles = triangle;
+	/* (its texture as the strips expect it, or the planet is not drawn) */
+	if (!f->sprite || sprite_get_format(f->sprite) != FMT_CI8 || f->sprite->width != f->width ||
+		f->sprite->height != f->height)
+		return p;
+	f->pairs = malloc_uncached(sizeof(T3DVertPacked) * ((corners + 1) / 2));
+	f->rim = malloc_uncached(sizeof(T3DVertPacked) * (((corners + 1) * rings + 1) / 2));
+	for (int k = 0; k <= corners; k++)
+	{
+		const float *d = cs + (k % corners) * 2;
+
+		for (int j = 0; j < rings; j++)
+		{
+			const uint8_t *c = colours + (j * corners + k % corners) * 4;
+			float u = 0.5f + radius[j] * d[0], v = 0.5f + radius[j] * d[1], x[3];
+
+			for (int q = 0; q < 3; q++)
+				x[q] = plane[q] + u * plane[3 + q] + v * plane[6 + q];
+			if (f->rim)
+				space_vertex(f->rim, k * rings + j, x, 0.f, 0.f,
+					((uint32_t)c[0] << 24) | ((uint32_t)c[1] << 16) | ((uint32_t)c[2] << 8) | c[3]);
+			if (j == 0 && k < corners && f->pairs)
+				space_vertex(f->pairs, k, x, u * f->width - 0.5f, v * f->height - 0.5f, 0xFFFFFFFF);
+			if (j == rings - 1 && k < corners)
+				memcpy(&outer[k * 3], x, sizeof(x));
+		}
+	}
+	space_cone(f, outer, corners, 3);
+	return p;
+}
+
+/* the painted sky just read into space.data: checked, its indices made
+tiny3d's; 0 when it cannot be drawn */
+static int painted_sky_load(long size)
+{
+	const struct painted_header *h = painted_sky_check(space.data, (uint32_t)size);
+	const struct painted_piece *piece;
+
+	if (!h || !(space.matrices = malloc_uncached(sizeof(T3DMat4FP) * FRAMES_IN_FLIGHT * MAXIMUM_VIEWS)))
+		return 0;
+	piece = (const struct painted_piece *)(space.data + h->pieces);
+	for (int i = 0; i < h->piece_count; i++, piece++)
+		t3d_indexbuffer_convert((int16_t *)(space.data + h->indices + piece->indices), piece->index_count);
+	/* (the RSP and the RDP read the file's corners, indices and texels) */
+	data_cache_hit_writeback(space.data, size);
+	space.painted = h;
+	return 1;
+}
+
+static void space_sky_load(const char *map_name)
+{
+	char path[64];
+	FILE *file;
+	long size;
+	uint8_t *p, *end;
+	unsigned long before = n64_heap_free();
+
+	space_sky_unload();
+	snprintf(path, sizeof(path), "rom:/levels/%s.sky", map_name);
+	file = fopen(path, "rb");
+	if (!file)
+		return;
+	fseek(file, 0, SEEK_END);
+	size = ftell(file);
+	fseek(file, 0, SEEK_SET);
+	/* (decoration: only with room to spare) */
+	if (size < 64 || n64_heap_free() < (unsigned long)size + 256 * 1024 ||
+		!(space.data = malloc(size)) || fread(space.data, 1, size, file) != (size_t)size ||
+		memcmp(space.data, "H64K", 4) || (!space.data[4] && space.data[5] < 2))
+	{
+		fclose(file);
+		free(space.data);
+		space.data = NULL;
+		debugf("n64: no space sky (%ld B, %lu KB free)\n", size, n64_heap_free() / 1024);
+		return;
+	}
+	fclose(file);
+	if (painted_sky_file(space.data))
+	{
+		if (!painted_sky_load(size))
+		{
+			space_sky_unload();
+			debugf("n64: no painted sky (%ld B, not drawable or no room)\n", size);
+			return;
+		}
+		space.bytes = before > n64_heap_free() ? before - n64_heap_free() : 0;
+		debugf("n64: painted sky %s: %d pieces, %d windows, %ld B file, %lu B of heap\n", map_name,
+			space.painted->piece_count, space.painted->window_count, size, space.bytes);
+		return;
+	}
+	space.count = (space.data[6] << 8) | space.data[7];
+	space.backdrop = RGBA32(space.data[9], space.data[10], space.data[11], 0xFF);
+	space.data[16 + 47] = 0;
+	space.stars = sprite_load((const char *)space.data + 16);
+	space.features = calloc(space.count ? space.count : 1, sizeof(struct space_feature));
+	if (!space.features)
+	{
+		space.count = 0;
+		space_sky_unload();
+		debugf("n64: no space sky (no room for its parts)\n");
+		return;
+	}
+	p = space.data + 64;
+	end = space.data + size;
+	for (int i = 0; i < space.count && space.features; i++)
+	{
+		struct space_feature *f = &space.features[i];
+
+		if (p + 68 > end)
+		{
+			space.count = i;
+			break;
+		}
+		p[47] = 0;
+		f->sprite = sprite_load((const char *)p);
+		f->vertex_count = (p[48] << 8) | p[49];
+		f->triangle_count = (p[50] << 8) | p[51];
+		f->flags = (p[52] << 8) | p[53];
+		f->width = (p[54] << 8) | p[55];
+		f->height = (p[56] << 8) | p[57];
+		f->low = RGBA32(p[61], p[62], p[63], 0xFF);
+		f->high = RGBA32(p[65], p[66], p[67], 0xFF);
+		p += 68;
+		if (f->flags & SPACE_PLANET)
+		{
+			if (!(p = space_planet_load(f, p, end)))
+			{
+				space.count = i;
+				break;
+			}
+			continue;
+		}
+		f->vertices = (const float *)p;
+		f->triangles = p + f->vertex_count * 20;
+		if (!(p = (uint8_t *)space_part_end(p, end, f->vertex_count, f->triangle_count)))
+		{
+			space.count = i;
+			break;
+		}
+		space_cone(f, f->vertices, f->vertex_count, 5);
+		f->pairs = malloc_uncached(sizeof(T3DVertPacked) * ((f->vertex_count + 1) / 2));
+		for (int v = 0; f->pairs && v < f->vertex_count; v++)
+		{
+			const float *x = f->vertices + v * 5;
+
+			space_vertex(f->pairs, v, x, x[3], x[4], 0xFFFFFFFF);
+		}
+	}
+	space.matrices = malloc_uncached(sizeof(T3DMat4FP) * FRAMES_IN_FLIGHT * MAXIMUM_VIEWS);
+	if (space.stars)
+	{
+		rspq_block_begin();
+		rdpq_set_mode_copy(false);
+		rdpq_sprite_upload(TILE0, space.stars, &(rdpq_texparms_t){.s.repeats = REPEAT_INFINITE,
+			.t.repeats = REPEAT_INFINITE});
+		space.stars_block = rspq_block_end();
+	}
+	rspq_block_begin();
+	rdpq_set_mode_standard();
+	rdpq_mode_combiner(RDPQ_COMBINER1((ENV, PRIM, TEX0, PRIM), (0, 0, 0, TEX0)));
+	rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
+	rdpq_mode_persp(true);
+	rdpq_mode_filter(FILTER_BILINEAR);
+	t3d_state_set_drawflags(T3D_FLAG_TEXTURED);
+	space.modes[SPACE_MODE_GLOW] = rspq_block_end();
+	rspq_block_begin();
+	rdpq_set_mode_standard();
+	rdpq_mode_combiner(RDPQ_COMBINER_TEX);
+	rdpq_mode_tlut(TLUT_RGBA16);
+	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
+	rdpq_mode_persp(true);
+	rdpq_mode_filter(FILTER_BILINEAR);
+	t3d_state_set_drawflags(T3D_FLAG_TEXTURED);
+	space.modes[SPACE_MODE_DISC] = rspq_block_end();
+	rspq_block_begin();
+	rdpq_set_mode_standard();
+	rdpq_mode_combiner(RDPQ_COMBINER_SHADE);
+	rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
+	t3d_state_set_drawflags(T3D_FLAG_SHADED);
+	space.modes[SPACE_MODE_RIM] = rspq_block_end();
+	for (int i = 0; i < space.count && space.features; i++)
+	{
+		struct space_feature *f = &space.features[i];
+
+		if (!f->sprite || !f->pairs)
+			continue;
+		if (f->flags & SPACE_PLANET)
+		{
+			/* the disc: its palette, its outline's corners, then each strip's
+			texels and triangles; the rim: its corners a few columns at a time
+			(an even count of corners to each load's start: tiny3d loads
+			pairs), each column with the next by two triangles a ring.
+			tiny3d's triangles are synced after each strip and each load's
+			triangles: before rdpq's next texture load, and before tiny3d's
+			next vertex load (a clipped triangle swaps in tiny3d's clipping
+			code, which stays until the sync) */
+			surface_t surface = sprite_get_pixels(f->sprite);
+			const uint8_t *strip = f->strips, *triangle = f->triangles;
+			int columns = (T3D_VERTEX_CACHE_SIZE / f->rings - 1) & ~1;
+
+			if (!f->rim)
+				continue;
+			rspq_block_begin();
+			rdpq_tex_upload_tlut(sprite_get_palette(f->sprite), 0, 256);
+			t3d_vert_load(f->pairs, 0, f->vertex_count);
+			for (int s = 0; s < f->strip_count; s++, strip += 10)
+			{
+				int count = (strip[8] << 8) | strip[9];
+
+				rdpq_tex_upload_sub(TILE0, &surface, NULL, (strip[0] << 8) | strip[1], (strip[2] << 8) | strip[3],
+					(strip[4] << 8) | strip[5], (strip[6] << 8) | strip[7]);
+				for (int t = 0; t < count; t++, triangle += 3)
+					t3d_tri_draw(triangle[0], triangle[1], triangle[2]);
+				t3d_tri_sync();
+			}
+			f->block = rspq_block_end();
+			rspq_block_begin();
+			for (int k = 0; k < f->vertex_count; k += columns)
+			{
+				int last = k + columns < f->vertex_count ? k + columns : f->vertex_count;
+
+				t3d_vert_load(f->rim + k * f->rings / 2, 0, (last - k + 1) * f->rings);
+				for (int c = 0; c < last - k; c++)
+				{
+					for (int j = 0; j + 1 < f->rings; j++)
+					{
+						int a = c * f->rings + j, b = a + f->rings;
+
+						t3d_tri_draw(a, b, b + 1);
+						t3d_tri_draw(a, b + 1, a + 1);
+					}
+				}
+				t3d_tri_sync();
+			}
+			f->rim_block = rspq_block_end();
+			continue;
+		}
+		rspq_block_begin();
+		if (f->flags & SPACE_GLOW)
+		{
+			/* (PRIM: the models that use it set it again; ENV: the
+			level's white after the sky) */
+			rdpq_set_prim_color(f->low);
+			rdpq_set_env_color(f->high);
+		}
+		rdpq_sprite_upload(TILE0, f->sprite, NULL);
+		t3d_vert_load(f->pairs, 0, f->vertex_count);
+		for (int t = 0; t < f->triangle_count; t++)
+			t3d_tri_draw(f->triangles[t * 3], f->triangles[t * 3 + 1], f->triangles[t * 3 + 2]);
+		t3d_tri_sync();
+		f->block = rspq_block_end();
+	}
+	space.bytes = before > n64_heap_free() ? before - n64_heap_free() : 0;
+	debugf("n64: space sky %s: %d features, %ld B file, %lu B of heap\n", map_name, space.count, size, space.bytes);
+}
+
+/* the sky asked for at the level's load, loaded at the first frame whose
+display is settled (n64_render_frame_begin, before the frame's commands) */
+static void space_sky_load_pending(void)
+{
+	char map_name[sizeof(space.pending)];
+
+	if (!space.pending[0])
+		return;
+	memcpy(map_name, space.pending, sizeof(map_name));
+	space.pending[0] = 0;
+	space_sky_load(map_name);
+}
+
+/* whether the space sky's stars will write every pixel of each view */
+static int space_sky_covers(void)
+{
+	return space.data && space.stars_block;
+}
+
+/* the sky's parts about the eye: its position, the camera's turn (tiny3d's
+camera matrix, under it on the stack) */
+static void space_sky_push(void)
+{
+	T3DMat4FP *matrix = &space.matrices[(renderer.frame_index % FRAMES_IN_FLIGHT) * MAXIMUM_VIEWS +
+		(renderer.view_count - 1 < 0 ? 0 : renderer.view_count - 1) % MAXIMUM_VIEWS];
+	float scale = SPACE_RADIUS * WORLD_SCALE / SPACE_FIXED;
+	float scales[3] = {scale, scale, scale}, turn[3] = {0.f, 0.f, 0.f};
+	float at[3] = {renderer.eye[0] * WORLD_SCALE, renderer.eye[1] * WORLD_SCALE, renderer.eye[2] * WORLD_SCALE};
+
+	t3d_mat4fp_from_srt_euler(matrix, scales, turn, at);
+	t3d_matrix_push(matrix);
+}
+
+/* ---------- a planet's sky (levels/<map>.sky, n64_painted_sky.h)
+
+Halo's sky model of a clear afternoon: a dome, Threshold, Basis, the ring
+and the clouds, one blended over another. Here nothing is blended: the
+converter works out what Halo's layers come to in each direction, and cuts
+that into opaque pieces (Threshold, Basis and the ring over the dome), each
+drawn in one RDP cycle, without depth: its corners' colours, and a 4-bit
+texture that takes them toward one colour. It is drawn before the level, in
+the boxes of the view where the map's windows show the sky (the level then
+covers what is not window), so that a view without a window in sight costs a
+few tests. */
+
+#define PAINTED_SKY_MODE (SOM_CYCLE_1 | SOM_TEXTURE_PERSP | SOM_SAMPLE_BILINEAR | SOM_TF0_RGB | SOM_TF1_RGB | \
+	SOM_RGBDITHER_SQUARE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP)
+
+/* a painted sky's texture, or its part, into TMEM, and its full texels'
+colour */
+static void painted_sky_texture(const struct painted_texture *texture)
+{
+	uint8_t *texels = space.data + space.painted->texels + texture->texels;
+	struct painted_tile tile = painted_texture_tile(texture);
+
+	rdpq_set_texture_image_raw(0, PhysicalAddr(texels), FMT_I8, texture->stride, texture->height);
+	rdpq_set_tile(TILE1, FMT_I8, 0, tile.pitch, NULL);
+	rdpq_load_tile(TILE1, tile.load_first, 0, tile.load_end, texture->height);
+	rdpq_set_tile(TILE0, FMT_I4, 0, tile.pitch, NULL);
+	rdpq_set_tile_size(TILE0, tile.first, 0, tile.end, texture->height);
+	rdpq_set_env_color(RGBA32(texture->red, texture->green, texture->blue, 0xFF));
+}
+
+static void draw_painted_sky(const struct n64_view *view)
+{
+	const struct painted_header *h = space.painted;
+	const struct painted_piece *pieces = (const struct painted_piece *)(space.data + h->pieces);
+	const struct painted_texture *textures = (const struct painted_texture *)(space.data + h->textures);
+	int width = chunky_width(view->x1 - view->x0), count;
+	struct painted_view v = {
+		.scale_x = renderer.pixels_per_unit * width / ((view->y1 - view->y0) * renderer.aspect),
+		.scale_y = renderer.pixels_per_unit,
+		.x0 = view->x0, .y0 = view->y0, .x1 = view->x0 + width, .y1 = view->y1,
+		.clusters = view->visible_clusters, .cluster_count = view->cluster_count,
+	};
+	struct painted_box boxes[PAINTED_BOXES];
+	int pushed = 0;
+
+	memcpy(v.eye, renderer.eye, sizeof(v.eye));
+	memcpy(v.right, renderer.right, sizeof(v.right));
+	memcpy(v.up, renderer.up, sizeof(v.up));
+	memcpy(v.forward, renderer.forward, sizeof(v.forward));
+	count = painted_sky_boxes(h, &v, boxes);
+	if (!count)
+		return;
+	space.in_view = 1;
+	painted_boxes_planes(&v, boxes, count, WORLD_SCALE, (float (*)[4])space.sight.planes);
+	space.sight.planes[4] = space.sight.planes[5] = (T3DVec4){{0.f, 0.f, 0.f, 1.f}};
+	rdpq_mode_push();
+	rdpq_set_other_modes_raw(PAINTED_SKY_MODE);
+	for (int b = 0; b < count; b++)
+	{
+		float cone[5], sides[4][4];
+		int covered, loaded = -2;
+
+		painted_box_cone(&v, &boxes[b], cone);
+		/* (half a pixel wider: the RSP rounds a corner's place to a quarter) */
+		painted_box_sides(&v, &boxes[b], 0.5f, sides);
+		covered = painted_cone_inside(h->cover, cone);
+		rdpq_set_scissor(boxes[b].x0, boxes[b].y0, boxes[b].x1, boxes[b].y1);
+		for (int i = 0; i < h->piece_count; i++)
+		{
+			const struct painted_piece *piece = &pieces[i];
+			const uint8_t *corners = space.data + h->vertices + piece->vertices;
+
+			if ((covered && piece->is_dome) || !painted_cones_meet(piece->cone, cone) ||
+				painted_piece_beside((const int16_t *)corners, piece->outline_count, sides))
+				continue;
+			if (piece->texture != loaded)
+			{
+				/* (tiny3d's setting last: each change between rdpq's
+				commands and tiny3d's has the RSP swap code) */
+				if (piece->texture < 0)
+					rdpq_set_combiner_raw(RDPQ_COMBINER_SHADE);
+				else
+				{
+					if (loaded < 0)
+						rdpq_set_combiner_raw(RDPQ_COMBINER1((ENV, SHADE, TEX0, SHADE), (0, 0, 0, SHADE)));
+					painted_sky_texture(&textures[piece->texture]);
+				}
+				if (loaded < 0 || piece->texture < 0)
+					t3d_state_set_drawflags(T3D_FLAG_SHADED | (piece->texture < 0 ? 0 : T3D_FLAG_TEXTURED));
+				if (!pushed)
+					space_sky_push();
+				pushed = 1;
+				loaded = piece->texture;
+			}
+			t3d_vert_load((T3DVertPacked *)corners, 0, piece->vertex_count);
+			t3d_tri_draw_strip_and_sync((int16_t *)(space.data + h->indices + piece->indices), piece->index_count);
+		}
+	}
+	if (pushed)
+		t3d_matrix_pop(1);
+	rdpq_set_scissor(v.x0, v.y0, v.x1, v.y1);
+	rdpq_mode_pop();
+}
+
+static void draw_space_sky(const struct n64_view *view)
+{
+	int width, x0, y0, x1, y1;
+	float fh, fv, th, tv;
+
+	space.in_view = 0;
+	if (!space.data || renderer.pixels_per_unit <= 0.f)
+	{
+		/* (the frame's clear left out for these stars, which cannot be
+		drawn: the view cleared as the frame would have been) */
+		if (renderer.clear_left_out == CLEAR_BY_SPACE)
+			clear_view_color(view);
+		return;
+	}
+	if (space.painted)
+	{
+		draw_painted_sky(view);
+		return;
+	}
+	width = chunky_width(view->x1 - view->x0);
+	x0 = view->x0, y0 = view->y0, x1 = view->x0 + width, y1 = view->y1;
+	tv = tanf(renderer.fov * 0.5f);
+	th = tv * renderer.aspect;
+	fv = (y1 - y0) * 0.5f / tv;
+	fh = width * 0.5f / th;
+	rdpq_mode_push();
+	if (space.stars_block)
+	{
+		/* the stars slid by the view's yaw and pitch: at the view's middle
+		they move as the sky would (no turn about the view's axis: at a
+		steep pitch, the stars slide where Halo's would turn) */
+		float yaw = atan2f(renderer.forward[1], renderer.forward[0]);
+		float sine = renderer.forward[2] > 1.f ? 1.f : renderer.forward[2] < -1.f ? -1.f : renderer.forward[2];
+		float pitch = asinf(sine);
+		/* (the tile is the stars' bands of rows side by side: each band of
+		rows on the sky, one rectangle across the view, starts at its own
+		place in the tile, from a fixed hash of the band's number, so no
+		grid of repeats shows; the RDP still writes each line once) */
+		/* (the tile's sides are powers of two, as its repeating upload
+		needs: masks, not divisions, in the loop) */
+		/* (column c of the view takes the tile's place -yaw x fh + c: the
+		sky's turn there is yaw - c / fh. A full turn is 2 pi fh pixels,
+		not a whole number of tiles, so where atan2f's yaw jumps by a full
+		turn, at 180 degrees, the field would jump. Instead the columns
+		whose turn is past -180 degrees use texture coordinates shifted by
+		one full turn: the field slides on without a jump, and only along
+		that one line on the sky do the stars meet unmatched, which a
+		random field hides) */
+		int width_mask = space.stars->width - 1, band = space.stars->height;
+		int s = (int)floorf(-yaw * fh), row = (int)floorf(-pitch * fv);
+		int s_past = (int)floorf(-yaw * fh - 6.2831853f * fh);
+		float past = (yaw + 3.14159265f) * fh;
+		int cut = past < (float)width ? (int)floorf(past) + 1 : width;
+		int at = row & (band - 1), number = (row - at) / band;
+
+		if (cut < 0)
+			cut = 0;
+		rspq_block_run(space.stars_block);
+		for (int y = y0; y < y1; number++)
+		{
+			int next = y + band - at < y1 ? y + band - at : y1;
+			uint32_t mix = (uint32_t)number * 0x9E3779B1u;
+			int offset;
+
+			mix ^= mix >> 15;
+			mix *= 0x2C1B3C6Du;
+			mix ^= mix >> 12;
+			offset = (int)(mix & (uint32_t)width_mask);
+			if (cut > 0)
+				rdpq_texture_rectangle(TILE0, x0, y, x0 + cut, next, (s + offset) & width_mask, at);
+			if (cut < width)
+				rdpq_texture_rectangle(TILE0, x0 + cut, y, x1, next, (s_past + cut + offset) & width_mask, at);
+			y = next;
+			at = 0;
+		}
+	}
+	if (space.count)
+	{
+		float view_cosine = 1.f / sqrtf(1.f + th * th + tv * tv);
+		float view_sine = sqrtf(1.f - view_cosine * view_cosine);
+		int begun = 0, mode = -1, fog_off = 0;
+
+		for (int i = 0; i < space.count && space.matrices && space.modes[0] && space.modes[1] && space.modes[2]; i++)
+		{
+			struct space_feature *f = &space.features[i];
+			float c = f->center[0] * renderer.forward[0] + f->center[1] * renderer.forward[1] +
+				f->center[2] * renderer.forward[2];
+			float fs = sqrtf(f->cosine < 1.f ? 1.f - f->cosine * f->cosine : 0.f);
+
+			/* (in view when the angle to its middle is under its cone's
+			and the view's half angles together: cos(a) > cos(b + v)) */
+			if (!f->block || c < f->cosine * view_cosine - fs * view_sine)
+				continue;
+			if (!begun)
+			{
+				space_sky_push();
+				begun = 1;
+			}
+			if (mode != (f->flags & SPACE_PLANET ? SPACE_MODE_DISC : SPACE_MODE_GLOW))
+			{
+				mode = f->flags & SPACE_PLANET ? SPACE_MODE_DISC : SPACE_MODE_GLOW;
+				rspq_block_run(space.modes[mode]);
+			}
+			rspq_block_run(f->block);
+			if (f->rim_block)
+			{
+				/* (the rim's alpha is its corners': tiny3d's fog would
+				write its own into the shade's alpha) */
+				if (renderer.fog && !fog_off)
+				{
+					t3d_fog_set_enabled(false);
+					fog_off = 1;
+				}
+				mode = SPACE_MODE_RIM;
+				rspq_block_run(space.modes[mode]);
+				rspq_block_run(f->rim_block);
+			}
+		}
+		if (begun)
+			t3d_matrix_pop(1);
+		if (fog_off)
+			t3d_fog_set_enabled(true);
 	}
 	rdpq_mode_pop();
 }
@@ -900,6 +1884,34 @@ static int chunky_width(int width)
 void n64_render_show_counter(int on)
 {
 	renderer.hide_counter = !on;
+}
+
+/* (draw_counter's, each frame: the line below its last line, 0 when it is
+hidden) */
+static int counter_bottom;
+
+int n64_render_counter_bottom(void)
+{
+	return counter_bottom;
+}
+
+/* (set by a pause screen, cleared each frame by draw_crosshairs; whether a
+pause screen covers this frame, set by the game before its views are drawn) */
+static int pause_covers, pause_covered;
+
+void n64_render_pause_covers(void)
+{
+	pause_covers = 1;
+}
+
+void n64_render_set_pause_covered(int on)
+{
+	pause_covered = on != 0;
+}
+
+int n64_render_pause_covered(void)
+{
+	return pause_covered;
 }
 
 /* chunky mode: a view's 3D is drawn into the left half of its rectangle,
@@ -1237,7 +2249,7 @@ them. What is taken is kept even if it is less than count: display_init
 takes its buffers from it first, and a z-buffer still missing has
 game_display_init's other routes (the maps' home). Nothing is taken when
 the heap's chunks do not add up (n64_heap_pieces -1) */
-static void game_room_take(int count)
+static __attribute__((cold, noinline)) void game_room_take(int count)
 {
 	unsigned long sizes[16];
 	void *spare[GAME_ROOM_SPARES];
@@ -1303,6 +2315,109 @@ static void game_room_take(int count)
 		free(spare[--spares]);
 }
 
+/* The z-buffer in other 1 MB RDRAM banks than the colour buffers the RDP
+draws the 3D into. The RDP reads and writes the z-buffer between its reads
+and writes of the colour buffer, pixel by pixel. RDRAM keeps one row open in
+each bank. With both buffers in one bank, each switch between them opens a
+row again; in two banks each keeps its row.
+
+The z-buffer is first made where it always was. If it shares no bank with
+the colour buffers, it stays there. Else it is moved only where the heap
+loses no free byte by it:
+- It may have been made in the maps' home. The home is the block reserved
+  at boot for a map's image (n64_game.c); the display may borrow its free
+  part. Such a z-buffer moves to the first 1 MB bank start above its own
+  bank that the colour buffers do not touch. It moves only if it fits there
+  before the end of the home's free part. The home is not heap, and nothing
+  else uses its free part while the display is there.
+- If it was made on the heap, it moves to a block taken from the top of the
+  heap's room with sbrk_top, under the game's stack (libdragon's display
+  takes its own z-buffer from there too). The move is kept only if the heap,
+  with the old z-buffer freed, has as many free bytes as before, and a block
+  for malloc to give either as large as before or of ZBUF_KEEP_LARGEST (1
+  MB) at least (n64_heap_if_freed counts newlib's page and trim rules). The
+  condition that preserves the largest block holds when the old z-buffer
+  lay next to malloc's top chunk and its pages go back to the room. The 1
+  MB condition accepts a smaller largest block, still of 1 MB or more: the
+  old z-buffer's hole may stay apart from it.
+  The free total does not shrink, but the heap's layout changes, and as
+  with any layout change a later request is not proved to fit where it
+  fitted before. This trade was chosen from measurements in the emulator
+  (ares): on the maps where the 1 MB condition moves the z-buffer, the
+  largest block left is over 1.1 MB larger than what the game took from
+  the heap later in a short scene, and the lowest free heap matched the one
+  without the move within the 3-6 KB that two runs differ by where nothing
+  moves. On a map whose largest block is under 1 MB the 1 MB condition does
+  not apply.
+- Otherwise it stays: no room, a smaller heap, a smaller largest block
+  under 1 MB, or the display made in the room's blocks (game_room: heap
+  blocks the renderer holds for the display when the heap is tight, also
+  when a try at more detail found no room and the display is made again). So
+  it stays on the PC Expansion's Infinity and Custom Edition's Yoyorast
+  Island.
+The RDP does the same work; only the z-buffer's address changes.
+
+A z-buffer taken from the heap's top lies at or above libdragon's __heap_top
+(the heap's chunks and the maps' home lie below it). zbuf_free gives it back
+to the top when the display has no room blocks; it must then be the last
+block taken from the top. A z-buffer in the room's blocks stays with them,
+even if they came from the top, and goes back with them */
+extern char *__heap_top;
+#define ZBUF_KEEP_LARGEST (1024UL * 1024)
+#define ZBUF_BYTES (320UL * 240 * 2)
+
+static __attribute__((cold, noinline)) void zbuf_free(void)
+{
+	uint8_t *zbuf = game_zbuf.buffer ? CachedAddr(game_zbuf.buffer) : NULL;
+
+	if (zbuf && zbuf >= (uint8_t *)__heap_top && !game_room_count)
+	{
+		if (zbuf != (uint8_t *)__heap_top)
+			n64_fatal("z-buffer not at the heap's top");
+		sbrk_top(-(int)ZBUF_BYTES);
+	}
+	else if (zbuf)
+		surface_free(&game_zbuf);
+	game_zbuf = (surface_t){0};
+}
+
+static __attribute__((cold, noinline)) void zbuf_apart(unsigned colour, int heap_too)
+{
+	unsigned long home_size, total, largest, total_after, largest_after;
+	uint8_t *zbuf = game_zbuf.buffer ? CachedAddr(game_zbuf.buffer) : NULL, *home, *at;
+
+	if (!zbuf || !(n64_rdram_banks(zbuf, ZBUF_BYTES) & colour))
+		return;
+	if (n64_display_home_has(zbuf))
+	{
+		/* (the bank starts above its own) */
+		home = n64_map_home_free_part(&home_size);
+		at = (uint8_t *)(((uintptr_t)zbuf | 0xFFFFF) + 1);
+		while (home && at + ZBUF_BYTES <= home + home_size && n64_rdram_banks(at, ZBUF_BYTES) & colour)
+			at += 1 << 20;
+		if (!home || at + ZBUF_BYTES > home + home_size)
+			return;
+	}
+	else
+	{
+		if (!heap_too || !(total = n64_heap_if_freed(NULL, &largest)) || (at = sbrk_top((int)ZBUF_BYTES)) == (void *)-1)
+			return;
+		total_after = n64_heap_if_freed(zbuf, &largest_after);
+		/* (at a 64-byte place, as surface_alloc's: the top is, its blocks
+		being whole surfaces and the game's stack; if not, kept where it is) */
+		if ((uintptr_t)at & 63 || n64_rdram_banks(at, ZBUF_BYTES) & colour || total_after < total ||
+			(largest_after < largest && largest_after < ZBUF_KEEP_LARGEST))
+		{
+			sbrk_top(-(int)ZBUF_BYTES);
+			return;
+		}
+	}
+	/* (freeing a surface in the home is nothing) */
+	surface_free(&game_zbuf);
+	data_cache_hit_invalidate(at, ZBUF_BYTES);
+	game_zbuf = surface_make_linear(UncachedAddr(at), FMT_RGBA16, 320, 240);
+}
+
 /* The game's display, and its z-buffer made right after its three buffers,
 in the same place (the menu keeps that place for them: GAME_DISPLAY_BYTES).
 libdragon's display_get_zbuf took it from the heap's top or, failing that,
@@ -1311,12 +2426,13 @@ the loading frame after the menu, drawn while the menu's things (its logo,
 its scene) were still in memory, cleared and drew its depth over the first
 150 KB of RAM, the game's code (every map then crashed in the first
 function it ran from there, bipeds_dispose_from_old_map) */
-static void game_display_init(void)
+static __attribute__((cold, noinline)) void game_display_init(void)
 {
 	static int first = 1;
 	unsigned long available;
 	void *home = n64_map_home_free_part(&available);
 	int buffers = available == 0 ? 2 : 3;
+	unsigned colour;
 	if (game_room_count)
 	{
 		n64_display_set_room(game_room, game_room_sizes, game_room_whole, game_room_count);
@@ -1327,14 +2443,17 @@ static void game_display_init(void)
 		n64_display_lend(home, available);
 		home_in_use = 1;
 	}
+	n64_surface_banks = 0;
 	display_init(RESOLUTION_320x240, DEPTH_16_BPP, buffers, GAMMA_NONE, display_filters());
-	if (game_zbuf.buffer)
-		surface_free(&game_zbuf);
+	colour = n64_surface_banks;
+	zbuf_free();
 	game_zbuf = surface_alloc(FMT_RGBA16, 320, 240);
 	n64_display_lend(NULL, 0);
 	n64_display_lend_room(0);
 	if (!game_zbuf.buffer)
 		game_zbuf = game_zbuf_made_room();
+	/* (not out of the room's blocks: those are lent and given back as one) */
+	zbuf_apart(colour, !game_room_count);
 	first = 0;
 	screen_width = 320;
 	screen_height = 240;
@@ -1343,7 +2462,7 @@ static void game_display_init(void)
 }
 
 /* the display closed, the game's z-buffer with it */
-static void game_display_close(void)
+static __attribute__((cold, noinline)) void game_display_close(void)
 {
 	/* (display_close with the CPU's interrupts off: libdragon's
 	vi_wait_vblank, with which display_close waits for the blanked picture
@@ -1360,9 +2479,7 @@ static void game_display_close(void)
 	disable_interrupts();
 	display_close();
 	enable_interrupts();
-	if (game_zbuf.buffer)
-		surface_free(&game_zbuf);
-	game_zbuf = (surface_t){0};
+	zbuf_free();
 	if (hud3d.buffer)
 		surface_free(&hud3d);
 	hud3d = (surface_t){0};
@@ -1400,6 +2517,79 @@ void n64_render_finish_map_image(void)
 	display_mode = DISPLAY_GAME;
 }
 
+/* The menu's frames at a steady pace. A frame was shown as soon as the RDP
+finished it; where the menu's frames take a little more than two fields at
+times, they were shown for two fields, then for three or four, and the
+title's panning scene moved unevenly: the camera's place is taken at each
+frame's start, so a frame shown a field pair late stood off its place by a
+field pair's motion. Now each menu frame is shown menu_pace.period fields
+after the frame before it, not sooner: by the RDP's end (rdpq_detach_cb) or
+by the field's interrupt, whichever comes later. The period is two fields;
+four after a frame that was shown for three or four (the frames do not fit
+two fields), back to two after MENU_PACE_GOOD frames in a row whose work
+(the frame's start to the RDP's end) fitted in two fields with more than 5 ms
+to spare. With two
+buffers the next frame's display_get waits for this one to be shown anyway,
+so a held frame costs no drawing time */
+#define MENU_PACE_GOOD 90
+static struct
+{
+	/* (fields counted by the VI handler; the field from which the held
+	frame may be shown; the frame the RDP has finished, held) */
+	volatile unsigned long fields, show_at, work_us;
+	surface_t *volatile held;
+	unsigned long start_field, fit_us;
+	unsigned long long start_ticks;
+	int period, good, installed;
+} menu_pace;
+
+static void menu_pace_field(void *unused)
+{
+	(void)unused;
+	menu_pace.fields++;
+	if (menu_pace.held && (long)(menu_pace.fields - menu_pace.show_at) >= 0)
+	{
+		surface_t *surface = menu_pace.held;
+
+		menu_pace.held = NULL;
+		display_show(surface);
+	}
+}
+
+static void menu_pace_rdp_done(void *surface)
+{
+	menu_pace.work_us = (unsigned long)TICKS_TO_US(get_ticks() - menu_pace.start_ticks);
+	if ((long)(menu_pace.fields - menu_pace.show_at) >= 0)
+		display_show(surface);
+	else
+		menu_pace.held = surface;
+}
+
+/* (at a menu frame's start: the period, from how long the frame before was
+shown) */
+static void menu_pace_begin(void)
+{
+	unsigned long field = menu_pace.fields, shown = field - menu_pace.start_field;
+
+	/* (a frame shown for more than four fields is a stall -- the menu's
+	first frame, a model read -- not a pace that four fields would keep) */
+	if (!menu_pace.period)
+		menu_pace.period = 2;
+	else if (menu_pace.period == 2 && shown > 2 && shown <= 4)
+	{
+		menu_pace.period = 4;
+		menu_pace.good = 0;
+	}
+	else if (menu_pace.period == 4)
+	{
+		menu_pace.good = menu_pace.work_us < menu_pace.fit_us ? menu_pace.good + 1 : 0;
+		if (menu_pace.good >= MENU_PACE_GOOD)
+			menu_pace.period = 2;
+	}
+	menu_pace.start_field = field;
+	menu_pace.start_ticks = get_ticks();
+}
+
 void n64_render_set_menu_display(int on)
 {
 	heap_stats_t heap;
@@ -1410,6 +2600,15 @@ void n64_render_set_menu_display(int on)
 	/* the RSP and the RDP done with the buffers, the deferred calls made
 	(the last frame given to the display) */
 	rspq_wait();
+	if (menu_pace.installed)
+	{
+		/* (the menu's last frame, if the pace holds it, shown by the VI
+		handler within its period, before the display closes) */
+		while (menu_pace.held)
+			;
+		vi_uninstall_vblank_handler(menu_pace_field, NULL);
+		menu_pace.installed = 0;
+	}
 	/* (frees the buffers and the z-buffer; black until the next frame) */
 	game_display_close();
 	if (menu_zbuf.buffer)
@@ -1443,6 +2642,14 @@ void n64_render_set_menu_display(int on)
 			n64_display_lend(home, home_size);
 			home_in_use = 1;
 		}
+		/* (the pace's field counter, in a vblank slot before the display's
+		own, installed next: it runs first at each field, so a frame it
+		shows is taken by the display at that field) */
+		menu_pace.period = 0;
+		menu_pace.held = NULL;
+		menu_pace.fit_us = (get_tv_type() == TV_PAL ? 2 * 20000 : 2 * 16683) - 5000;
+		vi_install_vblank_handler(menu_pace_field, NULL);
+		menu_pace.installed = 1;
 		display_init((resolution_t){.width = 640, .height = 480, .interlaced = INTERLACE_FULL}, DEPTH_16_BPP, 2,
 			GAMMA_NONE, display_filters());
 		if (home_in_use)
@@ -1645,7 +2852,7 @@ static unsigned long model_texture_allocation(int texture);
 
 /* the room the models of the world's objects take (above) and the headroom:
 what a 640 HUD must leave free */
-static unsigned long hud_detail_models_room(void)
+static __attribute__((cold, noinline)) unsigned long hud_detail_models_room(void)
 {
 	short *tags = malloc(HUD_DETAIL_MODELS * sizeof(short));
 	unsigned char *counted = models.header ? calloc(models.header->texture_count + 1, 1) : NULL;
@@ -1742,6 +2949,9 @@ static int try_hud_detail(void)
 		home_in_use = 0;
 		return 0;
 	}
+	/* (the 3D's colour is hud3d's: the display's buffers get the HUD and
+	the views' copies, which use no z) */
+	zbuf_apart(n64_rdram_banks(hud3d.buffer, (unsigned long)hud3d.stride * hud3d.height), 1);
 	screen_width = width;
 	screen_height = height;
 	hud_scale_x = 640 / width;
@@ -1783,7 +2993,7 @@ resolution, 640x240 at 240p: twice the pixels across, the same lines (300
 KB each, three buffers or two), else 520x240, else 480x240. Neither
 fitting: 320x240 as it was and a word on the screen. */
 #define FIRST_HIGH_DETAIL_MODE 2
-static void try_high_detail(void)
+static __attribute__((cold, noinline)) void try_high_detail(void)
 {
 	static const struct
 	{
@@ -2109,9 +3319,13 @@ void n64_render_initialize(void)
 		ahead of the RSP the world's later batches and objects were drawn
 		with the weapon's 16-unit far plane: distant terrain came and went */
 		renderer.viewports[i] = t3d_viewport_create_buffered(2 * (FRAMES_IN_FLIGHT + 1));
-		/* triangles reaching past four times the view are clipped (the
-		RDP's scissor trims the rest): Halo's big floors and walls near the
-		eye made the RSP clip a lot with tiny3d's default of two */
+		/* triangles reaching past twice the view are clipped (the RDP's
+		scissor trims the rest), tiny3d's default. At four times (fewer
+		clipped on the RSP) a big floor or wall near the eye kept its parts
+		far off the screen's sides, close to the eye: the triangle setup
+		scales 1/w by each triangle's nearest corner, so the texture's
+		1/32-texel step was magnified over the whole triangle and its
+		texture swam as the eye moved */
 		renderer.viewports[i].guardBandScale = GUARD_BAND_SCALE;
 	}
 	{
@@ -2460,10 +3674,22 @@ enum { MODEL_MODE_TEXTURED, MODEL_MODE_GLOW, MODEL_MODE_UNTEXTURED, MODEL_MODE_C
 	MODEL_MODES_WITH_DEPTH,
 	/* the same, for skies: no depth */
 	NUMBER_OF_MODEL_MODES = MODEL_MODES_WITH_DEPTH * 2 };
-/* Keep every existing mode/key unchanged. Cloaked units need only three
-extra modes with and without fog; skies never inherit unit camouflage. */
+/* a translucent glow whose texture is an intensity (I4 or I8: the powerups'
+energy and glass, tools/n64/models.py tinted_glow_texture,
+tinted_glass_texture): the texel its strength, the vertices its colour, paler
+where it is strong; without and with fog, after
+the modes above in the draws' order. Recorded only when a model with such a
+batch is loaded, dropped with the map's models (record_tinted_glow_modes) */
+enum { MODEL_TINTED_GLOW = 2 * NUMBER_OF_MODEL_MODES, MODEL_TINTED_GLOW_FOG };
+/* a tinted glow's colour at its texel's full strength: its vertices' plus
+this (MODEL_TINTED_GLOW), the powerups' veins pale -- the overshield's red
+toward salmon, the active camouflage's blue toward a pale cyan, as Halo's
+added light runs past white in its brightest channel */
+#define TINTED_GLOW_LIFT RGBA32(110, 90, 70, 255)
+/* The tinted glows' modes come before the cloaked units'. Cloaked units need
+only three extra modes with and without fog; skies never inherit unit camouflage. */
 enum { MODEL_CLOAK_TEXTURED, MODEL_CLOAK_GLOW, MODEL_CLOAK_UNTEXTURED,
-	MODEL_CLOAK_KINDS, MODEL_CLOAK_FIRST = 2 * NUMBER_OF_MODEL_MODES,
+	MODEL_CLOAK_KINDS, MODEL_CLOAK_FIRST = MODEL_TINTED_GLOW_FOG + 1,
 	/* the shield's flare, last in the order (n64_render_set_shield_flare):
 	over a drawn body as a decal (the same vertices, the same depth); over a
 	camouflaged body, which writes no depth, or on the shell, a plain depth
@@ -2476,12 +3702,21 @@ enum { MODEL_CLOAK_TEXTURED, MODEL_CLOAK_GLOW, MODEL_CLOAK_UNTEXTURED,
 static rspq_block_t *model_modes[MODEL_MODE_COUNT];
 typedef char verify_model_mode_sort_bits[MODEL_MODE_COUNT <= 32 ? 1 : -1];
 static void flare_veins_update(void);
+static void free_tinted_glow_modes(void);
 /* (SCREEN CHEAT: the object drawn is its flare alone,
 n64_render_object_flare_only; the flat flare's mode, recorded at the start
 with the others, drawn only in a Screen Cheat game, n64_screen_cheat_stub.c,
 set before the level's load) */
 static int flare_only;
 extern unsigned char n64_screen_cheat;
+
+/* a batch drawn as a tinted glow: translucent (MATERIAL_BLEND), not a sky's,
+its texture an intensity */
+static int tinted_glow(sprite_t *sprite, int flags)
+{
+	return sprite && (flags & MATERIAL_BLEND) && !(flags & MATERIAL_SKY) &&
+		(sprite_get_format(sprite) == FMT_I4 || sprite_get_format(sprite) == FMT_I8);
+}
 
 static int model_mode(sprite_t *sprite, int flags, unsigned char opacity)
 {
@@ -2497,6 +3732,8 @@ static int model_mode(sprite_t *sprite, int flags, unsigned char opacity)
 		return MODEL_CLOAK_FIRST + (fog ? MODEL_CLOAK_KINDS : 0) +
 			(!sprite ? MODEL_CLOAK_UNTEXTURED : flags & (MATERIAL_GLOW | MATERIAL_BLEND) ?
 			MODEL_CLOAK_GLOW : MODEL_CLOAK_TEXTURED);
+	if (tinted_glow(sprite, flags))
+		return renderer.fog ? MODEL_TINTED_GLOW_FOG : MODEL_TINTED_GLOW;
 	if (flags & MATERIAL_SKY)
 		mode += MODEL_MODES_WITH_DEPTH;
 	return fog ? mode + NUMBER_OF_MODEL_MODES : mode;
@@ -2514,7 +3751,8 @@ static void record_model_modes(int again)
 {
 	for (int mode = 0; mode < MODEL_MODE_COUNT; mode++)
 	{
-		if (model_modes[mode] && !again)
+		/* (the tinted glows' apart: record_tinted_glow_modes) */
+		if ((model_modes[mode] && !again) || mode == MODEL_TINTED_GLOW || mode == MODEL_TINTED_GLOW_FOG)
 			continue;
 		if (mode == MODEL_FLARE_FLAT)
 		{
@@ -2606,6 +3844,35 @@ static void record_model_modes(int again)
 		rdpq_mode_end();
 		if (!cloak && kind == MODEL_MODE_BLEND)
 			rdpq_set_prim_color(RGBA32(255, 255, 255, GLOW_ALPHA));
+		model_modes[mode] = rspq_block_end();
+	}
+}
+
+/* the tinted glows' modes (MODEL_TINTED_GLOW), when a model with such a batch
+is loaded (load_model): the vertices' colour (the light's hue) lifted by ENV,
+TINTED_GLOW_LIFT, as much as the texel is strong (Halo's added light, paler in
+the energy's veins), at the texel's strength; blended toward it, as the other
+glows (the blender wraps on an add), tested against the depth but not
+written. Not antialiased: their blocks need no room for that setting. Freed
+with the map's models (load_models), so a map that draws no such batch keeps
+their room */
+static void record_tinted_glow_modes(void)
+{
+	for (int mode = MODEL_TINTED_GLOW; mode <= MODEL_TINTED_GLOW_FOG; mode++)
+	{
+		if (model_modes[mode])
+			continue;
+		rspq_block_begin();
+		rdpq_mode_begin();
+		rdpq_set_mode_standard();
+		rdpq_mode_zbuf(debug_fog_test != 4, false);
+		rdpq_mode_persp(true);
+		rdpq_mode_fog(mode == MODEL_TINTED_GLOW_FOG ? RDPQ_FOG_STANDARD : 0);
+		rdpq_mode_filter(FILTER_BILINEAR);
+		rdpq_mode_combiner(RDPQ_COMBINER1((TEX0, 0, ENV, SHADE), (0, 0, 0, TEX0)));
+		rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+		rdpq_mode_end();
+		rdpq_set_env_color(TINTED_GLOW_LIFT);
 		model_modes[mode] = rspq_block_end();
 	}
 }
@@ -3296,7 +4563,8 @@ static int load_model(int index, int tier, int gun_first)
 			models.missing++;
 			return 0;
 		}
-		unsigned long needed = model_allocation(model, margin + (loading_lowest ? PROJECTILE_MODEL_MARGIN : 0));
+		unsigned long needed = model_allocation(model, margin + (loading_lowest ? PROJECTILE_MODEL_MARGIN : 0) +
+			n64_hud_recordings_room());
 		/* (the total alone passed on a heap cut up by models loaded and
 		dropped: memalign then found no piece the model's size, nothing was
 		dropped for it, and the model was drawn as nothing frame after
@@ -3541,6 +4809,8 @@ static int load_model(int index, int tier, int gun_first)
 		if (!(run & RUN_HEAD))
 			continue;
 		record_model_modes(0);
+		if (!debug_untextured && tinted_glow(sprite, batch->flags))
+			record_tinted_glow_modes();
 		loaded->setups[b] = record_setup(debug_untextured ? NULL : sprite, batch->flags);
 		rspq_block_begin();
 		/* Each segment's vertices are loaded under its node's matrix times
@@ -3662,6 +4932,7 @@ static void load_models(const char *map_name)
 		for (int i = 0; models.loaded && i < models.header->model_count; i++)
 			drop_model(i);
 		rspq_wait();
+		free_tinted_glow_modes();
 		free(models.sprites);
 		free(models.texture_users);
 		free(models.texture_size);
@@ -3696,7 +4967,10 @@ static void load_models(const char *map_name)
 		!file_span(header.vertices_offset, header.permutations_offset, header.permutation_count, sizeof(int16_t)) ||
 		!file_span(header.vertices_offset, header.geometries_offset, header.geometry_count, sizeof(struct geometry_record)) ||
 		!file_span(header.vertices_offset, header.batches_offset, header.batch_count, sizeof(struct model_batch)) ||
-		!file_span(header.vertices_offset, header.segments_offset, header.segment_count, sizeof(struct model_segment)))
+		!file_span(header.vertices_offset, header.segments_offset, header.segment_count, sizeof(struct model_segment)) ||
+		/* (a queued draw numbers its batch in 14 bits: QUEUED_BATCH; the
+		biggest table has under a thousand) */
+		header.batch_count > QUEUED_BATCH + 1)
 	{
 		fclose(file);
 		debugf("n64: invalid/short model table %s\n", models.path);
@@ -3719,6 +4993,20 @@ static void load_models(const char *map_name)
 	models.geometries = (struct geometry_record *)(models.data + models.header->geometries_offset);
 	models.batches = (struct model_batch *)(models.data + models.header->batches_offset);
 	models.segments = (struct model_segment *)(models.data + models.header->segments_offset);
+	/* (the sliding textures' rates follow the segments) */
+	models.slides = NULL;
+	if (models.header->slide_count)
+	{
+		unsigned long slides_offset = models.header->segments_offset +
+			(unsigned long)models.header->segment_count * sizeof(struct model_segment);
+
+		/* (out of range: the textures drawn still, as the other tables are
+		checked above -- a log line, no stop) */
+		if (file_span(models.header->vertices_offset, slides_offset, models.header->slide_count, sizeof(struct texture_slide)))
+			models.slides = (struct texture_slide *)(models.data + slides_offset);
+		else
+			debugf("n64: models' slide table out of range %s: the textures drawn still\n", models.path);
+	}
 	models.sprites = calloc(models.header->texture_count, sizeof(sprite_t *));
 	models.texture_users = calloc(models.header->texture_count, sizeof(unsigned short));
 	models.texture_size = calloc(models.header->texture_count, sizeof(unsigned long));
@@ -3778,6 +5066,8 @@ static void load_models(const char *map_name)
 void n64_render_unload_level(void)
 {
 	standin_unload();
+	space_sky_unload();
+	space.pending[0] = 0;
 	if (level.data)
 	{
 		rspq_wait();
@@ -3793,6 +5083,15 @@ void n64_render_unload_level(void)
 		free(level.visible);
 		free(level.sorted);
 		free(level.material_starts);
+		free(level.nearer);
+		level.nearer = NULL;
+		free(level.nearer_boxes);
+		level.nearer_boxes = NULL;
+		level.nearer_batch_count = level.nearer_run_count = 0;
+		free(level.nearer_cache);
+		level.nearer_cache = NULL;
+		free(level.nearer_trees);
+		level.nearer_trees = NULL;
 		free(level.groups);
 		free(level.group_batches);
 		free(level.cluster_first_group);
@@ -3818,7 +5117,8 @@ void n64_render_unload_level(void)
 		free(level.geometry_cache);
 		free(level.geometry_offsets);
 		free(level.index_sizes);
-		free(level.data);
+		if (!level.data_held)
+			free(level.data);
 		memset(&level, 0, sizeof(level));
 		flare_veins_update();
 	}
@@ -4146,8 +5446,15 @@ int n64_render_load_level(const char *map_name, int low)
 	/* Campaign v5 keeps upstream's chunk cache. Multiplayer v4 keeps the
 	   reviewed PC 64KiB DMA cache only when the whole map would crowd heap. */
 	int streamed = disk_header.version == 4 && (n64_heap_free() < 512 * 1024 || (unsigned long)size > n64_heap_free() - 512 * 1024);
+	/* (where it would, the whole level goes in the end of the maps' home
+	that the image leaves, if that has the room: none of the heap's) */
+	uint8_t *held = streamed ? n64_map_held_take((unsigned long)size) : NULL;
+
+	if (held)
+		streamed = 0;
 	unsigned long resident = streamed || disk_header.version == 5 ? disk_header.vertices_offset : (unsigned long)size;
-	level.data = memalign(16, resident);
+	level.data = held ? held : memalign(16, resident);
+	level.data_held = held != NULL;
 	if (!level.data) n64_fatal("no memory for native level tables");
 	if (fseek(file, 0, SEEK_SET) || fread(level.data, 1, resident, file) != resident) n64_fatal("short native level geometry read");
 	/* the RSP reads the vertices by DMA */
@@ -4218,6 +5525,17 @@ int n64_render_load_level(const char *map_name, int low)
 	level.clusters = (struct level_cluster *)(level.data + level.header->clusters_offset);
 	level.owners = (uint16_t *)(level.data + level.header->owners_offset);
 	level.batches = (struct level_batch *)(level.data + level.header->batches_offset);
+	/* (the sliding textures' rates follow the batches) */
+	level.slides = NULL;
+	if (level.header->slide_count)
+	{
+		unsigned long slides_offset = level.header->batches_offset +
+			(unsigned long)level.header->batch_count * sizeof(struct level_batch);
+
+		if (!file_span(level.header->vertices_offset, slides_offset, level.header->slide_count, sizeof(struct texture_slide)))
+			n64_fatal("invalid native level slide table");
+		level.slides = (struct texture_slide *)(level.data + slides_offset);
+	}
 	if (level.stream)
 	{
 		memset(level.batch_chunk, 0xff, level.header->batch_count * sizeof(uint16_t));
@@ -4249,6 +5567,8 @@ int n64_render_load_level(const char *map_name, int low)
 	}
 	else
 	{
+		if (level.data_held)
+			debugf("n64: level geometry whole in the maps' home: %lu KB\n", resident / 1024);
 		level.vertices = (T3DVertPacked *)(level.data + level.header->vertices_offset);
 		level.indices = level.data + level.header->indices_offset;
 	}
@@ -4257,6 +5577,9 @@ int n64_render_load_level(const char *map_name, int low)
 	level.material_starts = malloc((level.header->material_count + 1) * sizeof(uint16_t));
 	if (!level.visible || !level.sorted || !level.material_starts)
 		n64_fatal("no memory for native level draw tables");
+	/* (the level file in ROM: a mark's look at its panels, mark_on_batch) */
+	level.rom = dfs_rom_addr(path + 5);
+	link_nearer_materials();
 	/* (a streamed level is culled by its chunks instead) */
 	if (!level.stream)
 		build_level_groups();
@@ -4302,6 +5625,8 @@ int n64_render_load_level(const char *map_name, int low)
 			load_models(map_name);
 	}
 	standin_load(map_name);
+	/* (its sky once the display is settled: space_sky_load_pending) */
+	snprintf(space.pending, sizeof(space.pending), "%s", map_name);
 	flare_veins_update();
 	debugf("n64: level %s: %d clusters, %d batches, %lu KB, %lu KB of heap left\n", map_name,
 		level.header->cluster_count, level.header->batch_count, (unsigned long)size / 1024,
@@ -4408,6 +5733,36 @@ static void clear_depth(int narrow)
 	rspq_flush();
 }
 
+/* The menu's next display buffer, the mixer fed during the wait. With two
+buffers the CPU waits here until the frame before is shown (the RDP's
+drawing, and the 640x480 display's fields shown in pairs). The menu fed the
+mixer only twice a frame, close together (n64_render_view,
+n64_render_frame_end). A feed queues at most two buffers in practice at
+SOUND QUALITY CLEAN (mixer_try_play stops while the RSP mixes the ones
+before) and one at CRUNCHY (three buffers, all but one filled): at most
+92.9 ms of music a frame at either rate.
+In the emulator (ares), with each frame held to stand in for the N64's
+frame time, frames of six fields (100.1 ms NTSC) in a row ran dry for about
+7 ms each (an estimate). A heavier title scene with the setup page can
+take frames to six fields. Now the mixer is also fed during
+the wait, whenever the audio queue has a buffer free; a display buffer
+free at once takes no feed. display_get waits in the same kind of spin:
+its kirq_wait returns at once without the kernel. The game's frames take
+display_get as before */
+static surface_t *menu_display_get(void)
+{
+	surface_t *surface = NULL;
+
+	RSP_WAIT_LOOP(200)
+	{
+		if ((surface = display_try_get()))
+			break;
+		if (audio_get_queued_buffers() < audio_get_num_buffers())
+			n64_sound_poll();
+	}
+	return surface;
+}
+
 void n64_render_frame_begin(void)
 {
 	unsigned long before_display = TICKS_READ();
@@ -4419,7 +5774,7 @@ void n64_render_frame_begin(void)
 	(the model cache drops what it must) and taken again */
 	if (n64_uncached_reserve_missing() && display_mode != DISPLAY_MENU)
 	{
-		n64_render_make_room(N64_UNCACHED_RESERVE, 1);
+		n64_render_make_room(n64_uncached_reserve_bytes(), 1);
 		if (n64_uncached_reserve_take())
 			debugf("n64: the uncached blocks' reserve was spent (%d so far), taken again\n",
 				n64_uncached_reserve_spent());
@@ -4442,8 +5797,12 @@ void n64_render_frame_begin(void)
 			hud_clear_frames = 2;
 		hud_cleared_views = renderer.view_total;
 	}
+	else if (display_mode == DISPLAY_MENU)
+		renderer.surface = menu_display_get();
 	else
 		renderer.surface = display_get();
+	if (display_mode == DISPLAY_MENU)
+		menu_pace_begin();
 	render_wait_us = TICKS_TO_US(TICKS_READ() - before_display);
 	render_start_ticks = TICKS_READ();
 	frame_zbuf = menu_zbuf.buffer ? &menu_zbuf :
@@ -4463,7 +5822,10 @@ void n64_render_frame_begin(void)
 	when first asked for: the bytes the converter left out of its image
 	are the heap's) */
 	if (level.data && display_mode != DISPLAY_MENU && (tried_high_detail || !(want_high_detail || want_hud_detail)))
+	{
 		n64_map_give_back();
+		space_sky_load_pending();
+	}
 	if (debug_rdpq_log_frame)
 	{
 		/* (rdpq_debug_log counts: on once, off once) */
@@ -4476,8 +5838,21 @@ void n64_render_frame_begin(void)
 	rdpq_attach(renderer.surface, frame_zbuf);
 	debug_rdpq_mark("frame begin");
 	t3d_frame_start();
-	/* past the draw distance: the fog's colour */
-	t3d_screen_clear_color(renderer.fog ? renderer.fog_color : renderer.clear_color);
+	/* past the draw distance: the fog's colour -- left out where the views
+	cover the picture and each view's sky writes every pixel of it: the
+	space sky's stars, or (one and two views) the sky gradient with its fill
+	below the horizon (the clear's fill costs the RDP 0.7 to 1.2 ms a frame
+	on the N64). Elsewhere nothing is known to write every pixel (the level
+	ends at the draw distance): the clear stays */
+	{
+		int full_width = 0, tiled = display_mode != DISPLAY_MENU && views_tile_picture(&full_width);
+
+		renderer.clear_left_out = !tiled ? 0 : space_sky_covers() ? CLEAR_BY_SPACE :
+			full_width && sky_set && renderer.fog ? CLEAR_BY_GRADIENT : 0;
+	}
+	renderer.view_bounds_count = 0;
+	if (!renderer.clear_left_out)
+		t3d_screen_clear_color(renderer.fog ? renderer.fog_color : renderer.clear_color);
 	clear_depth(0);
 	renderer.view_count = 0;
 	renderer.frame_index++;
@@ -4509,6 +5884,43 @@ void n64_render_frame_begin(void)
 
 static void record_material(int index);
 
+/* a sliding texture (MATERIAL_SLIDE) after its setup -- a material's or a
+model batch's recorded block, which uploaded it with its tile at 0: the
+tile's origin at its rates (texture_slide, 1/32 texel a second) times the
+time, within the texture (its repeats wrap it) */
+__attribute__((cold, noinline))
+static void slide_tile(const struct texture_slide *slides, int count, int texture, int width, int height)
+{
+	for (int i = 0; slides && i < count; i++)
+	{
+		if (slides[i].texture != texture)
+			continue;
+		/* (in 10.2 fixed point: 1/32 texel a second x 4 / 1000 a ms) */
+		int64_t ms = (int64_t)(get_ticks() / (TICKS_PER_SECOND / 1000));
+		int s = (int)((slides[i].s_rate * ms / 8000) % (width * 4));
+		int t = (int)((slides[i].t_rate * ms / 8000) % (height * 4));
+
+		if (s < 0)
+			s += width * 4;
+		if (t < 0)
+			t += height * 4;
+		/* (as rdpq_tex_upload sets it: the far corner a texture on) */
+		rdpq_set_tile_size_fx(TILE0, s, t, s + width * 4, t + height * 4);
+		return;
+	}
+}
+
+/* (a level material's: its texture drawn, MATERIAL_SLIDE) */
+__attribute__((cold, noinline))
+static void slide_level_material(int index)
+{
+	int texture = level.materials[index].texture;
+
+	if (texture >= 0 && level.sprites[texture] && !debug_untextured)
+		slide_tile(level.slides, level.header->slide_count, texture, level.textures[texture].width,
+			level.textures[texture].height);
+}
+
 /* a material's mode and texture: recorded the first time it is used (the
 CPU's work of working out the RDP's modes and texture upload, once) */
 static void set_material(int index)
@@ -4522,6 +5934,8 @@ static void set_material(int index)
 		/* Same native commands without a recording when its table cannot
 		   be allocated. Never dereference the failed allocation. */
 		record_material(index);
+		if (level.materials[index].flags & MATERIAL_SLIDE)
+			slide_level_material(index);
 		return;
 	}
 	if (!level.material_blocks[fog][index])
@@ -4531,6 +5945,8 @@ static void set_material(int index)
 		level.material_blocks[fog][index] = rspq_block_end();
 	}
 	rspq_block_run(level.material_blocks[fog][index]);
+	if (level.materials[index].flags & MATERIAL_SLIDE)
+		slide_level_material(index);
 }
 
 /* a natural material's detail map over what its own pass drew (that pass
@@ -4673,11 +6089,19 @@ static void record_material(int index)
 	rdpq_mode_fog(renderer.fog ? RDPQ_FOG_STANDARD : 0);
 	/* Halo's environment shader doubles texture x light; the converter
 	doubled the textures, so one combiner cycle does */
-	if (material->flags & MATERIAL_WATER)
+	if (material->flags & (MATERIAL_WATER | MATERIAL_BLEND))
 	{
-		/* water: the vertices' colour at a constant opacity (the shade's
-		alpha is the fog) */
-		rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, SHADE), (0, 0, 0, ENV)));
+		/* water, a teleporter's field: the vertices' colour at a constant
+		opacity (the shade's alpha is the fog); textured, both by the
+		texel's (the falls' streaks, the field's noise in its colour) */
+		/* (a field's: its vertices' colour toward ENV, white, by the texel's
+		intensity -- paler where its noise is strong -- at the texel's alpha) */
+		if (textured && (material->flags & MATERIAL_BLEND))
+			rdpq_mode_combiner(RDPQ_COMBINER1((ENV, SHADE, TEX0, SHADE), (TEX0, 0, ENV, 0)));
+		else if (textured)
+			rdpq_mode_combiner(RDPQ_COMBINER1((TEX0, 0, SHADE, 0), (TEX0, 0, ENV, 0)));
+		else
+			rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, SHADE), (0, 0, 0, ENV)));
 	}
 	else if (tiled)
 	{
@@ -4744,8 +6168,9 @@ static void record_material(int index)
 		(material->flags & (MATERIAL_DOUBLE | MATERIAL_DETAIL)))
 		rdpq_mode_blender(RDPQ_BLENDER((IN_RGB, ZERO, IN_RGB, ONE)));
 	rdpq_mode_end();
-	if (material->flags & MATERIAL_WATER)
-		rdpq_set_env_color(RGBA32(255, 255, 255, material->flags & MATERIAL_FALLS ? FALLS_ALPHA : WATER_ALPHA));
+	if (material->flags & (MATERIAL_WATER | MATERIAL_BLEND))
+		rdpq_set_env_color(RGBA32(255, 255, 255, material->flags & MATERIAL_FALLS ? FALLS_ALPHA :
+			material->flags & MATERIAL_BLEND ? (textured ? ENERGY_ALPHA : GLOW_ALPHA) : WATER_ALPHA));
 	else if (textured && (material->flags & MATERIAL_DETAIL))
 		rdpq_set_env_color(RGBA32(128, 128, 128, 255));
 	else if (textured && (material->flags & MATERIAL_DOUBLE))
@@ -4944,6 +6369,25 @@ static inline int batch_near(const struct level_batch *batch)
 	return d2 < tiles.near_squared;
 }
 
+/* a terrain tile into TMEM: rdpq_tex_upload's commands, in its order,
+without its plans, which were most of the work (every batch of ground has a
+tile of its own). A tile has 16 bits a texel, wraps on both axes, and its
+sides are powers of two from 4 to 64, 2 KB at most (tile_bytes): for all of
+these the general way is one LOAD_BLOCK through the next tile */
+static void upload_tile(const uint8_t *pixels, int shift_s, int shift_t, int size)
+{
+	int width = 1 << (size >> 4), height = 1 << (size & 15), pitch = width * 2;
+
+	rdpq_set_texture_image_raw(0, PhysicalAddr(pixels), FMT_RGBA16, width, height);
+	rdpq_set_tile(TILE2, FMT_RGBA16, tiles.tmem, 0, NULL);
+	rdpq_set_tile(TILE1, FMT_RGBA16, tiles.tmem, pitch, &(rdpq_tileparms_t){
+		.s = {.mask = size >> 4, .shift = shift_s},
+		.t = {.mask = size & 15, .shift = shift_t},
+	});
+	rdpq_load_block(TILE2, 0, 0, width * height, pitch);
+	rdpq_set_tile_size_fx(TILE1, 0, 0, width * 4, height * 4);
+}
+
 /* a tiled terrain batch's tile into TMEM (TILE1, after the detail map's
 level): its big one near the eye if it is in memory or can be read now,
 else the small one -- each addressed by the batch's detail coordinates
@@ -4954,7 +6398,6 @@ static void bind_tile(int b)
 	const struct tile_entry *entry;
 	uint8_t *pixels;
 	int shift_s, shift_t, size;
-	surface_t surface;
 
 	if (e < 0)
 		return;
@@ -4978,12 +6421,7 @@ static void bind_tile(int b)
 		else
 			tiles.waiting++;
 	}
-	surface = surface_make(pixels, FMT_RGBA16, 1 << (size >> 4), 1 << (size & 15), 2 << (size >> 4));
-	rdpq_tex_upload(TILE1, &surface, &(rdpq_texparms_t){
-		.tmem_addr = tiles.tmem,
-		.s = {.scale_log = shift_s, .repeats = REPEAT_INFINITE},
-		.t = {.scale_log = shift_t, .repeats = REPEAT_INFINITE},
-	});
+	upload_tile(pixels, shift_s, shift_t, size);
 }
 
 static struct
@@ -5063,6 +6501,40 @@ static void geometry_next_region(void)
 	}
 	level.geometry_used[next] = 0;
 	level.geometry_region = next;
+}
+
+/* a batch's vertices and strips where they are in memory; 0: not there (a
+level read as it is drawn) */
+static int batch_in_memory(int b, const T3DVertPacked **vertices, const uint8_t **strips)
+{
+	const struct level_batch *batch = &level.batches[b];
+
+	if (level.geometry_cache)
+	{
+		long place = geometry_place(b);
+
+		if (place < 0)
+			return 0;
+		*vertices = (const T3DVertPacked *)(level.geometry_cache + place);
+		*strips = (const uint8_t *)(*vertices + (batch->vertex_count + 1) / 2);
+	}
+	else if (level.stream)
+	{
+		int k = level.batch_chunk[b];
+		const struct level_chunk *data = &level.chunks[k];
+
+		if (!level.resident[k])
+			return 0;
+		*vertices = (const T3DVertPacked *)(level.resident[k] + batch->vertex_pair_offset * sizeof(T3DVertPacked) -
+			data->vertex_offset);
+		*strips = level.resident[k] + data->vertex_size + (batch->index_offset - data->index_offset);
+	}
+	else
+	{
+		*vertices = level.vertices + batch->vertex_pair_offset;
+		*strips = level.indices + batch->index_offset;
+	}
+	return 1;
 }
 
 static void draw_batch(int b)
@@ -5210,15 +6682,34 @@ static inline int batch_beyond_fog(const int16_t *minimum, const int16_t *maximu
 	return dx * dx + dy * dy + dz * dz > fog_end_squared_units;
 }
 
+/* The level past the fog's end is left out: the view was cleared to the
+fog's colour. Not the opaque batches that meet the part of the view about a
+painted sky's boxes (one rectangle about them all): the sky would show in
+their place, and a wall would appear in it as the eye came near. They are
+drawn with the level's own fog. Whether such a box (the batches' units) may
+hold some, and whether a batch is one (overlays and glass so far off add
+next to nothing) */
+static int box_before_sky(const T3DVec3 *minimum, const T3DVec3 *maximum)
+{
+	return space.in_view && t3d_frustum_vs_aabb(&space.sight, minimum, maximum);
+}
+
+static int batch_before_sky(const struct level_batch *batch)
+{
+	return space.in_view && !(level.materials[batch->material].flags & (MATERIAL_TRANSPARENT | MATERIAL_OVERLAY)) &&
+		t3d_frustum_vs_aabb_s16(&space.sight, batch->minimum, batch->maximum);
+}
+
 /* The frustum's planes (a bit each) a box of batches lies wholly inside by
 t3d_frustum_vs_aabb_s16's own sums: all eight of its corners pass that
-test's comparison, in the same float operations (the library is built
-without reassociation, so they are these). A batch inside the box passes
-the same comparison at each such plane: every product, sum and difference
-is rounded monotonically, so none of its corners comes out worse than the
-box's worst. Those planes are left out of its test (batch_in_frustum): the
-same batches in view, where a cluster or group crossing one plane had each
-of its batches tested against all six */
+test's comparison. One is asked, the corner farthest outside the plane, in
+the same float operations (this file and the library are built without
+reassociation, so they are these): every product, sum and difference is
+rounded monotonically, so none of the other seven comes out worse. For the
+same reason a batch inside the box passes at each such plane. Those planes
+are left out of its test (batch_in_frustum): the same batches in view, where
+a cluster or group crossing one plane had each of its batches tested against
+all six */
 static unsigned frustum_planes_inside(const T3DFrustum *frustum, const float *minimum, const float *maximum)
 {
 	unsigned inside = 0;
@@ -5226,55 +6717,612 @@ static unsigned frustum_planes_inside(const T3DFrustum *frustum, const float *mi
 	for (int i = 0; i < 6; i++)
 	{
 		const float *plane = frustum->planes[i].v;
-		int passed = 0;
+		float p0 = plane[0] * (plane[0] > 0.f ? minimum : maximum)[0];
+		float p1 = plane[1] * (plane[1] > 0.f ? minimum : maximum)[1];
 
-		for (int corner = 0; corner < 8; corner++)
-		{
-			float p0 = plane[0] * (corner & 1 ? maximum : minimum)[0];
-			float p1 = plane[1] * (corner & 2 ? maximum : minimum)[1];
-			float p2AndW = -plane[3] - plane[2] * (corner & 4 ? maximum : minimum)[2];
-
-			passed += p0 + p1 > p2AndW;
-		}
-		if (passed == 8)
+		if (p0 + p1 > -plane[3] - plane[2] * (plane[2] > 0.f ? minimum : maximum)[2])
 			inside |= 1u << i;
 	}
 	return inside;
 }
 
-/* t3d_frustum_vs_aabb_s16 (tiny3d's t3dmath.c, the same sums) at the planes
-not in inside (frustum_planes_inside: those it would pass). (Called, as
-tiny3d's was: inlined twice it took a kilobyte) */
+/* t3d_frustum_vs_aabb_s16 (tiny3d's t3dmath.c) at the planes not in inside
+(frustum_planes_inside: those it would pass). Of the box's eight corners only
+the one farthest inside a plane is asked, in the same sums: the others pass
+only if it does. A box's minimum is never past its maximum (the converter's
+floor and ceiling). (Called: inlined twice it takes 350 bytes more and gains
+1 %) */
 static __attribute__((noinline)) int batch_in_frustum(const T3DFrustum *frustum, const int16_t min[3], const int16_t max[3], unsigned inside)
 {
-	float min0 = min[0], max0 = max[0], min1 = min[1], max1 = max[1], min2 = min[2], max2 = max[2];
-
 	for (int i = 0; i < 6; i++)
 	{
 		const float *plane = frustum->planes[i].v;
 
 		if (inside & (1u << i))
 			continue;
-		float p0Min = plane[0] * min0;
-		float p0Max = plane[0] * max0;
-		float p1Min = plane[1] * min1;
-		float p1Max = plane[1] * max1;
-		float p2MinAndW = -plane[3] - plane[2] * min2;
+		float p0 = plane[0] * (plane[0] > 0.f ? max : min)[0];
+		float p1 = plane[1] * (plane[1] > 0.f ? max : min)[1];
 
-		if (p0Min + p1Min > p2MinAndW) continue;
-		if (p0Max + p1Min > p2MinAndW) continue;
-		if (p0Min + p1Max > p2MinAndW) continue;
-		if (p0Max + p1Max > p2MinAndW) continue;
-
-		float p2MaxAndW = -plane[3] - plane[2] * max2;
-
-		if (p0Min + p1Min > p2MaxAndW) continue;
-		if (p0Max + p1Min > p2MaxAndW) continue;
-		if (p0Min + p1Max > p2MaxAndW) continue;
-		if (p0Max + p1Max > p2MaxAndW) continue;
-		return 0;
+		if (!(p0 + p1 > -plane[3] - plane[2] * (plane[2] > 0.f ? max : min)[2]))
+			return 0;
 	}
 	return 1;
+}
+
+/* A nearer panel's material (MATERIAL_NEARER) is drawn right after the
+material it copies -- the same texture and mode, so no change of material
+between them, only of tiny3d's depth offset -- and alone (set_material)
+when it copies none. Only a level that has such materials gets the table */
+static void link_nearer_materials(void)
+{
+	int count = level.header->material_count, any = 0;
+
+	level.nearer = NULL;
+	level.nearer_boxes = NULL;
+	level.nearer_batch_count = level.nearer_run_count = 0;
+	level.nearer_cache = NULL;
+	level.nearer_trees = NULL;
+	for (int m = 0; m < count; m++)
+		any |= level.materials[m].flags & MATERIAL_NEARER_LAYERS;
+	if (!any)
+		return;
+	/* the batches drawn nearer, for the marks and the objects near them
+	(nearer_layer_met): their boxes and layers in runs, in the level's
+	order -- cluster by cluster, so a run's batches mostly lie near one
+	another (Boarding Action: 157 batches, 20 runs) -- each run's box
+	around theirs first: an object far from every panel costs a test a
+	run. Copied out of the level's batches: 16 bytes each, read without a
+	cache miss a batch. Without the memory every batch is tested (the
+	panels are drawn nearer anyway) */
+	int n = 0;
+
+	for (int b = 0; b < level.header->batch_count; b++)
+		n += NEARER_LAYER(level.materials[level.batches[b].material].flags) != 0;
+	level.nearer_batch_count = level.header->batch_count;
+	if (!n)
+		level.nearer_batch_count = 0;
+	else if ((level.nearer_boxes = malloc((n + (n + NEARER_RUN - 1) / NEARER_RUN) * sizeof(struct nearer_box))))
+	{
+		struct nearer_box *runs = level.nearer_boxes, *boxes;
+		int i = 0;
+
+		level.nearer_run_count = (n + NEARER_RUN - 1) / NEARER_RUN;
+		level.nearer_batch_count = n;
+		boxes = runs + level.nearer_run_count;
+		for (int r = 0; r < level.nearer_run_count; r++)
+		{
+			runs[r].layer = 0;
+			for (int k = 0; k < 3; k++)
+			{
+				runs[r].minimum[k] = INT16_MAX;
+				runs[r].maximum[k] = INT16_MIN;
+			}
+		}
+		for (int b = 0; b < level.header->batch_count; b++)
+		{
+			const struct level_batch *batch = &level.batches[b];
+			int layer = NEARER_LAYER(level.materials[batch->material].flags);
+			struct nearer_box *run = &runs[i / NEARER_RUN];
+
+			if (!layer)
+				continue;
+			boxes[i].layer = (uint16_t)layer;
+			boxes[i].batch = (uint16_t)b;
+			if (layer > run->layer)
+				run->layer = (uint16_t)layer;
+			for (int k = 0; k < 3; k++)
+			{
+				boxes[i].minimum[k] = batch->minimum[k];
+				boxes[i].maximum[k] = batch->maximum[k];
+				if (batch->minimum[k] < run->minimum[k])
+					run->minimum[k] = batch->minimum[k];
+				if (batch->maximum[k] > run->maximum[k])
+					run->maximum[k] = batch->maximum[k];
+			}
+			i++;
+		}
+		/* (an object standing still is not tested again: the same
+		sphere, the same boxes meet it) */
+		int cache = level.nearer_run_count >= NEARER_CACHE_RUNS ? NEARER_CACHE : NEARER_CACHE_SMALL;
+
+		if ((level.nearer_cache = calloc(cache, sizeof(struct nearer_cached))))
+		{
+			level.nearer_cache_mask = (unsigned long)cache - 1;
+			for (int c = 0; c < cache; c++)
+				level.nearer_cache[c].radius = -1.f;
+		}
+		/* (no key in an entry yet: 0 is none; no pass in this frame) */
+		level.nearer_trees = calloc(1, sizeof(struct nearer_trees));
+		level.nearer_trees_frame = level.nearer_trees_full = renderer.frame_index - 1;
+	}
+	if (!(level.nearer = malloc(count * sizeof(struct level_nearer))))
+		return;
+	for (int m = 0; m < count; m++)
+		level.nearer[m].base = level.nearer[m].first = level.nearer[m].next = -1;
+	for (int m = count - 1; m >= 0; m--)
+	{
+		struct level_material *copy = &level.materials[m];
+
+		if (!(copy->flags & MATERIAL_NEARER_LAYERS))
+			continue;
+		for (int b = 0; b < count; b++)
+		{
+			if (!(level.materials[b].flags & MATERIAL_NEARER_LAYERS) &&
+				level.materials[b].texture == copy->texture &&
+				level.materials[b].flags == (copy->flags & ~MATERIAL_NEARER_LAYERS))
+			{
+				level.nearer[m].base = (int16_t)b;
+				level.nearer[m].next = level.nearer[b].first;
+				level.nearer[b].first = (int16_t)m;
+				break;
+			}
+		}
+	}
+}
+
+/* a mark lies on a panel's triangle when the triangle's vertices are on
+the mark's plane to this (N64 units): a panel that is its collision surface
+too is so to the 1/64 grid's rounding, half a unit; a wall behind a panel
+is a unit or more away */
+#define MARK_PLANE 0.75f
+
+/* a strip index in memory (t3d_indexbuffer_convert's: the vertex's place in
+the RSP's buffer, flags in the top two bits) as the vertex's number: its
+place less the first's, over one vertex's room (both from converting 0, 1),
+the division done as a multiplication by 65536 / room, rounded up (exact
+for the 255 vertices a batch can have: the error stays under a unit) */
+static int index_base, index_step, index_inverse;
+
+static int vertex_number(uint16_t converted)
+{
+	if (!index_step)
+	{
+		int16_t probe[3] = { 0, 1, 2 };
+
+		t3d_indexbuffer_convert(probe, 3);
+		index_base = probe[0] & 0x3FFF;
+		index_step = (probe[1] & 0x3FFF) - index_base;
+		if (index_step <= 0)
+			index_step = -1;
+		else
+			index_inverse = (65536 + index_step - 1) / index_step;
+	}
+	int place = (converted & 0x3FFF) - index_base;
+
+	return index_step > 0 && place >= 0 ? (int)(((unsigned long)place * (unsigned long)index_inverse) >> 16) : -1;
+}
+
+/* A narrow view's first bit (n64_render_level_clear), from its eye and in N64
+units: its far end's corners, the way to its middle and that squared, its four
+sides' planes (inside: above 0), its box */
+struct view_bit
+{
+	float eye[3], corner[4][3], way[3], far, side[4][3], low[3], high[3];
+};
+
+static int bit_box(const struct view_bit *bit, const float *minimum, const float *maximum, float scale)
+{
+	for (int k = 0; k < 3; k++)
+	{
+		if (minimum[k] * scale > bit->high[k] || maximum[k] * scale < bit->low[k])
+			return 0;
+	}
+	return 1;
+}
+
+/* whether each of a batch's triangles is wholly past one of the bit's planes,
+or has all of the bit on one side of its own */
+static int bit_batch_clear(const struct view_bit *bit, int b)
+{
+	const struct level_batch *batch = &level.batches[b];
+	const T3DVertPacked *pairs;
+	const uint8_t *strips;
+	unsigned char past[256], all = 0xFF;
+
+	for (int k = 0; k < 3; k++)
+	{
+		if (batch->minimum[k] > bit->high[k] || batch->maximum[k] < bit->low[k])
+			return 1;
+	}
+	if (!batch_in_memory(b, &pairs, &strips))
+		return 0;
+	for (int v = 0; v < batch->vertex_count; v++)
+	{
+		const int16_t *q = v & 1 ? pairs[v >> 1].posB : pairs[v >> 1].posA;
+		float x = q[0] - bit->eye[0], y = q[1] - bit->eye[1], z = q[2] - bit->eye[2];
+		float along = x * bit->way[0] + y * bit->way[1] + z * bit->way[2];
+
+		past[v] = (along < 0.f ? 16 : 0) | (along > bit->far ? 32 : 0);
+		for (int i = 0; i < 4; i++)
+			past[v] |= (x * bit->side[i][0] + y * bit->side[i][1] + z * bit->side[i][2] < 0.f) << i;
+		all &= past[v];
+	}
+	for (int more = !all; more; strips += 8 + ((((const uint16_t *)strips)[0] * 2 + 7) & ~7))
+	{
+		const uint16_t *strip = (const uint16_t *)(strips + 8);
+		int count = ((const uint16_t *)strips)[0], run = 0, corner[3] = { 0, 0, 0 };
+
+		more = ((const uint16_t *)strips)[1];
+		/* (the strips as mark_on_batch reads them) */
+		for (int i = 0; i < count; i++)
+		{
+			const int16_t *p[3];
+			float n[3], u[3], w[3], eye;
+			int front = 0;
+
+			run = strip[i] & 0x8000 ? 1 : run + 1;
+			corner[0] = corner[1];
+			corner[1] = corner[2];
+			corner[2] = vertex_number(strip[i]);
+			if (corner[2] < 0 || corner[2] >= batch->vertex_count)
+				return 0;
+			if (run < 3 || (past[corner[0]] & past[corner[1]] & past[corner[2]]))
+				continue;
+			for (int k = 0; k < 3; k++)
+				p[k] = corner[k] & 1 ? pairs[corner[k] >> 1].posB : pairs[corner[k] >> 1].posA;
+			for (int k = 0; k < 3; k++)
+			{
+				u[k] = p[1][k] - p[0][k];
+				w[k] = p[2][k] - p[0][k];
+			}
+			n[0] = u[1] * w[2] - u[2] * w[1];
+			n[1] = u[2] * w[0] - u[0] * w[2];
+			n[2] = u[0] * w[1] - u[1] * w[0];
+			eye = n[0] * (bit->eye[0] - p[0][0]) + n[1] * (bit->eye[1] - p[0][1]) + n[2] * (bit->eye[2] - p[0][2]);
+			for (int k = 0; k < 4; k++)
+				front += (eye + n[0] * bit->corner[k][0] + n[1] * bit->corner[k][1] + n[2] * bit->corner[k][2]) * eye > 0.f;
+			if (front < 4)
+				return 0;
+		}
+	}
+	return 1;
+}
+
+/* (a scope's near plane moves out only where this says yes: n64_render_game.c
+scope_clear.) The level as it is drawn, not the game's collision: that does
+not have what nobody can touch, a teleporter's field or a lamp's glow. A batch
+of a level read as it is drawn that is not in memory counts by its box */
+int n64_render_level_clear(const float eye[3], const float corners[4][3])
+{
+	static const unsigned char round[5] = { 0, 1, 3, 2, 0 };
+	struct view_bit bit;
+
+	if (!level.data)
+		return 0;
+	bit.far = 0.f;
+	for (int k = 0; k < 3; k++)
+	{
+		bit.eye[k] = eye[k] * WORLD_SCALE;
+		bit.way[k] = 0.f;
+		bit.low[k] = bit.high[k] = bit.eye[k];
+		for (int i = 0; i < 4; i++)
+		{
+			bit.corner[i][k] = corners[i][k] * WORLD_SCALE;
+			bit.way[k] += bit.corner[i][k] * 0.25f;
+			bit.low[k] = n64_min_f(bit.low[k], bit.eye[k] + bit.corner[i][k]);
+			bit.high[k] = n64_max_f(bit.high[k], bit.eye[k] + bit.corner[i][k]);
+		}
+		bit.far += bit.way[k] * bit.way[k];
+		/* (a vertex is on whole units, the boxes in floats are not) */
+		bit.low[k] -= 1.f;
+		bit.high[k] += 1.f;
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		const float *a = bit.corner[round[i]], *c = bit.corner[round[i + 1]];
+		float *n = bit.side[i], in;
+
+		n[0] = a[1] * c[2] - a[2] * c[1];
+		n[1] = a[2] * c[0] - a[0] * c[2];
+		n[2] = a[0] * c[1] - a[1] * c[0];
+		in = n[0] * bit.way[0] + n[1] * bit.way[1] + n[2] * bit.way[2];
+		for (int k = 0; k < 3 && in < 0.f; k++)
+			n[k] = -n[k];
+	}
+	for (int c = 0; c < level.header->cluster_count; c++)
+	{
+		const struct level_cluster *cluster = &level.clusters[c];
+
+		if (!cluster->batch_count || !bit_box(&bit, cluster->minimum, cluster->maximum, WORLD_SCALE))
+			continue;
+		if (level.cluster_group_count && level.cluster_group_count[c])
+		{
+			for (int g = level.cluster_first_group[c]; g < level.cluster_first_group[c] + level.cluster_group_count[c]; g++)
+			{
+				const struct level_group *group = &level.groups[g];
+
+				if (!bit_box(&bit, group->minimum, group->maximum, WORLD_SCALE))
+					continue;
+				for (int i = group->first; i < group->first + group->count; i++)
+				{
+					if (!bit_batch_clear(&bit, level.group_batches[i]))
+						return 0;
+				}
+			}
+			continue;
+		}
+		for (int b = cluster->first_batch; b < cluster->first_batch + cluster->batch_count; b++)
+		{
+			if (!bit_batch_clear(&bit, b))
+				return 0;
+		}
+	}
+	return 1;
+}
+
+/* whether a mark (its centre in N64 units, its plane's unit normal) lies
+on one of level batch b's triangles: the three vertices on its plane
+(MARK_PLANE), the centre inside the triangle (to a unit). A level in
+memory is read where it is (its strips as tiny3d's: vertex_number); a
+streamed one's batch is read from the level file in ROM (as written) into
+a buffer freed after */
+static int mark_on_batch(int b, const float centre[3], const float normal[3])
+{
+	const struct level_batch *batch = &level.batches[b];
+	unsigned long next = b + 1 < level.header->batch_count ? level.batches[b + 1].index_offset : level.header->indices_size;
+	unsigned long vertex_bytes = ((batch->vertex_count + 1) / 2) * sizeof(T3DVertPacked);
+	unsigned long index_bytes = next - batch->index_offset;
+	const T3DVertPacked *pairs;
+	const uint8_t *chunk, *end;
+	uint8_t *data = NULL;
+	int on = 0, resident = !level.geometry_cache && !level.stream;
+
+	if (next <= batch->index_offset || next > level.header->indices_size)
+		return 0;
+	if (resident)
+	{
+		pairs = level.vertices + batch->vertex_pair_offset;
+		chunk = level.indices + batch->index_offset;
+	}
+	else
+	{
+		unsigned long bytes = (vertex_bytes + index_bytes + 15) & ~15UL;
+
+		if (!level.rom || !(data = memalign(16, bytes)))
+			return 0;
+		data_cache_hit_writeback_invalidate(data, bytes);
+		dma_read(data, level.rom + level.header->vertices_offset + batch->vertex_pair_offset * sizeof(T3DVertPacked), vertex_bytes);
+		dma_read(data + vertex_bytes, level.rom + level.header->indices_offset + batch->index_offset, index_bytes);
+		pairs = (const T3DVertPacked *)data;
+		chunk = data + vertex_bytes;
+	}
+	end = chunk + index_bytes;
+	/* (first the vertices on the mark's plane: a batch with fewer than
+	three there has no triangle on it -- most batches a mark meets) */
+	unsigned char flat[256];
+	int count_flat = 0;
+
+	for (int v = 0; v < batch->vertex_count; v++)
+	{
+		const int16_t *q = v & 1 ? pairs[v >> 1].posB : pairs[v >> 1].posA;
+		float height = (q[0] - centre[0]) * normal[0] + (q[1] - centre[1]) * normal[1] + (q[2] - centre[2]) * normal[2];
+
+		flat[v] = fabsf(height) <= MARK_PLANE;
+		count_flat += flat[v];
+	}
+	if (count_flat < 3)
+		chunk = end;
+	while (!on && chunk + 8 <= end)
+	{
+		uint16_t count = ((const uint16_t *)chunk)[0], more = ((const uint16_t *)chunk)[1];
+		const uint16_t *strip = (const uint16_t *)(chunk + 8);
+		int run = 0, corner[3] = { 0, 0, 0 };
+
+		if (chunk + 8 + count * 2UL > end)
+			break;
+		/* (a strip: each index after the first two makes a triangle with the
+		two before, every other one turned; the top bit starts a new strip) */
+		for (int i = 0; i < count && !on; i++)
+		{
+			int index = resident ? vertex_number(strip[i]) : strip[i] & 0x7FFF;
+
+			if (strip[i] & 0x8000)
+				run = 0;
+			if (index < 0 || index >= batch->vertex_count)
+				break;
+			corner[0] = corner[1];
+			corner[1] = corner[2];
+			corner[2] = index;
+			if (++run < 3)
+				continue;
+			const int16_t *p[3];
+			float edge[3][3];
+			int k, odd = (run - 3) & 1;
+
+			if (!flat[corner[0]] || !flat[corner[1]] || !flat[corner[2]])
+				continue;
+			for (k = 0; k < 3; k++)
+			{
+				int v = corner[k == 0 ? odd : k == 1 ? !odd : 2];
+
+				p[k] = v & 1 ? pairs[v >> 1].posB : pairs[v >> 1].posA;
+			}
+			/* (the centre on the inner side of each edge: the edges' cross
+			products with the centre along the normal, the triangle's own
+			sign -- a mark's vertices follow its surface's edges, whichever
+			way they run) */
+			for (k = 0; k < 3; k++)
+				for (int j = 0; j < 3; j++)
+					edge[k][j] = (float)(p[(k + 1) % 3][j] - p[k][j]);
+			float facing = (edge[0][1] * edge[1][2] - edge[0][2] * edge[1][1]) * normal[0] +
+				(edge[0][2] * edge[1][0] - edge[0][0] * edge[1][2]) * normal[1] +
+				(edge[0][0] * edge[1][1] - edge[0][1] * edge[1][0]) * normal[2];
+			if (facing == 0.f)
+				continue;
+			for (k = 0; k < 3; k++)
+			{
+				float to[3] = { centre[0] - p[k][0], centre[1] - p[k][1], centre[2] - p[k][2] };
+				float side = (edge[k][1] * to[2] - edge[k][2] * to[1]) * normal[0] +
+					(edge[k][2] * to[0] - edge[k][0] * to[2]) * normal[1] +
+					(edge[k][0] * to[1] - edge[k][1] * to[0]) * normal[2];
+				float length = sqrtf(edge[k][0] * edge[k][0] + edge[k][1] * edge[k][1] + edge[k][2] * edge[k][2]);
+
+				if ((facing > 0.f ? side : -side) < -length)
+					break;
+			}
+			on = k == 3;
+		}
+		if (!more)
+			break;
+		chunk += 8 + ((count * 2 + 7) & ~7);
+	}
+	free(data);
+	return on;
+}
+
+/* whether a nearer box meets low..high (N64 units, whole, both ends in) */
+static inline int nearer_box_meets(const struct nearer_box *box, const int low[3], const int high[3])
+{
+	return low[0] <= box->maximum[0] && high[0] >= box->minimum[0] && low[1] <= box->maximum[1] &&
+		high[1] >= box->minimum[1] && low[2] <= box->maximum[2] && high[2] >= box->minimum[2];
+}
+
+/* the highest layer of the nearer batches whose boxes meet low..high (N64
+units, whole, both ends in): a run's box first, then its batches'; every
+batch of the level while the boxes are missing (short memory); 0 in a
+level without nearer panels */
+static int nearer_layer_met(const int low[3], const int high[3])
+{
+	int layers = 0;
+
+	if (!level.nearer_boxes)
+	{
+		for (int b = 0; b < level.nearer_batch_count; b++)
+		{
+			const struct level_batch *batch = &level.batches[b];
+			int layer = NEARER_LAYER(level.materials[batch->material].flags), k;
+
+			if (layer <= layers)
+				continue;
+			for (k = 0; k < 3; k++)
+				if (low[k] > batch->maximum[k] || high[k] < batch->minimum[k])
+					break;
+			if (k == 3)
+				layers = layer;
+		}
+		return layers;
+	}
+	const struct nearer_box *runs = level.nearer_boxes, *boxes = runs + level.nearer_run_count;
+
+	for (int r = 0; r < level.nearer_run_count; r++)
+	{
+		int end = (r + 1) * NEARER_RUN < level.nearer_batch_count ? (r + 1) * NEARER_RUN : level.nearer_batch_count;
+
+		if (runs[r].layer <= layers || !nearer_box_meets(&runs[r], low, high))
+			continue;
+		for (int i = r * NEARER_RUN; i < end; i++)
+			if (boxes[i].layer > layers && nearer_box_meets(&boxes[i], low, high))
+				layers = boxes[i].layer;
+	}
+	return layers;
+}
+
+/* x rounded down, up, to a whole number (floorf's and ceilf's result
+without their calls: a nearer look-up's box, a few times an object) */
+static inline int floor_whole(float x)
+{
+	int i = (int)x;
+
+	return (float)i > x ? i - 1 : i;
+}
+
+static inline int ceil_whole(float x)
+{
+	int i = (int)x;
+
+	return (float)i < x ? i + 1 : i;
+}
+
+/* A mark (bullet holes, blood, scorch marks, paint: n64_paint.c) lies on
+the collision surface it hit and is pulled a few depth steps toward the
+eye; a panel drawn two steps a layer nearer covers a mark on it. Most
+panels are their collision surface too (to the 1/64 grid), so a mark that
+lies on one (mark_on_batch: on a triangle of a nearer batch whose box holds
+its centre) is pulled further by the steps of its layer. A mark beside a
+panel, or on a wall a panel stands clearly in front of (one drawn but not
+collided with, as Boarding Action's), lies on none: it is pulled as before
+and stays behind the panel, as in Halo. Its centre in world units, its
+plane's unit normal; 0 in a level without nearer panels. Once a mark: it
+reads the triangles of the nearer batches whose boxes hold it */
+int n64_render_level_nearer_steps(const float centre[3], const float normal[3])
+{
+	float at[3] = { centre[0] * WORLD_SCALE, centre[1] * WORLD_SCALE, centre[2] * WORLD_SCALE };
+	int low[3], high[3], layers = 0;
+
+	if (!level.nearer_batch_count)
+		return 0;
+	/* (the boxes are in N64 units, whole ones, floor and ceiling of the
+	vertices': a unit of slack; the centre's ends rounded inward, then the
+	slack added, so a whole-unit test is the same as the exact one) */
+	for (int k = 0; k < 3; k++)
+	{
+		low[k] = ceil_whole(at[k]) - 1;
+		high[k] = floor_whole(at[k]) + 1;
+	}
+	if (!level.nearer_boxes)
+	{
+		for (int b = 0; b < level.nearer_batch_count; b++)
+		{
+			const struct level_batch *batch = &level.batches[b];
+			int layer = NEARER_LAYER(level.materials[batch->material].flags), k;
+
+			if (layer <= layers)
+				continue;
+			for (k = 0; k < 3; k++)
+				if (low[k] > batch->maximum[k] || high[k] < batch->minimum[k])
+					break;
+			if (k == 3 && mark_on_batch(b, at, normal))
+				layers = layer;
+		}
+		return NEARER_STEPS * layers;
+	}
+	const struct nearer_box *runs = level.nearer_boxes, *boxes = runs + level.nearer_run_count;
+
+	for (int r = 0; r < level.nearer_run_count; r++)
+	{
+		int end = (r + 1) * NEARER_RUN < level.nearer_batch_count ? (r + 1) * NEARER_RUN : level.nearer_batch_count;
+
+		if (runs[r].layer <= layers || !nearer_box_meets(&runs[r], low, high))
+			continue;
+		for (int i = r * NEARER_RUN; i < end; i++)
+			if (boxes[i].layer > layers && nearer_box_meets(&boxes[i], low, high) &&
+				mark_on_batch(boxes[i].batch, at, normal))
+				layers = boxes[i].layer;
+	}
+	return NEARER_STEPS * layers;
+}
+
+/* whether material m has batches in view (draw_level's material_starts) */
+static int material_in_view(int m)
+{
+	return (m ? level.material_starts[m - 1] : 0) != level.material_starts[m];
+}
+
+/* material m's batches in view (draw_level's order), with tiny3d's depth
+offset for its layer if it is a nearer copy */
+static void draw_material_batches(int m, int tiled)
+{
+	int first = m ? level.material_starts[m - 1] : 0;
+	int layers = NEARER_LAYER(level.materials[m].flags);
+
+	if (!material_in_view(m))
+		return;
+	if (layers)
+		t3d_state_set_depth_offset((int16_t)(-NEARER_STEPS * layers));
+	for (int i = first; i < level.material_starts[m]; i++)
+	{
+		int b = level.sorted[i];
+
+		if (tiled)
+			bind_tile(b);
+		/* (measuring, "debug_level_parts=2": the materials alone) */
+		if (debug_level_parts != 2)
+			draw_batch(b);
+		renderer.triangles += level.batches[b].triangle_count;
+		renderer.batches++;
+	}
+	if (layers)
+		t3d_state_set_depth_offset(0);
 }
 
 static void draw_level(T3DViewport *viewport, const struct n64_view *view)
@@ -5282,6 +7330,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	int visible_count = 0;
 	int material_count;
 	int tiled;
+	const T3DFrustum *frustum = &viewport->viewFrustum;
+	T3DFrustum past_fog;
 	static int no_level = -1;
 
 	/* (a debug flag looked up once) */
@@ -5293,6 +7343,14 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 		fog_eye[k] = (int)floorf(renderer.eye[k] * WORLD_SCALE + 0.5f);
 	fog_end_squared_units = renderer.fog_end * WORLD_SCALE * renderer.fog_end * WORLD_SCALE;
 	material_count = level.header->material_count;
+	/* (about a painted sky's boxes past the view's far plane, which lies at
+	the fog's end: batch_before_sky) */
+	if (space.in_view)
+	{
+		past_fog = *frustum;
+		past_fog.planes[5] = space.sight.planes[5];
+		frustum = &past_fog;
+	}
 	/* the batches in view (the eye's potentially visible set of clusters,
 	the frustum)... */
 	for (int c = 0; c < level.header->cluster_count; c++)
@@ -5319,9 +7377,9 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 			if (!seen)
 				continue;
 		}
-		if (!t3d_frustum_vs_aabb(&viewport->viewFrustum, &minimum, &maximum) ||
-			beyond_fog(cluster->minimum[0], cluster->minimum[1], cluster->minimum[2],
-				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]))
+		if (!t3d_frustum_vs_aabb(frustum, &minimum, &maximum) ||
+			(beyond_fog(cluster->minimum[0], cluster->minimum[1], cluster->minimum[2],
+				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]) && !box_before_sky(&minimum, &maximum)))
 			continue;
 		renderer.clusters++;
 		/* a streamed level's cluster: its chunks in view (each in memory, or
@@ -5362,7 +7420,7 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 		}
 		/* a cluster wholly in view and in the fog's reach: its batches
 		without a test each (those were 4% of a 4-player frame) */
-		if (frustum_contains(&viewport->viewFrustum, &minimum, &maximum) &&
+		if (frustum_contains(frustum, &minimum, &maximum) &&
 			within_fog(cluster->minimum[0], cluster->minimum[1], cluster->minimum[2],
 				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]))
 		{
@@ -5383,11 +7441,11 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				T3DVec3 group_maximum = {{group->maximum[0] * WORLD_SCALE, group->maximum[1] * WORLD_SCALE, group->maximum[2] * WORLD_SCALE}};
 				uint16_t *list = level.group_batches + group->first;
 
-				if (!t3d_frustum_vs_aabb(&viewport->viewFrustum, &group_minimum, &group_maximum) ||
-					beyond_fog(group->minimum[0], group->minimum[1], group->minimum[2],
-						group->maximum[0], group->maximum[1], group->maximum[2]))
+				if (!t3d_frustum_vs_aabb(frustum, &group_minimum, &group_maximum) ||
+					(beyond_fog(group->minimum[0], group->minimum[1], group->minimum[2],
+						group->maximum[0], group->maximum[1], group->maximum[2]) && !box_before_sky(&group_minimum, &group_maximum)))
 					continue;
-				if (frustum_contains(&viewport->viewFrustum, &group_minimum, &group_maximum) &&
+				if (frustum_contains(frustum, &group_minimum, &group_maximum) &&
 					within_fog(group->minimum[0], group->minimum[1], group->minimum[2],
 						group->maximum[0], group->maximum[1], group->maximum[2]))
 				{
@@ -5397,14 +7455,14 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				}
 				/* (the group's box is its batches' boxes together, exactly:
 				split_level_group's quarters of a 64th) */
-				unsigned inside = frustum_planes_inside(&viewport->viewFrustum, group_minimum.v, group_maximum.v);
+				unsigned inside = frustum_planes_inside(frustum, group_minimum.v, group_maximum.v);
 
 				for (int i = 0; i < group->count; i++)
 				{
 					struct level_batch *batch = &level.batches[list[i]];
 
-					if (batch_in_frustum(&viewport->viewFrustum, batch->minimum, batch->maximum, inside) &&
-						!batch_beyond_fog(batch->minimum, batch->maximum))
+					if (batch_in_frustum(frustum, batch->minimum, batch->maximum, inside) &&
+						(!batch_beyond_fog(batch->minimum, batch->maximum) || batch_before_sky(batch)))
 						level.visible[visible_count++] = list[i];
 				}
 			}
@@ -5417,14 +7475,14 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 			const int16_t *box = level.cluster_boxes[c];
 			float box_minimum[3] = {box[0], box[1], box[2]}, box_maximum[3] = {box[3], box[4], box[5]};
 
-			inside = frustum_planes_inside(&viewport->viewFrustum, box_minimum, box_maximum);
+			inside = frustum_planes_inside(frustum, box_minimum, box_maximum);
 		}
 		for (int b = cluster->first_batch; b < cluster->first_batch + cluster->batch_count; b++)
 		{
 			struct level_batch *batch = &level.batches[b];
 
-			if (batch_in_frustum(&viewport->viewFrustum, batch->minimum, batch->maximum, inside) &&
-				!batch_beyond_fog(batch->minimum, batch->maximum))
+			if (batch_in_frustum(frustum, batch->minimum, batch->maximum, inside) &&
+				(!batch_beyond_fog(batch->minimum, batch->maximum) || batch_before_sky(batch)))
 				level.visible[visible_count++] = (uint16_t)b;
 		}
 	}
@@ -5448,11 +7506,17 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	{
 		for (int m = 0; m < material_count; m++)
 		{
-			int first = m ? level.material_starts[m - 1] : 0;
 			int flags = level.materials[m].flags;
 			int material_pass = flags & MATERIAL_TRANSPARENT ? 2 : flags & MATERIAL_OVERLAY ? 1 : 0;
+			int any = material_in_view(m);
 
-			if (first == level.material_starts[m] || material_pass != pass)
+			/* (a nearer copy is drawn with the material it copies; that
+			material is set when either has batches in view) */
+			if (material_pass != pass || (level.nearer && level.nearer[m].base >= 0))
+				continue;
+			for (int c = level.nearer ? level.nearer[m].first : -1; c >= 0 && !any; c = level.nearer[c].next)
+				any = material_in_view(c);
+			if (!any)
 				continue;
 			if (pass == 1 && (debug_untextured || level.materials[m].texture < 0 ||
 				!level.sprites[level.materials[m].texture] || n64_debug_flag("debug_no_overlay") ||
@@ -5460,18 +7524,9 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				continue;
 			set_material(m);
 			tiled = material_tiled(&level.materials[m]);
-			for (int i = first; i < level.material_starts[m]; i++)
-			{
-				int b = level.sorted[i];
-
-				if (tiled)
-					bind_tile(b);
-				/* (measuring, "debug_level_parts=2": the materials alone) */
-				if (debug_level_parts != 2)
-					draw_batch(b);
-				renderer.triangles += level.batches[b].triangle_count;
-				renderer.batches++;
-			}
+			draw_material_batches(m, tiled);
+			for (int c = level.nearer ? level.nearer[m].first : -1; c >= 0; c = level.nearer[c].next)
+				draw_material_batches(c, tiled);
 		}
 	}
 }
@@ -5501,6 +7556,11 @@ static void particle_view(struct n64_particle_view *view, int first_person)
 	view->center_y = (rect[1] + rect[3]) * 0.5f;
 	view->z_near = first_person ? 0.01171875f : renderer.z_near;
 	view->z_far = first_person ? 16.f : renderer.z_far;
+	/* (a view's near plane without a scope) */
+	const float usual_near = 0.0625f;
+
+	view->z_least = n64_min_f(view->z_near, usual_near) * 2.f;
+	view->depth_pull = view->z_near > usual_near ? view->z_near * (1.f / (usual_near * 32768.f)) : 0.f;
 	view->fog_start = renderer.fog && !first_person ? renderer.fog_start : 0.f;
 	view->fog_end = renderer.fog && !first_person ? renderer.fog_end : 0.f;
 	view->local_player = renderer.local_player;
@@ -5561,11 +7621,30 @@ static void fit_projection(T3DViewport *viewport, const struct n64_view *view)
 	t3d_viewport_set_w_normalize(viewport, view->z_near * WORLD_SCALE * scale, view->z_far * WORLD_SCALE * scale);
 }
 
+/* tiny3d multiplies each vertex's clip w by 2 / (near + far) and keeps 16
+fraction bits (t3d_viewport_set_w_normalize); its screen and depth scales
+take the same factor, so the screen place (x / w) and the depth (z / w)
+are the same. With the title's planes (0.02 and 200 world units, times its
+scene's scale) a corner a few tenths of a unit from the eye had a few
+hundred steps of w, and its place on the screen was as coarse. A view
+whose scene spans far less than its planes asks for a smaller range here:
+the same projection, only the RSP's rounding changes, the near w finer
+and the far 1 / w coarser. 0: the planes' */
+static float next_view_w_range;
+
+void n64_render_next_view_w_range(float range)
+{
+	next_view_w_range = range > 0.f ? range * WORLD_SCALE : 0.f;
+}
+
 void n64_render_view(const struct n64_view *view)
 {
 	T3DViewport *viewport;
 	T3DVec3 eye, target, up;
 	uint8_t white[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+	float w_range = next_view_w_range;
+
+	next_view_w_range = 0.f;
 
 	/* (the audio fed between views: a 4-player frame is long) */
 	n64_sound_poll();
@@ -5595,6 +7674,8 @@ void n64_render_view(const struct n64_view *view)
 	lies wholly past the fog's end is left out instead, beyond_fog) */
 	t3d_viewport_set_perspective(viewport, view->vertical_field_of_view, renderer.aspect,
 		view->z_near * WORLD_SCALE, view->z_far * WORLD_SCALE);
+	if (w_range > 0.f)
+		t3d_viewport_set_w_normalize(viewport, 0.f, w_range);
 	renderer.fov = view->vertical_field_of_view;
 	renderer.z_near = view->z_near;
 	renderer.z_far = view->z_far;
@@ -5626,6 +7707,8 @@ void n64_render_view(const struct n64_view *view)
 		renderer.up[k] = viewport->matCamera.m[k][1];
 		renderer.forward[k] = -viewport->matCamera.m[k][2];
 		renderer.eye[k] = eye.v[k] / WORLD_SCALE;
+		renderer.cull_eye[k] = renderer.eye[k];
+		renderer.cull_shift[k] = 0.f;
 	}
 	{
 		/* the frustum's far plane from the eye and its direction: tiny3d
@@ -5641,6 +7724,9 @@ void n64_render_view(const struct n64_view *view)
 		{
 			fx /= length, fy /= length, fz /= length;
 			viewport->viewFrustum.planes[5] = (T3DVec4){{-fx, -fy, -fz, fx * eye.v[0] + fy * eye.v[1] + fz * eye.v[2] + far}};
+			if (view->z_near_game > 0.f)
+				viewport->viewFrustum.planes[4] = (T3DVec4){{fx, fy, fz,
+					-(fx * eye.v[0] + fy * eye.v[1] + fz * eye.v[2]) - view->z_near_game * WORLD_SCALE}};
 		}
 	}
 	/* (after the frustum: it and matCamProj keep the unscaled projection,
@@ -5656,6 +7742,7 @@ void n64_render_view(const struct n64_view *view)
 	t3d_light_set_count(0);
 	apply_fog();
 	draw_sky(view);
+	draw_space_sky(view);
 	rdpq_set_env_color(RGBA32(0xFF, 0xFF, 0xFF, 0xFF));
 	render_phase(PHASE_LEVEL);
 	draw_level(viewport, view);
@@ -5735,6 +7822,21 @@ player's colour on a MATERIAL_CHANGE_COLOR texture (color 0xRRGGBB; white
 leaves it as it is) */
 static int current_model_mode = -1;
 static int current_model_opacity = -1;
+/* (the translucent glows' PRIM alpha in force: GLOW_ALPHA as their mode's
+block sets it, SHIELD_ALPHA for a shield's) */
+static int current_glow_alpha = GLOW_ALPHA;
+
+/* (with the map's models, load_models: the RSP done with them) */
+static void free_tinted_glow_modes(void)
+{
+	for (int mode = MODEL_TINTED_GLOW; mode <= MODEL_TINTED_GLOW_FOG; mode++)
+	{
+		if (model_modes[mode])
+			rspq_block_free(model_modes[mode]);
+		model_modes[mode] = NULL;
+	}
+	current_model_mode = -1;
+}
 
 static void use_setup(struct loaded_model *loaded, int b, struct model_batch *batch, unsigned long color)
 {
@@ -5766,6 +7868,7 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 		rspq_block_run(model_modes[mode]);
 		current_model_mode = mode;
 		current_model_opacity = -1;
+		current_glow_alpha = GLOW_ALPHA;
 	}
 	if (mode >= MODEL_CLOAK_FIRST)
 	{
@@ -5776,9 +7879,25 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 			current_model_opacity = alpha;
 		}
 	}
+	else if (mode % MODEL_MODES_WITH_DEPTH == MODEL_MODE_BLEND)
+	{
+		/* (a shield's energy more opaque than the other glows; a teleporter's
+		field at full alpha: its texture holds its opacity) */
+		int alpha = batch->flags & MATERIAL_SHIELD ? SHIELD_ALPHA :
+			batch->flags & MATERIAL_SLIDE ? ENERGY_ALPHA : GLOW_ALPHA;
+
+		if (alpha != current_glow_alpha)
+		{
+			rdpq_set_prim_color(RGBA32(255, 255, 255, alpha));
+			current_glow_alpha = alpha;
+		}
+	}
 	if (key != renderer.current_texture || (color == 0xFFFFFF && current_color != 0xFFFFFF))
 	{
 		rspq_block_run(loaded->setups[b]);
+		if ((batch->flags & MATERIAL_SLIDE) && sprite)
+			slide_tile(models.slides, models.header->slide_count, batch->texture,
+				models.textures[batch->texture].width, models.textures[batch->texture].height);
 		renderer.current_texture = key;
 		current_color = 0xFFFFFF;
 	}
@@ -5866,7 +7985,24 @@ void n64_render_first_person_begin(void)
 	/* the game's first-person near and far planes (rasterizer.c), and the
 	weapon in front of whatever the world put in this view's depth */
 	t3d_viewport_set_perspective(viewport, renderer.fov, renderer.aspect, 0.01171875f * WORLD_SCALE, 16.0f * WORLD_SCALE);
-	t3d_viewport_attach(viewport);
+	{
+		/* The models are drawn from the eye: the camera goes to the RSP
+		without its translation, and convert_node_matrices takes the eye from
+		each node's place. The RSP multiplies the camera by each node's
+		matrix in tiny3d's 16.16 fixed point, and with both in the world's
+		place the camera's rounded rotation times a place far from the
+		world's origin (Blood Gulch's ends are thousands of N64 units out)
+		put the gun a few pixels off, a different few each time the view
+		turned by a fraction of a degree. The frustum stays the world's: the
+		CPU culls with it */
+		T3DMat4 world_camera = viewport->matCamera;
+
+		viewport->matCamera.m[3][0] = 0.f;
+		viewport->matCamera.m[3][1] = 0.f;
+		viewport->matCamera.m[3][2] = 0.f;
+		t3d_viewport_attach(viewport);
+		viewport->matCamera = world_camera;
+	}
 	apply_fog();
 	/* (the view's own rectangle: the viewport's scissor; a view narrower than
 	the picture -- its rectangle, not the 3D's width, which the 3D
@@ -6082,10 +8218,15 @@ static struct queued_draw
 	uint32_t order;
 	uint32_t color;
 	T3DMat4FP *matrices;
+	/* batch: the model's batch, and above QUEUED_BATCH its object's nearer
+	layer (object_nearer_layer; in bits a model's batch number never reaches,
+	so the queue takes no more memory) */
 	uint16_t model, batch;
 } queued_draws[MAXIMUM_QUEUED_DRAWS];
 static uint16_t queued_order[MAXIMUM_QUEUED_DRAWS];
 static int queued_count;
+/* the nearer layer of the object render_object is queueing (0: none) */
+static int queued_layer;
 /* (a draw whose model was dropped after it was queued: drop_queued_draws) */
 #define DRAW_DROPPED 0xFFFF
 
@@ -6151,7 +8292,7 @@ static void queue_draw(int model_index, int b, unsigned long color, T3DMat4FP *m
 		(batch->flags & MATERIAL_CHANGE_COLOR ? color & 0xFFFFFF : 0xFFFFFF);
 	draw->matrices = matrices;
 	draw->model = (uint16_t)model_index;
-	draw->batch = (uint16_t)b;
+	draw->batch = (uint16_t)(b | queued_layer << QUEUED_LAYER_SHIFT);
 	queued_order[queued_count] = (uint16_t)queued_count;
 	queued_count++;
 }
@@ -6314,7 +8455,7 @@ static void queue_flare(int model_index, int b, unsigned long color, T3DMat4FP *
 	draw->color = color;
 	draw->matrices = matrices;
 	draw->model = (uint16_t)model_index;
-	draw->batch = (uint16_t)b;
+	draw->batch = (uint16_t)(b | queued_layer << QUEUED_LAYER_SHIFT);
 	queued_order[queued_count] = (uint16_t)queued_count;
 	queued_count++;
 }
@@ -6387,6 +8528,10 @@ static inline int draw_before(const struct queued_draw *x, const struct queued_d
 {
 	if (x->order != y->order)
 		return x->order < y->order;
+	/* (an object near a nearer panel with the others alike: fewer changes
+	of tiny3d's depth offset, flush_draws) */
+	if ((x->batch ^ y->batch) >> QUEUED_LAYER_SHIFT)
+		return x->batch >> QUEUED_LAYER_SHIFT < y->batch >> QUEUED_LAYER_SHIFT;
 	if (x->color != y->color)
 		return x->color < y->color;
 	return x->matrices < y->matrices;
@@ -6749,6 +8894,103 @@ static uint32_t standin_parts(const struct n64_object *object, const struct stan
 	return chosen;
 }
 
+/* (n64.h) the eye the view's objects are culled from (after n64_render_view):
+the game's, where the drawn eye moved with a vehicle (n64_vehicle_smooth.c).
+So a view draws the objects it would draw from the game's eye, and the game,
+which counts what a view draws as seen (n64_object_recently_seen: unseen
+Covenant, bodies and bots are updated less), counts the same; only where
+they are drawn moves */
+void n64_render_view_cull_eye(const float *eye)
+{
+	/* (a test's overview replaced the drawn eye: it culls from its own) */
+	if (debug_overview && renderer.view_count == 1)
+		return;
+	for (int k = 0; k < 3; k++)
+	{
+		renderer.cull_eye[k] = eye[k];
+		renderer.cull_shift[k] = renderer.eye[k] - eye[k];
+	}
+}
+
+/* (n64.h) point p moved as a rider's point: a held group's move alone, else
+turned about the pivot and moved */
+void n64_motion_point(const struct n64_motion *motion, int group, const float *p, float *out)
+{
+	float q[3];
+
+	if (group >= 0 && group < N64_MOTION_GROUPS)
+	{
+		for (int k = 0; k < 3; k++)
+			out[k] = p[k] + motion->held_move[group][k];
+		return;
+	}
+	for (int k = 0; k < 3; k++)
+		q[k] = p[k] - motion->pivot[k];
+	if (motion->turns)
+	{
+		const float *r = motion->turn;
+		float x = q[0], y = q[1], z = q[2];
+
+		q[0] = r[0] * x + r[1] * y + r[2] * z;
+		q[1] = r[3] * x + r[4] * y + r[5] * z;
+		q[2] = r[6] * x + r[7] * y + r[8] * z;
+	}
+	for (int k = 0; k < 3; k++)
+		out[k] = q[k] + motion->pivot[k] + motion->move[k];
+}
+
+/* the object drawn now is drawn moved (n64.h n64_render_set_motion), or NULL */
+static const struct n64_motion *object_motion;
+static int object_motion_group;
+
+void n64_render_set_motion(const struct n64_motion *motion, int group)
+{
+	object_motion = motion;
+	object_motion_group = group;
+}
+
+/* node's matrix m as drawn when the object is drawn moved (object_motion:
+n64_vehicle_smooth.c), written to out and returned: a held turret's node
+moved only, every other node turned about the pivot and moved */
+static const float *moved_node(int node, const float *m, float *out)
+{
+	const struct n64_motion *motion = object_motion;
+	int group = object_motion_group;
+
+	if (group == N64_MOTION_VEHICLE)
+	{
+		group = -1;
+		for (int g = 0; g < motion->held_count && node >= 0 && node < 64; g++)
+			if (motion->held_nodes[g][node >> 5] & (1UL << (node & 31)))
+			{
+				group = g;
+				break;
+			}
+	}
+	out[0] = m[0];
+	if (motion->turns && !(group >= 0 && group < N64_MOTION_GROUPS))
+	{
+		const float *r = motion->turn;
+
+		/* (the node's forward, left and up) */
+		for (int axis = 0; axis < 3; axis++)
+		{
+			const float *v = m + 1 + 3 * axis;
+
+			out[1 + 3 * axis] = r[0] * v[0] + r[1] * v[1] + r[2] * v[2];
+			out[2 + 3 * axis] = r[3] * v[0] + r[4] * v[1] + r[5] * v[2];
+			out[3 + 3 * axis] = r[6] * v[0] + r[7] * v[1] + r[8] * v[2];
+		}
+	}
+	else
+	{
+		for (int k = 1; k < 10; k++)
+			out[k] = m[k];
+	}
+	n64_motion_point(motion, group, m + 10, out + 10);
+	return out;
+}
+
 /* an obstacle whose model was not drawn: its stand-in's parts that the
 object collides as (standin_parts) queued with its nodes' matrices; 0: none */
 static int standin_queue(const struct n64_object *object)
@@ -6777,7 +9019,9 @@ static int standin_queue(const struct n64_object *object)
 	renderer.matrix_count += nodes;
 	for (int n = 0; n < nodes; n++)
 	{
-		/* (as render_object converts a node's matrix) */
+		/* (as render_object converts a node's matrix; an obstacle is never
+		drawn moved -- none rides a vehicle -- and its stand-in may be queued
+		while another object is drawn: object_motion is not its) */
 		const float *m = object->node_matrices + n * 13;
 		float axes = m[0] * (WORLD_SCALE / MODEL_SCALE * 65536.0f);
 		float rows[4][3] = {
@@ -6905,6 +9149,7 @@ static void flush_draws(void)
 		return;
 	}
 	int flared = 0;
+	int current_layer = 0;
 
 	sort_draws();
 	for (int i = 0; i < queued_count; i++)
@@ -6915,9 +9160,10 @@ static void flush_draws(void)
 			continue;
 		struct model_record *model = &models.models[draw->model];
 		struct loaded_model *loaded = &models.loaded[draw->model];
-		struct model_batch *batch = &models.batches[model->first_batch + draw->batch];
+		int b = draw->batch & QUEUED_BATCH, layer = draw->batch >> QUEUED_LAYER_SHIFT;
+		struct model_batch *batch = &models.batches[model->first_batch + b];
 
-		if (!loaded->blocks || !loaded->blocks[draw->batch])
+		if (!loaded->blocks || !loaded->blocks[b])
 			continue;
 		/* rdpq's part first (the mode, the texture), then tiny3d's (the
 		node matrices' segment, which only the batch's block reads, and the
@@ -6945,7 +9191,7 @@ static void flush_draws(void)
 		{
 			if (flash_count && shield_flare && (flash_color = flash_of(draw->matrices)) != 0)
 				setup_flash = (unsigned)(flash_color >> 24);
-			use_setup(loaded, draw->batch, batch, draw->color);
+			use_setup(loaded, b, batch, draw->color);
 			setup_flash = 0;
 		}
 		if (!current_matrices)
@@ -6959,9 +9205,17 @@ static void flush_draws(void)
 			t3d_segment_set(SEGMENT_NODE_MATRICES, draw->matrices);
 			current_matrices = draw->matrices;
 		}
-		rspq_block_run(loaded->blocks[draw->batch]);
+		/* (an object near a nearer panel: drawn as near as the panel) */
+		if (layer != current_layer)
+		{
+			t3d_state_set_depth_offset((int16_t)(-NEARER_STEPS * layer));
+			current_layer = layer;
+		}
+		rspq_block_run(loaded->blocks[b]);
 		renderer.triangles += batch->triangle_count;
 	}
+	if (current_layer)
+		t3d_state_set_depth_offset(0);
 	if (current_matrices)
 		t3d_matrix_pop(1);
 	/* (the flare's haze took ENV's alpha: white again, as the views set it) */
@@ -6980,9 +9234,18 @@ flare's shell (render_object) */
 static void convert_node_matrices(const struct n64_object *object, struct model_record *model, T3DMat4FP *matrices,
 	int node_count, const float *shell)
 {
+	/* (an object drawn moved, object_motion: each node's matrix moved here,
+	the game's left as they are; the big head's pivot moved once) */
+	float moved[13], moved_head[13];
+	const float *head = NULL;
+
 	for (int n = 0; n < node_count; n++)
 	{
-		const float *m = object->node_matrices + (object_node_remap ? object_node_remap[n] : n) * 13;
+		int game_node = object_node_remap ? object_node_remap[n] : n;
+		const float *m = object->node_matrices + game_node * 13;
+
+		if (object_motion)
+			m = moved_node(game_node, m, moved);
 		/* The matrix in tiny3d's 16.16 fixed point: t3d_mat4_to_fixed_3x4
 		multiplied each number by 65536 before truncating it; here that is in
 		the scales already (the node's times WORLD_SCALE / MODEL_SCALE, the
@@ -6999,12 +9262,25 @@ static void convert_node_matrices(const struct n64_object *object, struct model_
 			{m[10] * (WORLD_SCALE * 65536.0f), m[11] * (WORLD_SCALE * 65536.0f), m[12] * (WORLD_SCALE * 65536.0f)},
 		};
 
+		/* (a first-person model's place from the eye: its pass's camera has
+		no translation, n64_render_first_person_begin) */
+		if (renderer.first_person)
+		{
+			rows[3][0] = (m[10] - renderer.eye[0]) * (WORLD_SCALE * 65536.0f);
+			rows[3][1] = (m[11] - renderer.eye[1]) * (WORLD_SCALE * 65536.0f);
+			rows[3][2] = (m[12] - renderer.eye[2]) * (WORLD_SCALE * 65536.0f);
+		}
 		if (!renderer.first_person && n < 64 && object->head_node >= 0 && object->head_node < node_count &&
 			(object->head_mask[n >> 5] & (1UL << (n & 31))))
 		{
 			/* Render-only 1.8x head hierarchy, about its animated pivot. Head
 			and helmet vertices share the transform; gameplay matrices stay intact. */
-			const float *head = object->node_matrices + object->head_node * 13;
+			if (!head)
+			{
+				head = object->node_matrices + object->head_node * 13;
+				if (object_motion)
+					head = moved_node(object->head_node, head, moved_head);
+			}
 			for (int axis = 0; axis < 3; axis++)
 			{
 				for (int k = 0; k < 3; k++) rows[axis][k] *= 1.8f;
@@ -7113,6 +9389,142 @@ static void flare_prepare(const struct n64_object *object, struct model_record *
 	}
 }
 
+/* An object near a nearer panel (an object standing or lying against it)
+is drawn as many depth steps nearer as the panel: else, within those steps
+in front of it (2 a layer: 0.4 unit 20 units away, 0.6 at 25), the panel
+was drawn over it -- a player against Boarding Action's dark wall panels
+was gone from about 20 units. Near: the object's sphere, an eighth of a
+unit larger, meets a nearer batch's box (nearer_layer_met). Its highest
+layer; 0 in a level without nearer panels (no test), in a view's first
+person (its weapon and arms), and for the map's scenery and devices: set
+into the level (a door in its frame among them), their edges behind the
+frame were drawn over it. Bipeds, vehicles, what they carry, weapons,
+equipment and garbage on the ground and projectiles are tested. On the
+online cartridge only the player's own unit and what it carries: the
+objects an online game sends come without their type (n64_online.c), and
+a door must not be drawn over its frame; a remote player against a panel
+stays as the panels alone draw it (a few pixels lost past 20 units). The
+objects of one attachment tree (a vehicle, its riders, what they carry; a
+body and its weapon) take the highest layer any of them meets
+(n64_render_object_tree): a vehicle's sphere can meet a panel's box where
+its riders' do not, and its seats, drawn nearer, then covered them */
+static inline int object_pulled(const struct n64_object *object)
+{
+	return object->tier == N64_TIER_ACTOR || object->tier == N64_TIER_ITEM || object->lowest;
+}
+
+/* the highest layer an object's own sphere meets */
+static int object_sphere_layer(const struct n64_object *object)
+{
+	struct nearer_cached *cached = NULL;
+	int low[3], high[3], layer;
+
+	/* (its last look-up, if it has not moved since: the weapons on their
+	places, and every object in a frame's later views; the
+	layer depends on the sphere alone, so the same sphere is the same
+	answer, whichever object left it there) */
+	if (level.nearer_cache)
+	{
+		cached = &level.nearer_cache[object->key & level.nearer_cache_mask];
+		if (cached->radius >= 0.f && cached->radius == object->radius && cached->center[0] == object->center[0] &&
+			cached->center[1] == object->center[1] && cached->center[2] == object->center[2])
+			return (int)cached->layer;
+	}
+	for (int k = 0; k < 3; k++)
+	{
+		low[k] = ceil_whole((object->center[k] - object->radius - 0.125f) * WORLD_SCALE) - 1;
+		high[k] = floor_whole((object->center[k] + object->radius + 0.125f) * WORLD_SCALE) + 1;
+	}
+	layer = nearer_layer_met(low, high);
+	if (cached)
+	{
+		memcpy(cached->center, object->center, sizeof(cached->center));
+		cached->radius = object->radius;
+		cached->layer = (unsigned long)layer;
+	}
+	return layer;
+}
+
+/* a key's entry in this frame among count (power of two), or the free
+entry it would take; NULL: neither (every entry taken by other keys) */
+static struct nearer_slot *nearer_slot(struct nearer_slot *slots, unsigned long count, unsigned long key)
+{
+	for (unsigned long probe = 0; probe < count; probe++)
+	{
+		struct nearer_slot *slot = &slots[(key + probe) & (count - 1)];
+
+		if (slot->key == key || !slot->key || slot->frame != renderer.frame_index)
+			return slot;
+	}
+	return NULL;
+}
+
+void n64_render_object_tree(const struct n64_object *object, unsigned long tree)
+{
+	struct nearer_slot *slot;
+	int layer;
+
+	if (!level.nearer_trees || !tree || !object->key || !object_pulled(object))
+		return;
+	/* (this frame's pass: each object of a tree tested here, none again in
+	the views, object_nearer_layer; the first of the frame clears the
+	marks) */
+	if (level.nearer_trees_frame != renderer.frame_index)
+	{
+		memset(level.nearer_trees->marked, 0, sizeof(level.nearer_trees->marked));
+		level.nearer_trees_frame = renderer.frame_index;
+	}
+	/* (the object's tree, found by its key in the views) */
+	if (!(slot = nearer_slot(level.nearer_trees->objects, NEARER_TREE_OBJECTS, object->key)))
+	{
+		/* (a table full: this frame's objects of trees are tested in the
+		views, each with its own layer, as without trees) */
+		level.nearer_trees_full = renderer.frame_index;
+		return;
+	}
+	slot->key = object->key;
+	slot->frame = renderer.frame_index;
+	slot->value = tree;
+	level.nearer_trees->marked[(object->key >> 5) & 7] |= (uint32_t)1 << (object->key & 31);
+	if (!(layer = object_sphere_layer(object)))
+		return;
+	if (!(slot = nearer_slot(level.nearer_trees->trees, NEARER_TREES, tree)))
+	{
+		level.nearer_trees_full = renderer.frame_index;
+		return;
+	}
+	if (slot->key != tree || slot->frame != renderer.frame_index)
+	{
+		slot->key = tree;
+		slot->frame = renderer.frame_index;
+		slot->value = 0;
+	}
+	if ((unsigned long)layer > slot->value)
+		slot->value = (unsigned long)layer;
+}
+
+static int object_nearer_layer(const struct n64_object *object)
+{
+	if (!level.nearer_batch_count || renderer.first_person || !object_pulled(object))
+		return 0;
+	/* (an object of a tree, after this frame's pass, which tested each
+	object of the frame's trees before the views: its tree's layer, 0 for a
+	tree that met none; else, before the pass, its own) */
+	if (level.nearer_trees && object->key && level.nearer_trees_frame == renderer.frame_index &&
+		level.nearer_trees_full != renderer.frame_index && NEARER_MARKED(level.nearer_trees, object->key))
+	{
+		const struct nearer_slot *member = nearer_slot(level.nearer_trees->objects, NEARER_TREE_OBJECTS, object->key);
+
+		if (member && member->key == object->key && member->frame == renderer.frame_index)
+		{
+			const struct nearer_slot *tree = nearer_slot(level.nearer_trees->trees, NEARER_TREES, member->value);
+
+			return tree && tree->key == member->value && tree->frame == renderer.frame_index ? (int)tree->value : 0;
+		}
+	}
+	return object_sphere_layer(object);
+}
+
 static void render_object(const struct n64_object *object)
 {
 	struct model_record *model;
@@ -7145,8 +9557,8 @@ static void render_object(const struct n64_object *object)
 		FAR_PIXELS: its far version, if it has one -- its size in pixels,
 		2 r ppu / distance, compared squared (no square root or division,
 		for each object in each view) */
-		float dx = object->center[0] - renderer.eye[0], dy = object->center[1] - renderer.eye[1];
-		float dz = object->center[2] - renderer.eye[2];
+		float dx = object->center[0] - renderer.cull_eye[0], dy = object->center[1] - renderer.cull_eye[1];
+		float dz = object->center[2] - renderer.cull_eye[2];
 		float distance_squared = dx * dx + dy * dy + dz * dz;
 		float radius = object->radius;
 
@@ -7167,7 +9579,10 @@ static void render_object(const struct n64_object *object)
 			far = model->far_count && size < far_pixels * far_pixels * distance_squared;
 		}
 	}
-	center = (T3DVec3){{object->center[0] * WORLD_SCALE, object->center[1] * WORLD_SCALE, object->center[2] * WORLD_SCALE}};
+	/* (the frustum is the drawn eye's: the centre moved as far, so that the
+	test is the culling eye's) */
+	center = (T3DVec3){{(object->center[0] + renderer.cull_shift[0]) * WORLD_SCALE,
+		(object->center[1] + renderer.cull_shift[1]) * WORLD_SCALE, (object->center[2] + renderer.cull_shift[2]) * WORLD_SCALE}};
 	if (!t3d_frustum_vs_sphere(&renderer.viewport->viewFrustum, &center, object->radius * WORLD_SCALE + 8.0f))
 		return;
 	object_in_view = 1;
@@ -7313,6 +9728,8 @@ converted_already:
 		flare.mode = !flare.mode ? MODEL_FLARE_FLAT : MODEL_FLARE_DEPTH;
 	}
 
+	/* (its draws and its flare's, in this view: the panel's depth offset) */
+	queued_layer = object_nearer_layer(object);
 	/* (a run of batches alike drawn as one: its first's block holds them
 	all, mark_batch_runs) */
 	if (far)
@@ -7325,6 +9742,7 @@ converted_already:
 			if (flare.mode)
 				queue_flare(model - models.models, b, flare.color, flare.matrices, flare.mode, flare.scale, flare.haze);
 		}
+		queued_layer = 0;
 		standin_queueing = NULL;
 		return;
 	}
@@ -7352,6 +9770,7 @@ converted_already:
 					flare.scale, flare.haze);
 		}
 	}
+	queued_layer = 0;
 	standin_queueing = NULL;
 }
 
@@ -7376,7 +9795,9 @@ static void draw_crosshairs(void)
 		rdpq_fill_rectangle(x, y - 5, x + 1, y - 1);
 		rdpq_fill_rectangle(x, y + 2, x + 1, y + 6);
 	}
-	if (renderer.view_count == 2)
+	/* (not over a pause screen: it covers both views, and the line would
+	cross its text) */
+	if (renderer.view_count == 2 && !pause_covers)
 	{
 		/* the line between the two views: two of the 3D's lines, in the
 		display's pixels (n64_render_hud_rect) */
@@ -7386,6 +9807,7 @@ static void draw_crosshairs(void)
 		rdpq_set_mode_fill(RGBA32(0, 0, 0, 0xFF));
 		rdpq_fill_rectangle(0, y0, SCREEN_WIDTH, y1);
 	}
+	pause_covers = 0;
 }
 
 static void draw_counter(void)
@@ -7425,6 +9847,7 @@ static void draw_counter(void)
 	}
 	else
 		notice_high_detail_until = 0;
+	counter_bottom = 0;
 	if (renderer.hide_counter)
 		return;
 	rdpq_sync_pipe();
@@ -7477,7 +9900,12 @@ static void draw_counter(void)
 		line += 10;
 	}
 	if (n64_game_debug_line_2(text, sizeof(text)))
+	{
 		rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, 8, line, "%s", text);
+		line += 10;
+	}
+	/* (the last line's baseline is 10 above line: the line under it) */
+	counter_bottom = line - 9;
 }
 
 void n64_profile_poll(void);
@@ -7485,6 +9913,8 @@ void n64_profile_poll(void);
 void n64_render_frame_end(void)
 {
 	renderer.frame_open = 0;
+	/* (views given for a frame that had already begun: not the next one's) */
+	renderer.view_bounds_count = 0;
 	n64_sound_poll();
 	/* (measuring, "debug_fog_test=5": each frame's counts) */
 	if (debug_fog_test == 5)
@@ -7508,6 +9938,12 @@ void n64_render_frame_end(void)
 	/* (the display shown: with the HUD at 640x240, not hud3d, attached) */
 	if (hud3d.buffer)
 		rdpq_detach_cb((void (*)(void *))display_show, hud_display);
+	else if (display_mode == DISPLAY_MENU)
+	{
+		/* (the menu's pace: shown at its period's field, menu_pace) */
+		menu_pace.show_at = menu_pace.start_field + menu_pace.period - 1;
+		rdpq_detach_cb(menu_pace_rdp_done, renderer.surface);
+	}
 	else
 		rdpq_detach_show();
 	n64_render_wait_sync_full();

@@ -108,9 +108,86 @@ running notebook. Paths are relative to `source/`.
   is also refused when it turns a triangle more than 60 degrees (a fold
   faces away and is culled) or breaks the link condition. Checked with a
   script that counts open edges and same-direction edges per model.
+- The first-person models are simplified whole instead, over the poses of
+  their animations (first_person.py): with 37 nodes nearly every vertex of
+  the hands was locked here. A model without animations still goes part by
+  part, and so do some of a Custom Edition map's:
+- Custom Edition weapons are made of many open shapes, and some came out
+  worse that way at the same number of triangles (a needler left 1,437
+  pixels open, not 1,004). So on those maps each model is tried both
+  ways first (first_person_choices, in converters of their own): the new
+  one may leave at most half a pixel more open (the mean of every 8th
+  frame of the weapon's animations, of 320x240) on a 4:3 and on a wide
+  screen (of the triangles alone, on 240x135 points: a texture's
+  transparent texels count as solid), need no more memory as the game
+  counts it (data, textures, 768 bytes a batch for the recorded
+  commands), and have at most an eighth, or one, more batches. The hands
+  come last and are compared in the whole view, with each weapon: alone
+  they looked better with a pair of SMGs, but the part-by-part hands had
+  their holes behind the weapon and the view had more. Where the hands
+  stay part by part, a weapon that opens a hole beside them goes back
+  too. The overlays' own poses (walking, sway, recoil: small moves of
+  the idle one) are not looked at: the idle pose counts once more for
+  each of their frames, or it weighs too little. The number of triangles
+  goes up or down for all that, seven tries a search at most (the hands
+  are searched again after a weapon went back); else a model goes part
+  by part. 5 to 8 minutes of processor time a map; Halo's own maps do
+  not need that comparison (all six sets of each were compared), but in
+  Infinity's sets for 3-4 players, with their smaller first-person
+  textures, a model that would need more memory stays part by part
+  (first_person_checked: the skull at LOW, 558 bytes).
+- A weapon is looked at without the hands too, as ARMS on AUTO shows it
+  on the N64 (close_gaps, every map): held still, in four frames of its
+  idle animation, the largest gap in it may be 5 pixels larger (of
+  320x240) than part by part. A gap is background within the source's
+  outline that the model closes round, or closes with the screen's sides
+  and bottom (gaps). The mean of all frames hides one: the fuel rod
+  gun's handle opened by 142 pixels at LOW for 3-4 players. More
+  triangles do not close it (the skull had 26 to 34 pixels from 316 to
+  640 triangles): the edges beside a gap show few pixels, so their
+  collapse is cheap. The source's triangles that cover the gap are held
+  as they are instead (Shape.hold), on top of the number of triangles
+  (within it the fuel rod gun lost the knob at its front), and the model
+  is made again, six times at most; part by part where that does not
+  help or needs more memory. Two more faults count as gaps and are closed
+  the same way. A light behind its cover (light_spot): the fuel rod gun
+  showed 35 to 62 green pixels beside its handle, the glowing rod behind
+  opaque triangles that were gone; only what glows (MATERIAL_GLOW) is
+  looked at, for a dark part behind a dark one does not show. And a piece
+  of the outline that the model made part by part has and this one lacks
+  (lump), 5 pixels thick and over 100 in all: the fuel rod gun's knob, the
+  rocket launcher's front grip on Custom Edition maps.
 - Model shaders can be two-sided (shader_model flags bit 1; transparent
   shaders bit 2, meters bit 1): those batches draw without back-face
   culling. In Wizard only the needler's core is.
+- The near models are Halo's low level, which Halo draws only when small on
+  the screen. The Warthogs' low level folds the air intake on the hood to a
+  spike (one front corner for two), so that piece alone is the medium
+  level's (unfold.py: 3 triangles more, in the lighter set too).
+
+## A scope's depth (December 2026)
+
+- tiny3d rounds each corner's depth to a whole step, distance^2 / (32768 x the
+  near plane's distance): .4 unit at 30 with Halo's plane, .0625 unit off. So
+  far off a thin wall shares a step with what stands behind it, and a scope
+  makes it large enough to see: Blood Gulch's teleporters showed the green
+  inside of their frame through its back.
+- A scope's view now has its near plane farther out (`scope_near`: 1.15 units at
+  8 times, or .58 or .29; .28 at 2 times, or .14; .19 at 2 times with two
+  players), but only while nothing stands in that narrow view up to there:
+  objects by their spheres, King of the Hill's band, the level by its triangles
+  as they are drawn (`n64_render_level_clear`, which says no in doubt: a level
+  read as it is drawn has a batch that is not in memory by its box only). Not by
+  the collision tree: that does not have what nobody can touch (water, a lamp's
+  glow).
+- tiny3d has no near clip, it cuts at the eye. A corner nearer than the plane
+  gets depth 0, and its triangle a wrong depth all over, too far off: with the
+  plane beyond a part of King of the Hill's band, a stripe of the band was
+  missing on a body behind it. Corners are drawn as far out as the guard band
+  (`N64_GUARD_BAND`, twice the picture), so the question is as wide as that.
+- Effects before the plane are drawn as before, in front of everything
+  (`z_least`; a sniper's trail in two parts), and marks and glows as far nearer
+  than their surface as without the scope (`depth_pull`).
 
 ## First-person textures (October 2026)
 
@@ -118,6 +195,7 @@ running notebook. Paths are relative to `source/`.
   64x64 CI4 texture it turned to coloured noise. First-person parts are now
   cut into windows of the atlas at 256x256 (models.py texture_windows),
   each its own 64x64-or-smaller CI4 texture with its own palette.
+  first_person.py packs the pieces in use into fewer windows.
 - The simplifier must not move a vertex on a texture seam either: a
   triangle could take its corner's texture coordinate from another island
   of the atlas.
