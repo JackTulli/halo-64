@@ -170,8 +170,8 @@ def add(builder, clusters, surface_info, mist):
 
 class Looks(dict):
     """what a material makes of a light of 1, on average: here (its texture,
-    doubled), and in Halo (its base map with its detail maps); None for what has
-    no such texture"""
+    doubled as far as the map has it: level.py DETAIL_LIGHT), and in Halo (its
+    base map with its detail maps); None for what has no such texture"""
 
     def __init__(self, builder):
         super().__init__()
@@ -189,7 +189,9 @@ class Looks(dict):
         if texture < 0 or builder.material_terrain[material] or tag is None or tag.group_name != "senv":
             return None
         here = [c * t for c, t in zip(builder.textures[texture].colour, builder.material_tint[material])]
-        return here, builder.detailed(tag, [c / builder.texture_brightness for c in here])
+        doubling = builder.shader_doubling.get(shaders[material]) or [builder.texture_brightness] * 3
+        base = [c / max(d, 1e-3) for c, d in zip(here, doubling)]
+        return here, builder.detailed(tag, base)
 
 
 def bake(builder, surface_info, mist):
@@ -673,8 +675,11 @@ def empty(builder, surface_info, height):
                 if v[0][2] < height:
                     edges.setdefault(corner(v), []).extend(u for u in t[1:] if u[0][2] > height)
 
+    def share(v, u):
+        return (height - v[0][2]) / (u[0][2] - v[0][2])
+
     def along(v, u):
-        k = (height - v[0][2]) / (u[0][2] - v[0][2])
+        k = share(v, u)
         mixed = [tuple(a + (b - a) * k for a, b in zip(v[i], u[i])) for i in (0, 2, 3)]
         page = v[4]
         if page is not None and u[4] is not None and u[4][0] is page[0]:
@@ -684,7 +689,7 @@ def empty(builder, surface_info, height):
     def steepness(v, u):
         return (u[0][2] - v[0][2]) / (math.dist(u[0][:2], v[0][:2]) + 1e-3)
 
-    raised = {}
+    raised, directions = {}, builder.directions
 
     def up(v, triangle):
         if v[0][2] >= height:
@@ -695,6 +700,12 @@ def empty(builder, surface_info, height):
             own = next((u for u in triangle if corner(u) == corner(best)), None)
             moved = along(v, own or best)
             raised[id(v)] = moved if own else moved[:2] + v[2:]
+            # (and its light's direction: level_light.py)
+            here, there = (directions.get(id(e)) for e in (v, own or v))
+            if here and there:
+                k = share(v, own) if own else 0.0
+                here = tuple(a + (b - a) * k for a, b in zip(here, there))
+            directions[id(raised[id(v)])] = here
         return raised[id(v)]
 
     crossings, touched = [], set()

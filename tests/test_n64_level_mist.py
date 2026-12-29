@@ -13,7 +13,7 @@ from unittest import mock
 
 from PIL import Image
 
-from tools.n64 import level, level_eyes, level_mist, level_sight
+from tools.n64 import level, level_eyes, level_light, level_mist, level_sight
 from tools.n64.level import LevelBuilder, Terrain, Texture
 
 RENDERER = Path(__file__).resolve().parents[1] / "port/n64/src/n64_render.c"
@@ -25,18 +25,20 @@ def vertex(x, y, z, light=(0.5, 0.5, 0.5)):
     return ((x, y, z), (0.0, 0.0, 1.0), (x, y), light, None)
 
 
-def builder(tint=(1.0, 1.0, 1.0), detail=1.0):
-    """a level with one grey material (a mean of 0.4, doubled), its shader's
-    detail maps brightening by detail"""
+def builder(tint=(1.0, 1.0, 1.0), detail=1.0, doubling=2.0):
+    """a level with one grey material (a mean of 0.4, doubled, or by its tint
+    only so many times as bright: level.py DETAIL_LIGHT), its shader's detail
+    maps brightening by detail"""
     b = LevelBuilder.__new__(LevelBuilder)
     b.map = types.SimpleNamespace(tag=lambda datum: types.SimpleNamespace(group_name="senv"))
     b.texture_brightness = 2.0
     b.textures = [Texture("grey", 64, 64, (0.8, 0.8, 0.8))]
-    b.materials, b.material_tint, b.material_terrain = [(0, 0)], [tint], [None]
+    b.shader_doubling = {7: [doubling] * 3} if doubling != 2.0 else {}
+    b.materials, b.material_tint, b.material_terrain = [(0, 0)], [[t * doubling / 2.0 for t in tint]], [None]
     b.material_by_shader = {7: 0}
     same = ([1.0] * 3, [0.0] * 3)
     b.detail_tint = lambda tag, blended: (([detail] * 3, [0.0] * 3), same, same)
-    b.mist_on_walls = False
+    b.mist_on_walls, b.directions = False, {}
     return b
 
 
@@ -85,8 +87,9 @@ class MistTests(unittest.TestCase):
         self.assertEqual(shares[-2:], [0.5, 0.5])
 
     def test_a_slope_is_seen_in_halos_colour(self):
-        for tint, detail in (((1.0, 1.0, 1.0), 1.0), ((1.2, 1.0, 0.7), 1.8)):
-            b = builder(tint, detail)
+        for tint, detail, doubling in (((1.0, 1.0, 1.0), 1.0, 2.0), ((1.2, 1.0, 0.7), 1.8, 2.0),
+                                       ((1.2, 1.0, 0.7), 1.8, 1.8), ((1.0, 1.0, 1.0), 1.0, 1.5)):
+            b = builder(tint, detail, doubling)
             floor = [(0, vertex(0, 0, 0), vertex(1, 0, 0), vertex(0, 1, 0.1))]
             self.assertEqual(level_mist.bake(b, [floor], self.mist), 1)
             here = [0.8 * t * light for t, light in zip(b.material_tint[0], floor[0][1][3])]
@@ -150,6 +153,7 @@ class MistTests(unittest.TestCase):
         for mist, pieces in ((None, 4), (self.mist, 1)):
             b = builder()
             b.mist, b.split_depth, b.split_terrain, b.edge_splits, b.midpoints = mist, 1, None, {}, {}
+            b.directions = {id(v): (0.0, 1.0) for v in floor + wall}
             b.light = lambda page, u, v: (0.65, 0.65, 0.65)
             self.assertEqual(len(b.split_by_lightmap(floor)), pieces)
             self.assertEqual(len(b.split_by_lightmap(wall)), 4)
@@ -193,7 +197,13 @@ class MistTests(unittest.TestCase):
         """and the wall beside it is moved to the same place: no gap"""
         foot, near, far, side = vertex(-10, 0, -60), vertex(-20, 0, 5), vertex(20, 0, 5), vertex(20, 30, 5)
         surfaces = [[(0, foot, far, near)], [(0, foot, side, far)]]
-        crossings, touched = level_mist.empty(builder(), surfaces, -34.0)
+        b = builder()
+        b.directions = {id(foot): (0.0, 1.0), id(near): (1.0, 0.5), id(far): (0.4, 0.2), id(side): None}
+        crossings, touched = level_mist.empty(b, surfaces, -34.0)
+        # (its light's direction moved with it: 26 of the 65 units up that edge)
+        for (_, moved, *_), in surfaces:
+            for a, c in zip(b.directions[id(moved)], (0.4, 0.8), strict=True):
+                self.assertAlmostEqual(a, c)
         self.assertEqual(touched, {0, 1})
         for ((_, *corners),), kept in zip(surfaces, ((far, near), (side, far))):
             self.assertEqual(tuple(corners[1:]), kept)
@@ -493,6 +503,7 @@ class WriteTests(unittest.TestCase):
         b.build = build
         b.make_sprite = lambda png, fmt, mipmaps=False: "sprite"
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(level_mist, "grain", grain), \
+                mock.patch.object(level_light, "light_walls", return_value={}), \
                 mock.patch.object(level_mist, "read", return_value=mist) as read:
             b.out_dir = Path(folder)
             path = Path(folder) / "level.lvl"

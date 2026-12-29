@@ -86,6 +86,12 @@ class TerrainLight:
         self.cells = {}
         self.triangles = []
         self.tint = tint
+        self.look = None
+
+    def shown_by(self, look, directions, step):
+        """how Halo's renderer shows the lightmap here (level_light.py
+        light_walls' look and directions; level.py DETAIL_LIGHT)"""
+        self.look, self.directions, self.step = look, directions, step
 
     def add(self, triangle):
         a, b, c = triangle
@@ -128,7 +134,14 @@ class TerrainLight:
             sampled = sample_lightmap(maps[0][0], lu, lv)
             if sampled is not None:
                 tint = self.tint or (1.0, 1.0, 1.0)
-                return [min(1.0, max(0.0, s * t)) for s, t in zip(sampled, tint)]
+                light = [min(1.0, max(0.0, s * t)) for s, t in zip(sampled, tint)]
+                if self.look is None:
+                    return light
+
+                def between(values):
+                    return tuple(sum(w * c for w, c in zip(weights, part)) for part in zip(*values))
+                return self.look.shown(light, between([p[1] for p in triangle]),
+                                       between([self.directions[id(p)] for p in triangle]), self.step)
         return [sum(w * p[3][k] for w, p in zip(weights, triangle)) for k in range(3)]
 
 

@@ -287,8 +287,29 @@ running notebook. Paths are relative to `source/`.
   rendered vertices: a compressed normal, then u and v over 32767) samples
   its page of the BSP's lightmap bitmap (r5g6b5), averaging the texels
   within a texel and a half and skipping the fill (pure yellow and pure
-  red) that pads the pages. The level textures stay doubled (Halo's
-  lightmaps are half intensity).
+  red) that pads the pages.
+- Texture x light is doubled only as far as Halo doubles it. There that is the
+  shader's detail maps' work ("double/biased multiply" about their grey), and a
+  wall without one shows texture x light. The converter doubled all of them, so
+  such walls were twice too bright: Wizard's level 1.87 times Halo's mean
+  brightness, now 1.34. `level.py` DETAIL_LIGHT has each map's share: the whole
+  step on 16 maps, half on the three where players would be hard to see before the
+  darker walls. It changes the vertices' colours and what a texture is multiplied
+  by before its palette is made: no byte more, and as many batches. (Chill Out's
+  whole level alone has other triangles: the cut at its mist's height joins
+  neighbours by their light, level_mist.py Cut. So its sight table is made after
+  this.) The mist in Chill Out's light looks as before. The campaign's and Custom
+  Edition's maps keep the doubling.
+- Two more parts of Halo's light are on the vertices (`level_light.py`, a switch
+  each), as the Xbox's renderer has them (rasterizer_xbox_environment.c and its
+  shaders). DIRECTION: a lightmap's vertex has the vector of its light, and what is
+  lit from the side is darker than its lightmap: Blood Gulch by about a sixth.
+  REFLECTION: a shader's cube map, its mean over the
+  ways to see the surface, for the N64 draws one texture a surface: Damnation's
+  and Chill Out's violet. It does not move with the view as Halo's does, so the
+  bright sheet on Blood Gulch's bases is not there. With both the walls are .90 to
+  1.04 times as bright as Halo's on the 16 maps of the whole step (v0.8.0: 1.09 to
+  1.95; computed from the map's own data for 48 views from the starts).
 - Triangles are split where the lightmap changes across them (an edge over
   2 texels whose middle differs from its ends by more than 0.06, up to 3
   times; decisions shared per edge so no crack opens): Wizard goes from
