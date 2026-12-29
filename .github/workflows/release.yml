@@ -39,7 +39,7 @@ on:
         type: boolean
         default: true
       without_tables:
-        description: Without the maps' sight tables, on purpose (a stable version stops when they are missing)
+        description: "stable: go on without the maps' sight tables when tools/release/sight_tables.txt names none"
         type: boolean
         default: false
   pull_request:
@@ -111,8 +111,8 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: python3 tools/release/versions.py plan "$KIND" --version "$VERSION" >> "$GITHUB_OUTPUT"
       # Made on a PC, from the game's maps, and uploaded by hand: only the file
-      # that tools/release/sight_tables.txt names, by its hash. Before the builds,
-      # because a stable version stops without it.
+      # that tools/release/sight_tables.txt names, by its hash. Before the builds:
+      # when that file does not come, or is another one, nothing is built.
       - name: The maps' sight tables
         id: tables
         if: steps.plan.outputs.build == 'true'

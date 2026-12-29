@@ -45,8 +45,10 @@ the release page `sight-tables`, with its SHA-256, the number of tables and the
 converter's commit. While it says `zip: none`, the package has no tables, and its
 notes say so. `sight_tables.py fetch` gets it and checks the hash before it
 opens it, then takes only `<map>.vis` and `<map>-low.vis` of maps that the package
-has. It warns when the converter has changed since. How to make new ones:
-[`RELEASING.md`](../../port/n64/docs/RELEASING.md#before-a-stable-version).
+has, each a whole table. When a zip is named and does not come, or is not that
+one, no build goes on. It warns when a file of the converter has changed since:
+`sight_tables.py changed` names them. How to make new tables, and what to do when
+they stop a build: [`RELEASING.md`](../../port/n64/docs/RELEASING.md#before-a-stable-version).
 
 ## What may be in the package
 

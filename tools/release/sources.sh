@@ -29,7 +29,7 @@ TOOL_PACKAGES=("${PROGRAM_PACKAGES[@]}" cmake
 	binutils-mingw-w64-x86-64=2.41.90.20240122-1ubuntu1+11.4
 	{gcc,g++}-mingw-w64-x86-64{,-posix,-win32}=13.2.0-6ubuntu1+26.1
 	libz-mingw-w64{,-dev}=1.3.1+dfsg-1)
-TEST_PACKAGES=(build-essential ca-certificates curl git ninja-build python3 python3-pil python3-tk xauth xvfb)
+TEST_PACKAGES=(build-essential ca-certificates git ninja-build python3 python3-pil python3-tk xauth xvfb)
 
 # download <url> <sha256> <file>: kept for the next build
 download() {

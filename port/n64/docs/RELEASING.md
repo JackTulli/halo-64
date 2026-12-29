@@ -66,25 +66,42 @@ both is out: that nightly is the candidate.
 1. **The maps' sight tables** (`port/n64/NOTES.md`, "Sight tables"). A map's
    table fits only the level that it was made from. `tools/release/sight_tables.txt`
    names the zip with the tables and the commit whose converter made the levels.
-   When it names none, make them all. Else, has the converter changed since?
+   Which of the converter's files have changed since?
 
    ```sh
-   git diff --stat <converter's commit> main -- tools/n64/level.py 'tools/n64/level_*.py' tools/n64/convert.py
+   python3 tools/release/sight_tables.py changed
    ```
 
-   If so, get the tables that there are (`python3 tools/release/sight_tables.py
-   fetch nightly sight_tables`) and convert the maps: `convert.py` says "left out"
-   for each that does not fit any more. Make those again in the same folder, then
-   the zip from all of them, old and new:
+   "nothing": the tables still fit. "make them all": there are none to start from.
+   Else get the ones that there are into the converter's own folder:
+
+   ```sh
+   python3 tools/release/sight_tables.py fetch nightly build/named-tables
+   mkdir -p sight_tables && cp build/named-tables/*.vis sight_tables/
+   ```
+
+   Then convert the maps: `convert.py` says "left out" for each table that does
+   not fit any more. Make those again, in `sight_tables`.
+
+   The tables go on a release page of their own. It is a pre-release, so "Latest"
+   stays as it is. Make it once, before the first zip:
+
+   ```sh
+   gh release create sight-tables --target main --prerelease --title "Sight tables" \
+     --notes "For the release builds. Not a download for players: the ROM Builder has them already."
+   ```
+
+   Make the zip from all tables, old and new, and upload it:
 
    ```sh
    python3 tools/release/sight_tables.py make sight_tables main
    gh release upload sight-tables sight-tables-<first 8 of its SHA-256>.zip
    ```
 
-   Bring the changed `sight_tables.txt` to `main` with a pull request. The tables
-   themselves never go into the repository. Leave the older zips on their page:
-   older commits name them.
+   `make` has changed `tools/release/sight_tables.txt`. Bring that to `main` with a
+   pull request, after the upload: its run stops when the zip is not there. The
+   tables themselves never go into the repository. Never replace a zip on the page
+   or take one away: older commits name it.
 2. **The order of the program's functions**, once `main` has the tool for it
    (`tools/n64/function_order.py`). It is last, because every change to the
    program makes it older.
@@ -92,17 +109,25 @@ both is out: that nightly is the candidate.
 The candidate's notes must say for how many maps it has sight tables, and its run
 must have no warning about them.
 
-The page `sight-tables` is a pre-release that holds only those zips. It is made
-once:
+## When the sight tables stop a build
 
-```sh
-gh release create sight-tables --target main --prerelease --title "Sight tables" \
-  --notes "For the release builds. Not a download for players: the ROM Builder has them already."
-```
+A zip that `tools/release/sight_tables.txt` names has to come, and to be that one.
+Else nothing is built or published: no nightly, no stable version, no trial. The
+run's error says why, and the next night tries again.
 
-When no zip is named, or GitHub does not hand it out, a nightly is built without
-tables and says so. A stable version stops then, unless **Without the maps' sight
-tables** is ticked. A zip that is not the one named always stops the build.
+- **It cannot be fetched.** If GitHub had a bad night, do nothing. If the zip is
+  not on the page, upload it again: the same tables make the same zip.
+- **It is another file, too large, or has a table that is not whole.** Make a new
+  zip with `sight_tables.py make`, upload it and bring the changed text to `main`.
+- **A table is of a map that the package does not have any more**
+  (`port/n64/port.json`). The same: `make` with the tables that are left.
+- **It takes longer.** Write the one line `zip: none` into
+  `tools/release/sight_tables.txt` on `main` in place of the four. The next nightly
+  is built without tables, and its notes say so.
+
+With `zip: none`, a stable version stops too, unless **stable: go on without the
+maps' sight tables** is ticked in **Run workflow**. That box does nothing for a zip
+that is named.
 
 ## A nightly becomes stable
 

@@ -25,7 +25,8 @@ import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
-sys.path.insert(0, str(REPO))
+sys.path[:0] = [str(REPO), str(Path(__file__).resolve().parent)]
+import sight_tables  # noqa: E402
 from tools.n64 import package_rombuilder as package  # noqa: E402
 from tools.n64 import rombuilder_unix as unix  # noqa: E402
 from tools.n64.rombuilder import BuildError  # noqa: E402
@@ -58,7 +59,7 @@ KINDS = {"dll": WINDOWS, "pyd": WINDOWS, "exe": WINDOWS, "lib": starts(b"!<arch>
          "dylib": starts(b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"), "png": starts(b"\x89PNG\r\n\x1a\n"), "gif": starts(b"GIF8"),
          "ico": starts(b"\0\0\1\0"), "zip": python_archive,
          "stripped": starts(b"\x7fELF"), "sym": starts(b"SYMT"), "msym": starts(b"MSYM"), "dso": starts(b"DSO1"),
-         "bin": starts(b"H64T"), "vis": starts(b"H64V"), "halo64-link": starts(b"\x7fELF"), "chupathingyce-server": starts(b"\x7fELF"),
+         "bin": starts(b"H64T"), "vis": sight_tables.whole, "halo64-link": starts(b"\x7fELF"), "chupathingyce-server": starts(b"\x7fELF"),
          "p8_palette": lambda data: len(data) == 1024}
 # the names that may be there (KINDS has their kinds, by extension or whole name; the others are text). The files of
 # this repository and of the Linux steps:
