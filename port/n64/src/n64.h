@@ -358,6 +358,10 @@ struct n64_view
 	float up[3];
 	float vertical_field_of_view;
 	float z_near, z_far;
+	/* 0, or in a scope the game's own near plane, where z_near is farther out:
+	what is in view is asked with it, because the game goes by that (a bot's
+	pose rate, a body at rest) */
+	float z_near_game;
 	short x0, y0, x1, y1;
 	short local_player_index;
 	/* the level's clusters seen from the eye's (Halo's potentially visible

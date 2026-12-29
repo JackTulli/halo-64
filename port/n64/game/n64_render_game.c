@@ -1495,8 +1495,12 @@ void render_frame(
 		frustum_camera.up.k = view.up[2];
 		frustum_camera.vertical_field_of_view = view.vertical_field_of_view;
 		frustum_view++;
+		view.z_near_game = 0.f;
 		if (player_control_get_zoom_level(window->local_player_index) != NONE)
+		{
+			view.z_near_game = view.z_near;
 			view.z_near = scope_near(&view, window->local_player_index);
+		}
 		n64_render_view(&view);
 		n64_render_view_cull_eye(cull_eye);
 		render_objects_for_view(window->local_player_index, window_index == 0 && n64_debug_flag("debug_chase"));

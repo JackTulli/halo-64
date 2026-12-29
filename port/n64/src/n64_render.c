@@ -6485,6 +6485,9 @@ void n64_render_view(const struct n64_view *view)
 		{
 			fx /= length, fy /= length, fz /= length;
 			viewport->viewFrustum.planes[5] = (T3DVec4){{-fx, -fy, -fz, fx * eye.v[0] + fy * eye.v[1] + fz * eye.v[2] + far}};
+			if (view->z_near_game > 0.f)
+				viewport->viewFrustum.planes[4] = (T3DVec4){{fx, fy, fz,
+					-(fx * eye.v[0] + fy * eye.v[1] + fz * eye.v[2]) - view->z_near_game * WORLD_SCALE}};
 		}
 	}
 	/* (after the frustum: it and matCamProj keep the unscaled projection,
