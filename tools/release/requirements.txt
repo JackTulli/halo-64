@@ -1,0 +1,13 @@
+# What packages the ROM Builder on Windows (tools/n64/package_rombuilder.py),
+# for Python 3.14, 64-bit: pip install --require-hashes -r. The first three
+# are the versions in v0.8.0's.
+pillow==12.3.0 --hash=sha256:fdafc9cce40277e0f7a0feabce0ee50dd2fa1800f3b38015e51296b5e814048d
+sv-ttk==2.6.1 --hash=sha256:8ca5944f95431a911986b00c54e7f44608f3f811382cd985fd14bb3e65f95d97
+tkinterdnd2==0.6.4 --hash=sha256:4b11e0ac6febd8609faf154851d782eca4068bfa68a88ca3d3dded8294367f80
+pyinstaller==6.22.3 --hash=sha256:500bd58c7bf7e584a8435adccbd763a0b918d5c12b08d74ff50fd79b2915458b
+pyinstaller-hooks-contrib==2026.11 --hash=sha256:20709535dc4e30d19b1767097ce622f40e12c3112b88d084a1289d01f1183f1b
+altgraph==0.17.5 --hash=sha256:f3a22400bce1b0c701683820ac4f3b159cd301acab067c51c653e06961600597
+packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+pefile==2024.8.26 --hash=sha256:76f8b485dcd3b1bb8166f1128d395fa3d87af26360c2358fb75b80019b957c6f
+pywin32-ctypes==0.2.3 --hash=sha256:8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8
+setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
