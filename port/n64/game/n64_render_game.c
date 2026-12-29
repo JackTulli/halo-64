@@ -306,6 +306,8 @@ void render_initialize_for_new_map(
 	extern short player_spawn_count;
 	short i;
 
+	/* (nobody acts before the map's first frame is shown) */
+	n64_input_blocked = N64_INPUT_LOADING;
 	for (i = 0; i < N64_DOT_COLORS; i++)
 		n64_dot_colors[i].definition = NONE;
 	/* (the round's start, its first ticks before its first picture:
@@ -1741,6 +1743,12 @@ void render_frame_present(
 	}
 	n64_render_frame_end();
 	frame_begun = FALSE;
+	/* (a map's first frame: what was pressed while it loaded is forgotten) */
+	if (n64_input_blocked == N64_INPUT_LOADING)
+	{
+		n64_input_blocked = 0;
+		n64_input_clear_pressed();
+	}
 	if (vertical_blank_callback)
 		vertical_blank_callback(0);
 	return;
