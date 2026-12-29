@@ -1,15 +1,17 @@
 """A map's walls as bright as Halo has them (tools/n64/level.py, DETAIL_LIGHT)"""
 
 import struct
+import tempfile
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from PIL import Image
 
 from tools.n64 import level, level_light
 from tools.n64.ce_prepare import PC_ORDER, XBOX_ORDER
-from tools.n64.level import DETAIL_LIGHT, LevelBuilder
+from tools.n64.level import DETAIL_LIGHT, MATERIAL_DETAIL, MATERIAL_TILED, LevelBuilder, Terrain, Texture
 
 
 class DetailLightTests(unittest.TestCase):
@@ -183,6 +185,124 @@ class RendererLightTests(unittest.TestCase):
         # (kept: a corner made later does not get the number of one that is gone)
         self.assertEqual(set(builder.directions), {id(v) for v in builder.lit})
         self.assertEqual(sorted(looks), [0])
+
+
+class ShaderTests(unittest.TestCase):
+    """the light from the shader's own bytes to the level's files"""
+    # an environment shader's fields: (their type, their value here); no maps
+    # but the base map (tag 5) and the cube map (tag 6), so the mask is whole
+    MAP = lambda datum: ("12xI", (datum,))
+    SHADER = {"shader environment type": ("H", (0,)), "shader environment flags": ("H", (0,)), "base map": MAP(5),
+              "primary detail map": MAP(0xFFFFFFFF), "secondary detail map": MAP(0xFFFFFFFF),
+              "micro detail map": MAP(0xFFFFFFFF), "bump map": MAP(0xFFFFFFFF), "reflection cube map": MAP(6),
+              "perpendicular brightness": ("f", (0.4,)), "parallel brightness": ("f", (0.4,)),
+              "perpendicular color": ("3f", (1.0, 1.0, 1.0)), "parallel color": ("3f", (1.0, 1.0, 1.0)),
+              "lightmap brightness scale": ("f", (0.0,))}
+    UP, NORTH = (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)
+    # the cube map's one grey, the light on the level, how it falls (all of it
+    # directed, at 60 degrees), and what a light of 1 shows of the shader
+    CUBE, LIGHT, FALLS, COLOUR = 0.6, 0.4, (1.0, 0.5), 0.5
+
+    def shader(self, **changes):
+        """(fields, bytes) of the shader, some of its values changed"""
+        at, data = {}, b""
+        for name, (kind, values) in self.SHADER.items():
+            at[name] = len(data)
+            data += struct.pack("<" + kind, *changes.get(name.replace(" ", "_"), values))
+        return at, data
+
+    def map(self, data):
+        tags = {k: types.SimpleNamespace(group_name="senv", name="wall", address=0) for k in (1, 2)}
+        tags.update({k: types.SimpleNamespace(group_name="bitm", name="map", datum=k) for k in (5, 6)})
+        return types.SimpleNamespace(name="damnation", tag=tags.get, read=lambda at, size: data[at:at + size])
+
+    def images(self):
+        """the maps' pictures: white, but for the cube map"""
+        grey = (round(self.CUBE * 255),) * 3
+        return (mock.patch.object(level_light, "bitmap_images", lambda xmap, tag, defs: [
+                    types.SimpleNamespace(cube=tag.datum == 6, size=6, offset=0)]),
+                mock.patch.object(level_light, "decode", lambda xmap, image, limit: Image.new(
+                    "RGBA", (2, 2), (grey if image.cube else (255,) * 3) + (255,))))
+
+    def test_which_colour_is_which(self):
+        """a floor is seen from the side alone (its "parallel" colour and
+        brightness), a wall from the front too (its "perpendicular" ones)"""
+        at, data = self.shader(perpendicular_brightness=(0.8,), parallel_brightness=(0.2,),
+                               perpendicular_color=(1.0, 0.0, 0.0), parallel_color=(0.0, 0.0, 1.0))
+        images, decode = self.images()
+        with images, decode:
+            reflection = level_light.look(self.map(data), None, at, types.SimpleNamespace(address=0), None).reflection
+        floor, wall = reflection.added(self.UP), reflection.added(self.NORTH)
+        for a, b in zip(floor, (0.2 * self.CUBE ** 8, 0.2 * self.CUBE ** 8, 0.2 * self.CUBE)):
+            self.assertAlmostEqual(a, b, 5)
+        self.assertGreater(wall[0], 5 * floor[0])
+        self.assertGreater(sum(wall), sum(floor))
+
+    def written(self):
+        """a wall and a natural ground of one triangle each, through write():
+        (the wall's vertices' colours, the ground's tile's colours), 0..1"""
+        at, data = self.shader()
+        page = (8, 8, [(round(self.LIGHT * 255),) * 3] * 64)
+        images, decode = self.images()
+        with tempfile.TemporaryDirectory() as folder, images, decode:
+            b = LevelBuilder(self.map(data), None, "damnation", folder)
+            b.fields = lambda name: at
+            b.wall_colours = lambda tag, base: ([1.0] * 3, [self.COLOUR] * 3)
+            b.colour_tiles, b.light_tint = True, None
+            b.textures = [Texture("grey", 64, 64, (0.8, 0.8, 0.8))]
+            ground = Terrain(types.SimpleNamespace(sample=lambda uv: (1.0,) * 4), [1])
+            ground.image, ground.tint = Image.new("RGBA", (8, 8), (255,) * 4), (((1.0,) * 3, (0.0,) * 3),) * 3
+
+            def build(bsp_tag):
+                b.material_by_shader = {1: b.add_material(0, 0),
+                                        2: b.add_material(0, MATERIAL_DETAIL | MATERIAL_TILED, terrain=ground)}
+                surfaces = []
+                for material, normal, places in ((0, self.NORTH, ((0, 0, 0), (1, 0, 0), (0, 0, 1))),
+                                                 (1, self.UP, ((0, 0, 0), (1, 0, 0), (0, 1, 0)))):
+                    corners = [(tuple(map(float, place)), normal, uv, (self.LIGHT,) * 3, (page, 0.5, 0.5))
+                               for place, uv in zip(places, ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)))]
+                    b.directions.update((id(v), self.FALLS) for v in corners)
+                    surfaces.append([(material, *corners)])
+                return [([0, 1], [0])], surfaces
+            b.build = build
+            path = Path(folder) / "level.lvl"
+            b.write(path, None)
+            level_file, tiles = path.read_bytes(), path.with_suffix(".tiles").read_bytes()
+        batch, vertices = struct.unpack_from(">II", level_file, 32)
+        # (the wall's material is the first, so its batch is too; vertices in pairs)
+        self.assertEqual(struct.unpack_from(">HBBI", level_file, batch), (0, 4, 1, 0))
+        wall = [[c / 255 for c in level_file[vertices + at:vertices + at + 3]] for at in (16, 20, 48)]
+        *_, count, _, entries, resident, _, _, _ = struct.unpack_from(">4sIHHIIIII", tiles)
+        self.assertEqual(count, 1)
+        _, _, _, size, _, _, _, first, _ = struct.unpack_from(">HBBBBBBII", tiles, entries)
+        texels = struct.unpack_from(f">{1 << (size >> 4) + (size & 15)}H", tiles, resident + first)
+        return wall, [[(t >> down & 31) / 31 for down in (11, 6, 1)] for t in texels]
+
+    def test_the_light_arrives_in_the_files(self):
+        """on a wall's vertices and in a natural ground's tile: the light's
+        direction and the reflection, each of them gone with its switch"""
+        left = level_light.reflection_light((self.LIGHT,) * 3, 0.0)
+        added = 0.4 * self.CUBE * left / self.COLOUR
+        for direction in (True, False):
+            for reflection in (True, False):
+                light = self.LIGHT * (self.FALLS[1] if direction else 1.0) + (added if reflection else 0.0)
+                with self.subTest(direction=direction, reflection=reflection), \
+                        mock.patch.object(level_light, "DIRECTION", direction), \
+                        mock.patch.object(level_light, "REFLECTION", reflection):
+                    wall, tile = self.written()
+                    for found, step in [(c, 255) for v in wall for c in v] + [(c, 31) for t in tile for c in t]:
+                        self.assertLess(abs(found - light), 1.0 / step)
+
+    def test_halfway_along_an_edge(self):
+        """a vertex between two: the mean of their light's directions"""
+        b = LevelBuilder(self.map(b""), None, "damnation", "")
+        b.midpoints, page = {}, (8, 8, [(102,) * 3] * 64)
+        p, q = (((x, 0.0, 0.0), self.UP, (x, 0.0), (0.4,) * 3, (page, x, 0.5)) for x in (0.25, 0.75))
+        b.directions = {id(p): (0.2, -0.4), id(q): (0.8, 1.0)}
+        middle = b.midpoint(p, q)
+        for a, c in zip(b.directions[id(middle)], (0.5, 0.3)):
+            self.assertAlmostEqual(a, c)
+        self.assertIs(b.midpoint(q, p), middle)
 
 
 if __name__ == "__main__":
