@@ -1251,6 +1251,17 @@ static boolean scope_clear(
 		/* (nearly all are too far off, whatever they are: no more of them read) */
 		if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > (reach + far + 1.f) * (reach + far + 1.f))
 			continue;
+		/* (a model longer than a vertex reaches: its sphere here is the one
+		it is drawn by, 1,200 units for Infinity's beams, which holds the
+		whole map. It is asked beside its base, by the object's own sphere,
+		at every height: a beam rises from its base) */
+		if (n64_render_model_long(entry->n64.model_tag_index))
+		{
+			reach = object_get(entry->object_index)->object.bounding_sphere_radius + wide + far;
+			if (d[0] * d[0] + d[1] * d[1] < reach * reach)
+				return FALSE;
+			continue;
+		}
 		/* (the player's own body and what it holds: no scope's view has them) */
 		if ((entry->hidden && !entry->n64.flare) || (unit_index != NONE && entry->ultimate_parent == unit_index))
 			continue;
