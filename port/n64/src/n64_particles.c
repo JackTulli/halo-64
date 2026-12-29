@@ -1795,18 +1795,19 @@ static void draw_explosions(const struct n64_particle_view *view)
 static void draw_sniper_ribbons(const struct n64_particle_view *view)
 {
     int started = 0;
-    /* (twice: what is before a scope's near plane, then the rest) */
-    for (int part = 0; part < 2 * N64_SNIPER_RIBBONS; part++)
+    /* (in a scope whose near plane is farther out twice: what is before it, then the rest) */
+    int parts = view->z_near > view->z_least * 0.5f ? 2 : 1;
+    for (int part = 0; part < parts * N64_SNIPER_RIBBONS; part++)
     {
         float projected[N64_SNIPER_CLIP][6];
-        int i = part >> 1;
+        int i = part / parts;
         float age = sniper_ribbons[i].age;
         if (age >= N64_SNIPER_LIFE) continue;
         /* (how far it has faded: 0 held, 1 gone; Halo's width 0.044 world
         units held, 0.0875 gone -- its first 0.025 is under a pixel here) */
         float fade = age < N64_SNIPER_HOLD ? 0.f : (age - N64_SNIPER_HOLD) * (1.f / (N64_SNIPER_LIFE - N64_SNIPER_HOLD));
         int count = sniper_ribbon_geometry(view, sniper_ribbons[i].start, sniper_ribbons[i].end, 0.022f + 0.0215f * fade,
-            projected, !(part & 1));
+            projected, parts == 2 && !(part & 1));
         if (count < 3) continue;
         if (!started)
         {
