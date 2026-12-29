@@ -13,7 +13,7 @@ A batch is left out of a cell only when it is PROVEN hidden:
    batch. One that arrives: the batch is seen.
 2. For the others, a proof for the whole cell and the whole batch, halved
    until it holds: every segment from the cell's part to the batch's part
-   - ends on the back of its triangle, or
+   - ends on the back of its triangle (has_back), or
    - passes, at one same fraction of its length, a box that lies wholly in
      the level's solid (Halo's collision BSP), with no place before it where
      the solid's surface is not under a drawn, opaque, front facing triangle
@@ -43,6 +43,8 @@ no table but, by cell, the bits of those that are not proven hidden
 
 #define COVER .06
 #define SLACK .07f
+/* what a corner of the level is rounded to (level.py) */
+#define ROUNDED (1. / 64)
 #ifndef VOXEL
 #define VOXEL .25f
 #endif
@@ -1410,6 +1412,37 @@ static int solid_blocks(
 	return 0;
 }
 
+/* has a triangle a back, a side from which it is never seen?  Not one of a
+two-sided material.  And not one that is no wider than its corners are rounded:
+the side that it faces is chance, or it has no area and faces nowhere.  A
+converted level has such ones, thin triangles of the map with their corners
+rounded, above all where a long edge meets several short ones, and the N64 can
+draw their pixels from either side. */
+static int has_back(
+	const float *triangle,
+	int batch)
+{
+	double normal[3], longest = 0;
+
+	if (batch_flags[batch] & FLAG_TWO_SIDED)
+		return 0;
+	triangle_normal(triangle, normal);
+	for (int i = 0; i < 3; i++)
+	{
+		double length = 0;
+
+		for (int k = 0; k < 3; k++)
+		{
+			double q = triangle[(i + 1) % 3 * 3 + k] - triangle[i * 3 + k];
+
+			length += q * q;
+		}
+		longest = fmax(longest, length);
+	}
+	/* (the normal's length is the longest side by the width) */
+	return normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2] > longest * ROUNDED * ROUNDED;
+}
+
 /* a cell's part wholly behind a triangle */
 static int behind(
 	const float *centre,
@@ -1434,7 +1467,7 @@ static int prove(
 	const float *half,
 	int part_index,
 	const float *triangle,
-	int two_sided,
+	int back,
 	long *steps)
 {
 	const struct part *part = triangle ? NULL : &parts[part_index];
@@ -1450,7 +1483,7 @@ static int prove(
 		if (part->triangle >= 0)
 		{
 			triangle = triangles[part->triangle];
-			two_sided = (batch_flags[part->batch] & FLAG_TWO_SIDED) != 0;
+			back = has_back(triangle, part->batch);
 		}
 	}
 	else
@@ -1464,7 +1497,7 @@ static int prove(
 			to_half[k] = (high[k] - low[k]) / 2;
 		}
 	}
-	if (triangle && !two_sided && behind(centre, half, triangle))
+	if (triangle && back && behind(centre, half, triangle))
 		return 1;
 	cell_size = fmaxf(half[0], fmaxf(half[1], half[2]));
 	part_size = fmaxf(to_half[0], fmaxf(to_half[1], to_half[2]));
@@ -1483,10 +1516,10 @@ static int prove(
 				axis = k;
 		h[axis] *= .5f;
 		c[axis] = centre[axis] + h[axis];
-		if (!prove(c, h, part_index, whole, two_sided, steps))
+		if (!prove(c, h, part_index, whole, back, steps))
 			return 0;
 		c[axis] = centre[axis] - h[axis];
-		return prove(c, h, part_index, whole, two_sided, steps);
+		return prove(c, h, part_index, whole, back, steps);
 	}
 	if (!triangle)
 		return prove(centre, half, part->a, NULL, 0, steps) && prove(centre, half, part->b, NULL, 0, steps);
@@ -1518,7 +1551,7 @@ static int prove(
 		memcpy(b, triangle, sizeof(b));
 		memcpy(a + next * 3, middle, sizeof(middle));
 		memcpy(b + edge * 3, middle, sizeof(middle));
-		return prove(centre, half, 0, a, two_sided, steps) && prove(centre, half, 0, b, two_sided, steps);
+		return prove(centre, half, 0, a, back, steps) && prove(centre, half, 0, b, back, steps);
 	}
 }
 
@@ -1724,7 +1757,7 @@ static int ray_sees(
 	}
 	for (int k = 0; k < 3; k++)
 		direction[k] = triangle[k] * (1 - u - v) + triangle[3 + k] * u + triangle[6 + k] * v - eye[k];
-	if (!(batch_flags[batch] & FLAG_TWO_SIDED))
+	if (has_back(triangle, batch))
 	{
 		double normal[3];
 
