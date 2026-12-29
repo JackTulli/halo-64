@@ -53,9 +53,58 @@ nightly uses what the builds leave in GitHub's cache. Only `main`'s workflow
 publishes. To try other code, open a pull request: it gets the same build with a
 cache of its own.
 
+## Before a stable version
+
+Two things are made on a PC with the game's maps, and get old when the code
+changes. Neither changes what the game does, only how fast it draws. Make them
+last, in this order, and merge nothing else into `main` until the nightly with
+both is out: that nightly is the candidate.
+
+1. **The maps' sight tables** (`port/n64/NOTES.md`, "Sight tables"). A map's
+   table fits only the level that it was made from. `tools/release/sight_tables.txt`
+   names the zip with the tables and the commit whose converter made the levels.
+   When it names none, make them all. Else, has the converter changed since?
+
+   ```sh
+   git diff --stat <converter's commit> main -- tools/n64/level.py 'tools/n64/level_*.py' tools/n64/convert.py
+   ```
+
+   If so, get the tables that there are (`python3 tools/release/sight_tables.py
+   fetch nightly sight_tables`) and convert the maps: `convert.py` says "left out"
+   for each that does not fit any more. Make those again in the same folder, then
+   the zip from all of them, old and new:
+
+   ```sh
+   python3 tools/release/sight_tables.py make sight_tables main
+   gh release upload sight-tables sight-tables-<first 8 of its SHA-256>.zip
+   ```
+
+   Bring the changed `sight_tables.txt` to `main` with a pull request. The tables
+   themselves never go into the repository. Leave the older zips on their page:
+   older commits name them.
+2. **The order of the program's functions**, once `main` has the tool for it
+   (`tools/n64/function_order.py`). It is last, because every change to the
+   program makes it older.
+
+The candidate's notes must say for how many maps it has sight tables, and its run
+must have no warning about them.
+
+The page `sight-tables` is a pre-release that holds only those zips. It is made
+once:
+
+```sh
+gh release create sight-tables --target main --prerelease --title "Sight tables" \
+  --notes "For the release builds. Not a download for players: the ROM Builder has them already."
+```
+
+When no zip is named, or GitHub does not hand it out, a nightly is built without
+tables and says so. A stable version stops then, unless **Without the maps' sight
+tables** is ticked. A zip that is not the one named always stops the build.
+
 ## A nightly becomes stable
 
-1. Choose the nightly and check the three points above.
+1. Choose the nightly and check the three points above. It must be from after
+   "Before a stable version".
 2. Make a branch from its code. `~1` leaves out the stamp:
 
    ```sh
@@ -84,7 +133,9 @@ nightly counts from its tag.
    git switch release-0.9        # or: git switch -c release-0.9 v0.9.0
    git cherry-pick -x -m 1 <merge commit>
    ```
-3. Go on as above from step 3, with `0.9.1`. The notes list only the repairs
+3. Go on as above from step 3, with `0.9.1`. It has the sight tables that the
+   branch names: when the repair changes the converter, make those anew that do not
+   fit, and name them on the branch too. The notes list only the repairs
    and name no nightly. Do the test round with the draft's package, before
    you publish it.
 

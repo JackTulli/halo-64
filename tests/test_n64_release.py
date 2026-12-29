@@ -1,7 +1,9 @@
 """The nightly builds' and releases' scripts (tools/release) and the
 workflow's own check of a commit, on a small repository made here: its
-versions, notes, publishing (gh is a stub) and the check of a package. Nothing
-is downloaded or built."""
+versions, notes, publishing (gh is a stub), the sight tables (made up) and the
+check of a package. Nothing is downloaded or built."""
+import contextlib
+import hashlib
 import io
 import json
 import os
@@ -10,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +21,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools" / "release"))
 import check_package  # noqa: E402
 import notes  # noqa: E402
+import sight_tables  # noqa: E402
 import versions  # noqa: E402
 
 VERSION_PY = (REPO / "tools" / "n64" / "version.py").read_bytes().decode("utf-8")
@@ -232,6 +236,16 @@ class NotesTests(Repository):
         self.assertEqual(sorted((number or 0, title) for number, title, _ in notes.merged("v0.8.0", "main"))[1:],
                          [(0, "my own work"), (1, "N64: first title"), (2, "N64 bots: second title"),
                           (3, "Merge pull request #3 from someone/three"), (4, "the fourth title")])
+
+    def test_the_package_s_sight_tables(self):
+        package = self.repo.parent / "Halo64RomBuilder.zip"
+        for names, line in (([], "none in this build."), (["wizard.vis", "wizard-low.vis", "prisoner.vis"], "for 2 of the 13 multiplayer maps")):
+            with zipfile.ZipFile(package, "w") as archive:
+                archive.writestr("Halo64RomBuilder/elsewhere/carousel.vis", b"")
+                for name in names:
+                    archive.writestr(f"Halo64RomBuilder/_internal/payload/sight_tables/{name}", b"")
+            for kind in ("nightly", "stable"):
+                self.assertIn(f"\n\n**Sight tables:** {line}", notes.notes(kind, "0.9.0", pulls={}, package=package))
 
     def test_a_nightly_lists_the_new_then_everything(self):
         self.nightly("20261228")
@@ -474,6 +488,163 @@ class ProgramsTests(unittest.TestCase):
         self.assertEqual(graph.count(": program "), 4)
 
 
+class SightTableTests(Repository):
+    """made-up tables: nothing here comes from a map"""
+    TABLES = {"wizard.vis": b"H64V\0\2 made up", "wizard-low.vis": b"H64V\0\1 made up too", "prisoner.vis": b"H64V\0\2" + bytes(5000)}
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(patch.stopall)
+        self.folder = self.repo.parent
+        self.pinned, self.out = self.folder / "sight_tables.txt", self.folder / "fetched"
+        shutil.copy(sight_tables.PINNED, self.pinned)
+        patch.object(sight_tables, "PINNED", self.pinned).start()
+        # (the release page: a folder)
+        patch.object(sight_tables, "PAGE", self.folder.as_uri()).start()
+        patch.object(sight_tables, "git", self.git).start()
+        patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}).start()
+        (self.repo / "tools" / "n64" / "level.py").write_text("the converter")
+        self.commit("a converter")
+
+    def make(self, tables=None):
+        folder = Path(tempfile.mkdtemp(dir=self.folder))
+        for name, data in (tables or self.TABLES).items():
+            (folder / name).write_bytes(data)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            path = sight_tables.make(folder, "main", self.folder)
+        return path, said.getvalue()
+
+    def pin(self, entries, files=None, start=b""):
+        """a zip with any entries, named rightly in the text"""
+        self.make()
+        path = self.folder / "planted.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, data in entries:
+                with warnings.catch_warnings(action="ignore"):
+                    archive.writestr(name, data)
+        lines = {"zip": path.as_uri(), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "files": files or len(entries),
+                 "converter": self.git("rev-parse", "main")}
+        self.pinned.write_text("".join(f"{name}: {value}\n" for name, value in lines.items()))
+
+    def fetch(self, kind="nightly", without=False):
+        """(maps with a table, or None when the build stops; what was said)"""
+        shutil.rmtree(self.out, ignore_errors=True)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            try:
+                maps = sight_tables.fetch(kind, self.out, without)
+            except SystemExit as stop:
+                self.assertTrue(stop.code)
+                maps = None
+        if not maps:
+            self.assertFalse(self.out.exists())
+        return maps, said.getvalue()
+
+    def test_what_the_repository_names_is_well_formed(self):
+        with patch.object(sight_tables, "PINNED", REPO / "tools" / "release" / "sight_tables.txt"):
+            sight_tables.pinned()
+
+    def test_made_uploaded_and_fetched(self):
+        path, _ = self.make()
+        checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(path.name, f"sight-tables-{checksum[:8]}.zip")
+        self.assertEqual(sight_tables.pinned(), {"zip": path.as_uri(), "sha256": checksum, "files": "3", "converter": self.git("rev-parse", "main")})
+        self.assertTrue(self.pinned.read_text().startswith("# "))
+        for kind in ("nightly", "stable"):
+            self.assertEqual(self.fetch(kind), (2, ""))
+            self.assertEqual({file.name: file.read_bytes() for file in self.out.iterdir()}, self.TABLES)
+        # the same tables make the same zip
+        self.assertEqual(self.make()[0], path)
+
+    def test_what_does_not_go_into_a_zip(self):
+        path, said = self.make({**self.TABLES, "icefields.vis": b"H64V\0\2"})
+        self.assertIn("icefields.vis: left out", said)
+        self.assertEqual(self.fetch()[0], 2)
+        for name, data in (("bloodgulch.map", b"daeh"), ("nowhere.vis", b"H64V\0\2"), ("wizard.vis", b"daeh"),
+                           # (as convert.py puts it on a cartridge)
+                           ("wizard.vis", b"H64V\0\3")):
+            with self.subTest(name), self.assertRaises(SystemExit):
+                self.make({name: data})
+
+    def test_no_tables_named(self):
+        self.pinned.write_text("# nothing yet\nzip: none\n")
+        maps, said = self.fetch("nightly")
+        self.assertEqual(maps, 0)
+        self.assertRegex(said, "^::warning::.*names no sight tables: built without")
+        maps, said = self.fetch("stable")
+        self.assertIsNone(maps)
+        self.assertRegex(said, "^::error::.*a stable version needs them")
+
+    def test_a_zip_that_cannot_be_fetched(self):
+        self.make()[0].unlink()
+        maps, said = self.fetch("nightly")
+        self.assertEqual(maps, 0)
+        self.assertRegex(said, "^::warning::.*cannot be fetched")
+        self.assertIsNone(self.fetch("stable")[0])
+
+    def test_without_on_purpose(self):
+        self.make()
+        for kind in ("nightly", "stable"):
+            maps, said = self.fetch(kind, without=True)
+            self.assertEqual(maps, 0)
+            self.assertIn("::warning::built without sight tables, as asked", said)
+
+    def test_another_file_stops_every_build(self):
+        path, _ = self.make()
+        path.write_bytes(path.read_bytes() + b"\n")
+        with patch.object(sight_tables, "unpacked", side_effect=AssertionError("unpacked before its hash was right")):
+            for kind in ("nightly", "stable"):
+                maps, said = self.fetch(kind)
+                self.assertIsNone(maps)
+                self.assertIn("another SHA-256", said)
+
+    def test_a_wrong_text_stops_every_build(self):
+        self.make()
+        right = self.pinned.read_text()
+        for line, wrong in (("files: 3", "files: many"), ("files: 3", ""), ("sha256: ", "sha256: 0"), ("converter: ", "converter: main ")):
+            self.pinned.write_text(right.replace(line, wrong))
+            maps, said = self.fetch()
+            self.assertIsNone(maps)
+            self.assertIn("is not as sight_tables.py make writes it", said)
+
+    def test_a_zip_with_other_files_stops_every_build(self):
+        table = b"H64V\0\2"
+        for entries, files, wrong in (
+                ([("../wizard.vis", table)], 1, "is not <map>"), ([("maps/wizard.vis", table)], 1, "is not <map>"),
+                ([("/wizard.vis", table)], 1, "is not <map>"), ([("wizard.vis\n", table)], 1, "is not <map>"),
+                ([("wizard.map", b"daeh")], 1, "is not <map>"), ([("nowhere.vis", table)], 1, "is of no map"),
+                ([("wizard.vis", b"daeh")], 1, "is not a sight table"), ([("wizard.vis", b"H64V\0\3")], 1, "is not a sight table"),
+                ([("wizard.vis", table + bytes(sight_tables.LARGEST))], 1, "is not a sight table"),
+                ([("wizard.vis", table), ("prisoner.vis", table), ("carousel.vis", table)], 1, "3 files for 1"),
+                ([("wizard.vis", table), ("wizard.vis", table)], 2, "is there twice"),
+                ([("wizard.vis", table), ("prisoner.vis", table)], 1, "2 tables, not 1"), ([("wizard.vis", table)], 2, "1 tables, not 2")):
+            with self.subTest(entries[0][0], files=files):
+                self.pin(entries, files)
+                for kind in ("nightly", "stable"):
+                    maps, said = self.fetch(kind)
+                    self.assertIsNone(maps)
+                    self.assertIn(wrong, said)
+
+    def test_a_converter_that_changed_since(self):
+        self.make()
+        self.commit("something else")
+        self.assertEqual(self.fetch(), (2, ""))
+        (self.repo / "tools" / "n64" / "level_model.py").write_text("another part of it")
+        self.commit("the converter")
+        maps, said = self.fetch("stable")
+        self.assertEqual(maps, 2)
+        self.assertRegex(said, r"^::warning::.*tools/n64/level_model\.py changed")
+        self.pinned.write_text(self.pinned.read_text().replace(self.git("rev-parse", "main~2"), "0" * 40))
+        self.assertRegex(self.fetch()[1], "^::warning::.*nobody knows what changed")
+
+    def test_their_page_is_no_version(self):
+        """the release page's own tag"""
+        before = versions.plan("nightly", day="20261229", repo=self.repo)
+        self.git("tag", "sight-tables", "main")
+        self.assertEqual(versions.plan("nightly", day="20261229", repo=self.repo), before)
+        with patch.object(notes, "git", self.git), patch.object(notes, "main_commit", lambda tag: versions.main_commit(tag, self.repo)):
+            self.assertIn("## New since v0.8.0\n", notes.notes("nightly", before[1], pulls={}))
+
+
 class PackageTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -507,12 +678,12 @@ class PackageTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def check(self, version=None):
+    def check(self, version=None, tables=None):
         path = self.folder / "Halo64RomBuilder.zip"
         with zipfile.ZipFile(path, "w") as archive:
             for name, data in self.files.items():
                 archive.writestr(f"Halo64RomBuilder/{name}", data)
-        return check_package.check(path, self.programs, self.tools, version or self.version)
+        return check_package.check(path, self.programs, self.tools, version or self.version, tables)
 
     def test_a_right_package(self):
         self.assertEqual(self.check(), [])
@@ -569,6 +740,28 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(self.check(), [f"{name} is not the one that was built"])
                 del self.files[name]
                 self.assertEqual(self.check(), [f"no {name}"])
+
+    def test_sight_tables(self):
+        """only the ones that were fetched, and all of them"""
+        tables, where = self.folder / "tables", "_internal/payload/sight_tables/"
+        fetched = {where + name: b"H64V\0\2" + name.encode() for name in ("wizard.vis", "wizard-low.vis")}
+        with patch.dict(self.files, fetched):
+            self.assertEqual(self.check(tables=tables), [f"{name} is not on the list of what may be in the package" for name in fetched])
+        for name, data in fetched.items():
+            self.write(tables / name.rpartition("/")[2], data.decode())
+        self.assertEqual(self.check(tables=tables), [f"no {name}" for name in sorted(fetched)])
+        with patch.dict(self.files, fetched):
+            self.assertEqual(self.check(tables=tables), [])
+            with patch.dict(self.files, {where + "prisoner.vis": b"H64V\0\2"}):
+                self.assertEqual(self.check(tables=tables), [f"{where}prisoner.vis is not on the list of what may be in the package"])
+            with patch.dict(self.files, {where + "wizard.vis": b"H64V\0\2another"}):
+                self.assertEqual(self.check(tables=tables), [f"{where}wizard.vis is not the one that was built"])
+        # (one that was fetched, and should not have been)
+        for name, data, wrong in (("wizard.map", "daeh", "on the list"), ("wizard.vis", "daeh", "what its name says")):
+            self.write(tables / name, data)
+            with patch.dict(self.files, {**fetched, where + "wizard.vis": (tables / "wizard.vis").read_bytes(), where + name: data.encode()}):
+                self.assertRegex("\n".join(self.check(tables=tables)), f"{name} is not {wrong}")
+            (tables / name).unlink()
 
     def test_a_missing_file(self):
         for name in ("_internal/payload/bin/mkasset.exe", "Halo64RomBuilder.exe"):
