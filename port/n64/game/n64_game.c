@@ -1793,15 +1793,44 @@ same used size with either, so the match is the same. A match needs the map's
 own objects, all there at once, and for each player and bot a body, the ones
 left behind, and the weapons of them all. The sizes are measured (an item: two
 weapons of 1,110 bytes to one other of 640); the last is what matches took:
-8 to 12 KB a player or bot. (The most that was used, and the count here:
-Danger Canyon 235 and 251 KB with 4 players and 4 bots, 275 and 291 with 8
-bots; Timberland 228 and 237 KB with 1 player and 5 bots, 258 and 257 with 2
-and 6.) */
+8 to 12 KB a player or bot. (The most that was used, and the count here, with
+VEHICLES: ALL MAP: Danger Canyon 235 and 251 KB with 4 players and 4 bots, 275
+and 291 with 8 bots; Timberland 228 and 237 KB with 1 player and 5 bots, 258
+and 257 with 2 and 6.) */
 #define N64_OBJECT_MEMORY_SCENERY 500
 #define N64_OBJECT_MEMORY_VEHICLE 2680
 #define N64_OBJECT_MEMORY_ITEM 980
 #define N64_OBJECT_MEMORY_DEVICE 700
 #define N64_OBJECT_MEMORY_PLAYER (10 * 1024)
+
+/* Whether a row of the map's vehicles makes a vehicle as the match starts: the
+questions of object_new_from_scenario and object_new (objects.c), asked of the
+same functions, so that the game type's vehicles and the VEHICLES setting
+count (tests/test_n64_object_memory.py). (Race takes the map's away after two
+ticks and makes its own, one to a player at most, before anyone has left a
+body: the players' count has room for them) */
+static boolean n64_game_scenario_vehicle_made(
+	struct scenario *scenario,
+	long index)
+{
+	extern struct object_type_definition vehicle_data_definition;
+	struct scenario_object_datum const *vehicle = (void const *)((byte const *)scenario->vehicles.address +
+		index * vehicle_data_definition.placement_tag_block_element_size);
+	long definition_index;
+
+	if (vehicle->palette_entry_index == NONE ||
+		TEST_FLAG(vehicle->placement_flags, _scenario_object_placement_not_automatic_bit))
+		return FALSE;
+	definition_index = TAG_BLOCK_GET_ELEMENT(&scenario->vehicle_palette, vehicle->palette_entry_index,
+		struct scenario_object_palette_entry)->reference.index;
+#ifdef HALO_N64_PC_EXPANSION
+	if (!n64_game_scenario_vehicle_allowed(vehicle) ||
+		((vehicle->placement_flags & N64_PC_VEHICLE_FLAG) && !n64_game_pc_vehicle_enabled()))
+		return FALSE;
+#endif
+
+	return game_engine_remap_object_definition(definition_index) != NONE;
+}
 
 long n64_game_object_memory_size(
 	long most,
@@ -1814,14 +1843,8 @@ long n64_game_object_memory_size(
 
 	for (i = 0; i < scenario->vehicles.count; i++)
 	{
-#ifdef HALO_N64_PC_EXPANSION
-		extern struct object_type_definition vehicle_data_definition;
-
-		if (!n64_game_scenario_vehicle_allowed((byte const *)scenario->vehicles.address +
-			i * vehicle_data_definition.placement_tag_block_element_size))
-			continue;
-#endif
-		vehicles++;
+		if (n64_game_scenario_vehicle_made(scenario, i))
+			vehicles++;
 	}
 	need = (scenario->scenery.count + scenario->sound_scenery.count) * N64_OBJECT_MEMORY_SCENERY +
 		vehicles * N64_OBJECT_MEMORY_VEHICLE +
