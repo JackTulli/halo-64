@@ -1,5 +1,7 @@
 """tools/n64/function_order.py: the layout, the names, the replay with a program of a few instructions, and the build's use of
 an order file; writes only into temporary directories."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +11,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -63,6 +66,31 @@ class LayOut(unittest.TestCase):
             1: "*(.text.biped_update)", 2: "*(.text.put.lto_priv.*)", 3: "*(.text.twice.lto_priv.0)",
             4: "*(.text.twice.lto_priv.1)", 5: "*libc.a:libc_a-memcpy.o(.text)", 6: "*n64_main.o(.text)",
             7: "*(.text.clone.isra.0)", 8: "*(.text.clone.isra.*.constprop.*)"})
+
+
+class Check(unittest.TestCase):
+    def check(self, addresses):
+        """check's exit code and text: an order of 40 functions 0x100 apart, and a program that has them at addresses"""
+        with tempfile.TemporaryDirectory() as folder:
+            order = Path(folder) / "order.ld"
+            order.write_text("".join(f". = MAX(., {fo.START} + 0x{i * 0x100:x}); *(.text.hot{i})\n*(.text.cold{i})\n" for i in range(40)))
+            program = SimpleNamespace(symbols={fo.START: 0x1000}, names=lambda: {a: f"*(.text.{n})" for n, a in addresses.items()})
+            with mock.patch.object(fo, "Program", lambda elf: program), contextlib.redirect_stdout(io.StringIO()) as text:
+                return fo.main(["check", str(order), "--elf", "halo.elf"]), text.getvalue()
+
+    def test_a_program_that_no_longer_fits_fails(self):
+        right = {f"hot{i}": 0x1000 + i * 0x100 for i in range(40)}
+        self.assertEqual(self.check(right)[0], 0)
+        two = right | {"hot3": right["hot4"], "hot4": right["hot3"]}
+        code, text = self.check(two)
+        self.assertEqual(code, 0)
+        self.assertIn("40 functions with a place: 38 on it, 2 moved, 0 no longer in the program (40 of the others neither)", text)
+        self.assertEqual(self.check(two | {"hot9": right["hot9"] + 32})[0], 1)
+        code, text = self.check({n: a for n, a in two.items() if n != "hot9"})
+        self.assertEqual(code, 1)
+        self.assertIn("37 on it, 2 moved, 1 no longer", text)
+        for gone, code in (2, 0), (3, 1):
+            self.assertEqual(self.check({n: a for n, a in list(right.items())[gone:]})[0], code, gone)
 
 
 @unittest.skipUnless(shutil.which("cc"), "needs a C compiler")

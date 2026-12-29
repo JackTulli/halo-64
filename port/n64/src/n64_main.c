@@ -1090,7 +1090,7 @@ collision_get_features_in_sphere, the poses of an object near it), is about
 /* The stack's start, modulo 8 KB: the data cache is direct-mapped and holds 8
 KB, so this decides which data the frames of a game's calls push out. Fixed
 here, it no longer follows from the size of main's frame. Chosen together
-with the heap's start (halo64.ld, HEAP_PLACE). Up to 8 KB of the stack's 192
+with the heap's start (halo64.ld, HEAP_PLACE). Up to 8 KB of the stack's 112
 KB stay unused above it. */
 #define GAME_STACK_PLACE 0x1320
 

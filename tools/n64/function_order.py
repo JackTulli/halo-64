@@ -53,6 +53,7 @@ SPARE = 32             # bytes left empty for functions that grow
 SPARE_EVERY = 2048     # in so many
 FRAME = "display_get"  # called once a frame
 START = "__function_order"  # the symbol the places count from
+LEAST_ON_PLACE = 0.95  # check fails where fewer of the functions are on their places
 # what the replay needs besides (function_order.c): the RSP's and the frame buffers' waits, a DMA under way
 SYMBOLS = (FRAME, "drawing_mask", "ready_mask", "rspq_syncpoints_genid", "__rspq_syncpoints_done", "pi_state")
 
@@ -401,6 +402,8 @@ def check(args):
         _, now, possible = run_helper(program, args, args.seconds)
         print(f"the misses of the instruction cache: {now:.2f} ms a frame, {possible:.2f} with a new order"
               + (": worth making again" if now - possible > 1 else ""))
+    # (a failure for a script: too few of them on their places)
+    return 0 if placed - len(moved) >= LEAST_ON_PLACE * (placed + len(gone)) else 1
 
 
 def main(argv=None):
@@ -428,8 +431,8 @@ def main(argv=None):
                                  help="another build's halo.elf the order is for (the snapshots' own by default)")
         command.add_argument("--elf", type=Path, required=True, help="the build's halo.elf, its halo.elf.map beside it")
     args = parser.parse_args(argv)
-    args.function(args)
+    return args.function(args)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

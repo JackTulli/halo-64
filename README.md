@@ -690,7 +690,7 @@ FPS COUNTER setting shows it.
   `n64_font.c` (Halo's fonts), `n64_exceptions.c` (x86 behaviour the game
   relies on: unaligned access, NaN arithmetic, float-to-integer overflow),
   `n64_profile.c` (a sampling profiler). `n64_main.c` gives the game a
-  deeper stack (192 KB, below the heap's top) than libdragon's 64 KB.
+  deeper stack (112 KB, below the heap's top) than libdragon's 64 KB.
 - `port/n64/game/`: game-side glue: `n64_game.c` (the menu's choices made
   into a game; map loading, memory), `n64_render_game.c` (the renderer as
   the game sees it), `n64_hud_game.c` (the rasterizer calls Halo's HUD code
