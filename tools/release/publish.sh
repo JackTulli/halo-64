@@ -37,7 +37,8 @@ if [ "$KIND" = undo ]; then
 	if [ -n "$commit" ]; then
 		if ! there=$(tag_there) || { [ "$there" = "$commit" ] && ! git push -q origin ":refs/tags/$TAG"; }; then
 			echo "::error::The tag $TAG and its hidden draft may still be there: then this code is not built again." \
-				"Publish it: gh release edit $TAG --draft=false --prerelease --latest=false." \
+				"Publish it, but only if git ls-remote origin refs/tags/$TAG shows the tag (else GitHub makes one" \
+				"on main, without the version): gh release edit $TAG --draft=false --prerelease --latest=false --verify-tag." \
 				"Or take both away: gh release delete $TAG --cleanup-tag"
 			exit 1
 		fi

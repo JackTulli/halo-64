@@ -365,7 +365,8 @@ class PublishTests(Repository):
         refuses.write_text("#!/bin/sh\nexit 1\n")
         refuses.chmod(0o755)
         self.assertNotEqual(self.publish("undo", NIGHTLY), 0)
-        self.assertRegex(self.text, f"::error::The tag {tag} .* gh release edit {tag} --draft=false .* gh release delete {tag} --cleanup-tag")
+        self.assertRegex(self.text, f"::error::The tag {tag} .* only if git ls-remote origin refs/tags/{tag} shows .* gh release edit {tag} "
+                                    f"--draft=false .* gh release delete {tag} --cleanup-tag")
         # (the draft stays with its tag: it can still be published)
         self.assertEqual(self.there(), (["v0.8.0", tag], {tag: "draft"}))
         refuses.unlink()
@@ -483,7 +484,7 @@ class PackageTests(unittest.TestCase):
             for name, start in {"halo.elf": "", "halo.elf.stripped": "\x7fELF", "halo.elf.sym": "SYMT", "halo.msym": "MSYM",
                                 "bots.dso": "DSO1"}.items():
                 self.write(self.programs / place / name, f"{start}\0{place} {name}")
-        for name in check_package.package.TOOLS:
+        for name in (*check_package.package.TOOLS, *getattr(check_package.package, "OWN_TOOLS", ())):
             self.write(self.tools / "tools" / f"{name}.exe", "MZ\0" + name)
         for name in check_package.package.CE_TOOLS:
             self.write(self.tools / "ce-tools" / f"{name}.exe", "MZ\0" + name)
@@ -554,6 +555,20 @@ class PackageTests(unittest.TestCase):
         with patch.dict(self.files, {"_internal/payload/version.txt": b"0.1.0\n"}):
             self.assertIn("0.1.0", self.check()[-1])
         self.assertIn("not 9.9.9", self.check("9.9.9")[-1])
+
+    def test_a_tool_of_our_own(self):
+        """package_rombuilder.py's OWN_TOOLS, which it copies beside libdragon's: wanted, and the one that was built"""
+        name = "_internal/payload/bin/a-tool.exe"
+        self.write(self.tools / "tools" / "a-tool.exe", "MZ\0a tool")
+        with patch.dict(self.files, {name: b"MZ\0a tool"}):
+            self.assertEqual(self.check(), [f"{name} is not on the list of what may be in the package"])
+            own = (*getattr(check_package.package, "OWN_TOOLS", ()), "a-tool")
+            with patch.object(check_package.package, "OWN_TOOLS", own, create=True):
+                self.assertEqual(self.check(), [])
+                self.files[name] += b"\n"
+                self.assertEqual(self.check(), [f"{name} is not the one that was built"])
+                del self.files[name]
+                self.assertEqual(self.check(), [f"no {name}"])
 
     def test_a_missing_file(self):
         for name in ("_internal/payload/bin/mkasset.exe", "Halo64RomBuilder.exe"):

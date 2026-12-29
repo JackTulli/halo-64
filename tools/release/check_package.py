@@ -93,7 +93,8 @@ def expected(programs, tools, version):
     for cartridge, folder in PROGRAMS.items():
         files.update({f"{PAYLOAD}elf/{cartridge}/{path.name}": path.read_bytes() for path in (programs / folder).iterdir()
                       if path.is_file() and path.name != "halo.elf"})
-    for name in package.TOOLS:
+    # (OWN_TOOLS: this repository's own, when package_rombuilder.py has any)
+    for name in (*package.TOOLS, *getattr(package, "OWN_TOOLS", ())):
         files[f"{PAYLOAD}bin/{name}.exe"] = (tools / "tools" / f"{name}.exe").read_bytes()
     for name in package.CE_TOOLS:
         files[f"{PAYLOAD}ce-tools/{name}.exe"] = (tools / "ce-tools" / f"{name}.exe").read_bytes()
