@@ -6505,6 +6505,30 @@ static long geometry_place(int b)
 	return (long)place;
 }
 
+/* a batch's vertices, then its triangles: strips in tiny3d's form
+(convert_level_strips) */
+static void draw_vertices_and_strips(const T3DVertPacked *vertices, int vertex_count, uint8_t *chunk)
+{
+	t3d_vert_load(vertices, 0, vertex_count);
+	/* (measuring, "debug_level_parts=1": the vertices alone) */
+	while (debug_level_parts != 1)
+	{
+		uint16_t count = ((uint16_t *)chunk)[0], more = ((uint16_t *)chunk)[1];
+
+		/* the last strip with the triangles' sync: tiny3d's strip command
+		runs on into its sync command (T3DCmd_TriDraw_Strip), one RSP
+		command fewer a batch */
+		if (!more)
+		{
+			t3d_tri_draw_strip_and_sync((int16_t *)(chunk + 8), count);
+			return;
+		}
+		t3d_tri_draw_strip((int16_t *)(chunk + 8), count);
+		chunk += 8 + ((count * 2 + 7) & ~7);
+	}
+	t3d_tri_sync();
+}
+
 /* a region read by commands queued from now on (its syncpoint is made at
 the next region change) */
 static void geometry_region_read(int region)
@@ -6548,30 +6572,6 @@ static void geometry_next_region(void)
 	}
 	level.geometry_used[next] = 0;
 	level.geometry_region = next;
-}
-
-/* a batch's vertices, then its triangles: strips in tiny3d's form
-(convert_level_strips) */
-static void draw_vertices_and_strips(const T3DVertPacked *vertices, int vertex_count, uint8_t *chunk)
-{
-	t3d_vert_load(vertices, 0, vertex_count);
-	/* (measuring, "debug_level_parts=1": the vertices alone) */
-	while (debug_level_parts != 1)
-	{
-		uint16_t count = ((uint16_t *)chunk)[0], more = ((uint16_t *)chunk)[1];
-
-		/* the last strip with the triangles' sync: tiny3d's strip command
-		runs on into its sync command (T3DCmd_TriDraw_Strip), one RSP
-		command fewer a batch */
-		if (!more)
-		{
-			t3d_tri_draw_strip_and_sync((int16_t *)(chunk + 8), count);
-			return;
-		}
-		t3d_tri_draw_strip((int16_t *)(chunk + 8), count);
-		chunk += 8 + ((count * 2 + 7) & ~7);
-	}
-	t3d_tri_sync();
 }
 
 static void draw_batch(int b)
