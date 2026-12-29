@@ -135,7 +135,8 @@ ninja build below with each cartridge's prebuilt program (the build's
 `halo.elf.stripped` and `halo.elf.sym`), `tools/n64/xiso.py` reads the disc
 image, `tools/n64/rombuilder_gui.py` is the window, `tools/n64/
 build_windows_tools.sh` builds libdragon's mksprite, audioconv64, mkdfs,
-n64tool and ed64romconfig for Windows (MinGW-w64, in WSL or on Linux) and
+n64tool and ed64romconfig, and this repository's `horizon` (it simplifies a
+level for the distance), for Windows (MinGW-w64, in WSL or on Linux) and
 `tools/n64/package_rombuilder.py`, run with a Windows Python that has
 `pillow tkinterdnd2 sv-ttk pyinstaller`, packages it all with PyInstaller.
 The Custom Edition cartridge's program is `ninja -f build/n64/build.ninja
