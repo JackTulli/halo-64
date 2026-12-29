@@ -432,10 +432,11 @@ frustum, far limit and clusters work as before.
   three (and once more with `--low`), then write the build's rules and build
   again. `convert.py` takes what fits the level from the repository's
   `sight_tables` (not in git: they are made from the game's maps), in the build
-  and when the ROM Builder runs from the repository. The packaged Windows
-  program carries tables only with `package_rombuilder.py --sight-tables
-  <folder>`. On one core a small map takes about 5 minutes, Damnation's full
-  level 35, and all 13 maps several hours.
+  and when the ROM Builder runs from the repository. The ROM Builder's package
+  carries tables only with `package_rombuilder.py --sight-tables <folder>`; the
+  builder takes them from it on Windows, macOS and Linux. On one core a small
+  map takes about 5 minutes, Damnation's full level 35, and all 13 maps several
+  hours.
 - Options that paid (December 2026): Damnation `make --fine --low-rows 0`, and
   its lighter level `make --rows 0`, without `--fine`; Beaver Creek, and both
   levels of Hang 'Em High and Rat Race, `--rows 128 --low-rows 128`; the others

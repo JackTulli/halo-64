@@ -77,7 +77,7 @@ TOOL_FOLDERS = {"libdragon": "libdragon-tools", "invader-lite": "invader-lite"}
 # what is taken from the payload (its bin/, ce-tools/ and online-kit/ are
 # Windows programs); version.txt: package_rombuilder.py writes it
 VERSION_FILE = "version.txt"
-PAYLOAD_PARTS = ("port.json", VERSION_FILE, "elf/", "invader/", "art/")
+PAYLOAD_PARTS = ("port.json", VERSION_FILE, "elf/", "invader/", "art/", "sight_tables/")
 # in each tools folder: what its tools were built from, as JSON. A folder
 # with other files and without it is not this command's, and is never emptied
 STAMP = "built-from.json"
