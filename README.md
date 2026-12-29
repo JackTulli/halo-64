@@ -99,9 +99,12 @@ converted once, then kept for the next) and writes `halo-n64.z64` and
 `halo-online.z64`, and a `Halo64Online` folder beside it with everything a
 PC needs to play online through a SummerCart64 ("The online cartridge"
 below). It needs about 3 GB of free memory and 3 GB of disk
-for its work folder (`%LOCALAPPDATA%\Halo64RomBuilder`). No Halo data comes
-with it: it carries the game's program, built from this repository, and
-the tools that turn your maps into the cartridge's files.
+for its work folder (`%LOCALAPPDATA%\Halo64RomBuilder`). No pictures,
+sounds, models or maps of Halo come with it: it carries the game's program,
+built from this repository, and the tools that turn your maps into the
+cartridge's files. It can also carry sight tables: numbers calculated from
+the game's maps, which say what part of a level can be seen from where
+(`tools/n64/level_sight.py`).
 
 **Custom Edition maps.** Tick **Custom Edition maps** and add Halo Custom
 Edition multiplayer maps: their `.map` files, or the `.zip` files maps

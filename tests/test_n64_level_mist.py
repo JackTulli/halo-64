@@ -658,7 +658,8 @@ class FeetTests(unittest.TestCase):
         source = RENDERER.read_text(encoding="utf-8")
         start = source.index("static __attribute__((noinline, cold)) void mist_feet_record(")
         numbers = "".join(f"#define {n} {v}\n" for n, v in re.findall(r"#define (FOOT_\w+|LEG_CORNERS|LEG_TRIANGLES|MODEL_SCALE|WORLD_SCALE|NEARER_STEPS) (.+)", source))
-        code = (source[start:source.index("\n}\n", start) + 3] + cut_from(source, "static inline float matrix_height(") +
+        code = (cut_from(source, "static inline int matrices_moved(") + cut_from(source, "static inline T3DMat4FP *matrices_at(") +
+                source[start:source.index("\n}\n", start) + 3] + cut_from(source, "static inline float matrix_height(") +
                 cut_from(source, "static __attribute__((noinline, cold)) void draw_mist_feet("))
         self.assertIn(fault[0], code)
         corners = ", ".join(f"{{{node}, {{{x}, {y}, {z}}}}}" for node, (x, y, z) in self.CORNERS)
@@ -685,6 +686,7 @@ static struct { short count, room; int model; short nodes[2]; float rest[2]; rsp
 static struct { uint8_t mist[3]; } header = { { 120, 172, 235 } };
 static struct { float mist_floor; __typeof__(header) *header; } level = { 1.5f, &header };
 static struct { int fog; float z_near; } renderer = { 1, 0.0625f };
+#define MATRICES_MOVED 1u
 #define SEGMENT_NODE_MATRICES 1
 static float n64_min_f(float a, float b) { return a < b ? a : b; }
 static float n64_max_f(float a, float b) { return a > b ? a : b; }
@@ -801,13 +803,15 @@ int main(int count, char **values)
                 self.assertAlmostEqual(alpha / 255, min(max(1 - height / 0.225, 0), 1), delta=0.006)
 
     def colours(self, bodies, fault=("", ""), what="colour"):
-        """what is drawn for bodies (or their depth offsets): (the foot's height
-        over the floor, distance, layer)"""
-        main = "	static T3DMat4FP m[%d][4];\n" % len(bodies)
-        for k, (up, distance, layer) in enumerate(bodies):
-            foot = int(round((1.5 + up) * 64 * 65536))
-            main += f"""	m[{k}][2].m[3].i[2] = {foot} >> 16, m[{k}][2].m[3].f[2] = {foot} & 65535;
-	feet.at[{k}] = (struct mist_body){{ m[{k}], {distance ** 2}f, {layer} }};
+        """what is drawn for bodies (or their depth offsets): (the foot's height over the floor, the
+        matrix under it raises it by or None, distance, layer)"""
+        main = "	static T3DMat4FP m[%d][5];\n" % len(bodies)
+        for k, (up, moved, distance, layer) in enumerate(bodies):
+            fixed = lambda z: int(round(z * 64 * 65536))
+            foot, move = fixed(1.5 + up - (moved or 0)), fixed(moved or 0)
+            main += f"""	m[{k}][3].m[3].i[2] = {foot} >> 16, m[{k}][3].m[3].f[2] = {foot} & 65535;
+	m[{k}][0].m[3].i[2] = {move} >> 16, m[{k}][0].m[3].f[2] = {move} & 65535;
+	feet.at[{k}] = (struct mist_body){{ (T3DMat4FP *)((uintptr_t)(m[{k}] + 1) | {int(moved is not None)}), {distance ** 2}f, {layer} }};
 """
         out = self.run_c(main + f"	feet.count = {len(bodies)};\n	printf(\"drawn\\n\");\n	draw_mist_feet();\n	printf(\"stack %d\\n\", pushed);\n", fault)
         out = out[out.index("drawn") + 1:]
@@ -816,20 +820,23 @@ int main(int count, char **values)
 
     def test_a_foot_that_stands_and_one_in_a_step(self):
         rest = 0.0703125
-        colours = [int(c[2]) for c in self.colours([(up, 3.0, 0) for up in (rest, 0.05, 0.1, 0.15)])]
+        colours = [int(c[2]) for c in self.colours([(up, None, 3.0, 0) for up in (rest, 0.05, 0.1, 0.15)])]
         self.assertEqual(colours[0], int(0.5 * 255))
         self.assertEqual(colours[1], colours[0])
         self.assertAlmostEqual(colours[2], 0.5 * 255 * (1 - (0.1 - rest) / 0.225), delta=1.1)
         self.assertAlmostEqual(colours[3], 0.5 * 255 * (1 - (0.15 - rest) / 0.225) * 0.5, delta=1.1)
         # (0.2 over the floor and more: none)
-        self.assertEqual(self.colours([(0.2, 3.0, 0), (1.0, 3.0, 0)]), [])
+        self.assertEqual(self.colours([(0.2, None, 3.0, 0), (1.0, None, 3.0, 0)]), [])
 
-    def test_less_near_the_eye(self):
-        still, near, nearest = self.colours([(0.08, 3.0, 0), (0.08, 1.0, 0), (0.08, 0.2, 0)])
-        # (the mist's colour; one matrix on the stack, past the camera's)
-        self.assertEqual((still[1], still[3]), ("78aceb", "1"))
+    def test_a_body_between_its_poses_and_less_near_the_eye(self):
+        still, moved, near, nearest = self.colours([(0.08, None, 3.0, 0), (0.08, 0.3, 3.0, 0), (0.08, None, 1.0, 0), (0.08, None, 0.2, 0)])
+        self.assertEqual((still[1], still[2], still[3]), ("78aceb", moved[2], "1"))
+        self.assertEqual(moved[3], "2")
         self.assertAlmostEqual(int(near[2]) / int(still[2]), 0.5, delta=0.02)
         self.assertAlmostEqual(int(nearest[2]) / int(still[2]), 0.4, delta=0.02)
+        # (the check sees the motion left out)
+        self.assertEqual(len(self.colours([(0.08, 0.3, 3.0, 0)], ("if (moved)\n				up +=", "if (0)\n				up +="))), 1)
+        self.assertNotEqual(self.colours([(0.12, 0.05, 3.0, 0)]), self.colours([(0.12, 0.05, 3.0, 0)], ("if (moved)\n				up +=", "if (0)\n				up +=")))
 
     def noted(self, *bodies):
         """render_object: by body (a biped, the views of the frame, opacity, its
@@ -884,16 +891,16 @@ int main(int count, char **at)
         for a body near a panel, on top of the panel's own"""
         def offsets(places, fault=("", "")):
             return [int(x[1]) for x in self.colours(places, fault, "offset")]
-        far = [(0.05, d, 0) for d in (9.0, 3.0, 1.5, 0.7, 0.3, 0.1)]
+        far = [(0.05, None, d, 0) for d in (9.0, 3.0, 1.5, 0.7, 0.3, 0.1)]
         self.assertEqual(offsets(far), [-1, -2, -4, -8, 0])
-        near = offsets([(0.05, 3.0, 2), (0.05, 3.0, 0)])
+        near = offsets([(0.05, None, 3.0, 2), (0.05, None, 3.0, 0)])
         self.assertEqual(near, [-1 - 2 * 2, -1, 0])
         self.assertNotEqual(offsets(far, ("offset < 8", "offset < 2")), [-1, -2, -4, -8, 0])
         # the stored depth is never more than the offset under the true one
         for at in (9.0, 3.0, 1.5, 0.7, 0.3):
             z = 1 - 0.0625 / (at / 2)      # (a foot, at half its body's distance)
             shift = next((k for k, end in ((6, 0.5), (5, 0.75), (4, 0.875), (3, 0.9375), (2, 0.96875), (1, 0.984375)) if z < end), 0)
-            steps = -offsets([(0.05, at, 0)])[0]
+            steps = -offsets([(0.05, None, at, 0)])[0]
             self.assertGreaterEqual(steps * 8, 2 ** shift, at)
 
 

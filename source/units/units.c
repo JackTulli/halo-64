@@ -673,6 +673,7 @@ symbols in this file:
 #include "main/console.h"
 #include "models/model_animation_definitions.h"
 #include "models/model_definitions.h"
+#include "models/models.h"
 #include "objects/damage.h"
 #include "objects/damage_effect_definitions.h"
 #include "objects/object_lights.h"

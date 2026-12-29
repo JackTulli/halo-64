@@ -38,8 +38,9 @@ class GameTypes(unittest.TestCase):
         self.assertEqual(self.types((HILL, 0), (HILL, 0)), [])
         self.assertEqual(self.types((HILL, 0), (HILL, 0), (HILL, 0)), ["king"])
 
-    def test_the_game_starts_with_hill_0(self):
-        self.assertEqual(self.types((HILL, 1)), [])
+    def test_the_game_starts_with_hill_0_or_the_first(self):
+        self.assertEqual(self.types((HILL, 1)), ["king"])
+        self.assertEqual(self.types((HILL, 1), (HILL, 1), (HILL, 2)), [])
         self.assertEqual(self.types((HILL, 0), (HILL, 0), (HILL, 1), (HILL, 1), (HILL, 1)), [])
 
     def test_a_track_of_two_marks(self):

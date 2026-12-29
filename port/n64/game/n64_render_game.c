@@ -41,6 +41,8 @@ renderer's (port/n64/src/n64_render.c).
 #include "game/game_engine_king.h"
 #include "structures/structures.h"
 #include "structures/structure_bsp_definitions.h"
+#include "physics/bsp3d.h"
+#include "physics/collision_bsp_definitions.h"
 #include "scenario/sky_definitions.h"
 #include "objects/widgets/light_volumes.h"
 #include "objects/widgets/widgets.h"
@@ -306,6 +308,8 @@ void render_initialize_for_new_map(
 	extern short player_spawn_count;
 	short i;
 
+	/* (nobody acts before the map's first frame is shown) */
+	n64_input_blocked = N64_INPUT_LOADING;
 	for (i = 0; i < N64_DOT_COLORS; i++)
 		n64_dot_colors[i].definition = NONE;
 	/* (the round's start, its first ticks before its first picture:
@@ -376,6 +380,14 @@ static unsigned char shield_flare_of(struct object_datum const *object, struct o
 	return value > 0.f ? (unsigned char)PIN(value * 255.f + 0.5f, 1.f, 255.f) : 0;
 }
 
+/* 0xRRGGBB of a colour whose parts run from 0 to 1 */
+static unsigned long packed_color(real red, real green, real blue)
+{
+	return ((unsigned long)PIN(red * 255.f + 0.5f, 0.f, 255.f) << 16) |
+		((unsigned long)PIN(green * 255.f + 0.5f, 0.f, 255.f) << 8) |
+		(unsigned long)PIN(blue * 255.f + 0.5f, 0.f, 255.f);
+}
+
 /* (its colour, 0xRRGGBB, looked up where a view draws it: only a flaring
 body's, nothing kept) */
 static unsigned long shield_flare_color(long object_index)
@@ -395,12 +407,34 @@ static unsigned long shield_flare_color(long object_index)
 	if (!isfinite(brightness) || !isfinite(rgb->red) || !isfinite(rgb->green) || !isfinite(rgb->blue))
 		return 0xFF8B3E;
 	brightness = PIN(brightness, 0.f, 1.f);
-	return ((unsigned long)PIN(rgb->red * brightness * 255.f + 0.5f, 0.f, 255.f) << 16) |
-		((unsigned long)PIN(rgb->green * brightness * 255.f + 0.5f, 0.f, 255.f) << 8) |
-		(unsigned long)PIN(rgb->blue * brightness * 255.f + 0.5f, 0.f, 255.f);
+	return packed_color(rgb->red * brightness, rgb->green * brightness, rgb->blue * brightness);
 }
 
-static struct frame_object
+/* A Covenant shield's colour now (a shield stand's, a Jackal's), 0xRRGGBB, as
+their shader mixes it in Halo: the object's third change colour -- the
+stand's, or the Jackal's by its rank -- toward red by the object's first
+function, its recent shield damage: full at a hit, gone in 2 seconds. The
+renderer asks for it as it queues the shield's batches, so an object
+without one costs nothing (n64_render.c, MATERIAL_SHIELD). Not an object of
+this game's (0, or an online game's key, n64_online.c): the stand's */
+unsigned long n64_shield_color(unsigned long object_index)
+{
+	struct object_datum const *object = object_index ? object_try_and_get((long)object_index) : NULL;
+	real_rgb_color const *color;
+	real hit;
+
+	if (!object)
+		return 0x7547FE;
+	color = &object->object.outgoing_change_colors[_object_change_color_c];
+	hit = object->object.outgoing_function_values[0];
+	/* (a value that is not a number: no hit) */
+	hit = isfinite(hit) ? PIN(hit, 0.f, 1.f) : 0.f;
+	return packed_color(color->red + (1.f - color->red) * hit, color->green * (1.f - hit), color->blue * (1.f - hit));
+}
+
+/* (each in lines of the data cache of its own, 16 bytes each: its center and
+radius, all that a view's first look reads, are one: n64_render_sift) */
+static struct __attribute__((aligned(16))) frame_object
 {
 	long object_index;
 	long ultimate_parent;
@@ -644,6 +678,8 @@ static void gather_frame_objects(
 			n64->tier = definition->object.collision_model.index != NONE ? N64_TIER_OBSTACLE : N64_TIER_DECORATION;
 			break;
 		}
+		n64->still = n64->tier == N64_TIER_ITEM ||
+			TEST_FLAG(_object_mask_scenery | _object_mask_device, object->object.type);
 		n64->head_node = -1;
 		n64->head_mask[0] = n64->head_mask[1] = 0;
 		if (n64_big_head_enabled() && object->object.type == _object_type_biped)
@@ -672,9 +708,11 @@ static void gather_frame_objects(
 		n64->center[1] = object->object.bounding_sphere_center.y;
 		n64->center[2] = object->object.bounding_sphere_center.z;
 		n64->radius = object->object.bounding_sphere_radius + (n64->head_node >= 0 ? 0.35f : 0.f);
-		/* (a vehicle between its physics steps, and what rides it: drawn
-		moved on, n64_vehicle_smooth.c) */
-		n64_vehicle_smooth_object(iterator.index, entry->ultimate_parent, &entry->motion, &entry->motion_group);
+		/* (a vehicle between its physics steps, a body between its poses,
+		and what rides or hangs on either: drawn moved on,
+		n64_vehicle_smooth.c. Nothing else is, so it is not asked for) */
+		if (object->object.type == _object_type_biped || object->object.type == _object_type_vehicle || entry->ultimate_parent != iterator.index)
+			n64_vehicle_smooth_object(iterator.index, entry->ultimate_parent, &entry->motion, &entry->motion_group);
 		n64->tint[0] = n64->tint[1] = n64->tint[2] = n64->tint[3] = 0xFF;
 		n64->flare = 0;
 		/* (a beam emitter's own sphere, 50 units, is its base's: its pulse
@@ -713,7 +751,7 @@ static int draw_frame_object(
 	int drawn;
 
 	if (entry->motion)
-		n64_render_set_motion(n64_vehicle_smooth_motion(entry->motion), entry->motion_group);
+		n64_render_find_motion(n64_vehicle_smooth_motion, entry->motion, entry->motion_group);
 	drawn = flare_only ? n64_render_object_flare_only(&entry->n64) : n64_render_object(&entry->n64);
 	if (entry->motion)
 		n64_render_set_motion(NULL, 0);
@@ -839,6 +877,7 @@ static void render_objects_for_view(
 	long viewer_unit = NONE;
 	long viewer_vehicle = NONE;
 	long player_index = local_player_get_player_index(local_player_index);
+	unsigned long kept[MAXIMUM_FRAME_OBJECTS / 32];
 	short i;
 
 	if (player_index != NONE && !third_person)
@@ -858,11 +897,24 @@ static void render_objects_for_view(
 	for (i = 0; i < MAXIMUM_FRAME_OBJECTS / 32; i++)
 		frame_object_dots[i] = 0;
 	view_widget_object_count = 0;
+	/* (SCREEN CHEAT asks for its hidden bodies from the clusters alone) */
+	if (n64_screen_cheat)
+		csmemset(kept, 0xFF, sizeof(kept));
+	else
+		n64_render_sift(frame_objects[0].n64.center, sizeof(frame_objects[0]), frame_object_count, kept);
 	for (i = 0; i < frame_object_count; i++)
 	{
 		struct frame_object const *entry = &frame_objects[i];
-		short cluster = entry->cluster;
+		short cluster;
 
+		if (!(kept[i >> 5] & (1UL << (i & 31))))
+		{
+			/* (32 of them out: passed at once) */
+			if (!(i & 31) && !kept[i >> 5])
+				i += 31;
+			continue;
+		}
+		cluster = entry->cluster;
 		/* in a cluster the eye cannot see, and reaching into none it can */
 		if (n64_view_clusters && cluster >= 0 && cluster < n64_view_cluster_count &&
 			!(n64_view_clusters[cluster >> 5] & (1UL << (cluster & 31))) &&
@@ -1034,6 +1086,7 @@ void n64_first_person_model_draw(
 	n64.obstacle_definition = 0;
 	n64.lowest = 0;
 	n64.biped = 0;
+	n64.still = 0;
 	n64.flare = 0;
 	n64.region_permutations = no_permutations;
 	n64.region_count = 0;
@@ -1215,6 +1268,46 @@ void n64_render_hud_markers(
 /* ---------- frames */
 
 static boolean frame_begun;
+
+/* The near plane lies 1/16 of a unit before the eye, its corners up to 1.7
+times that (two views' wide picture): what stands nearer than this may be cut
+open, and the level's sight table does not hold behind it */
+#define NEAR_REACH 0.11f
+
+/* whether every leaf of the collision's tree within reach of a point is open
+air (a side of a plane that the sphere only just meets may be taken for one it
+reaches: then "no" where "yes" was true, never the other way) */
+static boolean open_about(
+	struct collision_bsp const *bsp,
+	float const *point,
+	float reach)
+{
+	long waiting[24], node_index = 0;
+	int count = 0;
+
+	for (;;)
+	{
+		while (node_index >= 0)
+		{
+			struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.nodes, node_index, struct bsp3d_node);
+			real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, node->plane_designator, real_plane3d);
+			float distance = point[0] * plane->n.i + point[1] * plane->n.j + point[2] * plane->n.k - plane->d;
+
+			if (distance < reach && distance > -reach)
+			{
+				if (count == (int)NUMBEROF(waiting))
+					return FALSE;
+				waiting[count++] = BSP_FLAGGED_INDEX(node->children[0]);
+			}
+			node_index = BSP_FLAGGED_INDEX(node->children[distance > -reach]);
+		}
+		if (node_index == NONE)
+			return FALSE;
+		if (!count)
+			return TRUE;
+		node_index = waiting[--count];
+	}
+}
 
 static void render_frame_begin(
 	void)
@@ -1564,6 +1657,9 @@ void render_frame(
 			}
 			n64_view_clusters = view.visible_clusters;
 			n64_view_cluster_count = view.cluster_count;
+			/* (the level is drawn from the drawn eye: that one's place) */
+			view.eye_open = view.visible_clusters && n64_render_level_has_sight() &&
+				open_about(global_collision_bsp_get(), view.position, NEAR_REACH);
 		}
 		render.local_player_index = window->local_player_index;
 		render.window_index = window_index;
@@ -1618,6 +1714,7 @@ void render_frame(
 					eye_motion.move[k] = eye_moved[k];
 				}
 				eye_motion.turns = 0;
+				eye_motion.legs = NULL;
 				eye_motion.held_count = 0;
 				first_person_motion = &eye_motion;
 			}
@@ -1733,6 +1830,12 @@ void render_frame_present(
 	}
 	n64_render_frame_end();
 	frame_begun = FALSE;
+	/* (a map's first frame: what was pressed while it loaded is forgotten) */
+	if (n64_input_blocked == N64_INPUT_LOADING)
+	{
+		n64_input_blocked = 0;
+		n64_input_clear_pressed();
+	}
 	if (vertical_blank_callback)
 		vertical_blank_callback(0);
 	return;

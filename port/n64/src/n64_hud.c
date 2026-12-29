@@ -3509,6 +3509,7 @@ PAUSE_CODE float n64_hud_button(float x, int y, int top, int bottom, const char 
 	across = (int)((cap + 2 * margin) * 0.5f * wide * squeeze + 0.5f);
 	if (!draw)
 		return (label[1] ? n64_text_width(hud_font, label) * squeeze : 0.f) + 2 * across;
+	n64_hud_recording_limit();
 	hud.mode = _mode_none;
 	hud.tmem_pixels = NULL;
 	return n64_icon_round(hud_font, x, y - cap - margin, cap + 2 * margin, across, label, squeeze, (argb & 0xFFFFFFu) | a,
