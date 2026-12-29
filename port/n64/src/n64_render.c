@@ -9697,6 +9697,10 @@ void n64_render_object_tree(const struct n64_object *object, unsigned long tree)
 
 static int object_nearer_layer(const struct n64_object *object)
 {
+	/* (past the game's range the hills stand for the panel, at its own depth:
+	an object inside a base would show through its wall) */
+	if (object_past_range)
+		return 0;
 	if (!level.nearer_batch_count || renderer.first_person || !object_pulled(object))
 		return 0;
 	/* (an object of a tree, after this frame's pass, which tested each
@@ -9937,10 +9941,8 @@ converted_already:
 		flare.mode = !flare.mode ? MODEL_FLARE_FLAT : MODEL_FLARE_DEPTH;
 	}
 
-	/* (its draws and its flare's, in this view: the panel's depth offset. Past
-	the game's range the hills stand for the panel, at its own depth: an object
-	inside a base would show through its wall) */
-	queued_layer = object_past_range ? 0 : object_nearer_layer(object);
+	/* (its draws and its flare's, in this view: the panel's depth offset) */
+	queued_layer = object_nearer_layer(object);
 	/* (a run of batches alike drawn as one: its first's block holds them
 	all, mark_batch_runs) */
 	if (far)
