@@ -37,6 +37,8 @@ static int display_mode = DISPLAY_GAME;
 this game yet, the frames left to say it didn't fit; the anamorphic picture
 (Settings: WIDESCREEN) */
 static int want_high_detail, tried_high_detail;
+/* the level had its hills when the display in more detail was tried */
+static int display_hills;
 /* the notice that the map left no room for high detail: shown until then */
 static uint64_t notice_high_detail_until;
 static int anamorphic;
@@ -3099,6 +3101,7 @@ static __attribute__((cold, noinline)) void try_high_detail(void)
 	heap_stats_t heap;
 
 	tried_high_detail = 1;
+	display_hills = level.horizon != NULL;
 	if (want_hud_detail && !want_high_detail && !hud_detail_may_fit())
 	{
 		/* (no word on the screen: the setting is on by default, and the
@@ -5973,6 +5976,11 @@ void n64_render_frame_begin(void)
 			n64_heap_free() / 1024, largest / 1024, pieces);
 		n64_fatal(message);
 	}
+	/* (the hills given back for a display that then found no pieces: again,
+	now that the one before is back, with its z-buffer) */
+	if (display_hills && !level.horizon && display_mode == DISPLAY_GAME)
+		load_level_horizon(NULL);
+	display_hills = 0;
 	/* (the map's display and level made, and the frame's z-buffer -- made
 	when first asked for: the bytes the converter left out of its image
 	are the heap's) */

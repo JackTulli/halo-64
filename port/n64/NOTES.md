@@ -127,10 +127,16 @@ running notebook. Paths are relative to `source/`.
   a pixel: half a pixel wide it came and went as it moved.
 - Three and four players get the hills only on a machine that draws faster than
   the N64 (`n64_render_slow`), four not at 640 pixels across.
-- The hills are loaded only where the models keep 256 KB (`HORIZON_HEAP_MARGIN`).
-  The screen's resolution comes before them: a display that has too little room
-  because of them alone has theirs (`horizon_give_way`). A level without them, or
-  with a file of another level, is drawn as before.
+- The hills are loaded only where 256 KB of the heap stay free past them
+  (`HORIZON_HEAP_MARGIN`). That is asked right after the level's geometry, before
+  its textures and the models are loaded, so it does not say what the models have in
+  the match: the rules below do.
+- The screen's resolution comes before them: a display that has too little room
+  because of them alone has theirs (`horizon_give_way`). That goes by the heap's
+  total. Where the display then finds no piece large enough, and the game keeps its
+  320x240, the hills are loaded again (`display_hills`); where a smaller one of the
+  high detail modes is made instead, they stay away for the match. A level without
+  them, or with a file of another level, is drawn as before.
 - The models come before them too. A body past the old range loads its model into
   spare heap only (`FAR_MODEL_MARGIN`), pushes nothing out, and what it loaded does
   not count in the models' byte budget for anything nearer (`models.far_bytes`): a

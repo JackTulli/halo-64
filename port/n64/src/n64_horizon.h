@@ -288,10 +288,11 @@ draw them: one or two views always do. With three or four they cost the N64 more
 than its frame has, so only a machine that draws faster than the N64
 (n64_render_slow) draws them then, and with four not at 640 pixels across. For the
 whole game: they are not loaded where they are not drawn, nor where the models
-would not keep HORIZON_HEAP_MARGIN; such a level is drawn as one without */
+would not keep HORIZON_HEAP_MARGIN; such a level is drawn as one without. NULL: those
+of the level last asked for, again */
 static __attribute__((cold)) void load_level_horizon(const char *level_path)
 {
-	char path[64];
+	static char path[64];
 	FILE *file;
 	int stored, size = 0;
 
@@ -299,7 +300,8 @@ static __attribute__((cold)) void load_level_horizon(const char *level_path)
 	if (level.geometry_rom || level.stream || n64_debug_flag("debug_no_horizon") ||
 		(renderer.players > 2 && (n64_render_slow() || (renderer.players > 3 && want_high_detail))))
 		return;
-	snprintf(path, sizeof(path), "%.*shzn", (int)strlen(level_path) - 3, level_path);
+	if (level_path)
+		snprintf(path, sizeof(path), "%.*shzn", (int)strlen(level_path) - 3, level_path);
 	if (!(file = fopen(path, "rb")))
 		return;
 	fseek(file, 0, SEEK_END);
