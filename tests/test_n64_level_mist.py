@@ -13,7 +13,7 @@ from unittest import mock
 
 from PIL import Image
 
-from tools.n64 import level, level_light, level_mist, level_sight
+from tools.n64 import level, level_eyes, level_light, level_mist, level_sight
 from tools.n64.level import LevelBuilder, Terrain, Texture
 
 RENDERER = Path(__file__).resolve().parents[1] / "port/n64/src/n64_render.c"
@@ -598,6 +598,28 @@ class WriteTests(unittest.TestCase):
         data, _, reads = self.write(MIST, custom=True)
         self.assertEqual((data, reads), (self.write(None, custom=True)[0], 0))
 
+    def test_a_pits_mist_hides_no_panel(self):
+        """a panel on a wall, its lower half under a floor: a floor of stone
+        would show it through itself if it were drawn nearer, so it is not; a
+        pit's mist, drawn first and without depth, keeps nothing back"""
+        def square(material, corners, normal):
+            a, b, c, d = [((float(x), float(y), float(z)), normal, (0.0, 0.0), (0.5,) * 3, None) for x, y, z in corners]
+            return [(material, a, b, c), (material, a, c, d)]
+
+        out, up = (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
+        for flags, nearer in ((0, 0), (level.MATERIAL_MIST, 2), (level.MATERIAL_UNTEXTURED, 0)):
+            b = builder()
+            b.defs, b.custom, b.overlay_of = None, False, {}
+            b.material_shade, b.material_uv_scale = [1.0], [(1.0, 1.0)]
+            panel, floor = b.add_material(0, 0), b.add_material(-1, flags)
+            surfaces = [square(0, ((0, -2, -2), (0, 2, -2), (0, 2, 2), (0, -2, 2)), out),
+                        square(panel, ((0.05, -1, -1), (0.05, 1, -1), (0.05, 1, 1), (0.05, -1, 1)), out),
+                        square(floor, ((0.05, -2, 0), (4, -2, 0), (4, 2, 0), (0.05, 2, 0)), up)]
+            eyes = mock.Mock(return_value=True, stats={})
+            with mock.patch.object(level_eyes, "PossibleEyes", return_value=eyes), self.subTest(flags=flags):
+                stats = b.fix_panels(surfaces, None, [([0, 1, 2], [0])])
+                self.assertEqual((stats["panel triangles"], stats["nearer"]), (2, nearer))
+
 
 def cut_from(source, start, end="\n}\n"):
     """the renderer's own lines from start to end"""
@@ -700,6 +722,95 @@ int main(int count, char **at)
                 colour, finer, step, *rest = map(float, compiled(harness, texel, share, light, fraction).split())
                 self.assertAlmostEqual(colour, texel * light * (1 - mist) + 0.8 * mist, delta=0.004)
                 self.assertEqual((finer, 2 ** step, rest), (level_mist.FINER, level_mist.PATTERN_STEP, [1, 1, 1]))
+
+    # what record_material says to the RDP and to tiny3d, in the PC Expansion
+    # program: depth compared, depth written, fog, anti-aliasing, the light
+    # alone; tiny3d's depth and texture
+    PIT_MODE = """
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#define HALO_N64_PC_EXPANSION
+#define LEVEL_MISTS 1
+typedef struct { void *buffer; } surface_t;
+struct level_material { int texture, flags; };
+static struct { struct level_material *materials; void **sprites; } level;
+static struct { struct { int detail_level; } *header; } tiles;
+static struct { int fog; } renderer = { 1 };
+static int compare, update, fogged, smooth, combiner, drawn, want_antialias = 1;
+static int debug_untextured, debug_fog_test, debug_cull_front, terrain_detail;
+enum { TERRAIN_FULL, TERRAIN_HIGH, TERRAIN_MEDIUM, TERRAIN_LOW };
+#define MIST_FLOOR(m) 0
+#define material_tiled(m) 0
+#define record_mist_floor(m)
+#define record_overlay(m)
+#define rdpq_sync_pipe()
+#define rdpq_sync_tile()
+#define rdpq_mode_begin()
+#define rdpq_mode_end()
+#define rdpq_set_mode_standard()
+#define rdpq_mode_zbuf(a, b) (compare = (a), update = (b))
+#define rdpq_mode_persp(a)
+#define rdpq_mode_filter(a)
+#define rdpq_mode_dithering(a)
+#define rdpq_mode_fog(a) (fogged = (a))
+#define rdpq_mode_combiner(a) (combiner = (a))
+#define rdpq_mode_mipmap(...)
+#define __rdpq_mode_change_som(...)
+#define rdpq_mode_blender(a)
+#define rdpq_mode_alphacompare(a)
+#define rdpq_mode_antialias(a) (smooth = 1)
+#define rdpq_set_env_color(...)
+#define rdpq_tex_upload(...)
+#define upload_sprite(...)
+#define detail_mipmap(...)
+#define sprite_get_pixels(s) (surface_t){ 0 }
+#define sprite_get_lod_pixels(s, n) (surface_t){ 0 }
+#define RDPQ_FOG_STANDARD 1
+#define RDPQ_COMBINER1(...) 2
+#define RDPQ_COMBINER2(...) 2
+#define RDPQ_COMBINER_TEX_SHADE 2
+#define RDPQ_COMBINER_SHADE 1
+#define T3D_FLAG_SHADED 0
+#define T3D_FLAG_CULL_FRONT 0
+#define T3D_FLAG_CULL_BACK 0
+#define T3D_FLAG_DEPTH 1
+#define T3D_FLAG_TEXTURED 2
+#define t3d_state_set_drawflags(f) (drawn = (f))
+"""
+
+    def mode(self, code, *material):
+        """(texture, flags) recorded by code"""
+        source = RENDERER.read_text(encoding="latin-1")
+        return compiled(self.PIT_MODE + flags_from(source) + "".join(re.findall(r"#define MATERIAL_MISTY.*\n", source)) +
+                        code + """
+int main(int count, char **at)
+{
+	struct level_material material = { atoi(at[1]), atoi(at[2]) };
+	void *sprites[1] = { &level };
+
+	level.materials = &material, level.sprites = sprites;
+	record_material(0);
+	printf("%d %d %d %d %d %d %d", compare, update, fogged, smooth, combiner == 1, drawn & 1, drawn >> 1);
+}
+""", *material)
+
+    def test_a_pits_mist_is_drawn_without_depth_and_fog(self):
+        """one light colour that everything else covers, the distance's fog
+        never on it; an ordinary material, and each of its two flags alone,
+        with both. Faults put into the code on purpose are found"""
+        code = cut_from(RENDERER.read_text(encoding="latin-1"), "static void record_material(int index)\n{")
+        pit = -1, level.MATERIAL_MIST
+        self.assertEqual(self.mode(code, *pit), "0 0 0 0 1 0 0")
+        for material, mode in (((0, 0), "1 1 1 1 0 1 1"), ((-1, level.MATERIAL_UNTEXTURED), "1 1 1 1 1 1 0"),
+                               ((0, level.MATERIAL_DETAIL), "1 1 1 1 0 1 1")):
+            self.assertEqual(self.mode(code, *material), mode, material)
+        for right, wrong in (("!(~material->flags & (MATERIAL_UNTEXTURED | MATERIAL_DETAIL))", "0"),
+                             ("debug_fog_test != 4 && !mist", "debug_fog_test != 4"), ("&& !mist, !mist)", "&& !mist, true)"),
+                             ("MATERIAL_MISTY(material->flags)) && !mist;", "MATERIAL_MISTY(material->flags));"),
+                             ("want_antialias && !mist", "want_antialias"), ("(mist ? 0 : T3D_FLAG_DEPTH)", "T3D_FLAG_DEPTH")):
+            self.assertEqual(code.count(right), 1, right)
+            self.assertNotEqual(self.mode(code.replace(right, wrong), *pit), "0 0 0 0 1 0 0", right)
 
     def test_the_levels_fog_is_put_back(self):
         """draw_level: each material with the blend that it needs, whatever
