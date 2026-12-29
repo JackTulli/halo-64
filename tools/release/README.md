@@ -12,6 +12,10 @@ a release: [`port/n64/docs/RELEASING.md`](../../port/n64/docs/RELEASING.md).
 | **Trial** | either by hand, with **Publish it** off | the package and its notes, kept with the run for 7 days |
 | **Pull request** that changes the build of a release | on each push | the same as a trial |
 
+The nightlies are on since 29 December 2026. To stop them: Actions, **Release
+builds**, **...**, **Disable workflow**; **Enable workflow** starts them again.
+GitHub stops them by itself after 60 days without a change in the repository.
+
 ## On a PC
 
 With Docker (the Linux steps, the same container as on GitHub):
@@ -38,7 +42,8 @@ They say what part of a level can be seen from where, so the console draws less.
 They are calculated from the game's maps, so GitHub cannot make them. The
 package may have them, the repository does not. `sight_tables.txt` names a zip on
 the release page `sight-tables`, with its SHA-256, the number of tables and the
-converter's commit. `sight_tables.py fetch` gets it and checks the hash before it
+converter's commit. While it says `zip: none`, the package has no tables, and its
+notes say so. `sight_tables.py fetch` gets it and checks the hash before it
 opens it, then takes only `<map>.vis` and `<map>-low.vis` of maps that the package
 has. It warns when the converter has changed since. How to make new ones:
 [`RELEASING.md`](../../port/n64/docs/RELEASING.md#before-a-stable-version).

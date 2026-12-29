@@ -1,5 +1,8 @@
 # Versions and releases
 
+The nightlies are on since 29 December 2026: what is merged into `main` goes to
+players with the next one, if it builds and its tests pass.
+
 ## The three kinds
 
 - **Nightly**, `0.9.0-nightly.20261228`: the next stable number and the day
