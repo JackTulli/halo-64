@@ -2,7 +2,7 @@
 
 `.github/workflows/release.yml` makes `Halo64RomBuilder.zip` on GitHub's
 machines with the scripts in this folder, from this repository and pinned
-downloads. No Halo data is used. The versions' rules, the notes and how to make
+downloads. No map, picture or sound of Halo is used. The versions' rules, the notes and how to make
 a release: [`port/n64/docs/RELEASING.md`](../../port/n64/docs/RELEASING.md).
 
 | | When | What it makes |
@@ -12,6 +12,10 @@ a release: [`port/n64/docs/RELEASING.md`](../../port/n64/docs/RELEASING.md).
 | **Trial** | either by hand, with **Publish it** off | the package and its notes, kept with the run for 7 days |
 | **Pull request** that changes the build of a release | on each push | the same as a trial |
 
+The nightlies are on since 29 December 2026. To stop them: Actions, **Release
+builds**, **...**, **Disable workflow**; **Enable workflow** starts them again.
+GitHub stops them by itself after 60 days without a change in the repository.
+
 ## On a PC
 
 With Docker (the Linux steps, the same container as on GitHub):
@@ -20,21 +24,36 @@ With Docker (the Linux steps, the same container as on GitHub):
 tools/release/container.sh tests
 tools/release/container.sh programs build/release/programs
 tools/release/container.sh tools build/release/tools
+python3 tools/release/sight_tables.py fetch nightly build/release/sight-tables
 ```
 
 With Python 3.14 on Windows, then:
 
 ```powershell
-tools/release/package_windows.ps1 build/release/programs build/release/tools build/release/package
+tools/release/package_windows.ps1 build/release/programs build/release/tools build/release/package build/release/sight-tables
 ```
 
 `python3 tools/release/notes.py nightly 0.9.0-nightly.20261228` prints a
 nightly's notes, and `tests/test_n64_release.py` tests the scripts.
 
+## The maps' sight tables
+
+They say what part of a level can be seen from where, so the N64 draws less.
+They are calculated from the game's maps, so GitHub cannot make them. The
+package may have them, the repository does not. `sight_tables.txt` names a zip on
+the release page `sight-tables`, with its SHA-256, the number of tables and the
+converter's commit. While it says `zip: none`, the package has no tables, and its
+notes say so. `sight_tables.py fetch` gets it and checks the hash before it
+opens it, then takes only `<map>.vis` and `<map>-low.vis` of maps that the package
+has, each a whole table. When a zip is named and does not come, or is not that
+one, no build goes on. It warns when a file of the converter has changed since:
+`sight_tables.py changed` names them. How to make new tables, and what to do when
+they stop a build: [`RELEASING.md`](../../port/n64/docs/RELEASING.md#before-a-stable-version).
+
 ## What may be in the package
 
 `check_package.py` compares each file of the zip with the ones that the Linux
-steps and this repository made, and takes of those only the names and kinds in
+steps and this repository made, or that `sight_tables.py` fetched, and takes of those only the names and kinds in
 its list `OURS`: a file of a new kind needs a line there. Of what the packaging
 on Windows adds, it takes only the folders, names and kinds in its list `MADE`. A new version of Python,
 PyInstaller, Pillow, sv-ttk or tkinterdnd2 may add others: the check names them.

@@ -88,6 +88,13 @@ class BuilderTests(unittest.TestCase):
         return RecordingBuilder(self.xbox, self.root / "out", selections,
                                 work=self.root / "work", jobs=1, log=lambda _: None, **kwargs)
 
+    def test_every_conversion_gets_the_package_s_sight_tables(self):
+        with patch.object(rb, "sight_tables", return_value=["--sight-tables", "tables"]):
+            builder = self.builder(["multiplayer", "campaign"], pc_source=self.root / "missing")
+            builder.run()
+        for arguments in [a for m, a in builder.calls if m == "convert"]:
+            self.assertEqual(arguments[arguments.index("--sight-tables") + 1], "tables")
+
     def test_vanilla_default_sources_have_no_pc_requirement_or_flags(self):
         builder = self.builder(["multiplayer", "campaign"], pc_source=self.root / "missing")
         with patch("tools.n64.pc_prepare.validate_tools", side_effect=AssertionError("PC was touched")):

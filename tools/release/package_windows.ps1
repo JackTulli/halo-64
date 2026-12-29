@@ -2,15 +2,18 @@
 # requirements.txt installed, tools/n64/package_rombuilder.py run with what
 # the Linux steps made, and the packaged program opened once.
 #
-#     tools/release/package_windows.ps1 <programs folder> <tools folder> <output folder>
-param([Parameter(Mandatory)] $Programs, [Parameter(Mandatory)] $Tools, [Parameter(Mandatory)] $Out)
+#     tools/release/package_windows.ps1 <programs folder> <tools folder> <output folder> [<sight tables folder>]
+#
+# (the last one: what sight_tables.py fetched; no such folder, no tables)
+param([Parameter(Mandatory)] $Programs, [Parameter(Mandatory)] $Tools, [Parameter(Mandatory)] $Out, $Tables)
 $ErrorActionPreference = "Stop"
 Set-Location "$PSScriptRoot/../.."
 
 python -m pip install --disable-pip-version-check --only-binary :all: --require-hashes -r tools/release/requirements.txt
 if ($LASTEXITCODE) { throw "pip failed" }
+$sight = @(if ($Tables -and (Test-Path $Tables)) { "--sight-tables", $Tables })
 python tools/n64/package_rombuilder.py --out $Out --tools "$Tools/tools" --elf $Programs --invader "$Tools/invader" `
-	--custom-elf "$Programs/custom" --ce-tools "$Tools/ce-tools" --online-kit "$Tools/online-kit"
+	--custom-elf "$Programs/custom" --ce-tools "$Tools/ce-tools" --online-kit "$Tools/online-kit" @sight
 if ($LASTEXITCODE) { throw "package_rombuilder.py failed" }
 
 # its window opens, with this version in its title
