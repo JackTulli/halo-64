@@ -233,14 +233,16 @@ running notebook. Paths are relative to `source/`.
   brightness, now 1.34. `level.py` DETAIL_LIGHT has each map's share: the whole
   step on 16 maps, half on the three where players would be hard to see before the
   darker walls. It changes the vertices' colours and what a texture is multiplied
-  by before its palette is made: no byte more, and the same batches. The mist in
-  Chill Out's light looks as before (level_mist.py). The campaign's and Custom
+  by before its palette is made: no byte more, and as many batches. (Chill Out's
+  whole level alone has other triangles: the cut at its mist's height joins
+  neighbours by their light, level_mist.py Cut. So its sight table is made after
+  this.) The mist in Chill Out's light looks as before. The campaign's and Custom
   Edition's maps keep the doubling.
 - Two more parts of Halo's light are on the vertices (`level_light.py`, a switch
   each), as the Xbox's renderer has them (rasterizer_xbox_environment.c and its
   shaders). DIRECTION: a lightmap's vertex has the vector of its light, and what is
-  lit from the side is darker than its lightmap: Blood Gulch by about a sixth. (The game
-  on the PC leaves that out.) REFLECTION: a shader's cube map, its mean over the
+  lit from the side is darker than its lightmap: Blood Gulch by about a sixth.
+  REFLECTION: a shader's cube map, its mean over the
   ways to see the surface, for the N64 draws one texture a surface: Damnation's
   and Chill Out's violet. It does not move with the view as Halo's does, so the
   bright sheet on Blood Gulch's bases is not there. With both the walls are .90 to
