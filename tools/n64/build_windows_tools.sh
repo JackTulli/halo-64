@@ -4,6 +4,7 @@
 # audioconv64, mkdfs, n64tool, ed64romconfig and mkasset (every cartridge's
 # maps are compressed: compress_map.py). From a copy of libdragon's tools, so
 # that its own build (Linux objects in the same folders) is left as it is.
+# And this repository's own: horizon (level_horizon/horizon.c).
 # (--pc-expansion, which once added mkasset, is still taken)
 #
 #     tools/n64/build_windows_tools.sh <libdragon> <output folder> [--pc-expansion]
@@ -30,5 +31,6 @@ mkdir -p "$OUT"
 for tool in "${BINARIES[@]}"; do
 	/bin/cp "$WORK/tools/$tool" "$OUT/"
 done
+x86_64-w64-mingw32-gcc -O3 -ffp-contract=off -static -o "$OUT/horizon.exe" "$(dirname "$0")/level_horizon/horizon.c" -lm
 /bin/cp "$LIBDRAGON/LICENSE.md" "$OUT/libdragon-LICENSE.md" 2>/dev/null || true
 ls -la "$OUT"

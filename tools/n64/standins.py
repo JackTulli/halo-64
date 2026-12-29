@@ -272,12 +272,9 @@ def _rgba16(v):
     return ((v >> 11) & 31) / 31.0, ((v >> 6) & 31) / 31.0, ((v >> 1) & 31) / 31.0, v & 1
 
 
-def sprite_average(path):
-    """a converted sprite's average colour over its opaque texels, or None"""
-    try:
-        d = _dca(Path(path).read_bytes())
-    except OSError:
-        return None
+def sprite_texels(path):
+    """a converted sprite: (width, height, its texels (r, g, b, a) of 0..1)"""
+    d = _dca(Path(path).read_bytes())
     w, h, _, flags = struct.unpack_from(">HHBB", d, 0)
     fmt, px, n = flags & 0x1F, d[8:], w * h
     texels = []
@@ -310,6 +307,15 @@ def sprite_average(path):
             else:
                 v, a = px[2 * i] / 255, px[2 * i + 1] >= 128
             texels.append((v, v, v, a))
+    return w, h, texels
+
+
+def sprite_average(path):
+    """a converted sprite's average colour over its opaque texels, or None"""
+    try:
+        _, _, texels = sprite_texels(path)
+    except OSError:
+        return None
     opaque = [t for t in texels if t[3]] or texels
     if not opaque:
         return None
