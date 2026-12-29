@@ -165,6 +165,30 @@ running notebook. Paths are relative to `source/`.
   spike (one front corner for two), so that piece alone is the medium
   level's (unfold.py: 3 triangles more, in the lighter set too).
 
+## A scope's depth (December 2026)
+
+- tiny3d rounds each corner's depth to a whole step, distance^2 / (32768 x the
+  near plane's distance): .4 unit at 30 with Halo's plane, .0625 unit off. So
+  far off a thin wall shares a step with what stands behind it, and a scope
+  makes it large enough to see: Blood Gulch's teleporters showed the green
+  inside of their frame through its back.
+- A scope's view now has its near plane farther out (`scope_near`: 1.15 units at
+  8 times, or .58 or .29; .28 at 2 times, or .14; .19 at 2 times with two
+  players), but only while nothing stands in that narrow view up to there:
+  objects by their spheres, King of the Hill's band, the level by its triangles
+  as they are drawn (`n64_render_level_clear`, which says no in doubt: a level
+  read as it is drawn has a batch that is not in memory by its box only). Not by
+  the collision tree: that does not have what nobody can touch (water, a lamp's
+  glow).
+- tiny3d has no near clip, it cuts at the eye. A corner nearer than the plane
+  gets depth 0, and its triangle a wrong depth all over, too far off: with the
+  plane beyond a part of King of the Hill's band, a stripe of the band was
+  missing on a body behind it. Corners are drawn as far out as the guard band
+  (`N64_GUARD_BAND`, twice the picture), so the question is as wide as that.
+- Effects before the plane are drawn as before, in front of everything
+  (`z_least`; a sniper's trail in two parts), and marks and glows as far nearer
+  than their surface as without the scope (`depth_pull`).
+
 ## First-person textures (October 2026)
 
 - A weapon's first-person texture is one 512x512 atlas; squeezed into one

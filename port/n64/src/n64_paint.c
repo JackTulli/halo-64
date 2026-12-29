@@ -369,8 +369,10 @@ void n64_paint_draw(const struct n64_particle_view *view)
 {
 	float m22 = (view->z_far + view->z_near) / (view->z_near - view->z_far);
 	float m32 = -2.f * view->z_far * view->z_near / (view->z_far - view->z_near);
-	/* (the depth buffer's step at distance d is about d^2 times this) */
-	float step_rate = 1.f / (n64_max_f(view->z_near, 0.001f) * 32768.f);
+	/* (the depth buffer's step at distance d is about d^2 times this. A
+	scope's near plane farther out has finer steps: a mark is pulled as far as
+	without it, by the plane that z_least is twice as far off as) */
+	float step_rate = 1.f / (n64_max_f(view->z_least * 0.5f, 0.001f) * 32768.f);
 	/* (the combiner and the texture in force, set again only when a mark
 	wants others: each combiner set waited for the RDP's pipeline and worked
 	the render mode out again, each upload loaded TMEM again -- consecutive
