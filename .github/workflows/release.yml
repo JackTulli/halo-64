@@ -10,6 +10,7 @@ name: Release builds
 # - for a pull request that changes how a release is made: the same build,
 #   kept as an artifact and not published.
 #
+# Only main's code is built, or a branch release-...'s for a stable version.
 # Nothing is published when a test, a build or a check fails. To stop it:
 # Actions, Release builds, "...", Disable workflow. The versions' rules and how
 # a nightly becomes stable: port/n64/docs/RELEASING.md. The steps are scripts
@@ -30,7 +31,7 @@ on:
         type: string
         default: ""
       commit:
-        description: The branch, tag or commit to build (empty, main's last)
+        description: "The commit to build: one of main's, or for stable a branch release-... (empty: main's last)"
         type: string
         default: ""
       publish:
@@ -51,9 +52,10 @@ on:
 permissions:
   contents: read
 
-# (one at a time, and none is cut short)
+# (One nightly at a time, and none is cut short. Of runs that wait, GitHub keeps
+# only the newest: so a trial and each stable version have a line of their own.)
 concurrency:
-  group: release-${{ github.event.pull_request.number || 'main' }}
+  group: release-${{ github.event.pull_request.number || (inputs.kind && !inputs.publish && github.run_id) || (inputs.kind == 'stable' && inputs.version) || 'nightly' }}
 
 env:
   KIND: ${{ inputs.kind || 'nightly' }}
@@ -71,9 +73,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.commit }}
+          ref: ${{ inputs.commit || (github.event_name != 'pull_request' && 'main') || '' }}
           fetch-depth: 0
           persist-credentials: false
+      # Before anything of that commit runs. The builds run its scripts, and what
+      # they leave in main's caches goes into the next nightly: so it has to be
+      # code that is in this repository's main, or on a stable version's branch.
+      # (A pull request's caches are its own: main's runs never see them.)
+      - name: The commit is main's or a release's
+        if: github.event_name != 'pull_request'
+        env:
+          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+        run: |
+          if [ "$PUBLISH" = true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Only main's own workflow publishes: choose main in 'Use workflow from'."
+            exit 1
+          fi
+          branches=refs/remotes/origin/main
+          if [ "$KIND" = stable ]; then
+            branches="$branches $(git for-each-ref --format='%(refname)' 'refs/remotes/origin/release-*')"
+          fi
+          for branch in $branches; do
+            if git merge-base --is-ancestor HEAD "$branch"; then exit 0; fi
+          done
+          echo "::error::$(git rev-parse HEAD) is not in main (nor, for stable, on a branch release-...): nothing of it is run."
+          exit 1
       - id: plan
         env:
           VERSION: ${{ inputs.version }}
@@ -110,7 +134,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/release/sdk
-          key: sdk-${{ hashFiles('tools/release/sources.sh', 'tools/release/programs.sh', 'tools/n64/rombuilder_unix.py', 'port/n64/devtools/libdragon-rspq-buffer.patch') }}
+          key: sdk-${{ hashFiles('tools/release/sources.sh', 'tools/release/container.sh', 'tools/release/programs.sh', 'tools/n64/rombuilder_unix.py', 'port/n64/devtools/libdragon-rspq-buffer.patch') }}
       - run: tools/release/container.sh programs build/release/programs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -133,7 +157,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/release/tools
-          key: tools-${{ hashFiles('tools/release/sources.sh', 'tools/release/windows_tools.sh', 'tools/n64/build_windows_tools.sh', 'tools/n64/invader_lite/**', 'tools/n64/rombuilder_unix.py') }}
+          key: tools-${{ hashFiles('tools/release/sources.sh', 'tools/release/container.sh', 'tools/release/windows_tools.sh', 'tools/n64/build_windows_tools.sh', 'tools/n64/invader_lite/**', 'tools/n64/rombuilder_unix.py') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: tools/release/container.sh tools build/release/tools
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -205,7 +229,8 @@ jobs:
       - name: The package
         run: |
           python3 tools/release/versions.py stamp "$VERSION"
-          python3 tools/release/check_package.py build/release/package/Halo64RomBuilder.zip build/release/programs "$VERSION"
+          python3 tools/release/check_package.py build/release/package/Halo64RomBuilder.zip \
+            build/release/programs build/release/tools "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notes
@@ -214,7 +239,7 @@ jobs:
 
   publish:
     needs: [plan, check]
-    if: github.event_name == 'schedule' || inputs.publish
+    if: (github.event_name == 'schedule' || inputs.publish) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # (the only job that may write: the release and a nightly's tag)
@@ -236,3 +261,5 @@ jobs:
           name: notes
           path: build/release
       - run: tools/release/publish.sh "$KIND" "$VERSION" build/release/package/Halo64RomBuilder.zip build/release/notes.md
+      - if: failure() || cancelled()
+        run: tools/release/publish.sh undo "$VERSION"

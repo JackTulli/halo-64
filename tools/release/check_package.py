@@ -1,13 +1,22 @@
 """Checks a packaged ROM Builder before it is published:
 
-    python3 tools/release/check_package.py <Halo64RomBuilder.zip> <programs folder> <version>
+    python3 tools/release/check_package.py <Halo64RomBuilder.zip> <programs folder> <tools folder> <version>
 
-The ROM Builder on macOS and Linux takes it with this checkout (its version,
-port.json and programs: tools/n64/rombuilder_unix.py's own checks); its
-programs are the ones built (tools/release/programs.sh); the Windows tools and
-the online kit are in it; and no file of it is Halo's data or a ROM.
+Each file of it has to be on the list of what may be there; anything else, such
+as a map, a disc image, a ROM or another zip, stops the build:
+
+- what this repository and the Linux steps make (tools/release/programs.sh,
+  windows_tools.sh): there, and the same bytes;
+- what the packaging on Windows adds, Python's parts for the most: MADE, by
+  folder, name and kind. A new version of Python or PyInstaller may need a line
+  more there.
+
+The ROM Builder on macOS and Linux has to take it with this checkout, too (its
+version, port.json and programs: tools/n64/rombuilder_unix.py's own checks).
 """
 
+import io
+import re
 import sys
 import tempfile
 import zipfile
@@ -21,32 +30,93 @@ from tools.n64.rombuilder import BuildError  # noqa: E402
 
 # (the cartridges' folders in the package, and in the build)
 PROGRAMS = {"multiplayer": ".", "campaign": "campaign", "custom": "custom", "online": "online"}
-NEEDED = ("Halo64RomBuilder.exe", "README.txt", "_internal/payload/online-kit/link/halo64-link",
-          *(f"_internal/payload/bin/{name}.exe" for name in package.TOOLS),
-          *(f"_internal/payload/ce-tools/{name}.exe" for name in package.CE_TOOLS))
-# an Xbox disc's files and a cartridge's, and how they begin: a map, an Xbox
-# program, an N64 ROM, a Bink film
-HALO_NAMES = (".map", ".iso", ".xbe", ".bik", ".z64", ".n64", ".v64", ".wav64")
-HALO_STARTS = (b"daeh", b"XBEH", b"\x80\x37\x12\x40", b"BIKi")
+PAYLOAD = "_internal/payload/"
 
 
-def check(zip_path, programs, version):
+def python_archive(data):
+    """Python's own library: a zip with compiled modules alone"""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            return all(name.endswith((".pyc", "/")) for name in archive.namelist())
+    except zipfile.BadZipFile:
+        return False
+
+
+def starts(*beginnings):
+    return lambda data: data.startswith(beginnings)
+
+
+def text(data):
+    """no map, ROM, picture or program is without a zero byte"""
+    return b"\0" not in data
+
+
+WINDOWS = starts(b"MZ")
+KINDS = {"dll": WINDOWS, "pyd": WINDOWS, "exe": WINDOWS, "lib": starts(b"!<arch>\n"), "so": starts(b"\x7fELF"),
+         "dylib": starts(b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"), "png": starts(b"\x89PNG\r\n\x1a\n"), "gif": starts(b"GIF8"),
+         "ico": starts(b"\0\0\1\0"), "zip": python_archive}
+# what the packaging adds: the names, and their kinds by extension (the others are text)
+MADE = [re.compile(pattern) for pattern in (
+    r"Halo64RomBuilder\.exe", r"README\.txt", PAYLOAD + r"(ce-tools\.json|rombuilder\.(ico|png))",
+    r"_internal/base_library\.zip", r"_internal/[^/]+\.(dll|pyd)", r"_internal/PIL/[^/]+\.pyd",
+    r"_internal/(_tcl_data|_tk_data)/([^/]+/)*([^/.]+|[^/]+\.(tcl|msg|enc|eps|gif|terms))", r"_internal/tcl8/([^/]+/)+[^/]+\.tm",
+    r"_internal/sv_ttk/([^/]+/)*[^/]+\.(py|tcl|png|typed)",
+    r"_internal/tkinterdnd2/([^/]+/)*[^/]+\.(py|tcl|dll|lib|so|dylib)",
+    r"_internal/[^/]+\.dist-info/(licenses/)?([^/.]+|[^/]+\.txt)")]
+
+
+def files_in(folder, prefix=""):
+    return {prefix + path.relative_to(folder).as_posix(): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+def expected(programs, tools, version):
+    """the files that this repository and the Linux steps make, as package_rombuilder.py places them"""
+    files = {f"{PAYLOAD}port.json": (REPO / "port" / "n64" / "port.json").read_bytes(),
+             f"{PAYLOAD}version.txt": f"{version}\n".encode(),
+             "_internal/tools/n64/texture_choices.json": (REPO / "tools" / "n64" / "texture_choices.json").read_bytes(),
+             "custom-edition-tools-NOTICE.txt": (REPO / "tools" / "n64" / "invader_lite" / "NOTICE").read_bytes(),
+             "invader-LICENSE.md": (tools / "invader" / "LICENSE.md").read_bytes(),
+             "libdragon-LICENSE.md": (tools / "tools" / "libdragon-LICENSE.md").read_bytes()}
+    for cartridge, folder in PROGRAMS.items():
+        files.update({f"{PAYLOAD}elf/{cartridge}/{path.name}": path.read_bytes() for path in (programs / folder).iterdir()
+                      if path.is_file() and path.name != "halo.elf"})
+    for name in package.TOOLS:
+        files[f"{PAYLOAD}bin/{name}.exe"] = (tools / "tools" / f"{name}.exe").read_bytes()
+    for name in package.CE_TOOLS:
+        files[f"{PAYLOAD}ce-tools/{name}.exe"] = (tools / "ce-tools" / f"{name}.exe").read_bytes()
+    files.update(files_in(tools / "invader", f"{PAYLOAD}invader/"))
+    del files[f"{PAYLOAD}invader/LICENSE.md"]
+    files.update(files_in(tools / "online-kit", f"{PAYLOAD}online-kit/"))
+    files.update(files_in(tools / "online-kit" / "link" / "licenses", "online-kit-licenses/"))
+    splatter = "paint-splatter-original.png"
+    files[f"{PAYLOAD}art/{splatter}"] = (REPO / "assets" / "paintball" / splatter).read_bytes()
+    for name in ("hud64", "gametype"):
+        files.update(files_in(REPO / "assets" / name, f"{PAYLOAD}art/{name}/"))
+    return files
+
+
+def check(zip_path, programs, tools, version):
     """what is wrong with the package, a line each"""
-    wrong = []
+    wrong, seen = [], set()
+    ours = expected(programs, tools, version)
     with zipfile.ZipFile(zip_path) as archive:
-        names = [name for name in archive.namelist() if not name.endswith("/")]
-        for name in names:
-            with archive.open(name) as stream:
-                start = stream.read(4)
-            if name.lower().endswith(HALO_NAMES) or start in HALO_STARTS:
-                wrong.append(f"{name} looks like Halo's data or a ROM")
-        wrong += [f"no {name}" for name in NEEDED if f"{package.NAME}/{name}" not in names]
-        for cartridge, folder in PROGRAMS.items():
-            built = {p.name: p.read_bytes() for p in (programs / folder).iterdir() if p.is_file() and p.name != "halo.elf"}
-            inside = f"{package.NAME}/_internal/payload/elf/{cartridge}/"
-            packed = {name[len(inside):]: archive.read(name) for name in names if name.startswith(inside)}
-            if not built or packed != built:
-                wrong.append(f"the {cartridge} program is not the one in {programs / folder}")
+        for entry in archive.infolist():
+            folder, _, name = entry.filename.partition("/")
+            if entry.is_dir() and folder == package.NAME:
+                continue
+            data = archive.read(entry)
+            kind = KINDS.get(name.rpartition("/")[2].rpartition(".")[2].lower(), text)
+            if folder != package.NAME or name in seen:
+                wrong.append(f"{entry.filename} is there twice, or outside {package.NAME}")
+            elif name in ours:
+                if data != ours[name]:
+                    wrong.append(f"{name} is not the one that was built")
+            elif not any(pattern.fullmatch(name) for pattern in MADE):
+                wrong.append(f"{name} is not on the list of what may be in the package")
+            elif not kind(data):
+                wrong.append(f"{name} is not what its name says")
+            seen.add(name)
+    wrong += [f"no {name}" for name in ("Halo64RomBuilder.exe", "README.txt", *ours) if name not in seen]
     with tempfile.TemporaryDirectory() as folder:
         try:
             unix.extract_payload(zip_path, Path(folder), list(PROGRAMS)[:3])
@@ -60,8 +130,10 @@ def check(zip_path, programs, version):
 
 
 def main():
-    zip_path, programs, version = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-    wrong = check(zip_path, programs, version)
+    if len(sys.argv) != 5:
+        sys.exit(__doc__)
+    zip_path, programs, tools, version = *map(Path, sys.argv[1:4]), sys.argv[4]
+    wrong = check(zip_path, programs, tools, version)
     for line in wrong:
         print(line, file=sys.stderr)
     if not wrong:

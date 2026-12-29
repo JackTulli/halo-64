@@ -6,7 +6,8 @@
 One line a pull request: what its text says after "Players notice:", else its
 title. The lines are grouped by the pull request's label, or its text's
 "Area:" line (.github/pull_request_template.md): GROUPS, else Other. A commit
-made on main without a pull request is listed with its subject.
+made on main without a pull request is listed with its subject. Whoever wrote a
+line, it is shown as plain text of at most LONGEST characters.
 
 A nightly's notes list what is new since the last nightly, then everything
 since the last release; a release's, everything since the last one, for its
@@ -34,6 +35,9 @@ OTHER = "Other"
 # GitHub's own label for a fault
 LABELS = {**{group.lower(): group for group in GROUPS}, "bug": "Fixes"}
 NO_NOTICE = ("nothing", "none", "no", "n/a", "-")
+LONGEST = 200
+# (the characters for each of a text's lists: GitHub takes 125,000 for a release)
+ROOM = 50_000
 
 
 def said(field, text):
@@ -44,9 +48,17 @@ def said(field, text):
 
 
 def tidy(line):
-    """a title or a notice as one line of a list, without "N64: ", naming nobody (GitHub tells who is named with @)"""
-    line = re.sub(r"^N64( HUD| menu| bots?)?: *", "", " ".join(line.split()))
-    return (line[:1].upper() + line[1:]).rstrip(".").replace("@", "@\u200b").replace("<", "&lt;")
+    """a title or a notice as one line of a list, without "N64: ", in plain text: anybody can write one"""
+    line = " ".join("".join(c if c.isprintable() else " " for c in line).split())
+    line = re.sub(r"^N64( HUD| menu| bots?)?: *", "", line).rstrip(".")
+    line = line[:1].upper() + line[1:]
+    if len(line) > LONGEST:
+        line = line[:LONGEST - 3].rstrip() + "..."
+    # Markdown's own characters, and what starts a list
+    line = re.sub(r"([\\`*_\[\]<>|~#&$!])", r"\\\1", line)
+    line = re.sub(r"^(\d*)([-+=.)])", r"\1\\\2", line)
+    # what GitHub makes a link of by itself: an address, @somebody, #1 (a space without width keeps it from that)
+    return re.sub(r"(@|#|:(?=//)|www(?=\.)|\bGH-(?=\d))", "\\1\u200b", line, flags=re.I) or "(no title)"
 
 
 def merged(start, end):
@@ -56,21 +68,33 @@ def merged(start, end):
 
 
 def changes_between(start, end):
-    """main's changes from one commit to another, oldest first: (pull request's number or None, title, commit)"""
-    changes = []
-    for entry in git("log", "--first-parent", "--reverse", "--format=%H%x01%s%x01%b%x02", f"{start}..{end}").split("\x02"):
-        if not entry.strip():
+    """main's changes from one commit to another, oldest first: (pull request's number or None, title, commit)
+
+    Of a pull request's merge, made by GitHub or by hand, only main's side is read. Of another merge, both are: the one
+    that "git pull" makes can have main's pull requests on either."""
+    # (four texts a commit, with the one character between them that no message can have)
+    texts = git("log", "--topo-order", "--reverse", "--format=%H%x00%P%x00%s%x00%b%x00", f"{start}..{end}").split("\0")
+    commits = {texts[i].strip(): texts[i + 1:i + 4] for i in range(0, len(texts) - 1, 4)}
+    found, seen, numbers, waiting = {}, set(), set(), [git("rev-parse", f"{end}^{{commit}}")]
+    while waiting:
+        commit = waiting.pop()
+        if commit in seen or commit not in commits:
             continue
-        commit, subject, body = entry.strip().split("\x01")
+        seen.add(commit)
+        parents, subject, body = commits[commit]
+        parents = parents.split()
         merge = re.match(r"Merge pull request #(\d+) from ", subject)
         squash = re.fullmatch(r"(.*) \(#(\d+)\)", subject)
-        if merge:
-            changes.append((int(merge[1]), body.strip().split("\n")[0] or subject, commit))
-        elif squash:
-            changes.append((int(squash[2]), squash[1], commit))
-        else:
-            changes.append((None, subject, commit))
-    return changes
+        if merge or squash:
+            parents = parents[:1]
+            number = int(merge[1] if merge else squash[2])
+            if number not in numbers:
+                found[commit] = (number, squash[1] if squash else body.strip().split("\n")[0] or subject, commit)
+            numbers.add(number)
+        elif len(parents) < 2:
+            found[commit] = (None, subject, commit)
+        waiting += parents
+    return [found[commit] for commit in commits if commit in found]
 
 
 def pulls_from_github(numbers):
@@ -97,15 +121,22 @@ def group_of(pull):
     return next((group for group in GROUPS if group in groups), OTHER)
 
 
-def listed(changes, pulls, heading="###"):
-    """the changes in Markdown, grouped"""
-    groups = {}
-    for number, title, commit in changes:
+def listed(changes, pulls, since, until):
+    """the changes in Markdown, grouped; the newest of them when there is no room for all"""
+    lines, room = [], ROOM
+    for number, title, commit in reversed(changes):
         pull = pulls.get(number, {})
         line = tidy(said("Players notice", pull.get("body")) or pull.get("title") or title)
         link = f"[#{number}]({URL}/pull/{number})" if number else f"[{commit[:8]}]({URL}/commit/{commit})"
-        groups.setdefault(group_of(pull), []).append(f"- {line} ({link})")
-    return "\n\n".join(f"{heading} {group}\n\n" + "\n".join(groups[group]) for group in (*GROUPS, OTHER) if group in groups)
+        room -= len(line) + len(link) + 6
+        if room < 0:
+            break
+        lines.append((group_of(pull), f"- {line} ({link})"))
+    texts = [f"### {group}\n\n" + "\n".join(line for its, line in reversed(lines) if its == group)
+             for group in (*GROUPS, OTHER) if group in {its for its, _ in lines}]
+    if len(lines) < len(changes):
+        texts.append(f"And {len(changes) - len(lines)} older changes: [all of them]({URL}/compare/{since}...{until}).")
+    return "\n\n".join(texts)
 
 
 NIGHTLY = """\
@@ -154,20 +185,20 @@ def notes(kind, version, commit="HEAD", pulls=None, package=None):
     stable, nightly = last_tag(STABLE_TAG, tags), last_tag(NIGHTLY_TAG, tags)
     since_stable = merged(main_commit(stable), commit)
     # (a nightly from before the last release has nothing to add to it)
-    after = {change[2] for change in since_stable}
-    recent = kind == "nightly" and nightly and main_commit(nightly) in after
+    recent = kind == "nightly" and nightly and main_commit(nightly) in git("rev-list", f"{main_commit(stable)}..{commit}").split()
     new = merged(main_commit(nightly), commit) if recent else since_stable
     if pulls is None:
         pulls = pulls_from_github({change[0] for change in since_stable} - {None})
     everything = ""
     if recent:
         everything = (f"\n<details>\n<summary><b>Everything since {stable}</b> ({len(since_stable)} changes)</summary>\n\n"
-                      f"{listed(since_stable, pulls)}\n\n</details>\n")
+                      f"{listed(since_stable, pulls, stable, commit)}\n\n</details>\n")
     proven = nightly_of(commit, tags) if kind == "stable" else None
     text = (NIGHTLY if kind == "nightly" else STABLE).format(
         url=URL, folder=REPOSITORY.split("/")[1], day=version.partition("-nightly.")[2], tag=f"v{version}", stable=stable,
-        commit=commit, short=commit[:8], previous=nightly if recent else stable, new=listed(new, pulls) or "Nothing.",
-        everything=everything, same=SAME.format(url=URL, nightly=proven) if proven else "")
+        commit=commit, short=commit[:8], previous=nightly if recent else stable, everything=everything,
+        new=listed(new, pulls, nightly if recent else stable, commit) or "Nothing.",
+        same=SAME.format(url=URL, nightly=proven) if proven else "")
     if package:
         text += f"\n`{package.name}` SHA-256: `{hashlib.sha256(package.read_bytes()).hexdigest()}`\n"
     return text

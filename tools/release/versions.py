@@ -14,7 +14,8 @@ package's version, as tools/n64/rombuilder_unix.py wants it.
 
 plan prints what the workflow's jobs need, as name=value lines: build (false
 when main has the code of the last nightly or stable version), version and
-commit.
+commit. Tags tell what was made: publish.sh pushes a nightly's tag only when
+its release is on GitHub with its zip.
 """
 
 import argparse

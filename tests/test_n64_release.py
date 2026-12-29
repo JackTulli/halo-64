@@ -1,6 +1,8 @@
-"""The nightly builds' and releases' scripts (tools/release), on a small
-repository made here: its versions, notes, publishing (gh is a stub) and the
-check of a package. Nothing is downloaded or built."""
+"""The nightly builds' and releases' scripts (tools/release) and the
+workflow's own check of a commit, on a small repository made here: its
+versions, notes, publishing (gh is a stub) and the check of a package. Nothing
+is downloaded or built."""
+import io
 import json
 import os
 import shutil
@@ -52,7 +54,7 @@ class Repository(unittest.TestCase):
         self.git("add", ".")
 
     def commit(self, message, *more):
-        (self.repo / f"{len(list(self.repo.iterdir()))}.txt").write_text(message)
+        (self.repo / f"{self.git('rev-list', '--all', '--count')}.txt").write_text(message)
         self.git("add", ".")
         self.git("commit", "-q", "-m", message, *more)
 
@@ -183,6 +185,54 @@ class NotesTests(Repository):
         text = notes.notes("stable", "0.9.0", pulls=self.pull(1, "N64: a title", template))
         self.assertIn("### Other\n\n- A title ([#1](", text)
 
+    def test_a_line_by_anybody_is_plain_text(self):
+        for line, plain in {
+                "[free](https://example.com) ![x](http://a.b/c.png)":
+                    r"\[free\](https:~//example.com) \!\[x\](http:~//a.b/c.png)".replace("~", "\u200b"),
+                "<img src=x> &lt; </details>": r"\<img src=x\> \&lt; \</details\>",
+                "`code` **bold** _i_ ~~no~~ a|b $x$": r"\`code\` \*\*bold\*\* \_i\_ \~\~no\~\~ A\|b \$x\$".replace("A", "a"),
+                "www.example.com, @team, #12, GH-12": r"Www~.example.com, @~team, \#~12, GH-~12".replace("~", "\u200b"),
+                "- [x] done": r"\- \[x\] done", "1. one": r"1\. one", "\\[a\\](b)": r"\\\[a\\\](b)",
+                "a\u202eb\x00\x1b[31m\nc": r"A b \[31m c", " \u200b ": "(no title)"}.items():
+            self.assertEqual(notes.tidy(line), plain)
+        self.assertEqual(notes.tidy("x" * 201), "X" + "x" * 196 + "...")
+        self.assertEqual(notes.tidy("x" * 200), "X" + "x" * 199)
+        text = notes.notes("stable", "0.9.0", pulls=self.pull(1, "a title", "Players notice: </details> [now](//a.b)\n## Big\n"))
+        self.assertIn("\n- \\</details\\> \\[now\\](//a.b) ([#1](", text)
+        self.assertNotIn("Big", text)
+
+    def test_the_text_fits_a_release(self):
+        self.nightly("20261228")
+        self.commit("the newest")
+        many = [(number, "*" * 300, "0" * 40) for number in range(1, 1500)]
+        with patch.object(notes, "merged", lambda start, end: many):
+            text = notes.notes("nightly", "0.9.0-nightly.20261229", pulls={})
+        self.assertLess(len(text), 125_000)
+        self.assertEqual(text.count("[#1499]("), 2)
+        self.assertNotIn("[#1](", text)
+        self.assertRegex(text, r"And \d+ older changes: \[all of them\]\(\S+/compare/v0\.9\.0-nightly\.20261228\.\.\.[0-9a-f]{40}\)")
+        self.assertRegex(text, r"And \d+ older changes: \[all of them\]\(\S+/compare/v0\.8\.0\.\.\.")
+
+    def test_pull_requests_behind_a_pull_merge(self):
+        """work of one's own, then "git pull" of main with new pull requests, then a push"""
+        self.git("checkout", "-q", "-b", "mine")
+        self.commit("my own work")
+        self.git("checkout", "-q", "main")
+        self.git("checkout", "-q", "-b", "three")
+        self.commit("work on three")
+        self.git("checkout", "-q", "main")
+        # (a merge by hand, with GitHub's words and no title)
+        self.git("merge", "-q", "--no-ff", "three", "-m", "Merge pull request #3 from someone/three")
+        self.commit("the fourth title (#4)")
+        self.git("checkout", "-q", "mine")
+        self.git("merge", "-q", "--no-ff", "main", "-m", "Merge branch 'main' of github.com:someone/halo-64")
+        self.git("checkout", "-q", "-B", "main")
+        self.assertEqual([(number, title) for number, title, _ in notes.merged("v0.8.0", "main")][:3],
+                         [(1, "N64: first title"), (2, "N64 bots: second title"), (None, "a commit of its own")])
+        self.assertEqual(sorted((number or 0, title) for number, title, _ in notes.merged("v0.8.0", "main"))[1:],
+                         [(0, "my own work"), (1, "N64: first title"), (2, "N64 bots: second title"),
+                          (3, "Merge pull request #3 from someone/three"), (4, "the fourth title")])
+
     def test_a_nightly_lists_the_new_then_everything(self):
         self.nightly("20261228")
         self.commit("the newest")
@@ -231,49 +281,129 @@ class NotesTests(Repository):
         self.assertNotIn("The repair", text)
 
 
+# keeps its releases in a file each beside itself, "draft" or "public"; GH_FAILS is the command that fails
+GH = r"""#!/bin/bash
+cd "$(dirname "$0")/releases"
+echo "$*" >> ../said
+[ "$2" != "${GH_FAILS-}" ] || exit 1
+case $2 in
+view) [ -f "$3" ];;
+create) [ ! -f "$3" ] && if [[ " $* " = *" --draft "* ]]; then echo draft; else echo public; fi > "$3";;
+edit) [ -f "$3" ] && if [[ " $* " = *" --draft=false "* ]]; then echo public > "$3"; fi;;
+delete) [ -f "$3" ] && /bin/rm "$3";;
+esac
+"""
+NIGHTLY = "0.9.0-nightly.20261228"
+
+
 @unittest.skipIf(sys.platform == "win32", "publish.sh runs on Linux and macOS")
 class PublishTests(Repository):
-    def publish(self, kind, version, gh_code=0):
-        """publish.sh in the repository, with a remote beside it and a gh that writes down its arguments"""
-        origin = self.repo.parent / "origin.git"
-        self.git("clone", "-q", "--bare", ".", str(origin))
-        self.git("remote", "add", "origin", str(origin))
+    def setUp(self):
+        super().setUp()
+        self.origin = self.repo.parent / "origin.git"
+        self.git("clone", "-q", "--bare", ".", str(self.origin))
+        self.git("remote", "add", "origin", str(self.origin))
         shutil.copytree(REPO / "tools" / "release", self.repo / "tools" / "release",
                         ignore=shutil.ignore_patterns("__pycache__"))
-        programs = self.repo.parent / "bin"
-        programs.mkdir()
-        gh = programs / "gh"
-        gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.repo.parent}/gh"\nexit {gh_code}\n')
-        gh.chmod(0o755)
-        code = subprocess.run(["bash", str(self.repo / "tools" / "release" / "publish.sh"), kind, version, "a.zip", "notes.md"],
-                              env={**os.environ, "PATH": f"{programs}:{os.environ['PATH']}"}, capture_output=True).returncode
-        tags = versions.git("tag", repo=origin).split()
-        return code, (self.repo.parent / "gh").read_text().split("\n"), tags, origin
+        self.gh = self.repo.parent / "bin" / "gh"
+        (self.gh.parent / "releases").mkdir(parents=True)
+        self.gh.write_text(GH)
+        self.gh.chmod(0o755)
+
+    def publish(self, kind, version, fails=""):
+        """publish.sh in the repository; its code"""
+        return subprocess.run(["bash", str(self.repo / "tools" / "release" / "publish.sh"), kind, version, "a.zip", "notes.md"],
+                              env={**os.environ, "PATH": f"{self.gh.parent}:{os.environ['PATH']}", "GH_FAILS": fails},
+                              capture_output=True).returncode
+
+    def there(self):
+        """GitHub's tags and releases"""
+        return (versions.git("tag", repo=self.origin).split(),
+                {path.name: path.read_text().strip() for path in (self.gh.parent / "releases").iterdir()})
 
     def test_a_nightly_is_a_pre_release_of_a_stamped_tag(self):
-        main = self.git("rev-parse", "main")
-        code, gh, tags, origin = self.publish("nightly", "0.9.0-nightly.20261228")
-        self.assertEqual(code, 0)
-        self.assertIn("--prerelease", gh)
-        self.assertNotIn("--draft", gh)
-        self.assertIn("v0.9.0-nightly.20261228", tags)
-        self.assertEqual(versions.main_commit("v0.9.0-nightly.20261228", origin), main)
-        self.assertEqual(versions.version_at("v0.9.0-nightly.20261228", origin), "0.9.0-nightly.20261228")
-        self.assertEqual(versions.git("rev-parse", "main", repo=origin), main)
-        self.assertEqual(versions.git("diff", "--name-only", main, "v0.9.0-nightly.20261228", repo=origin),
-                         versions.VERSION_FILE)
+        main, tag = self.git("rev-parse", "main"), "v" + NIGHTLY
+        self.assertEqual(self.publish("nightly", NIGHTLY), 0)
+        self.assertEqual(self.there(), (["v0.8.0", tag], {tag: "public"}))
+        said = (self.gh.parent / "said").read_text().splitlines()
+        self.assertRegex(said[-2], "^release create .* a.zip --draft --prerelease ")
+        self.assertRegex(said[-1], "^release edit .* --prerelease --latest=false")
+        self.assertEqual(versions.main_commit(tag, self.origin), main)
+        self.assertEqual(versions.version_at(tag, self.origin), NIGHTLY)
+        self.assertEqual(versions.git("rev-parse", "main", repo=self.origin), main)
+        self.assertEqual(versions.git("diff", "--name-only", main, tag, repo=self.origin), versions.VERSION_FILE)
+        # what is complete stays, whatever comes after
+        self.publish("undo", NIGHTLY)
+        self.assertNotEqual(self.publish("nightly", NIGHTLY), 0)
+        self.publish("undo", NIGHTLY)
+        self.assertEqual(self.there(), (["v0.8.0", tag], {tag: "public"}))
 
-    def test_a_failed_nightly_leaves_no_tag(self):
-        code, _, tags, _ = self.publish("nightly", "0.9.0-nightly.20261228", gh_code=1)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(tags, ["v0.8.0"])
+    def test_a_nightly_cut_off_is_built_again(self):
+        main = self.git("rev-parse", "main")
+        for fails, tags in (("create", 1), ("edit", 2)):
+            self.assertNotEqual(self.publish("nightly", NIGHTLY, fails), 0)
+            # (a tag never without its release)
+            self.assertEqual(len(self.there()[0]), tags)
+            self.assertEqual(self.there()[1], {} if fails == "create" else {"v" + NIGHTLY: "draft"})
+            self.assertEqual(self.publish("undo", NIGHTLY), 0)
+            self.assertEqual(self.there(), (["v0.8.0"], {}))
+            self.git("checkout", "-q", "-f", main)
+            if fails == "edit":
+                self.git("tag", "-d", "v" + NIGHTLY)
+        # a draft left without a tag is in nobody's way
+        (self.gh.parent / "releases" / f"v{NIGHTLY}").write_text("draft")
+        self.assertEqual(self.publish("nightly", NIGHTLY), 0)
+        self.assertEqual(self.there()[1], {"v" + NIGHTLY: "public"})
 
     def test_a_release_is_a_draft_without_a_tag(self):
-        code, gh, tags, _ = self.publish("stable", "0.9.0")
-        self.assertEqual(code, 0)
-        self.assertIn("--draft", gh)
-        self.assertIn(self.git("rev-parse", "main"), gh)
-        self.assertEqual(tags, ["v0.8.0"])
+        self.assertEqual(self.publish("stable", "0.9.0"), 0)
+        self.assertEqual(self.there(), (["v0.8.0"], {"v0.9.0": "draft"}))
+        self.assertIn(f"--draft --target {self.git('rev-parse', 'main')} ", (self.gh.parent / "said").read_text())
+        # its maker may have edited it: neither a second run nor a cancelled one takes it away
+        self.assertNotEqual(self.publish("stable", "0.9.0"), 0)
+        self.publish("undo", "0.9.0")
+        self.assertEqual(self.there()[1], {"v0.9.0": "draft"})
+
+
+@unittest.skipIf(sys.platform == "win32", "the workflow's first job runs on Linux")
+class WorkflowTests(Repository):
+    """the workflow's own check, before anything of a commit runs"""
+
+    def setUp(self):
+        super().setUp()
+        workflow = (REPO / ".github" / "workflows" / "release.yml").read_text("utf-8")
+        step = workflow.split("      - name: The commit is main's or a release's\n")[1].split("\n      - ")[0]
+        self.script = "\n".join(line[10:] for line in step.split("        run: |\n")[1].splitlines())
+        self.assertLess(workflow.index("- name: The commit is main's"), workflow.index("tools/release/versions.py plan"))
+        for branch, start in (("release-0.9", "main"), ("another", "main"), ("behind", "main~1")):
+            self.git("checkout", "-q", "-B", branch, start)
+            self.commit("work on " + branch)
+            self.git("update-ref", "refs/remotes/origin/" + branch, branch)
+        self.git("checkout", "-q", "main")
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+
+    def allowed(self, commit, kind="nightly", publish="true", ref="refs/heads/main"):
+        self.git("checkout", "-q", commit)
+        return subprocess.run(["bash", "-e", "-c", self.script], cwd=self.repo, capture_output=True,
+                              env={**os.environ, "KIND": kind, "PUBLISH": publish, "GITHUB_REF": ref}).returncode == 0
+
+    def test_only_code_of_main_or_a_release(self):
+        self.assertTrue(self.allowed("main"))
+        self.assertTrue(self.allowed("main~2"))
+        self.assertTrue(self.allowed("main", "stable"))
+        self.assertTrue(self.allowed("release-0.9", "stable"))
+        self.assertFalse(self.allowed("release-0.9"))
+        for publish in ("true", "false"):
+            for commit in ("another", "behind"):
+                self.assertFalse(self.allowed(commit, "stable", publish))
+                self.assertFalse(self.allowed(commit, "nightly", publish))
+        # a branch here with the right name that origin does not have
+        self.git("branch", "release-1.0", "another")
+        self.assertFalse(self.allowed("release-1.0", "stable"))
+
+    def test_only_main_publishes(self):
+        self.assertFalse(self.allowed("main", ref="refs/heads/another"))
+        self.assertTrue(self.allowed("main", ref="refs/heads/another", publish="false"))
 
 
 class ProgramsTests(unittest.TestCase):
@@ -304,48 +434,69 @@ class PackageTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        self.programs = self.folder / "programs"
-        self.files = {name: b"MZ a tool" for name in check_package.NEEDED}
-        payload = "_internal/payload/"
-        for cartridge, place in check_package.PROGRAMS.items():
-            (self.programs / place).mkdir(parents=True, exist_ok=True)
+        self.programs, self.tools = self.folder / "programs", self.folder / "tools"
+        for place in check_package.PROGRAMS.values():
             for name in ("halo.elf", "halo.elf.stripped", "halo.elf.sym", "halo.msym", "bots.dso"):
-                data = f"{cartridge} {name}".encode()
-                (self.programs / place / name).write_bytes(data)
-                if name != "halo.elf":
-                    self.files[f"{payload}elf/{cartridge}/{name}"] = data
-        self.files[payload + "port.json"] = (REPO / "port" / "n64" / "port.json").read_bytes()
+                self.write(self.programs / place / name, f"{place} {name}")
+        for name in check_package.package.TOOLS:
+            self.write(self.tools / "tools" / f"{name}.exe", name)
+        for name in check_package.package.CE_TOOLS:
+            self.write(self.tools / "ce-tools" / f"{name}.exe", name)
+        for name in ("tools/libdragon-LICENSE.md", "invader/LICENSE.md", "invader/src/bitmap/p8/p8_palette",
+                     "online-kit/README.txt", "online-kit/link/licenses/a-LICENSE.txt"):
+            self.write(self.tools / name, name)
         self.version = check_package.unix.VERSION
-        self.files[payload + "version.txt"] = self.version.encode() + b"\n"
+        library = io.BytesIO()
+        with zipfile.ZipFile(library, "w") as archive:
+            archive.writestr("os.pyc", b"\0")
+        self.files = {**check_package.expected(self.programs, self.tools, self.version),
+                      "Halo64RomBuilder.exe": b"MZ\0", "README.txt": b"read", "_internal/base_library.zip": library.getvalue(),
+                      "_internal/python314.dll": b"MZ\0", "_internal/_tcl_data/tzdata/Europe/Oslo": b"text",
+                      "_internal/sv_ttk/theme/dark.png": b"\x89PNG\r\n\x1a\n\0", "_internal/sv_ttk/py.typed": b""}
+
+    @staticmethod
+    def write(path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
 
     def check(self, version=None):
         path = self.folder / "Halo64RomBuilder.zip"
         with zipfile.ZipFile(path, "w") as archive:
             for name, data in self.files.items():
                 archive.writestr(f"Halo64RomBuilder/{name}", data)
-        return check_package.check(path, self.programs, version or self.version)
+        return check_package.check(path, self.programs, self.tools, version or self.version)
 
     def test_a_right_package(self):
         self.assertEqual(self.check(), [])
 
-    def test_halo_data_is_found_by_name_and_by_content(self):
-        self.files["_internal/payload/maps/bloodgulch.map"] = b"cut"
-        self.files["_internal/payload/art/picture.bin"] = b"daeh and a map"
-        self.assertEqual(len(self.check()), 2)
+    def test_a_file_that_is_not_on_the_list(self):
+        rom = bytes.fromhex("37804012") + bytes(60)
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as archive:
+            archive.writestr("bloodgulch.map", b"daeh")
+        for name, data in {"_internal/payload/maps/bloodgulch.map": b"cut", "_internal/halo.xiso": b"x", "halo.txt": b"x",
+                           "_internal/payload/online-kit/halo-online.v64": rom, "_internal/payload/art/hud64/more.bin": rom,
+                           "_internal/payload/maps.zip": inner.getvalue(), "_internal/base_library.zip": inner.getvalue(),
+                           "_internal/_tk_data/images/logo.gif": rom, "_internal/PIL/_imaging.pyd": rom,
+                           "_internal/_tcl_data/tzdata/Europe/Oslo": rom, "../outside.dll": b"MZ"}.items():
+            with self.subTest(name), patch.dict(self.files, {name: data}):
+                self.assertEqual(len(self.check()), 1)
+                self.assertIn(name, self.check()[0])
 
-    def test_another_program_version_or_port_json(self):
-        self.files["_internal/payload/elf/online/halo.elf.sym"] = b"another"
-        self.assertIn("the online program", self.check()[0])
-        self.files["_internal/payload/version.txt"] = b"0.1.0\n"
-        self.assertIn("0.1.0", self.check()[1])
-        self.files["_internal/payload/version.txt"] = self.version.encode() + b"\n"
-        self.files["_internal/payload/port.json"] += b"\n"
-        self.assertIn("port.json", self.check()[1])
-        self.assertIn("not 9.9.9", self.check("9.9.9")[2])
+    def test_another_program_tool_version_or_port_json(self):
+        for name in ("elf/online/halo.elf.sym", "bin/mkasset.exe", "invader/src/bitmap/p8/p8_palette", "port.json"):
+            name = "_internal/payload/" + name
+            with patch.dict(self.files, {name: self.files[name] + b"\n"}):
+                self.assertIn(f"{name} is not the one that was built", self.check())
+        with patch.dict(self.files, {"_internal/payload/version.txt": b"0.1.0\n"}):
+            self.assertIn("0.1.0", self.check()[-1])
+        self.assertIn("not 9.9.9", self.check("9.9.9")[-1])
 
-    def test_a_missing_tool(self):
-        del self.files["_internal/payload/bin/mkasset.exe"]
-        self.assertEqual(self.check(), ["no _internal/payload/bin/mkasset.exe"])
+    def test_a_missing_file(self):
+        for name in ("_internal/payload/bin/mkasset.exe", "Halo64RomBuilder.exe"):
+            with patch.dict(self.files):
+                del self.files[name]
+                self.assertEqual(self.check(), [f"no {name}"])
 
 
 if __name__ == "__main__":

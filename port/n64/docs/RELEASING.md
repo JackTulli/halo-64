@@ -20,7 +20,9 @@
 such as 1.0.0, raise `VERSION` on `main`: the nightlies lead to it from then on.
 
 A nightly's tag is one commit on top of `main`'s that only stamps the version.
-`main` itself is not changed.
+`main` itself is not changed. The tag comes after the draft with the zip, so a
+tag always means a complete release. A publishing that fails or is cancelled
+takes both away again, and the next night builds the same code.
 
 ## The notes
 
@@ -31,6 +33,22 @@ Authenticity, Bots, HUD and menus, Maps, Campaign, Online, Fixes, Tools; `bug`
 counts as Fixes), or by the text's `Area:` line, else under Other. A nightly
 lists what is new since the last nightly, then everything since the last stable
 version. A stable version lists everything since the last one.
+
+Anybody can write a title, so a line is shown as plain text, without links,
+pictures or mentions, and ends after 200 characters. When a
+list is too long for GitHub, its oldest lines give way to a link to the
+comparison. A pull request counts when it is on `main` as a merge with GitHub's
+words (`Merge pull request #12 from ...`, by the button or by hand) or as one
+commit that ends in `(#12)`, also behind the merge that `git pull` makes. Any
+other commit has a line of its own.
+
+## What may be built
+
+Only code of this repository's `main`, for a stable version also of a branch
+`release-...`. The workflow checks this before it runs anything of the code,
+because the next nightly uses what the builds leave in GitHub's cache. Only
+`main`'s workflow publishes. To try other code, open a pull request: it gets the
+same build with a cache of its own.
 
 ## A nightly becomes stable
 
@@ -43,8 +61,9 @@ version. A stable version lists everything since the last one.
    ```
 3. Raise `VERSION` to `0.9.0`, write the entry in `port/n64/HISTORY.md`, commit
    both and push the branch. Change nothing else.
-4. On GitHub: Actions, **Release builds**, **Run workflow**, with `stable`, the
-   version `0.9.0` and the commit `release-0.9`. It makes a draft release.
+4. On GitHub: Actions, **Release builds**, **Run workflow** (from `main`), with
+   `stable`, the version `0.9.0` and the commit `release-0.9`. It makes a draft
+   release.
 5. The draft's notes must say "The same code as the nightly build ..." with the
    nightly from step 1. If they do not, something else has changed: stop.
 6. Edit the notes and publish the draft. That makes the tag `v0.9.0`.
@@ -73,7 +92,8 @@ nightly counts from its tag.
 1. Hide it: `gh release edit v0.9.0-nightly.20261228 --draft`. Keep its tag.
    Without the tag, the next night builds the same code again.
 2. Repair `main`, or revert the pull request. The next night makes a good one.
-   `nightly` by hand (Run workflow) makes it at once.
+   `nightly` by hand (Run workflow) makes it at once. While a nightly is being
+   made, GitHub keeps only the newest of the nightlies that wait.
 3. If the repair takes longer, stop the nightlies until then: Actions,
    **Release builds**, **...**, **Disable workflow**.
 
