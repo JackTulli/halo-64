@@ -916,6 +916,7 @@ class DriftTests(unittest.TestCase):
         source = RENDERER.read_text(encoding="latin-1")
         cls.numbers = dict(re.findall(r"#define (MIST_\w+) (.+)", source))
         harness = """
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 struct level_material { short texture; };

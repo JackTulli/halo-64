@@ -106,6 +106,13 @@ cartridge's files. It can also carry sight tables: numbers calculated from
 the game's maps, which say what part of a level can be seen from where
 (`tools/n64/level_sight.py`).
 
+**Nightly builds.** The [releases](https://github.com/JackTulli/halo-64/releases)
+page also has pre-releases such as `v0.9.0-nightly.20261228`: the same builder
+with the newest changes of `main`, made automatically at night and not played
+by anyone yet. Each says what is new in it. The release marked **Latest** is
+the stable one, and your saved settings work in both. The rules:
+[`port/n64/docs/RELEASING.md`](port/n64/docs/RELEASING.md).
+
 **Custom Edition maps.** Tick **Custom Edition maps** and add Halo Custom
 Edition multiplayer maps: their `.map` files, or the `.zip` files maps
 sites give them in (or drag them onto the window). They go on a cartridge
