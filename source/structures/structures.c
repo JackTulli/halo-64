@@ -676,6 +676,55 @@ void render_debug_fog_planes(
 	return;
 }
 
+#ifdef HALO_N64
+/* How far a point of a cluster is from the cluster's portals, at least: a
+smaller sphere around it touches none (n64_sphere_may_reach_portal's two
+tests), and structure_clusters_in_sphere finds this one cluster. The search
+ends at a portal nearer than the radius. */
+real n64_cluster_portal_distance(
+	short cluster_index,
+	real_point3d const *position,
+	real radius)
+{
+	struct structure_bsp *structure = global_structure_bsp_get();
+	struct structure_cluster_graph *cluster = TAG_BLOCK_GET_ELEMENT(
+		&structure->clusters,
+		cluster_index,
+		struct structure_cluster_graph);
+	real_plane3d const *planes = TAG_BLOCK_GET_ELEMENT(
+		&TAG_BLOCK_GET_ELEMENT(
+			&structure->collision_bsp,
+			0,
+			struct collision_bsp)->bsp3d.planes,
+		0,
+		real_plane3d);
+	real distance = 1024.0f;
+	short portal_list_index;
+
+	for (portal_list_index = 0;
+		portal_list_index < cluster->portal_indices.count && distance > radius;
+		portal_list_index++)
+	{
+		struct structure_cluster_portal const *portal = TAG_BLOCK_GET_ELEMENT(
+			&structure->cluster_portals,
+			*TAG_BLOCK_GET_ELEMENT(&cluster->portal_indices, portal_list_index, short),
+			struct structure_cluster_portal);
+		real_plane3d const *plane = &planes[portal->plane_index];
+		real plane_distance = fabs(
+			position->x*plane->n.i + position->y*plane->n.j + position->z*plane->n.k - plane->d);
+
+		if (plane_distance < distance)
+		{
+			real portal_distance = distance3d(position, &portal->centroid) - portal->bounding_radius;
+
+			distance = MIN(distance, MAX(plane_distance, portal_distance));
+		}
+	}
+
+	return distance;
+}
+#endif
+
 short structure_clusters_in_sphere(
 	short cluster_index,
 	real_point3d const *position,

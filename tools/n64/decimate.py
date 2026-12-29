@@ -42,6 +42,12 @@ their triangles (BOUNDARY_WEIGHT), keep the boundary's shape in the error.
 Custom Edition models built of open shapes (pipes as open cylinders, beams
 as open boxes) have every vertex on an open edge, and kept every triangle.
 
+places (with open_edges): each vertex's place in the model at rest. A vertex's
+position is in its node's own space, so where two nodes' surfaces meet, their
+vertices do not show it. Each side of such a seam is an open edge of its own
+node, and would move along it for itself: holes. With their places given, the
+vertices of a seam stay where they are, each on its node.
+
 new_vertices (off unless asked, as open_edges): a moved corner with no
 vertex at the target position in its own texture island (flat-shaded
 models: every face an island of its own) gets a new vertex there, appended
@@ -101,7 +107,7 @@ def _boundary_quadric(a, b, c):
 
 
 def decimate(vertices, triangles, target, cross_nodes=False, max_deviation=None, open_edges=False,
-             new_vertices=False):
+             new_vertices=False, places=None):
     if len(triangles) <= target:
         return list(triangles)
     # weld by node and position
@@ -170,7 +176,10 @@ def decimate(vertices, triangles, target, cross_nodes=False, max_deviation=None,
     groups_at = {}
     for g, position in enumerate(positions):
         groups_at.setdefault(tuple(round(c, 5) for c in position), []).append(g)
-    for shared in groups_at.values():
+    seams = {}
+    for g, place in zip(group_of, places or ()):
+        seams.setdefault(tuple(round(c, 5) for c in place), set()).add(g)
+    for shared in [*groups_at.values(), *seams.values()]:
         if len(shared) > 1:
             locked.update(shared)
     # which vertices share a triangle (for a corner's replacement)
