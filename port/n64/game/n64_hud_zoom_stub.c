@@ -87,12 +87,13 @@ unsigned long n64_hud_zoom_bytes(
 
 /* before a view's HUD, no recording open: whether the view is zoomed, and
 its scope's module and textures in memory. A zoom that begins without the
-room stays without the picture until it ends: the models keep theirs */
+room, the live score given back for it, stays without the picture until it
+ends: the models keep theirs */
 void n64_hud_zoom_prepare(
 	short local_player_index)
 {
 	int view = 1 << (local_player_index & 3);
-	unsigned long before = 0;
+	unsigned long before;
 	void *address;
 
 	n64_hud_zoom_on = n64_hud64_scope_frames = ready = 0;
@@ -103,14 +104,18 @@ void n64_hud_zoom_prepare(
 	}
 	if (refused & view)
 		return;
-	if (!module && !n64_hud_spare_hold && (before = n64_heap_free()) >= ZOOM_ROOM + N64_HUD_SPARE_MARGIN)
+	do
 	{
-		module = n64_module_load_spare(ZOOM_MODULE, N64_HUD_ZOOM_ENTRIES, N64_HUD_SPARE_MARGIN, &address);
-		entry = module ? (const struct n64_hud_zoom_entries *)address : NULL;
-	}
-	ready = entry && entry->prepare(main_get_window_count() > 2, N64_HUD_SPARE_MARGIN);
-	if (before)
-		module_bytes = before - n64_heap_free();
+		before = 0;
+		if (!module && !n64_hud_spare_hold && (before = n64_heap_free()) >= ZOOM_ROOM + N64_HUD_SPARE_MARGIN)
+		{
+			module = n64_module_load_spare(ZOOM_MODULE, N64_HUD_ZOOM_ENTRIES, N64_HUD_SPARE_MARGIN, &address);
+			entry = module ? (const struct n64_hud_zoom_entries *)address : NULL;
+		}
+		ready = entry && entry->prepare(main_get_window_count() > 2, N64_HUD_SPARE_MARGIN);
+		if (before)
+			module_bytes = before - n64_heap_free();
+	} while (!ready && (module || !n64_hud_spare_hold) && n64_live_score_give_way(module ? 0 : ZOOM_ROOM));
 	if (!ready)
 		refused |= view;
 	return;

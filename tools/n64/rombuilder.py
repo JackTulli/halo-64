@@ -179,8 +179,11 @@ MODULES += ("hudzoom.dso",)
 # (and the postgame carnage report's)
 MODULES += ("report.dso",)
 
+# (and LIVE SCORE's)
+MODULES += ("score.dso",)
+
 # a module's other files: they go with it from the online cartridge, whose files are the multiplayer one's
-MODULE_FILES = {"report.dso": "ui/carnage*.sprite"}
+MODULE_FILES = {"report.dso": "ui/carnage*.sprite", "score.dso": "score/*.bin"}
 
 
 def module_files(cartridge):

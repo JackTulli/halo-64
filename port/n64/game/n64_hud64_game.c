@@ -748,7 +748,8 @@ static void score(
 	boolean teams, time, laps;
 	long mine, other = 0, other_index = NONE;
 
-	if (!game_engine || !game_engine->get_player_score || n64_firefight_active() || player_index == NONE)
+	if (!n64_live_score_on || !game_engine || !game_engine->get_player_score || n64_firefight_active() ||
+		player_index == NONE)
 		return;
 	teams = game_engine_has_teams();
 	/* (Oddball's ball type 2, "terminator", counts kills) */

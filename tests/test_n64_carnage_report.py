@@ -215,6 +215,7 @@ static const struct n64_report_entries *report_entries;
 static int report_tries = REPORT_TRIES;
 static float hud_x(float x) { return (x - 320.f) * n64_render_layout_scale_x() * squeeze + width * .5f; }
 static float hud_y(float y) { return y * n64_render_layout_scale_y(); }
+static void n64_hud_table_drawn(void) { }
 TABLE_CODE
 int main(void)
 {

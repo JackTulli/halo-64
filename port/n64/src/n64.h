@@ -923,6 +923,8 @@ struct n64_weapon_glow
 /* 1: taken (a view holds N64_WEAPON_GLOWS) and the module that draws it is in */
 int n64_weapon_glow(const struct n64_weapon_glow *glow);
 int n64_weapon_details_in(void);
+/* (the module's) the room of a display's data, at the heap's end */
+void *n64_weapon_details_take(unsigned long bytes);
 /* whether an object is a grenade whose star the module draws, in place of its
 effects' particles (n64_render_game.c) */
 int n64_grenade_starred(long object_index);
@@ -1022,6 +1024,8 @@ MODEL_HEAP_MARGIN), and none while n64_hud_spare_hold counts views down */
 #define N64_HUD_SPARE_MARGIN (96 * 1024)
 extern unsigned short n64_hud_spare_hold;
 int n64_hud_give_back_spare(void);
+/* (of it the live score alone, before a display on a weapon) */
+int n64_hud_give_back_score(void);
 /* the heap's bytes that giving them back frees */
 unsigned long n64_hud_spare_bytes(void);
 /* (without that hold: before the heap is counted for a display or a level) */
@@ -1464,7 +1468,23 @@ void n64_hud_zoom_prepare(short local_player_index);
 void n64_hud_zoom_release(void);
 int n64_hud_zoom_give_back(void);
 unsigned long n64_hud_zoom_bytes(void);
-/* both, before each view's HUD, no recording open (n64_hud_game.c) */
+/* LIVE SCORE (port/n64/game/n64_live_score_stub.c): on or off; before a
+view's HUD, its module in memory; the view's score drawn over its HUD, but
+under the scores' table; all of it given back (n64_hud_give_back_spare: 1 if
+it was in; for another of the HUD's spare parts, of need bytes; the map's
+end), and the heap's bytes that frees */
+extern int n64_live_score_on;
+void n64_live_score_prepare(void);
+void n64_live_score_draw(int view);
+/* the scores' table is in this view's HUD: the score is drawn under it */
+void n64_hud_table_drawn(void);
+void n64_live_score_release(void);
+int n64_live_score_give_back(void);
+int n64_live_score_give_way(unsigned long need);
+unsigned long n64_live_score_bytes(void);
+/* (its room was no use to a display on a weapon) in again with the next view */
+void n64_live_score_return(void);
+/* the three, before each view's HUD, no recording open (n64_hud_game.c) */
 void n64_hud_game_prepare(void);
 /* the views' HUD recordings dropped (the display changed size) */
 void n64_hud_forget_recordings(void);

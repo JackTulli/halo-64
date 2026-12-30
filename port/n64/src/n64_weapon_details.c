@@ -727,7 +727,7 @@ static int display_read(struct shown *shown, const struct display_entry *entry, 
 
 	if (entry->kind > GAUGE || size < least[entry->kind] || size > DATA_MOST || entry->size[!large] > DATA_MOST)
 		return 0;
-	if (!shown->place && !(shown->place = n64_heap_end_take(size > entry->size[!large] ? size : entry->size[!large])))
+	if (!shown->place && !(shown->place = n64_weapon_details_take(size > entry->size[!large] ? size : entry->size[!large])))
 		return -1;
 	shown->data = shown->place;
 	if (!file_read(shown->data, entry->at[large], size, file.version == FILE_VERSION) || (entry->kind == GAUGE && !gauge_whole(shown->data, size)))

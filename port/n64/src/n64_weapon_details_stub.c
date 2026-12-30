@@ -37,6 +37,10 @@ after a give-back or a refusal before it is asked for again */
 twice as long with every time in a map, to 80 s, so that none comes and goes */
 #define DETAILS_AWAY 10000
 #define DETAILS_AWAY_TIMES 3
+/* and those before the live score goes for one again after a try that was no
+use: twice as long with every time in a map, to 8 minutes */
+#define SCORE_VAIN 60000
+#define SCORE_VAIN_TIMES 3
 /* the frames after which the RDP is surely done with what one drew */
 #define DETAILS_DRAWN 8
 
@@ -49,6 +53,9 @@ static unsigned long drawn, shown, hold, back;
 static int gone, owed;
 /* the HUD's spare does not lie at the heap's end */
 static int elsewhere;
+/* the tries of the live score's room that were no use, and when it may go again */
+static unsigned long vain_until;
+static int vain;
 /* the frame, and the reads of the cartridge it may still make: one a frame (the
 module, its file's list, a display), so that no frame waits for all three */
 static unsigned long reading;
@@ -88,6 +95,7 @@ SMALL void n64_weapon_details_release(void)
 {
 	n64_weapon_details_give_back();
 	hold = back = gone = elsewhere = 0;
+	vain = 0;
 	memset(known, 0, sizeof(known));
 }
 
@@ -96,19 +104,56 @@ SMALL unsigned long n64_weapon_details_bytes(void)
 	return module ? n64_heap_end_taken() : 0;
 }
 
+/* the live score given back for a display: as a try, or where that is sure to
+help. If it was no use, the score is in again with this view's HUD, and the next
+try comes after a minute, then two, four and eight */
+SMALL static int score_try(int sure)
+{
+	return (sure || !vain || (long)(get_ticks_ms() - vain_until) >= 0) && n64_hud_give_back_score();
+}
+
+SMALL static void score_no_use(void)
+{
+	vain_until = get_ticks_ms() + (SCORE_VAIN << vain);
+	vain += vain < SCORE_VAIN_TIMES;
+	n64_live_score_return();
+}
+
 /* HUD STYLE ORIGINAL's text face, scope and split screen's reticles are free to
 the module, as to all that is not theirs (n64_hud_spare_bytes): given back
 where it has its room, in all and at the heap's end, only with them. Whether
-they lie at the end shows once they are gone: if not, not again in this map */
+they lie at the end shows once they are gone: if not, not again in this map.
+The live score, the last of them, goes first and alone, wherever it lies: what
+is free beside it may join the end with it */
 SMALL static void spare_out_of_the_way(void)
 {
 	unsigned long free = n64_heap_free(), end = n64_heap_end_room(), spare = n64_hud_spare_bytes();
 
-	if ((free >= DETAILS_ROOM + DETAILS_HEAP_FREE && end >= DETAILS_ROOM) || elsewhere ||
-		free + spare < DETAILS_ROOM + DETAILS_HEAP_FREE || end + spare < DETAILS_ROOM)
+	if (free >= DETAILS_ROOM + DETAILS_HEAP_FREE && end >= DETAILS_ROOM)
+		return;
+	if (free + spare >= DETAILS_ROOM + DETAILS_HEAP_FREE &&
+		score_try(end >= DETAILS_ROOM && free + n64_live_score_bytes() >= DETAILS_ROOM + DETAILS_HEAP_FREE))
+	{
+		free = n64_heap_free(), end = n64_heap_end_room();
+		if (free >= DETAILS_ROOM + DETAILS_HEAP_FREE && end >= DETAILS_ROOM)
+			return;
+		score_no_use();
+	}
+	spare = n64_hud_spare_bytes() - (vain ? n64_live_score_bytes() : 0);
+	if (elsewhere || free + spare < DETAILS_ROOM + DETAILS_HEAP_FREE || end + spare < DETAILS_ROOM)
 		return;
 	n64_hud_give_back_spare();
 	elsewhere = n64_heap_end_room() < DETAILS_ROOM;
+}
+
+/* (the module's) the room of a display's data, at the heap's end; NULL without */
+SMALL void *n64_weapon_details_take(unsigned long bytes)
+{
+	void *place = n64_heap_end_take(bytes);
+
+	if (!place && score_try(0) && !(place = n64_heap_end_take(bytes)))
+		score_no_use();
+	return place;
 }
 
 /* (the names once a model, not once a view: the weapons without a display

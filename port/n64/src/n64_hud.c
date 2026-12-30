@@ -227,6 +227,9 @@ static struct
 	/* (whether a pause screen covered the view's last recording: its
 	messages were left out) */
 	unsigned char recorded_covered[MAXIMUM_VIEWS];
+	/* (whether the view's HUD as last drawn has the scores' table in it:
+	n64_hud_table_drawn) */
+	unsigned char table[MAXIMUM_VIEWS];
 	int view;      /* the view begun */
 	int recording; /* the view being recorded, or -1 */
 	int live;      /* the view drawn as it goes, unrecorded (no room for a recording) */
@@ -612,9 +615,9 @@ static unsigned long text_face_bytes;
 Without it, or without the face's file, Halo's text keeps hud_font */
 #define TEXT_FACE_ROOM(full) ((full) ? 10 * 1024 : 7 * 1024)
 
-/* the face, the scope's module (n64_hud_zoom_stub.c) and split screen's second
-sprites (split_load) are spare: given back where the heap is short
-(n64_hud_give_back_spare), and asked for again, as a face that found no room,
+/* the face, the scope's module (n64_hud_zoom_stub.c), LIVE SCORE's
+(n64_live_score_stub.c) and split screen's second sprites (split_load) are
+spare: given back where the heap is short (n64_hud_give_back_spare), and asked for again, as a face that found no room,
 after so many views (about 34 seconds with one view at
 30 frames a second), doubled with each give-back in a map */
 #define SPARE_GIVEN_BACK_VIEWS 1024
@@ -672,7 +675,7 @@ static __attribute__((cold)) int free_split_sprites(void)
 /* the HUD's own of what n64_hud_give_back_spare gives back */
 static __attribute__((cold)) int give_back_own_spare(void)
 {
-	int given = n64_hud_zoom_give_back() | free_split_sprites();
+	int given = n64_hud_zoom_give_back() | n64_live_score_give_back() | free_split_sprites();
 
 	if (text_face)
 	{
@@ -690,12 +693,12 @@ static __attribute__((cold)) int give_back_own_spare(void)
 }
 
 /* the heap short, for a model, its texture, a HUD image, a recording, a
-module, an effect: HUD STYLE ORIGINAL's face and scope and split screen's
-second sprites given back before anything is dropped or refused, with the
-projectiles' module (n64_projectiles_give_back) or, for what that module does
-not give way to, alone. The text is hud_font's until the hold is over, and a
-zoom that goes on has no picture. 1 if one was in. While a view's HUD is
-recorded, not until the next view's (spare_asked). The displays on the weapons
+module, an effect: HUD STYLE ORIGINAL's face and scope, the live score and
+split screen's second sprites given back before anything is dropped or refused,
+with the projectiles' module (n64_projectiles_give_back) or, for what that
+module does not give way to, alone. The text is hud_font's until the hold is
+over, and a zoom that goes on has no picture. 1 if one was in. While a view's
+HUD is recorded, not until the next view's (spare_asked). The displays on the weapons
 with them at once, not with the next view's: they have a hold of their own
 (n64_weapon_details_stub.c) */
 __attribute__((cold)) int n64_hud_give_back_spare(void)
@@ -713,7 +716,28 @@ __attribute__((cold)) int n64_hud_give_back_spare(void)
 /* the heap's bytes that they hold: free to what ranks above them */
 __attribute__((cold)) unsigned long n64_hud_spare_bytes(void)
 {
-	return (text_face ? text_face_bytes : 0) + n64_hud_zoom_bytes() + hud.split_loaded + n64_weapon_details_bytes();
+	return (text_face ? text_face_bytes : 0) + n64_hud_zoom_bytes() + n64_live_score_bytes() + hud.split_loaded +
+		n64_weapon_details_bytes();
+}
+
+/* the live score alone, the last of them: before a display on a weapon goes,
+or stays out, for want of its room (n64_render.c, n64_weapon_details_stub.c).
+1 if it was in */
+__attribute__((cold)) int n64_hud_give_back_score(void)
+{
+	return hud.recording < 0 && n64_live_score_give_way(0);
+}
+
+/* room for the face or a second sprite, N64_HUD_SPARE_MARGIN free besides it:
+the live score goes for them */
+static __attribute__((cold)) int spare_room(unsigned long bytes)
+{
+	do
+	{
+		if (n64_heap_has(bytes) && n64_heap_free() >= bytes + N64_HUD_SPARE_MARGIN)
+			return 1;
+	} while (n64_live_score_give_way(bytes));
+	return 0;
 }
 
 /* memalign, and a module's load into spare room (n64_module.c), once more
@@ -763,7 +787,7 @@ __attribute__((cold)) void n64_hud_set_text_face(int small)
 	text_face_is = -1;
 	if (face < 0 || n64_hud_spare_hold)
 		return;
-	if (!n64_heap_has(TEXT_FACE_ROOM(full)) || n64_heap_free() < TEXT_FACE_ROOM(full) + N64_HUD_SPARE_MARGIN)
+	if (!spare_room(TEXT_FACE_ROOM(full)))
 	{
 		n64_hud_spare_hold = SPARE_GIVEN_BACK_VIEWS;
 		return;
@@ -785,6 +809,7 @@ void n64_hud_release_spare(void)
 	n64_weapon_details_release();
 	n64_hud_set_text_face(-1);
 	n64_hud_zoom_release();
+	n64_live_score_release();
 	free_split_sprites();
 	n64_hud_spare_hold = 0;
 	spare_gives = 0;
@@ -2464,7 +2489,7 @@ int n64_hud_sprite_redrawn(int number)
 }
 
 void n64_render_hud_phase(void);
-static void draw_markers(void);
+static void draw_under(void);
 
 /* HUD STYLE 64 drew with its own RDP modes, colours and TMEM loads
 (n64_hud64.c): the render state this file keeps (set_state, the TMEM's
@@ -2601,7 +2626,7 @@ static int recording_room(int view)
 	return 0;
 }
 
-static void draw_markers(void);
+static void draw_under(void);
 
 /* (each quad, text and fill, and each texture of HUD STYLE 64's, before it is
 recorded, and at the view's end) a recording made in small pieces is ended
@@ -2624,7 +2649,7 @@ void n64_hud_recording_limit(void)
 	hud.recorded_bytes[hud.recording] = RECORDINGS_LENT + 1;
 	hud.recording = -1;
 	hud.live = 1;
-	draw_markers();
+	draw_under();
 	rspq_block_run(recording);
 	n64_render_park_rdp_output();
 	rdpq_call_deferred((void (*)(void *))rspq_block_free, recording);
@@ -2727,7 +2752,8 @@ int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
 	draws them; a recording's view draws them at n64_hud_end, before the
 	recording) */
 	if (hud.live)
-		draw_markers();
+		draw_under();
+	hud.table[view] = 0;
 	rdpq_sync_pipe();
 	rdpq_set_scissor(x0, y0, x1, y1);
 	return 1;
@@ -2780,12 +2806,12 @@ static void draw_markers(void)
 
 /* (a view's end, its recording closed) the second sprite that the view
 wanted (split_quad), after all that its HUD needs and from spare room alone:
-N64_HUD_SPARE_MARGIN stays free besides it, nothing is given back or pushed out
-for it, and not while an image of the view is left out for want of room, nor
-while n64_hud_spare_hold counts down. Without that room the first sprite goes on
-being drawn, and it is tried again HUD_RETRY_VIEWS views later. It is never one
-of the critical sprites, and it goes before anything is refused
-(n64_hud_give_back_spare) */
+N64_HUD_SPARE_MARGIN stays free besides it, nothing but the live score is given
+back or pushed out for it (spare_room), and not while an image of the view is
+left out for want of room, nor while n64_hud_spare_hold counts down. Without
+that room the first sprite goes on being drawn, and it is tried again
+HUD_RETRY_VIEWS views later. It is never one of the critical sprites, and it
+goes before anything is refused (n64_hud_give_back_spare) */
 static __attribute__((noinline)) void split_load(void)
 {
 	int number = hud.split_wanted, found = 0;
@@ -2812,7 +2838,7 @@ static __attribute__((noinline)) void split_load(void)
 		found = 1;
 		bytes = sprite_bytes(file) + 1024;
 		fclose(file);
-		if (!n64_heap_has(bytes) || n64_heap_free() < bytes + N64_HUD_SPARE_MARGIN)
+		if (!spare_room(bytes))
 			continue;
 		hud.split_loaded += n64_heap_free();
 		hud.sprites[number] = sprite_load(path);
@@ -2824,6 +2850,29 @@ static __attribute__((noinline)) void split_load(void)
 	}
 	hud.missing[number] = !found;
 	hud.split_refused_at = hud.sprites[number] || !found ? 0 : (unsigned short)(hud.views + 1);
+}
+
+/* (n64_hud_game.c) the scores' table is drawn in this view's HUD */
+void n64_hud_table_drawn(void)
+{
+	hud.table[hud.view] = 1;
+}
+
+/* the live score (a recording of its own, n64_live_score.c, which leaves the
+RDP's mode as it was) is drawn over the view's HUD, so that a zoomed view's
+shade does not darken it, but under the scores' table */
+static int score_is_under(void)
+{
+	return hud.view >= 0 && hud.view < MAXIMUM_VIEWS && hud.table[hud.view];
+}
+
+/* what is drawn each frame under the view's HUD, outside its recording: the
+teammates' markers, and the live score where the table is over it */
+static void draw_under(void)
+{
+	draw_markers();
+	if (score_is_under())
+		n64_live_score_draw(hud.view);
 }
 
 void n64_hud_end(void)
@@ -2840,7 +2889,7 @@ void n64_hud_end(void)
 		hud.recordings[hud.recording] = recording;
 		hud.recorded_bytes[hud.recording] = n64_uncached_taken() - hud.recorded_from;
 		hud.recording = -1;
-		draw_markers();
+		draw_under();
 		rspq_block_run(recording);
 		/* the uploads this recording made directly, recorded for the next
 		(while the heap has room for one: else at a later recording) */
@@ -2866,10 +2915,12 @@ void n64_hud_end(void)
 	}
 	else
 	{
-		draw_markers();
+		draw_under();
 		if (hud.view >= 0 && hud.view < MAXIMUM_VIEWS && hud.recordings[hud.view])
 			rspq_block_run(hud.recordings[hud.view]);
 	}
+	if (!score_is_under())
+		n64_live_score_draw(hud.view);
 	if (hud.split_wanted)
 		split_load();
 	hud.left_out = 0;

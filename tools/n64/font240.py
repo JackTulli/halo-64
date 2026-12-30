@@ -73,10 +73,12 @@ def strays(v):
     return out
 
 
-def make(atlas, glyphs, across):
+def make(atlas, glyphs, across, touch=None):
     """the glyphs (code: x, y, w, h, ox, oy, adv, as the large font's table
     has them) re-made at CAP lines and across times as wide; per glyph its
-    coverage rows (or None), w, h, ox, oy, adv"""
+    coverage rows (or None), w, h, ox, oy, adv; touch: a caller's own rule on
+    a character's raster, before its crop, from the source's canvas
+    (score_face.py)"""
     sc = glyphs[ord("H")][5]  # the large font's capital (its H's origin)
     narrow = across != 1
     out = {}
@@ -115,6 +117,9 @@ def make(atlas, glyphs, across):
                 lit = [min(3 * CAP - 1, 2 * CAP + -goy * CAP // sc)]
             for j in lit:
                 v[j][col] = 1.0
+            rows = [j for j, r in enumerate(v) if max(r) > 0.02]
+        if touch:
+            touch(chr(code), v, can)
             rows = [j for j, r in enumerate(v) if max(r) > 0.02]
         cols = [i for i in range(len(v[0])) if max(r[i] for r in v) > 0.02]
         v = [r[cols[0]:cols[-1] + 1] for r in v[rows[0]:rows[-1] + 1]]

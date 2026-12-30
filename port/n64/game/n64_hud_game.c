@@ -404,9 +404,9 @@ enum
 	_text_justification_center
 };
 
-/* before a view's HUD: the face and, zoomed, the scope; with HUD STYLE 64
-asked for both given back, before that style looks for its room (where it
-finds none, Halo's HUD is drawn without them) */
+/* before a view's HUD: the face, zoomed the scope, and the live score; with
+HUD STYLE 64 asked for all given back, before that style looks for its room
+(where it finds none, Halo's HUD is drawn without them) */
 void n64_hud_game_prepare(
 	void)
 {
@@ -422,6 +422,7 @@ void n64_hud_game_prepare(
 		n64_hud_zoom_release();
 	else
 		n64_hud_zoom_prepare(render.local_player_index);
+	n64_live_score_prepare();
 	return;
 }
 
@@ -1207,6 +1208,7 @@ END_CODE void n64_hud_score_table(
 	int has_title = title && title[0], i, k, y;
 	real cx;
 
+	n64_hud_table_drawn();
 	/* the view's layout, measured once for the table and view as they are */
 	l = &t->layouts[view];
 	if (table_key(t, l, has_title ? (long)n64_hud_text_width(title) : -1))
