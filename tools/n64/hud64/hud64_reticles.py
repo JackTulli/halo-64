@@ -21,6 +21,12 @@ corner is the view's projection centre. Sets:
   split_ws  WIDESCREEN 2-4 players
 HUD RESOLUTION HIGH DETAIL draws the 320 art 2x across; the 480-line modes
 2x both ways.
+
+HUD STYLE ORIGINAL shows the same drawings: a zoomed view from the same
+textures (n64_hud_zoom.c), one that is not zoomed from the HUD's own sheets,
+where the converter puts them (tools/n64/hud_reticles.py, from the table
+hud_reticle_art.py, which hud64_gen.py writes), so that nothing jumps when a
+player zooms.
 """
 import math
 import sys
@@ -66,11 +72,11 @@ DOTS = [["px", [[x, -1] for x in (-6, -2, 2, 6)] + [[x + d, 0] for x in (-6, -2,
 
 R = {
     # four arcs of +-34 degrees with gaps on the diagonals, 2-pixel ticks out;
-    # split: a closed ring with 1-pixel ticks
+    # split: arcs of 5 pixels with 1-pixel ticks, the gaps a pixel each way
     "assault_rifle": dict(sym="xy",
                           full=arcs4(11, 34) + [["line", 12, 0, 13, 0], ["line", 0, -12, 0, -13],
                                                 ["line", -12, 0, -13, 0], ["line", 0, 12, 0, 13]],
-                          split=arcs4(5, 38) + [["line", 6, 0, 6, 0], ["line", 0, -6, 0, -6],
+                          split=arcs4(5, 24) + [["line", 6, 0, 6, 0], ["line", 0, -6, 0, -6],
                                                 ["line", -6, 0, -6, 0], ["line", 0, 6, 0, 6]]),
     # ring with three 1-pixel ticks in and the 2-pixel bottom tick
     "pistol": dict(sym="x",
@@ -83,19 +89,20 @@ R = {
                          split=[["ring", 0, 0, 2], ["px", [[0, 0]]]]),
     # (the Wraith's too) ring, dashed line, ladder ticks; Halo's tiny labels left out
     "rocket_launcher": dict(sym="xy",
-                            full=[["ring", 0, 0, 16], ["rect", -3, 0, 3, 0], ["rect", -10, 0, -7, 0],
-                                  ["rect", 7, 0, 10, 0], ["rect", -16, 0, -13, 0], ["rect", 13, 0, 16, 0],
+                            full=[["ring", 0, 0, 15], ["rect", -3, 0, 3, 0], ["rect", -10, 0, -7, 0],
+                                  ["rect", 7, 0, 10, 0], ["rect", -15, 0, -13, 0], ["rect", 13, 0, 15, 0],
                                   ["rect", -3, -5, 3, -5], ["rect", -3, 5, 3, 5], ["rect", -3, -11, 3, -11],
                                   ["rect", -3, 11, 3, 11]],
-                            split=[["ring", 0, 0, 8], ["rect", -1, 0, 1, 0], ["rect", -8, 0, -5, 0],
-                                   ["rect", 5, 0, 8, 0], ["rect", -1, -4, 1, -4], ["rect", -1, 4, 1, 4]]),
+                            split=[["ring", 0, 0, 7, 5.25], ["rect", -1, 0, 1, 0], ["rect", -7, 0, -5, 0],
+                                   ["rect", 5, 0, 7, 0], ["rect", -1, -4, 1, -4], ["rect", -1, 4, 1, 4]]),
     # (the PC flamethrower's too) a plain ring
-    "shotgun": dict(sym="xy", full=[["ring", 0, 0, 14]], split=[["ring", 0, 0, 7]]),
+    "shotgun": dict(sym="xy", full=[["ring", 0, 0, 13]], split=[["ring", 0, 0, 6]]),
     # four bold wedges on the diagonals pointing in
     "plasma_rifle": dict(sym="xy",
-                         full=[["wedge", -4.6, -4.6, -10.4, -10.4, 3.0]],
+                         full=[["wedge", -4.6, -4.6, -10.8, -10.8, 3.2]],
                          split=[["wedge", -2.2, -2.2, -5.4, -5.4, 2.6]],
-                         full_ws=[["wedge", -4.6, -4.6, -10.0, -10.0, 3.0]]),
+                         split_ws=[["pxa", [[-4, -5], [-3, -5], [-4, -4], [-3, -4], [-3, -3], [-2, -2]]]],
+                         full_ws=[["wedge", -4.6, -4.6, -10.6, -10.6, 3.2]]),
     # three wedges pointing in: a 3-pixel head over a stem on top, two at 210 and 330 degrees
     "plasma_pistol": dict(sym="x",
                           full=[["wedge", 0, -6.6, 0, -14.4, 3.4], ["wedge", -5.8, 3.35, -11.9, 6.9, 2.8],
@@ -106,7 +113,7 @@ R = {
                                  ["clear", [[0, -3], [0, -4]]]]),
     # two crescents with a small triangle inside each
     "needler": dict(sym="xy",
-                    full=[["lune", [-9.47, 0, 4.53], [-5.94, 0, 6.06]],
+                    full=[["lune", [-9.47, 0, 4.53], [-5.94, 0, 6.06]], ["clear", [[-14, 0], [14, 0]]],
                           ["px", [[-10, -1], [-10, 0], [-10, 1], [-9, 0]]]],
                     full_ws=[["lune", [-9.47, 0, 4.53], [-5.94, 0, 6.06]], ["px", [[-9.4, -1], [-9.4, 0], [-9.4, 1]]]],
                     split=[["px", [[-6, -2], [-7, -1], [-7, 0], [-7, 1], [-6, 2], [-5, 0]]]],
@@ -123,7 +130,7 @@ R = {
     # a spike down, two small rings, two crescents
     "ghost": dict(sym="x",
                   full=[["wedge", 0, -4.6, 0, -11.2, 3.4], ["ring", -5, 1, 3],
-                        ["lune", [-9.47, 1, 4.53], [-7.1, 1, 4.9]]],
+                        ["lune", [-9.47, 1, 4.53], [-7.1, 1, 4.9]], ["clear", [[-14, 1], [14, 1]]]],
                   split=[["px", [[0, -6], [0, -5], [0, -4], [0, -3]]], ["box3", -3, 0],
                          ["px", [[-6, -2], [-7, -1], [-7, 0], [-7, 1], [-6, 2]]]],
                   split_ws=[["pxa", [[0, -6], [0, -5], [0, -4], [0, -3], [-3, 0], [-1, 0], [-2, -1], [-2, 1],
@@ -140,8 +147,9 @@ R = {
                               [["px", [[-5.33, y]]] for y in (-3, 0, 3)]),
     # a spike down, two rings with thick tails
     "banshee": dict(sym="x",
-                    full=[["wedge", 0, -4.0, 0, -10.4, 3.4], ["ring", -5, 1, 3],
-                          ["poly", [[-6.6, 2.8], [-8.0, 4.5], [-11.9, 8.0], [-11.2, 4.9]]], ["px", [[-7, 2], [-6, 1]]]],
+                    full=[["wedge", 0, -4.0, 0, -10.4, 3.4], ["ring", -5, 1, 3], ["wedge", -4.6, 0.9, -10.6, 5.4, 3.0]],
+                    full_ws=[["wedge", 0, -4.0, 0, -10.4, 4.4], ["ring", -5, 1, 3],
+                             ["poly", [[-6, 1], [-7, 3], [-9.8, 7], [-12, 4.4]]]],
                     split=[["wedge", 0, -2.0, 0, -4.6, 2.2], ["box3", -3, 1], ["line", -4, 2, -5, 3]],
                     split_ws=[["wedge", 0, -2.0, 0, -4.6, 2.2], ["pxa", [[-3, 1], [-1, 1], [-2, 0], [-2, 2], [-4, 2]]]]),
     # the Warthog driver's mark: a 9-pixel "^", not halved
@@ -154,7 +162,7 @@ R = {
     "dots": dict(sym="whole", ws_unsqueezed=True, full=DOTS, split=DOTS),
     # PC: the fuel rod gun: two crescents and a ladder of lines
     "fuel_rod": dict(sym="xy",
-                     full=[["lune", [1.02, 0, 16.02], [15.54, 0, 27.54]],
+                     full=[["lune", [1.02, 0, 16.02], [15.54, 0, 27.54]], ["clear", [[-15, 0], [15, 0]]],
                            ["rect", -1, -9, 1, -9], ["rect", -3, -6, 3, -6], ["rect", -4, -3, 4, -3], ["rect", -4, 0, 4, 0]],
                      full_ws=[["px", [[-10.67, -11]]], ["lune", [1.02, 0, 16.02], [15.54, 0, 27.54]],
                               ["rect", -1, -9, 1, -9], ["rect", -3, -6, 3, -6], ["rect", -4, -3, 4, -3],
@@ -173,6 +181,32 @@ R = {
     "label_10x": dict(sym="whole", ws_unsqueezed=True, text="10x"),
 }
 ART = tuple(R)
+
+# What only the HUD's own sheets hold (tools/n64/hud_reticles.py: their sprites
+# have tones, HUD STYLE 64's atlas has not, and nobody zooms with these): a
+# reticle that style leaves to Halo's sheet, and the reticles' faint parts,
+# (alpha, the drawing), as strong as Halo's texels.
+# the Covenant gun turret: three wedges pointing in, and inside them a ring of
+# faint ticks. Its middle is 2 pixels above the aim pixel, as in Halo's image
+SHEET_R = {
+    "covenant_turret": dict(sym="x", full=[["wedge", -4.4, -6.2, -10.6, -12.2, 4.4],
+                                           ["wedge", 0, 4.4, 0, 12.4, 4.8]],
+                            split=[["wedge", -2.2, -3.2, -5.2, -6.2, 2.6], ["wedge", 0, 2.4, 0, 6.2, 2.6]],
+                            split_ws=[["wedge", -2.2, -3.2, -5.2, -6.2, 3.0], ["wedge", 0, 2.4, 0, 6.2, 2.6]]),
+}
+TICKS = [["line", 5.6 * math.cos(a), -2 - 5.6 * math.sin(a), 7.6 * math.cos(a), -2 - 7.6 * math.sin(a)]
+         for a in (math.radians(22.5 * k) for k in (-3, -2, -1, 0, 1, 3, 4))]
+TONES = {
+    "covenant_turret": [(0.47, "x", TICKS)],
+    # the Warthog gunner's: between the rings, the upper left and the lower right quarter
+    "warthog_gunner": [(0.14, "", [["sector", 0, 0, 9, 13, 90, 180], ["sector", 0, 0, 9, 13, 270, 360]])],
+}
+SPLIT_TONES = {
+    "covenant_turret": [(0.47, "x", [["px", [[-3, -1], [-2, 1], [0, -4], [-3, -3]]]])],
+    "warthog_gunner": [(0.14, "", [["sector", 0, 0, 4, 6, 90, 180], ["sector", 0, 0, 4, 6, 270, 360]])],
+}
+# the reticles that Halo draws as large in split screen: no other drawing there
+NOT_HALVED = ("sniper_rifle", "warthog_driver")
 
 # Halo's items the art stands for: (bitmap, sequence, first frame, last frame,
 # Halo's offset of the item in its tag: every stock reticle's is 0, 0) ->
@@ -291,6 +325,14 @@ def inside_poly(pts):
     return fn
 
 
+def inside_sector(cx, cy, r0, r1, a0, a1, sx):
+    """between two circles, from one angle to another (0 right, 90 up)"""
+    def fn(X, Y):
+        r, a = np.hypot(X / sx - cx, Y - cy), np.degrees(np.arctan2(cy - Y, X / sx - cx)) % 360
+        return (r > r0) & (r < r1) & (a > a0) & (a < a1)
+    return fn
+
+
 def draw(prims, sx, sym):
     """the set of pixels a drawing sets"""
     pix = set()
@@ -321,6 +363,8 @@ def draw(prims, sx, sym):
             (ax, ay, ar), (bx, by, br) = p[1], p[2]
             s = coverage(lambda X, Y: (((X / sx - ax) ** 2 + (Y - ay) ** 2) <= ar * ar) &
                          (((X / sx - bx) ** 2 + (Y - by) ** 2) > br * br), 24)
+        elif k == "sector":
+            s = coverage(inside_sector(*p[1:7], sx), 24)
         elif k == "px":
             s = {(rnd(x * sx), y) for x, y in p[1]}
         elif k == "pxa":
@@ -375,6 +419,18 @@ def art(name, setname):
     sx = WS if setname.endswith("_ws") and not d.get("ws_unsqueezed") else 1.0
     a, c = to_array(draw(prims, sx, d["sym"]))
     return a, c, d["sym"]
+
+
+def sheet_art(name, setname):
+    """a reticle for the HUD's own sheet: {(x, y) from the aim pixel: alpha}, its faint parts (TONES) under its lines"""
+    out, sx = {}, WS if setname.endswith("_ws") else 1.0
+    base = "split" if setname.startswith("split") else "full"
+    for alpha, sym, prims in (TONES if base == "full" else SPLIT_TONES).get(name, ()):
+        out.update(dict.fromkeys(draw(prims, sx, sym), alpha))
+    if name in SHEET_R:
+        return out | dict.fromkeys(draw(SHEET_R[name].get(setname) or SHEET_R[name][base], sx, SHEET_R[name]["sym"]), 1.0)
+    a, (cx, cy), _ = art(name, setname)
+    return out | {(x - cx, y - cy): 1.0 for y, x in np.argwhere(a).tolist()}
 
 
 def stored(a, c, sym):

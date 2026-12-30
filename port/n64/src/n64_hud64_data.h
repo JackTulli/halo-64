@@ -6,7 +6,7 @@ from the design (tools/n64/hud64/hud64_design.py). Do not edit: regenerate (with
 #define HUD64_TEXTURE_COUNT 112
 #define HUD64_FACE_COUNT 24
 /* the texture files' tables id (their header's version field): a file from other tables is refused */
-#define HUD64_TABLES_ID 0xBCFB
+#define HUD64_TABLES_ID 0x8100
 #define HUD64_BLUE 0x2896FF
 #define HUD64_OUTLINE 0xAAD5FF
 #define HUD64_NUMBER 0xE6F0FF
@@ -789,88 +789,88 @@ enum { HUD64_RET_WHOLE, HUD64_RET_HALF, HUD64_RET_QUARTER };
 struct hud64_ret_art { uint8_t s, t, w, h, cx, cy, how; };
 static const struct hud64_ret_art hud64_ret_arts[4][HUD64_RETA_COUNT] = {
 	{ /* full */
-		{15, 82, 14, 14, 13, 13, 2}, /* assault_rifle */
-		{13, 109, 7, 13, 6, 6, 1}, /* pistol */
-		{29, 23, 3, 3, 2, 2, 2}, /* sniper_rifle */
-		{13, 50, 17, 17, 16, 16, 2}, /* rocket_launcher */
-		{15, 67, 15, 15, 14, 14, 2}, /* shotgun */
-		{20, 109, 11, 11, 10, 10, 2}, /* plasma_rifle */
-		{0, 32, 13, 22, 12, 14, 1}, /* plasma_pistol */
-		{16, 122, 15, 5, 14, 4, 2}, /* needler */
-		{29, 26, 2, 2, 1, 1, 2}, /* unarmed */
-		{0, 84, 14, 14, 13, 13, 2}, /* warthog_gunner */
-		{0, 67, 15, 17, 14, 11, 1}, /* ghost */
-		{14, 96, 13, 13, 12, 12, 2}, /* scorpion */
-		{13, 32, 12, 18, 11, 10, 1}, /* banshee */
-		{0, 25, 5, 3, 4, 1, 1}, /* warthog_driver */
-		{0, 30, 15, 2, 7, 1, 0}, /* dots */
-		{0, 122, 16, 12, 15, 11, 2}, /* fuel_rod */
-		{0, 98, 13, 13, 12, 12, 2}, /* rocket_warthog */
-		{15, 16, 13, 7, 6, 3, 0}, /* label_2x */
-		{15, 9, 16, 7, 8, 3, 0}, /* label_10x */
+		{16, 69, 14, 14, 13, 13, 2}, /* assault_rifle */
+		{13, 110, 7, 13, 6, 6, 1}, /* pistol */
+		{26, 29, 3, 3, 2, 2, 2}, /* sniper_rifle */
+		{0, 69, 16, 16, 15, 15, 2}, /* rocket_launcher */
+		{16, 83, 14, 14, 13, 13, 2}, /* shotgun */
+		{20, 110, 12, 12, 11, 11, 2}, /* plasma_rifle */
+		{0, 35, 13, 22, 12, 14, 1}, /* plasma_pistol */
+		{15, 123, 14, 5, 13, 4, 2}, /* needler */
+		{29, 29, 2, 2, 1, 1, 2}, /* unarmed */
+		{0, 85, 14, 14, 13, 13, 2}, /* warthog_gunner */
+		{13, 35, 14, 17, 13, 11, 1}, /* ghost */
+		{14, 97, 13, 13, 12, 12, 2}, /* scorpion */
+		{13, 52, 12, 17, 11, 10, 1}, /* banshee */
+		{21, 29, 5, 3, 4, 1, 1}, /* warthog_driver */
+		{13, 32, 15, 2, 7, 1, 0}, /* dots */
+		{0, 123, 15, 12, 14, 11, 2}, /* fuel_rod */
+		{0, 99, 13, 13, 12, 12, 2}, /* rocket_warthog */
+		{0, 16, 13, 7, 6, 3, 0}, /* label_2x */
+		{7, 9, 16, 7, 8, 3, 0}, /* label_10x */
 	},
 	{ /* split */
-		{0, 11, 7, 7, 6, 6, 2}, /* assault_rifle */
-		{28, 16, 4, 7, 3, 3, 1}, /* pistol */
-		{29, 23, 3, 3, 2, 2, 2}, /* sniper_rifle */
-		{7, 0, 9, 9, 8, 8, 2}, /* rocket_launcher */
-		{7, 9, 8, 8, 7, 7, 2}, /* shotgun */
-		{7, 24, 6, 6, 5, 5, 2}, /* plasma_rifle */
+		{23, 8, 7, 7, 6, 6, 2}, /* assault_rifle */
+		{27, 22, 4, 7, 3, 3, 1}, /* pistol */
+		{26, 29, 3, 3, 2, 2, 2}, /* sniper_rifle */
+		{21, 0, 8, 8, 7, 7, 2}, /* rocket_launcher */
+		{23, 15, 7, 7, 6, 6, 2}, /* shotgun */
+		{7, 29, 6, 6, 5, 5, 2}, /* plasma_rifle */
 		{0, 0, 7, 11, 6, 7, 1}, /* plasma_pistol */
-		{21, 29, 8, 3, 7, 2, 2}, /* needler */
-		{29, 26, 2, 2, 1, 1, 2}, /* unarmed */
-		{7, 17, 7, 7, 6, 6, 2}, /* warthog_gunner */
-		{16, 0, 8, 9, 7, 6, 1}, /* ghost */
-		{0, 18, 7, 7, 6, 6, 2}, /* scorpion */
-		{24, 0, 6, 9, 5, 5, 1}, /* banshee */
-		{0, 25, 5, 3, 4, 1, 1}, /* warthog_driver */
-		{0, 30, 15, 2, 7, 1, 0}, /* dots */
-		{21, 23, 8, 6, 7, 5, 2}, /* fuel_rod */
-		{14, 23, 7, 7, 6, 6, 2}, /* rocket_warthog */
-		{15, 16, 13, 7, 6, 3, 0}, /* label_2x */
-		{15, 9, 16, 7, 8, 3, 0}, /* label_10x */
+		{13, 29, 8, 3, 7, 2, 2}, /* needler */
+		{29, 29, 2, 2, 1, 1, 2}, /* unarmed */
+		{13, 16, 7, 7, 6, 6, 2}, /* warthog_gunner */
+		{7, 0, 8, 9, 7, 6, 1}, /* ghost */
+		{20, 22, 7, 7, 6, 6, 2}, /* scorpion */
+		{15, 0, 6, 9, 5, 5, 1}, /* banshee */
+		{21, 29, 5, 3, 4, 1, 1}, /* warthog_driver */
+		{13, 32, 15, 2, 7, 1, 0}, /* dots */
+		{7, 23, 8, 6, 7, 5, 2}, /* fuel_rod */
+		{0, 23, 7, 7, 6, 6, 2}, /* rocket_warthog */
+		{0, 16, 13, 7, 6, 3, 0}, /* label_2x */
+		{7, 9, 16, 7, 8, 3, 0}, /* label_10x */
 	},
 	{ /* full_ws */
-		{21, 60, 11, 14, 10, 13, 2}, /* assault_rifle */
-		{11, 75, 5, 13, 4, 6, 1}, /* pistol */
-		{10, 23, 3, 3, 2, 2, 2}, /* sniper_rifle */
-		{10, 28, 13, 17, 12, 16, 2}, /* rocket_launcher */
-		{21, 45, 11, 15, 10, 14, 2}, /* shotgun */
-		{0, 76, 9, 11, 8, 10, 2}, /* plasma_rifle */
-		{0, 28, 10, 22, 9, 14, 1}, /* plasma_pistol */
-		{0, 87, 11, 5, 10, 4, 2}, /* needler */
-		{30, 15, 2, 2, 1, 1, 2}, /* unarmed */
-		{0, 62, 11, 14, 10, 13, 2}, /* warthog_gunner */
-		{10, 45, 11, 17, 10, 11, 1}, /* ghost */
-		{11, 62, 10, 13, 9, 12, 2}, /* scorpion */
-		{23, 28, 9, 17, 8, 10, 1}, /* banshee */
-		{6, 23, 4, 3, 3, 1, 1}, /* warthog_driver */
-		{0, 26, 15, 2, 7, 1, 0}, /* dots */
-		{16, 87, 12, 12, 11, 11, 2}, /* fuel_rod */
-		{21, 74, 10, 13, 9, 12, 2}, /* rocket_warthog */
-		{0, 16, 13, 7, 6, 3, 0}, /* label_2x */
-		{5, 9, 16, 7, 8, 3, 0}, /* label_10x */
+		{0, 63, 11, 14, 10, 13, 2}, /* assault_rifle */
+		{22, 73, 5, 13, 4, 6, 1}, /* pistol */
+		{28, 25, 3, 3, 2, 2, 2}, /* sniper_rifle */
+		{10, 47, 12, 16, 11, 15, 2}, /* rocket_launcher */
+		{11, 63, 11, 14, 10, 13, 2}, /* shotgun */
+		{23, 86, 9, 12, 8, 11, 2}, /* plasma_rifle */
+		{0, 30, 10, 22, 9, 14, 1}, /* plasma_pistol */
+		{0, 91, 11, 5, 10, 4, 2}, /* needler */
+		{28, 28, 2, 2, 1, 1, 2}, /* unarmed */
+		{0, 77, 11, 14, 10, 13, 2}, /* warthog_gunner */
+		{10, 30, 11, 17, 10, 11, 1}, /* ghost */
+		{22, 47, 10, 13, 9, 12, 2}, /* scorpion */
+		{21, 30, 9, 17, 8, 10, 1}, /* banshee */
+		{24, 25, 4, 3, 3, 1, 1}, /* warthog_driver */
+		{13, 28, 15, 2, 7, 1, 0}, /* dots */
+		{11, 86, 12, 12, 11, 11, 2}, /* fuel_rod */
+		{22, 60, 10, 13, 9, 12, 2}, /* rocket_warthog */
+		{0, 15, 13, 7, 6, 3, 0}, /* label_2x */
+		{11, 8, 16, 7, 8, 3, 0}, /* label_10x */
 	},
 	{ /* split_ws */
-		{21, 8, 6, 7, 5, 6, 2}, /* assault_rifle */
-		{27, 15, 3, 7, 2, 3, 1}, /* pistol */
-		{10, 23, 3, 3, 2, 2, 2}, /* sniper_rifle */
-		{5, 0, 7, 9, 6, 8, 2}, /* rocket_launcher */
-		{18, 0, 6, 8, 5, 7, 2}, /* shotgun */
-		{25, 22, 5, 6, 4, 5, 2}, /* plasma_rifle */
+		{13, 15, 6, 7, 5, 6, 2}, /* assault_rifle */
+		{10, 22, 3, 7, 2, 3, 1}, /* pistol */
+		{28, 25, 3, 3, 2, 2, 2}, /* sniper_rifle */
+		{11, 0, 6, 8, 5, 7, 2}, /* rocket_launcher */
+		{0, 22, 5, 7, 4, 6, 2}, /* shotgun */
+		{19, 22, 5, 6, 4, 5, 2}, /* plasma_rifle */
 		{0, 0, 5, 11, 4, 7, 1}, /* plasma_pistol */
-		{0, 23, 6, 3, 5, 2, 2}, /* needler */
-		{30, 15, 2, 2, 1, 1, 2}, /* unarmed */
-		{21, 15, 6, 7, 5, 6, 2}, /* warthog_gunner */
-		{12, 0, 6, 9, 5, 6, 1}, /* ghost */
-		{27, 8, 5, 7, 4, 6, 2}, /* scorpion */
-		{24, 0, 5, 8, 4, 5, 1}, /* banshee */
-		{6, 23, 4, 3, 3, 1, 1}, /* warthog_driver */
-		{0, 26, 15, 2, 7, 1, 0}, /* dots */
-		{19, 22, 6, 6, 5, 5, 2}, /* fuel_rod */
-		{13, 16, 6, 7, 5, 6, 2}, /* rocket_warthog */
-		{0, 16, 13, 7, 6, 3, 0}, /* label_2x */
-		{5, 9, 16, 7, 8, 3, 0}, /* label_10x */
+		{24, 22, 6, 3, 5, 2, 2}, /* needler */
+		{28, 28, 2, 2, 1, 1, 2}, /* unarmed */
+		{19, 15, 6, 7, 5, 6, 2}, /* warthog_gunner */
+		{5, 0, 6, 9, 5, 6, 1}, /* ghost */
+		{5, 22, 5, 7, 4, 6, 2}, /* scorpion */
+		{17, 0, 5, 8, 4, 5, 1}, /* banshee */
+		{24, 25, 4, 3, 3, 1, 1}, /* warthog_driver */
+		{13, 28, 15, 2, 7, 1, 0}, /* dots */
+		{13, 22, 6, 6, 5, 5, 2}, /* fuel_rod */
+		{25, 15, 6, 7, 5, 6, 2}, /* rocket_warthog */
+		{0, 15, 13, 7, 6, 3, 0}, /* label_2x */
+		{11, 8, 16, 7, 8, 3, 0}, /* label_10x */
 	},
 };
 /* the first of the reticles' textures (they come after the design's): loaded without an upload recorded --

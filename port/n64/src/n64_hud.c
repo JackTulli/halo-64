@@ -10,6 +10,8 @@ beside them where there is room (n64_hud_set_wide), drawn a texel a pixel
 across. The WIDESCREEN picture has sets of its own, three quarters as wide
 (<map>-ws.list): each is Halo's art made for the pixels it is drawn on. With
 HUD STYLE 64 the sets are the averaged art (<map>-64.list), in either picture.
+Halo's reticles are drawn a texel a pixel in all of them, and in split screen
+from sprites of their own (tools/n64/hud_reticles.py).
 
 An upright quad is a blit (rdpq handles bitmaps larger than TMEM by parts);
 a rotated one is textured triangles. A meter's texture is made on the CPU,
@@ -182,6 +184,16 @@ static struct
 	const char *set;
 	unsigned long blended[MAXIMUM_SPRITES / 32], averaged[MAXIMUM_SPRITES / 32];
 	unsigned long slots[MAXIMUM_SPRITES / 32], higher[MAXIMUM_SPRITES / 32];
+	/* split screen's own sprite of an image that it draws at half size, a
+	texel of it a pixel (the reticles, tools/n64/hud_reticles.py); 0: none */
+	unsigned char split_of[MAXIMUM_SPRITES];
+	/* the one of them that this view wanted and that is not loaded (split_load
+	at the view's end; 0: none), whether an image of the view was left out for
+	want of room, hud.views at the last second sprite that found no spare room
+	(+1; 0 none), and the heap's bytes in those that are loaded (0: none is) */
+	unsigned char split_wanted, left_out;
+	unsigned short split_refused_at;
+	unsigned long split_loaded;
 	/* the panels' parts that stand elsewhere than Halo's units put them, or
 	draw a sprite of their own (n64_hud_place): the half-size set's */
 	struct { short x, y, across, sprite; } places[MAXIMUM_PLACES];
@@ -600,9 +612,10 @@ static unsigned long text_face_bytes;
 Without it, or without the face's file, Halo's text keeps hud_font */
 #define TEXT_FACE_ROOM(full) ((full) ? 10 * 1024 : 7 * 1024)
 
-/* the face and the scope's module (n64_hud_zoom_stub.c) are spare: given back
-where the heap is short (n64_hud_give_back_spare), and asked for again, as a
-face that found no room, after so many views (about 34 seconds with one view at
+/* the face, the scope's module (n64_hud_zoom_stub.c) and split screen's second
+sprites (split_load) are spare: given back where the heap is short
+(n64_hud_give_back_spare), and asked for again, as a face that found no room,
+after so many views (about 34 seconds with one view at
 30 frames a second), doubled with each give-back in a map */
 #define SPARE_GIVEN_BACK_VIEWS 1024
 unsigned short n64_hud_spare_hold;
@@ -619,13 +632,50 @@ static __attribute__((cold)) void free_text_face(void)
 	hud.tmem_pixels = NULL;
 }
 
+/* split screen's second sprites, the RSP and the RDP done with the recordings
+and the uploads made from them first: 1 if one was in. The first sprites are
+drawn until they are in again */
+static __attribute__((cold)) int free_split_sprites(void)
+{
+	int given = 0;
+
+	for (int i = 0; hud.split_loaded && i < MAXIMUM_SPRITES; i++)
+	{
+		int split = hud.split_of[i];
+
+		if (!split || !hud.sprites[split])
+			continue;
+		if (!given)
+		{
+			n64_hud_forget_recordings();
+			for (int k = 0; k < upload_count; k++)
+			{
+				if (uploads[k].block)
+					rdpq_call_deferred((void (*)(void *))rspq_block_free, uploads[k].block);
+			}
+			upload_count = 0;
+			hud.tmem_pixels = NULL;
+			rspq_wait();
+		}
+		given = 1;
+		sprite_free(hud.sprites[split]);
+		hud.sprites[split] = NULL;
+		hud.sprite_wide[split] = 0;
+#if HUD_PACKING
+		hud.held[split] = 0;
+#endif
+	}
+	hud.split_loaded = 0;
+	return given;
+}
+
 /* the heap short, for a model, its texture, a HUD image, a recording, a
-module, an effect: HUD STYLE ORIGINAL's face and scope given back before
-anything is dropped or refused, with the projectiles' module
-(n64_projectiles_give_back) or, for what that module does not give way to,
-alone. The text is hud_font's until the hold is over, and a zoom that goes on
-has no picture. 1 if one was in. While a view's HUD is recorded, not until
-the next view's (spare_asked) */
+module, an effect: HUD STYLE ORIGINAL's face and scope and split screen's
+second sprites given back before anything is dropped or refused, with the
+projectiles' module (n64_projectiles_give_back) or, for what that module does
+not give way to, alone. The text is hud_font's until the hold is over, and a
+zoom that goes on has no picture. 1 if one was in. While a view's HUD is
+recorded, not until the next view's (spare_asked) */
 __attribute__((cold)) int n64_hud_give_back_spare(void)
 {
 	int given;
@@ -635,7 +685,7 @@ __attribute__((cold)) int n64_hud_give_back_spare(void)
 		spare_asked = 1;
 		return 0;
 	}
-	given = n64_hud_zoom_give_back();
+	given = n64_hud_zoom_give_back() | free_split_sprites();
 	if (text_face)
 	{
 		free_text_face();
@@ -654,7 +704,7 @@ __attribute__((cold)) int n64_hud_give_back_spare(void)
 /* the heap's bytes that they hold: free to what ranks above them */
 __attribute__((cold)) unsigned long n64_hud_spare_bytes(void)
 {
-	return (text_face ? text_face_bytes : 0) + n64_hud_zoom_bytes();
+	return (text_face ? text_face_bytes : 0) + n64_hud_zoom_bytes() + hud.split_loaded;
 }
 
 /* memalign, and a module's load into spare room (n64_module.c), once more
@@ -718,12 +768,13 @@ __attribute__((cold)) void n64_hud_set_text_face(int small)
 }
 
 /* the map's end, and before a choice that counts the heap (a display, a level
-of the campaign): both given back, and the next view asks for them at once */
+of the campaign): all given back, and the next view asks for them at once */
 void n64_hud_release_spare(void)
 {
 	spare_asked = 0;
 	n64_hud_set_text_face(-1);
 	n64_hud_zoom_release();
+	free_split_sprites();
 	n64_hud_spare_hold = 0;
 	spare_gives = 0;
 }
@@ -900,6 +951,8 @@ static void release_sprites(void)
 #endif
 	hud.recorded_pieces = 0;
 	push_out_reset(1);
+	hud.split_wanted = hud.split_loaded = 0;
+	hud.split_refused_at = 0;
 	hud.marker_sprite = -1;
 	hud.marker_bytes = 0;
 	hud.markers_refused_at = 0;
@@ -1594,6 +1647,8 @@ static void release_sprites(void)
 	}
 	hud.recorded_pieces = 0;
 	push_out_reset(1);
+	hud.split_wanted = hud.split_loaded = 0;
+	hud.split_refused_at = 0;
 	hud.marker_sprite = -1;
 	hud.marker_bytes = 0;
 	hud.markers_refused_at = 0;
@@ -1661,7 +1716,8 @@ static __attribute__((cold)) void set_path(char path[64], const char *kind)
 
 /* a list of the map's sprite names, 16 characters a line, read into names;
 the count. After a name: "*" its meters are blended by their shape, "+" it is
-averaged, "-" or "=" it is the rounds' empty slots. A first line "#<number>"
+averaged, "-" or "=" it is the rounds' empty slots, "/<image>" it is split
+screen's own sprite of that image (hud.split_of). A first line "#<number>"
 into number: the full-width set's bytes, the half-size set's digit pitch (~0
 without that line: every image is averaged); before it the lines
 "#><x> <y> <pixels> <sprite>" of the half-size set, the panels' parts
@@ -1703,6 +1759,18 @@ static __attribute__((cold)) int read_list(const char *kind, char **names, unsig
 				hud.averaged[count / 32] |= 1ul << count % 32;
 			else if (line[16] == '-' || line[16] == '=')
 				hud.slots[count / 32] |= 1ul << count % 32;
+			else if (line[16] == '/')
+			{
+				/* (digits alone up to the line's end, the file's too, or no
+				mark) */
+				const char *at = line + 17;
+				int image = 0;
+
+				while (*at >= '0' && *at <= '9' && image < MAXIMUM_SPRITES)
+					image = image * 10 + *at++ - '0';
+				if (at > line + 17 && (*at == '\n' || (!*at && feof(file))) && image < MAXIMUM_SPRITES)
+					hud.split_of[image] = (unsigned char)count;
+			}
 			if (line[16] == '=')
 				hud.higher[count / 32] |= 1ul << count % 32;
 			memcpy(*names + 16 * count++, line, 16);
@@ -1738,6 +1806,7 @@ static __attribute__((cold)) void read_set(const char *map_name)
 	memset(hud.averaged, 0, sizeof(hud.averaged));
 	memset(hud.slots, 0, sizeof(hud.slots));
 	memset(hud.higher, 0, sizeof(hud.higher));
+	memset(hud.split_of, 0, sizeof(hud.split_of));
 	hud.place_count = 0;
 	hud.name_count = read_list(".list", &hud.names, &pitch);
 	/* (a map converted before these sets, version 0.9.0's or older: one set,
@@ -2695,6 +2764,54 @@ static void draw_markers(void)
 	hud.tmem_pixels = NULL;
 }
 
+/* (a view's end, its recording closed) the second sprite that the view
+wanted (split_quad), after all that its HUD needs and from spare room alone:
+N64_HUD_SPARE_MARGIN stays free besides it, nothing is given back or pushed out
+for it, and not while an image of the view is left out for want of room, nor
+while n64_hud_spare_hold counts down. Without that room the first sprite goes on
+being drawn, and it is tried again HUD_RETRY_VIEWS views later. It is never one
+of the critical sprites, and it goes before anything is refused
+(n64_hud_give_back_spare) */
+static __attribute__((noinline)) void split_load(void)
+{
+	int number = hud.split_wanted, found = 0;
+
+	hud.split_wanted = 0;
+	if (hud.left_out || n64_hud_spare_hold)
+		return;
+	if (hud.split_refused_at && (unsigned short)(hud.views + 1 - hud.split_refused_at) < HUD_RETRY_VIEWS)
+		return;
+	/* (the full-width set's where it is in use, else the half-size set's) */
+	for (int wide = hud.wide; wide >= 0 && !hud.sprites[number]; wide--)
+	{
+		const char *names = wide ? hud.wide_names : hud.names;
+		char path[64];
+		unsigned long bytes;
+		FILE *file;
+
+		if (!names || number >= (wide ? hud.wide_name_count : hud.name_count))
+			continue;
+		snprintf(path, sizeof(path), "rom:/hud/%.16s.sprite", names + number * 16);
+		file = fopen(path, "rb");
+		if (!file)
+			continue;
+		found = 1;
+		bytes = sprite_bytes(file) + 1024;
+		fclose(file);
+		if (!n64_heap_has(bytes) || n64_heap_free() < bytes + N64_HUD_SPARE_MARGIN)
+			continue;
+		hud.split_loaded += n64_heap_free();
+		hud.sprites[number] = sprite_load(path);
+		hud.split_loaded -= n64_heap_free();
+		hud.sprite_wide[number] = wide && hud.sprites[number];
+#if HUD_PACKING
+		set_held(number, hud.sprites[number] ? bytes : 0);
+#endif
+	}
+	hud.missing[number] = !found;
+	hud.split_refused_at = hud.sprites[number] || !found ? 0 : (unsigned short)(hud.views + 1);
+}
+
 void n64_hud_end(void)
 {
 	n64_profile_zone = 0;
@@ -2739,6 +2856,9 @@ void n64_hud_end(void)
 		if (hud.view >= 0 && hud.view < MAXIMUM_VIEWS && hud.recordings[hud.view])
 			rspq_block_run(hud.recordings[hud.view]);
 	}
+	if (hud.split_wanted)
+		split_load();
+	hud.left_out = 0;
 	hud.ticks += TICKS_READ() - hud.begin_ticks;
 	if (!(++hud.views % 240))
 	{
@@ -3260,9 +3380,39 @@ static __attribute__((noinline)) color_t blended_color(const struct n64_hud_quad
 		div255(channel(quad->minimum_color, 0) * scale), quad->tint_color >> 24 >= 0x80 ? 0xB0 : 0xFF);
 }
 
+/* split screen: a quad under three quarters of its image's size from the
+image's second sprite (hud.split_of), half as large (made in halved); another,
+or while that sprite is not loaded, as it is. The second sprite is one the HUD
+can do without: it is not asked for here but noted for the view's end
+(split_load) */
+static __attribute__((noinline)) const struct n64_hud_quad *split_quad(const struct n64_hud_quad *in, struct n64_hud_quad *halved)
+{
+	int split = in->sprite >= 0 && in->sprite < MAXIMUM_SPRITES ? hud.split_of[in->sprite] : 0;
+
+	if (!split || hud.missing[split] || in->y[2] - in->y[1] >= (in->t[2] - in->t[1]) * 1.5f * n64_render_layout_scale_y())
+		return in;
+	if (!hud.sprites[split])
+	{
+		hud.split_wanted = (unsigned char)split;
+		return in;
+	}
+	*halved = *in;
+	halved->sprite = (short)split;
+	for (int i = 0; i < 4; i++)
+	{
+		halved->s[i] *= 0.5f;
+		halved->t[i] *= 0.5f;
+	}
+	return halved;
+}
+
 void n64_hud_quad(const struct n64_hud_quad *in)
 {
+	struct n64_hud_quad halved;
+
 	n64_hud_recording_limit();
+	if (hud.view_count > 1)
+		in = split_quad(in, &halved);
 #if HUD_PACKING
 	struct n64_hud_quad cropped;
 	int packed = in->sprite >= 0 && in->sprite < MAXIMUM_SPRITES && hud.has_packed[in->sprite] ?
@@ -3331,7 +3481,11 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 			quad->minimum_color, quad->maximum_color, quad->flash_color, quad->background_color, quad->tint_color,
 			sprite ? "" : " (missing)");
 	if (!sprite)
+	{
+		/* (no room for it, or no such image) */
+		hud.left_out |= in->sprite >= 0 && in->sprite < MAXIMUM_SPRITES && !hud.missing[in->sprite];
 		return;
+	}
 	surface = sprite_get_pixels(sprite);
 
 	/* v0 top left, v1 top right, v2 bottom right, v3 bottom left */

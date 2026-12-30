@@ -928,10 +928,10 @@ int n64_render_object_flare_only(const struct n64_object *object);
 /* the projectiles' module given back, before a model's or a HUD image's
 room is looked for (n64_render.c, n64_hud.c): 1 if it was in */
 int n64_projectiles_give_back(void);
-/* (with it) HUD STYLE ORIGINAL's text face and its zoomed views' module given
-back (n64_hud.c): 1 if one was in. They take only room that leaves
-N64_HUD_SPARE_MARGIN free (n64_render.c's MODEL_HEAP_MARGIN), and none while
-n64_hud_spare_hold counts views down */
+/* (with it) HUD STYLE ORIGINAL's text face, its zoomed views' module and
+split screen's own reticles given back (n64_hud.c): 1 if one was in. They
+take only room that leaves N64_HUD_SPARE_MARGIN free (n64_render.c's
+MODEL_HEAP_MARGIN), and none while n64_hud_spare_hold counts views down */
 #define N64_HUD_SPARE_MARGIN (96 * 1024)
 extern unsigned short n64_hud_spare_hold;
 int n64_hud_give_back_spare(void);

@@ -65,7 +65,7 @@ def write_lists(folder, new, count):
         exporter.count = count
         exporter.names = {kind: wide if "wide" in kind else names for kind, *_ in hud.SETS}
         exporter.bytes = {kind: 77 if count else 0 for kind in exporter.names}
-        exporter.art, exporter.meters = ({0: ("shape", ()), 1: ("meter", ())}, {1}) if count else ({}, set())
+        exporter.art, exporter.meters = ({0: ("shape", ()), 1: ("meter", ()), 3: ("reticles", (), None)}, {1}) if count else ({}, set())
         exporter.write_lists()
     else:
         (folder / "hud/a.list").write_text("".join(f"{n}\n" for n in names))
@@ -87,6 +87,7 @@ static struct
 	const char *set;
 	int name_count, squeezed, style64, digit_pitch, place_count, packed_count, wide_name_count;
 	unsigned long wide_bytes, blended[8], averaged[8], slots[8], higher[8];
+	unsigned char split_of[MAXIMUM_SPRITES];
 	struct { short x, y, across, sprite; } places[MAXIMUM_PLACES];
 	unsigned char sprite_wide[MAXIMUM_SPRITES], has_packed[MAXIMUM_SPRITES], whole[MAXIMUM_SPRITES];
 	struct { short image, sprite, s0, t0, s1, t1; } packed[MAXIMUM_PACKED_SPRITES];
@@ -127,7 +128,30 @@ that drops no model: n64_module_load_spare) */
 #define NONE -1
 static long heap = 300 * 1024;
 static int faces, modules, dropped, zoomed = 1, projectiles, style64;
-static struct { int recording, squeezed; const void *tmem_pixels; } hud;
+#define MAXIMUM_SPRITES 256
+static struct
+{
+	int recording, squeezed;
+	const void *tmem_pixels;
+	unsigned char split_of[MAXIMUM_SPRITES], sprite_wide[MAXIMUM_SPRITES];
+	unsigned long split_loaded;
+	unsigned short held[MAXIMUM_SPRITES];
+	void *sprites[MAXIMUM_SPRITES];
+} hud;
+#define HUD_PACKING 1
+typedef void rspq_block_t;
+static struct { rspq_block_t *block; } uploads[4];
+static int upload_count, blocks, seconds;
+static void rspq_block_free(rspq_block_t *block) { blocks--; }
+#define rdpq_call_deferred(function, argument) (function)(argument)
+/* (split screen's second sprites, of 2 KB, of images 7 and 9; 8 is a sprite that the HUD needs) */
+static void sprite_free(void *sprite) { EXPECT(sprite != &hud.sprites[8] && !blocks); seconds--, heap += 2 * 1024; }
+static void load_seconds(void)
+{
+	hud.split_of[7] = 255, hud.split_of[9] = 1, hud.sprites[8] = &hud.sprites[8], hud.split_loaded = 4 * 1024;
+	hud.sprites[255] = hud.sprites[1] = &hud, seconds = 2, heap -= 4 * 1024;
+	upload_count = 3, blocks = 2, uploads[0].block = uploads[2].block = &hud;
+}
 struct n64_font { int bytes; };
 static struct n64_font a_face;
 static struct n64_font *text_face;
@@ -179,7 +203,8 @@ static unsigned long module_bytes;
 #define N64_HUD_ZOOM_ENTRIES "entries"
 """ + define(ZOOM, "ZOOM_ROOM") + define(HEADER, "N64_HUD_SPARE_MARGIN") + functions(ZOOM, "n64_hud_zoom_release", "n64_hud_zoom_give_back", "n64_hud_zoom_bytes") +
             define(HUD, "TEXT_FACE_ROOM") + between(HUD, "#define SPARE_GIVEN_BACK_VIEWS", "static __attribute__((cold)) void free_text_face") +
-            functions(HUD, "free_text_face", "n64_hud_give_back_spare", "n64_hud_spare_bytes", "n64_hud_set_text_face", "n64_hud_release_spare") +
+            functions(HUD, "free_text_face", "free_split_sprites", "n64_hud_give_back_spare", "n64_hud_spare_bytes",
+                      "n64_hud_set_text_face", "n64_hud_release_spare") +
             functions(ZOOM, "n64_hud_zoom_prepare") + r"""
 static void *projectile_module, *projectile_full_module;
 static const void *n64_projectiles_entry, *n64_projectiles_full_entry;
@@ -246,11 +271,19 @@ int main(void)
 	EXPECT(faces == 1 && modules == 1 && ready);
 	/* (the projectiles' module goes in the same call; the hold is longer) */
 	projectile_module = &projectiles, projectiles = 1, heap -= 7 * 1024;
-	EXPECT(n64_projectiles_give_back() && !projectiles && !faces && !modules && heap == whole);
+	/* (split screen's second sprites too, what was made from them first; not
+	while a view's HUD is recorded) */
+	load_seconds(), dropped = 0;
+	hud.recording = 1;
+	EXPECT(!n64_hud_give_back_spare() && seconds == 2 && spare_asked && n64_hud_spare_bytes() == whole - heap - 7 * 1024);
+	hud.recording = -1, spare_asked = 0;
+	EXPECT(n64_projectiles_give_back() && !projectiles && !faces && !modules && !seconds && dropped && heap == whole);
+	EXPECT(!upload_count && !hud.split_loaded && !hud.sprites[1] && !hud.sprites[255] && hud.sprites[8]);
 	EXPECT(n64_hud_spare_hold == 2 * SPARE_GIVEN_BACK_VIEWS);
 	EXPECT(!n64_projectiles_give_back());
 	/* (another map: at once; a heap at the margin: none, and none is dropped) */
-	n64_hud_release_spare();
+	load_seconds(), n64_hud_release_spare();
+	EXPECT(!seconds && heap == whole && !n64_hud_spare_hold);
 	view();
 	EXPECT(faces == 1 && modules == 1);
 	style64 = 1, view();
@@ -676,14 +709,16 @@ int main(int count, char **a)
 	return 0;
 }
 """
-        # (sprites, packed ones, each sprite's texels across and whether it is redrawn, the full-width set)
-        same = "3 1 1.00a 1.00a 1.00a 3 77 1"
+        # (sprites, packed ones, each sprite's texels across and whether it is redrawn, the full-width set. The last is
+        # the reticles': redrawn in HUD STYLE 64's set too)
+        same = "4 1 1.00a 1.00a 1.00a 1.00a 4 77 1"
+        style64 = "4 1 1.00a 1.00a 1.00a 1.00r 4 77 1"
         for new, style, squeeze, expected in (
                 (False, 0, 1.0, same), (False, 0, 0.75, same), (False, 1, 1.0, same), (False, 1, 0.75, same),
-                (True, 1, 1.0, same), (True, 1, 0.75, same),
-                (True, 0, 1.0, "3 1 1.00r 1.00r 1.00a 3 77 1"), (True, 0, 0.75, "3 0 0.75r 0.75r 1.00a 3 77 1")):
+                (True, 1, 1.0, style64), (True, 1, 0.75, style64), (True, 0, 1.0, "4 1 1.00r 1.00r 1.00a 1.00r 4 77 1"),
+                (True, 0, 0.75, "4 0 0.75r 0.75r 1.00a 0.75r 4 77 1")):
             with self.subTest(new=new, style64=style, squeeze=squeeze), tempfile.TemporaryDirectory() as folder:
-                write_lists(Path(folder), new, 3)
+                write_lists(Path(folder), new, 4)
                 self.assertEqual(self.run_program(code, folder, style, squeeze), expected)
 
     def test_the_starts_of_a_map_leave_the_heap_as_it_was(self):

@@ -33,7 +33,8 @@ def main():
             listing = root / list_name.format(map=m)
             if listing.exists():
                 # (a mark after a name: hud.py's write_lists)
-                used.update(line.strip().rstrip("*+-=") for line in listing.read_text().splitlines() if line.strip())
+                used.update(line.split("/")[0].strip().rstrip("*+-=")
+                            for line in listing.read_text().splitlines() if line.strip())
         folder = root / directory
         if not folder.exists():
             continue
