@@ -30,7 +30,7 @@ def dfs_image(files):
         table += struct.pack(">4I", 0, (len(name) + 1) << 20 | len(names), start + len(data), len(content))
         names += name.encode() + b"\0"
         data += content
-    return struct.pack(">3I20x2I", 0, 0xFFFFFFFF, 32, len(files), paths) + table + names + data
+    return struct.pack(">3I20x2I", 8 + 16 * len(files), 0xFFFFFFFF, 32, len(files), paths) + table + names + data
 
 
 class MapPacks(unittest.TestCase):

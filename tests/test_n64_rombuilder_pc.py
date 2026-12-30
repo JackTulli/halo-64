@@ -4,6 +4,7 @@ import gc
 import json
 from pathlib import Path
 import queue
+import re
 import shutil
 import struct
 import sys
@@ -20,7 +21,8 @@ from tools.n64.pc_input import PC_MAPS
 
 BASE = ["bloodgulch"] + ["stock" + str(i) for i in range(12)]
 CONFIG = {"maps": BASE, "campaign": {"maps": ["a30"]},
-          "pc_expansion": {"maps": BASE + list(PC_MAPS), "title": "HALO PC EXPANSION"}}
+          "pc_expansion": {"maps": BASE + list(PC_MAPS), "title": "HALO PC EXPANSION"},
+          "map_packs": {"title": "HALO 64 SD"}}
 
 
 def cache(path, version=5, salt=0):
@@ -59,6 +61,14 @@ class RecordingBuilder(rb.RomBuilder):
             from tools.n64 import prune
             with patch.object(sys, "argv", ["prune", *arguments]):
                 prune.main()
+        elif module == "map_pack":
+            tree, out = Path(arguments[0]), Path(arguments[1])
+            shutil.copytree(tree, out / "fs")
+            (out / "fs" / "maps").mkdir(exist_ok=True)
+            (out / "fs" / "maps" / "pack.base").write_text("the maps' keys")
+            (out / "HALO64").mkdir()
+            for name in [Path(a[0]).stem for m, a in self.calls if m == "convert"]:
+                (out / "HALO64" / f"{name}.h64").write_bytes(b"H64PACK1" + name.encode() * 1000)
         elif module == "music":
             folder = Path(arguments[arguments.index("--filesystem") + 1]) / "music"
             folder.mkdir()
@@ -184,6 +194,57 @@ class BuilderTests(unittest.TestCase):
         manifest = json.loads((builder.receipts / "pc-inputs.json").read_text())
         self.assertTrue(manifest["maps"])
         self.assertFalse(builder.input_stage.exists())
+
+    def test_maps_on_the_sd_card(self):
+        """one ROM and a file for each map: the Xbox maps, and Halo PC's when they are given"""
+        b = self.builder(["sd_maps"])
+        self.assertNotIn(PC_MAPS[0], b.maps_for("sd_maps"))
+        made = b.run()
+        self.assertEqual([p.name for p in made], ["halo-sd.z64"])
+        folder = self.root / "out" / "HALO64"
+        self.assertEqual({p.name for p in folder.iterdir()}, {f"{name}.h64" for name in BASE})
+        modules = [module for module, _ in b.calls]
+        for module in ("pc_prepare", "pc_thumbnails", "fx_pool"):
+            self.assertNotIn(module, modules)
+        self.assertFalse(any("--pc-expansion" in a for _, a in b.calls))
+        # (the files that stay are packed, and with the packs' program)
+        mkdfs = next(command for module, command in b.calls if module == "tool" and command[0] == "mkdfs")
+        self.assertEqual(Path(mkdfs[-1]).parts[-2:], ("sd", "fs"))
+        self.assertIn("HALO 64 SD", next(command for module, command in b.calls if module == "tool" and "--title" in command))
+        self.assertTrue(any("HALO64" in note and "SummerCart64" in note for note in b.notes))
+        # with Halo PC's data: 19; in the same folder, then without: the six go, and nothing that is not ours
+        b = self.builder(["sd_maps"], pc_source=self.pc, ce_tools=self.tools)
+        b.run()
+        self.assertEqual({p.stem for p in folder.iterdir()}, {*BASE, *PC_MAPS})
+        modules = [module for module, _ in b.calls]
+        self.assertEqual([modules.count(m) for m in ("pc_prepare", "pc_thumbnails", "fx_pool", "map_pack")], [1, 1, 1, 1])
+        self.assertTrue(all("--pc-expansion" in a for m, a in b.calls if m in ("convert", "decal_bank")))
+        self.assertEqual(Path(next(a for m, a in b.calls if m == "map_pack")[0]).name, "packed-filesystem-19")
+        (folder / "another.h64").write_bytes(b"a player's")
+        self.builder(["sd_maps"]).run()
+        self.assertEqual({p.stem for p in folder.iterdir()}, {*BASE, "another"})
+
+    def test_maps_on_the_sd_card_change_no_other_cartridge(self):
+        def calls(selections):
+            b = self.builder(selections, pc_source=self.pc, ce_tools=self.tools)
+            b.run()
+            inputs = str(b.input_stage)
+            return [(m, [re.sub(r"-\w+\.tmp$", ".tmp", a.replace(inputs, "<inputs>")) for a in arguments])
+                    for m, arguments in b.calls
+                    if not any("sd_maps" in a or "halo-sd" in a for a in arguments) and "HALO 64 SD" not in arguments
+                    and "--output" not in arguments]
+        alone = calls(["multiplayer", "campaign", "pc_expansion"])
+        self.assertEqual(alone, calls(["multiplayer", "campaign", "pc_expansion", "sd_maps"]))
+
+    def test_a_map_file_cut_short_is_an_error(self):
+        copy = shutil.copyfile
+        def cut(source, target, **how):
+            copy(source, target, **how)
+            if Path(target).suffix == ".h64" and Path(target).stem == PC_MAPS[0]:
+                Path(target).write_bytes(Path(target).read_bytes()[:100])
+        with patch.object(rb.shutil, "copyfile", side_effect=cut):
+            with self.assertRaisesRegex(rb.BuildError, f"{PC_MAPS[0]}.h64 is not complete"):
+                self.builder(["sd_maps"], pc_source=self.pc, ce_tools=self.tools).run()
 
     def test_combined_selection_keeps_main_and_campaign_pc_free(self):
         builder = self.builder(["multiplayer", "campaign", "pc_expansion"], pc_source=self.pc, ce_tools=self.tools)

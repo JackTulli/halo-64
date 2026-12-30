@@ -32,7 +32,8 @@ from tools.n64 import rombuilder_unix as unix  # noqa: E402
 from tools.n64.rombuilder import BuildError  # noqa: E402
 
 # (the cartridges' folders in the package, and in the build)
-PROGRAMS = {"multiplayer": ".", "campaign": "campaign", "custom": "custom", "online": "online", "pc-expansion": "pc-expansion"}
+PROGRAMS = {"multiplayer": ".", "campaign": "campaign", "custom": "custom", "online": "online", "pc-expansion": "pc-expansion",
+            "map-packs": "map-packs"}
 PAYLOAD = "_internal/payload/"
 
 
@@ -65,7 +66,7 @@ KINDS = {"dll": WINDOWS, "pyd": WINDOWS, "exe": WINDOWS, "lib": starts(b"!<arch>
 # this repository and of the Linux steps:
 OURS = [re.compile(pattern) for pattern in (
     PAYLOAD + r"(port\.json|version\.txt)", r"_internal/tools/n64/texture_choices\.json",
-    r"(invader|libdragon)-LICENSE\.md", r"custom-edition-tools-NOTICE\.txt", r"online-kit-licenses/[^/]+\.(md|txt)",
+    r"(invader|libdragon)-LICENSE\.md", r"(custom-edition-tools|sd-card)-NOTICE\.txt", r"online-kit-licenses/[^/]+\.(md|txt)",
     PAYLOAD + r"elf/[^/]+/(halo\.(elf\.stripped|elf\.sym|msym)|[^/]+\.dso)", PAYLOAD + r"(bin|ce-tools)/[^/]+\.exe",
     PAYLOAD + r"art/([^/]+\.png|gametype/[^/]+\.png|hud64/[^/]+\.bin)",
     PAYLOAD + r"sight_tables/[a-z0-9_]+(-low)?\.vis",
@@ -91,6 +92,7 @@ def expected(programs, tools, version, tables=None):
              f"{PAYLOAD}version.txt": f"{version}\n".encode(),
              "_internal/tools/n64/texture_choices.json": (REPO / "tools" / "n64" / "texture_choices.json").read_bytes(),
              "custom-edition-tools-NOTICE.txt": (REPO / "tools" / "n64" / "invader_lite" / "NOTICE").read_bytes(),
+             "sd-card-NOTICE.txt": package.sd_card_notice(),
              "invader-LICENSE.md": (tools / "invader" / "LICENSE.md").read_bytes(),
              "libdragon-LICENSE.md": (tools / "tools" / "libdragon-LICENSE.md").read_bytes()}
     for cartridge, folder in PROGRAMS.items():

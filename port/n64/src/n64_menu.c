@@ -1256,7 +1256,13 @@ static const char *const weapon_sets[] = {"MAP DEFAULT", "PISTOL + AR",
 	"FUEL ROD + PISTOL", "FLAME + PISTOL", "EXTRA PICKUPS",
 #endif
 };
+#ifdef HALO_N64_MAP_PACKS
+/* (the first two alone on a cartridge that was made without Halo PC's maps:
+it has not the weapons of the others) */
+#define WEAPON_SET_COUNT (MAP_COUNT == xbox_map_count ? 2 : (int)(sizeof(weapon_sets) / sizeof(weapon_sets[0])))
+#else
 #define WEAPON_SET_COUNT ((int)(sizeof(weapon_sets) / sizeof(weapon_sets[0])))
+#endif
 static const char *const vehicle_sets[N64_VEHICLES_COUNT] = {"MAP DEFAULT", "ROCKET HOGS", "ALL MAP", "ALL + ROCKET", "NONE"};
 static const char *const vehicle_help[N64_VEHICLES_COUNT] = {"ORIGINAL GAME TYPE VEHICLES", "ROCKET WARTHOG AT ORIGINAL WARTHOG SPAWNS", "ALL VEHICLES AT THEIR AUTHORED MAP SPAWNS", "ALL MAP VEHICLES; ROCKET WARTHOG REPLACEMENTS", "NO VEHICLES IN MULTIPLAYER GAMES"};
 /* the VEHICLES row's choices on this cartridge, in order */

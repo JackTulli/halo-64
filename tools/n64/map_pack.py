@@ -221,6 +221,7 @@ def pack_file(image, folder, key, room):
 def make_packs(root, out, chosen, mkdfs):
     """the tree's maps (chosen: these of them) in packs: out/fs, what stays,
     and out/HALO64"""
+    from .rombuilder import file_system_whole
     stays, packs, taken = divide(root, chosen)
     form = map_form(root)
     every = sorted(p.stem for p in (root / "maps").glob("*.map"))
@@ -258,6 +259,8 @@ def make_packs(root, out, chosen, mkdfs):
             write_table(tree / "snd" / f"{m}.ofs", tables[m], places, own_places)
             keys[m] = pack_key(form, tree, root, taken[m], tables[m], sounds, stay_sounds)
             subprocess.run([str(mkdfs), str(dfs), str(tree)], check=True, stdout=subprocess.DEVNULL)
+            if not file_system_whole(dfs):
+                raise SystemExit(f"{m}: its files are not complete: the disk is probably full")
             data, summed = pack_file(dfs.read_bytes(), m, keys[m], image_bytes(root / "maps" / f"{m}.map"))
         (card / f"{m}.h64").write_bytes(data)
         print(f"{m}: {len(data)} bytes ({summed} summed at a first load), {len(files) + bool(own)} files, "

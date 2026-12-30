@@ -55,7 +55,7 @@ def release_zip(path, port=PORT, programs=("multiplayer", "campaign", "custom"),
 
 def arguments(root, **values):
     args = argparse.Namespace(release=root / "Halo64RomBuilder.zip", source=root / "disc.iso", output=root / "roms",
-                              multiplayer=False, campaign=False, pc_expansion=False, pc_source=None,
+                              multiplayer=False, campaign=False, pc_expansion=False, sd_maps=False, pc_source=None,
                               custom_edition=None, ce_tools=None, jobs=None, font=None, tools=None)
     for key, value in values.items():
         setattr(args, key, value)
@@ -213,13 +213,16 @@ class UnixBuilderTests(unittest.TestCase):
         self.assertEqual(unix.chosen_cartridges(custom=True), ["custom"])
         self.assertEqual(unix.chosen_cartridges(multiplayer=True, custom=True), ["multiplayer", "custom"])
         self.assertEqual(unix.chosen_cartridges(pc_expansion=True), ["pc_expansion"])
-        self.assertEqual(unix.chosen_cartridges(True, True, True, True), list(unix.UNIX_CARTRIDGES))
+        self.assertEqual(unix.chosen_cartridges(True, True, True, True, True), list(unix.UNIX_CARTRIDGES))
         self.assertLessEqual(set(unix.UNIX_CARTRIDGES), set(CARTRIDGES))
 
     def test_invader_lite_is_built_for_the_pc_and_custom_edition_maps(self):
         for cartridges, wanted in ((["custom"], True), (["pc_expansion"], True), (["multiplayer", "campaign"], False)):
             self.assertEqual(unix.builds_ce_tools(cartridges, None), wanted)
             self.assertFalse(unix.builds_ce_tools(cartridges, Path("ce-tools")))
+        # (the maps on the SD card: when Halo PC's are among them)
+        self.assertFalse(unix.builds_ce_tools(["sd_maps"], None))
+        self.assertTrue(unix.builds_ce_tools(["sd_maps"], None, Path("Halo/maps")))
 
     def test_cmake_and_ninja_of_this_pythons_venv_are_found(self):
         folder = self.root / "venv" / "bin"
@@ -583,6 +586,7 @@ class UnixBuilderTests(unittest.TestCase):
         self.assertNotIn("--pc-expansion", unix.rombuilder_command(arguments(self.root), self.root / "work"))
         command = unix.rombuilder_command(arguments(self.root, pc_expansion=True, pc_source=Path("Halo/maps")), self.root / "work")
         self.assertEqual(command[8:], ["--pc-expansion", "--pc-source", str(Path("Halo/maps").resolve())])
+        self.assertEqual(unix.rombuilder_command(arguments(self.root, sd_maps=True), self.root / "work")[8:], ["--sd-maps"])
 
     def built(self, rombuilder, tools=None):
         """build() with stubbed tools and ROM builder: (its result, what the ROM builder saw)"""

@@ -25,6 +25,11 @@ PC with a SummerCart64.
     python3 -m tools.n64.rombuilder <Xbox maps> -o <folder> --pc-expansion
         --pc-source <retail PC ISO or Maps folder> [--ce-tools <Invader's tools and ogg2wav>]
 
+    # one ROM and a folder with a file for each map, for a flash cart's SD
+    # card: the 13 Xbox maps, and Halo PC's six when --pc-source is given:
+    python3 -m tools.n64.rombuilder <Xbox maps> -o <folder> --sd-maps
+        [--pc-source <retail PC ISO or Maps folder> [--ce-tools <folder>]]
+
     # a cartridge of Halo: Custom Edition maps (also requires Xbox data):
     python3 -m tools.n64.rombuilder <Xbox maps> -o <folder> --custom-edition
         <CE map or .zip of one>... [--ce-tools <Invader's tools and ogg2wav>]
@@ -42,6 +47,7 @@ log file.
 
 import argparse
 import ctypes
+import filecmp
 import gc
 import json
 import os
@@ -63,6 +69,8 @@ CARTRIDGES = {
     "campaign": {"rom": "halo-campaign.z64", "elf": "campaign"},
     "pc_expansion": {"rom": "halo-pc-expansion.z64", "elf": "pc-expansion"},
     "custom": {"rom": "halo-custom-edition.z64", "elf": "custom"},
+    # (one ROM whose maps are files for a flash cart's SD card: map_pack.py)
+    "sd_maps": {"rom": "halo-sd.z64", "elf": "map-packs"},
     # (Halo 64 Online: the multiplayer cartridge's files, its own program)
     "online": {"rom": "halo-online.z64", "elf": "online"},
 }
@@ -73,6 +81,9 @@ CARTRIDGES = {
 # are converted at a time
 WEIGHTS = {"disc": 2, "map": 10, "campaign map": 60, "ce map": 20, "pc maps": 10, "compress": 1, "ui": 6, "music": 4,
            "sounds": 2, "pack": 2, "rom": 1, "online kit": 3}
+# the folder of the maps' files, beside halo-sd.z64 and at the top of the SD
+# card (n64_pack_card.c)
+SD_FOLDER = "HALO64"
 # Halo 64 Online's folder for a PC with a SummerCart64, beside the ROMs
 ONLINE_FOLDER = "Halo64Online"
 # the most Custom Edition maps a cartridge takes (n64_menu.c CUSTOM_MAP_LIMIT)
@@ -168,7 +179,8 @@ def elf_files(cartridge):
         folder = root / "elf" / CARTRIDGES[cartridge]["elf"]
     else:
         folder = REPO / "build" / "n64" / ({"campaign": "campaign", "pc_expansion": "pc-expansion",
-                                            "custom": "custom", "online": "online"}.get(cartridge, ""))
+                                            "custom": "custom", "online": "online",
+                                            "sd_maps": "map-packs"}.get(cartridge, ""))
     return folder / "halo.elf.stripped", folder / "halo.elf.sym"
 
 
@@ -536,7 +548,14 @@ class RomBuilder:
             return [m["name"] for m in self.custom]
         if cartridge in ("campaign", "pc_expansion"):
             return list(self.config[cartridge]["maps"])
+        if self.with_pc(cartridge):
+            from .pc_input import PC_MAPS
+            return [*self.config["maps"], *PC_MAPS]
         return list(self.config["maps"])
+
+    def with_pc(self, cartridge):
+        """has the cartridge Halo PC's maps? (sd_maps: when their data is given)"""
+        return cartridge == "pc_expansion" or cartridge == "sd_maps" and self.pc_source is not None
 
     def needed_maps(self):
         """the Xbox maps this build reads"""
@@ -547,12 +566,12 @@ class RomBuilder:
             # (the custom cartridge's: the multiplayer maps' tags stand in
             # for Custom Edition's shared ones, ce_prepare.py)
             names.update(self.config["maps"] if cartridge == "custom" else self.maps_for(cartridge))
-            if cartridge == "pc_expansion":
+            if self.with_pc(cartridge):
                 # (its own of Halo PC's come from the PC data; the PC maps'
                 # HUD images from the Xbox map pc_prepare.py names)
                 names -= set(PC_MAPS)
                 names.add(XBOX_HUD_SOURCE)
-            if cartridge in ("multiplayer", "pc_expansion", "custom", "online"):
+            if cartridge != "campaign":
                 # (Firefight's Covenant come from a30, convert.py)
                 names.add("a30")
         return sorted(names)
@@ -565,10 +584,12 @@ class RomBuilder:
         # (every cartridge's maps are compressed: compress_map.py)
         if not Path(tool("mkasset")).is_file():
             raise BuildError("compressing the maps needs libdragon's mkasset tool; include it in N64_TOOLS")
-        if "pc_expansion" in self.cartridges:
+        if "sd_maps" in self.cartridges and "map_packs" not in self.config:
+            raise BuildError("this builder cannot put the maps on an SD card")
+        if any(self.with_pc(c) for c in self.cartridges):
             if not self.pc_source:
                 raise BuildError("the PC Expansion cartridge also needs your Halo PC retail disc image or installed maps folder")
-            if "pc_expansion" not in self.config:
+            if "pc_expansion" in self.cartridges and "pc_expansion" not in self.config:
                 raise BuildError("this builder has no PC Expansion cartridge")
             from .invader_tools import find_tools
             from .pc_input import PCMapSource, PC_MAPS
@@ -648,10 +669,12 @@ class RomBuilder:
             maps = self.maps_for(cartridge) if cartridge != "custom" else self.custom_inputs
             if cartridge == "custom":
                 self.total += len(maps) * WEIGHTS["ce map"]
-            if cartridge == "pc_expansion":
-                self.total += WEIGHTS["pc maps"]
             self.total += len(maps) * (WEIGHTS["campaign map" if cartridge == "campaign" else "map"] + WEIGHTS["compress"])
             self.total += WEIGHTS["ui"] + WEIGHTS["music"] + WEIGHTS["sounds"] + WEIGHTS["pack"] + WEIGHTS["rom"]
+        if any(self.with_pc(c) for c in self.cartridges):
+            self.total += WEIGHTS["pc maps"]
+        if "sd_maps" in self.cartridges:
+            self.total += WEIGHTS["pack"]
         if "online" in self.cartridges:
             self.total += WEIGHTS["online kit"]
         if self.source.disc:
@@ -667,7 +690,7 @@ class RomBuilder:
         self.receipts.mkdir(parents=True)
         try:
             maps = self.provide_maps()
-            if "pc_expansion" in self.cartridges:
+            if any(self.with_pc(c) for c in self.cartridges):
                 self.prepare_pc(maps)
             if "custom" in self.cartridges:
                 self.prepare_custom(maps)
@@ -987,7 +1010,7 @@ class RomBuilder:
         for path in fsdir.iterdir():
             if path.is_file():
                 path.unlink()
-        label = {"campaign": "the campaign", "pc_expansion": "PC Expansion",
+        label = {"campaign": "the campaign", "pc_expansion": "PC Expansion", "sd_maps": "maps on the SD card",
                  "custom": "Custom Edition"}.get(cartridge, "multiplayer")
         weight = WEIGHTS["campaign map" if cartridge == "campaign" else "map"]
         # the maps, a few at a time
@@ -1000,7 +1023,7 @@ class RomBuilder:
                 arguments.append("--campaign")
             elif cartridge == "custom":
                 arguments.append("--custom")
-            elif cartridge == "pc_expansion":
+            elif self.with_pc(cartridge):
                 arguments += ["--pc-expansion", "--pc-maps", str(self.pc_maps)]
             tasks.append((f"Converting {name} ({label})", "convert", arguments, weight))
         self.run_parallel(tasks)
@@ -1018,7 +1041,7 @@ class RomBuilder:
         carnage = [] if cartridge == "campaign" else ["--carnage"]
         self.run_worker(f"Converting the menu ({label})", "ui", [str(maps / "ui.map"), "--filesystem", str(fsdir),
                                                                  "--emblem", str(screen_cheat_emblem()), *carnage])
-        if cartridge == "pc_expansion":
+        if self.with_pc(cartridge):
             self.run_worker("Adding the PC map thumbnails", "pc_thumbnails",
                             ["--bitmap", str(self.pc_bitmap), "--output", str(fsdir / "ui")])
         self.step(WEIGHTS["ui"], f"Menu converted ({label})")
@@ -1061,14 +1084,14 @@ class RomBuilder:
         self.step(WEIGHTS["sounds"], f"Sounds packed ({label})")
         # Derive decal pixels from the selected legal maps; the paint mask's
         # outline is project-original art, packaged separately from Halo data.
-        paint_map = self.pc_maps / "timberland.map" if cartridge == "pc_expansion" else maps / "a30.map"
+        paint_map = self.pc_maps / "timberland.map" if self.with_pc(cartridge) else maps / "a30.map"
         root = payload_root()
         paint_art = root / "art" / "paint-splatter-original.png" if root else REPO / "assets" / "paintball" / "paint-splatter-original.png"
         self.run_worker(f"Preparing paint ({label})", "paint_masks",
                         ["--map", str(paint_map), "--output", str(fsdir / "paint" / "masks.i4"), "--art", str(paint_art)])
         decal_maps = [str(self.source_folder(cartridge, n, maps) / f"{n}.map") for n in names]
         decal_args = ["--maps", *decal_maps, "--output", str(fsdir / "decals" / "materials.bank")]
-        if cartridge == "pc_expansion":
+        if self.with_pc(cartridge):
             decal_args += ["--pc-expansion", "--pc-maps", str(self.pc_maps)]
         elif cartridge == "campaign":
             decal_args += ["--campaign"]
@@ -1076,13 +1099,19 @@ class RomBuilder:
         # the cartridge's file system
         self.run_worker(f"Tidying the files ({label})", "prune", [str(fsdir), *names, "ui"])
         packed_fs = fsdir
-        if cartridge == "pc_expansion":
+        if self.with_pc(cartridge):
             # (a new folder for each choice of maps: fx_pool.py takes no other tree's)
             packed_fs = variant / f"packed-filesystem-{len(names)}"
             self.run_worker("Sharing exact PC effect records", "fx_pool",
                             ["--filesystem", str(fsdir), "--output", str(packed_fs), "--maps", *names])
             manifest = packed_fs.with_name(packed_fs.name + ".fx-pool.json")
             shutil.copy2(manifest, self.receipts / "pc-fx-pool.json")
+        if cartridge == "sd_maps":
+            sd = variant / "sd"
+            self.run_worker(f"Making the maps' files ({label})", "map_pack",
+                            [str(packed_fs), str(sd), "--mkdfs", tool("mkdfs")])
+            packed_fs = sd / "fs"
+            self.step(WEIGHTS["pack"], f"The maps' files made ({label})")
         # The pooled tree is already final; do not prune or modify it here
         # (only the modules' files are added: the program's modules and HUD
         # STYLE 64's textures, which no effect record names).
@@ -1093,7 +1122,31 @@ class RomBuilder:
         if cartridge == "multiplayer":
             self.multiplayer_dfs = dfs
             self.multiplayer_fs = packed_fs
-        return self.make_rom(rom_cartridge or cartridge, dfs, "online" if rom_cartridge == "online" else label)
+        rom = self.make_rom(rom_cartridge or cartridge, dfs, "online" if rom_cartridge == "online" else label)
+        if cartridge == "sd_maps":
+            self.write_sd_folder(variant / "sd" / SD_FOLDER)
+        return rom
+
+    def write_sd_folder(self, made):
+        """the maps' files beside their ROM. A map's file of an earlier build
+        that this one has not goes: the ROM would not take it"""
+        from .pc_input import PC_MAPS
+        folder = self.output / SD_FOLDER
+        folder.mkdir(exist_ok=True)
+        files = sorted(made.glob("*.h64"))
+        for name in {*self.config["maps"], *PC_MAPS} - {f.stem for f in files}:
+            (folder / f"{name}.h64").unlink(missing_ok=True)
+        for f in files:
+            self.check_cancel()
+            target = folder / f.name
+            shutil.copyfile(f, target)
+            if not filecmp.cmp(f, target, shallow=False):
+                raise self.cut_short(target, target.name)
+        size = sum(f.stat().st_size for f in files)
+        self.log(f"{folder}: {len(files)} maps, {size / (1 << 20):.1f} MB")
+        self.notes.append(f"Copy {CARTRIDGES['sd_maps']['rom']} and the folder {SD_FOLDER} to the SD card together; {SD_FOLDER} "
+                          "goes to the top of the card, not into another folder. Copy both again after each new build. It "
+                          "was tried on a SummerCart64 only")
 
     def add_loading_image(self, fsdir):
         """the loading screen's image (rom:/ui/loading.bin), from the game's
@@ -1130,7 +1183,7 @@ class RomBuilder:
     def make_rom(self, cartridge, dfs, label):
         """the ROM: the cartridge's program, its symbols, (HUD STYLE 64) the
         program's symbols for the module, the files"""
-        config = self.config[cartridge] if cartridge in ("campaign", "pc_expansion", "custom", "online") else self.config
+        config = self.config.get("map_packs" if cartridge == "sd_maps" else cartridge, self.config)
         elf, symbols = elf_files(cartridge)
         files = module_files(cartridge)
         extra = [str(files[1])] if files else []
@@ -1162,7 +1215,7 @@ class RomBuilder:
         """the folder a cartridge's map is converted from"""
         if cartridge == "custom":
             return self.custom_folder
-        if cartridge == "pc_expansion" and name not in self.config["maps"]:
+        if self.with_pc(cartridge) and name not in self.config["maps"]:
             return self.pc_maps
         return maps
 
@@ -1360,7 +1413,7 @@ def run_worker(arguments):
     import importlib
     import traceback
     allowed = {"convert", "ui", "music", "soundbank", "prune", "pc_prepare", "pc_thumbnails", "paint_masks", "decal_bank",
-               "compress_map", "fx_pool", "ce_prepare"}
+               "compress_map", "fx_pool", "ce_prepare", "map_pack"}
     if module not in allowed:
         print(f"no such converter: {module}")
         return 2
@@ -1398,8 +1451,11 @@ def main():
     parser.add_argument("--online", action="store_true", help="Halo 64 Online's cartridge (halo-online.z64)")
     parser.add_argument("--pc-expansion", action="store_true",
                         help="a cartridge of Halo PC's six maps and as many of the Xbox maps as fit beside them")
+    parser.add_argument("--sd-maps", action="store_true",
+                        help="one ROM (halo-sd.z64) and the folder HALO64 with a file for each map, for a flash cart's SD "
+                        "card: the 13 Xbox maps, and Halo PC's six with --pc-source (tried on a SummerCart64 only)")
     parser.add_argument("--pc-source", type=Path, help="your PC retail ISO or installed maps folder (the PC Expansion cartridge; "
-                        "the Custom Edition cartridge's shared bitmaps that no Xbox map has)")
+                        "--sd-maps; the Custom Edition cartridge's shared bitmaps that no Xbox map has)")
     parser.add_argument("--custom-edition", type=Path, nargs="+", metavar="MAP",
                         help="a cartridge of these Halo Custom Edition maps (.map, or .zip files of them)")
     parser.add_argument("--ce-tools", type=Path,
@@ -1409,7 +1465,7 @@ def main():
     parser.add_argument("--work", type=Path)
     parser.add_argument("--font", type=Path)
     args = parser.parse_args()
-    cartridges = [c for c in ("multiplayer", "campaign", "pc_expansion", "online") if getattr(args, c)]
+    cartridges = [c for c in ("multiplayer", "campaign", "pc_expansion", "sd_maps", "online") if getattr(args, c)]
     if args.custom_edition:
         cartridges.append("custom")
     cartridges = cartridges or ["multiplayer", "campaign"]
