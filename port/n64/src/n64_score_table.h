@@ -96,15 +96,19 @@ struct n64_table
 /* the view's table, after its HUD (n64_render_game.c): the current view's
 (render.local_player_index; NONE: the one view after the game) */
 void n64_game_engine_score_table(void);
+/* a number for what the carnage report shows, the same as long as that rests;
+0 while it changes (n64_hud_rest) */
+long n64_game_engine_report_shown(void);
 /* the ending table drawn in the current view (n64_hud_game.c): its title
 (none: NULL), the view's own player (NONE: none), its opacity; the view's
 layout kept in the table */
 void n64_hud_score_table(struct n64_table *table, const char *title, long view_player_index, float alpha);
 /* the carnage report (n64_hud_game.c: its module's, n64_report.c): its module
-in memory before the view records its HUD (n64_render_game.c); drawn, its
-prompt's opacity, its layout kept in the table; its module and header picture
-given back (with the map: game_engine.c) */
+in memory before the view records its HUD (n64_render_game.c), and whether
+that is settled; drawn, its prompt's opacity, its layout kept in the table; its
+module and header picture given back (with the map: game_engine.c) */
 void n64_hud_carnage_prepare(void);
+int n64_hud_carnage_settled(void);
 void n64_hud_carnage_report(struct n64_table *table, float prompt_alpha);
 void n64_hud_carnage_release(void);
 

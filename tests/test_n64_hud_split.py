@@ -117,7 +117,8 @@ int n64_heap_has_pieces(unsigned long first, int count, unsigned long each)
 }
 int n64_projectiles_give_back(void) { given_back++; return n64_hud_give_back_spare(); }
 int n64_render_push_out_for_hud(unsigned long a, int b, unsigned long c) { pushed_out++; return 0; }
-int n64_render_make_room(unsigned long a, int b) { return 1; }
+static int room_asked;
+int n64_render_make_room(unsigned long a, int b) { return room_asked++, heap_free > 0; }
 unsigned long n64_uncached_reserve_bytes(void) { return N64_UNCACHED_RESERVE; }
 unsigned long n64_uncached_taken(void) { return 0; }
 int n64_uncached_reserve_missing(void) { return 0; }
@@ -146,7 +147,7 @@ void *memalign(size_t alignment, size_t size)
 }
 /* (a recording that only loads a texture, n64_hud.c uploads: the sprite) */
 /* (a frame without a world; the blocks made) */
-static int blank, made;
+static int blank, made, begun;
 int n64_render_is_blank(void) { return blank; }
 rspq_block_t *rspq_block_end(void)
 {
@@ -401,13 +402,30 @@ int main(void)
 	view(0, IMAGE, 0, 32), say("a needed one in its room");
 	printf("needed %s, old %s\n", hud.sprites[NEEDED] ? "loaded" : "out", hud.sprites[OLD] ? "kept" : "gone");
 #endif
-	/* a view recorded; three frames without a world; a view again */
+	/* a view recorded; frames without a world, by what they show (0: it changes); a view again */
 	start(1, all, all);
-	for (int k = 0; k < 5; k++)
+	static const int shown[] = {-1, 0, 0, 5, 5, 5, 6, 6, 0, 0, 7, 7, 7, -1, 7, 7, -1};
+	for (int k = 0; k < sizeof(shown) / sizeof(shown[0]); k++)
 	{
-		blank = k > 0 && k < 4, made = 0, drawn = -1;
-		view(0, -1, 0, 32);
-		printf("blank %d: drawn %d, recorded %d, kept %d\n", blank, drawn, made > 0, hud.recordings[0] != NULL);
+		blank = shown[k] >= 0, made = 0, drawn = -1, uploaded = -1;
+		n64_hud_rest(shown[k] > 0 ? shown[k] : 0);
+#if HUD_PACKING
+		/* (what a player's view left for its next frame is not the report's) */
+		if (k == 2)
+			hud.live_next[0] = 1;
+#endif
+		hud.view_frames[0] = 0, begun = n64_hud_begin(0, 0, 0, 320, 240);
+		if (begun)
+			quad(0, 32);
+		n64_hud_end();
+		printf("shown %d: made %d, recorded %d, kept %d\n", shown[k], begun, made > 0, hud.recordings[0] != NULL);
+	}
+	/* no room for a recording: drawn as it goes, asked for once */
+	heap_free = 0, blank = 1, room_asked = 0;
+	for (int k = 0; k < 3; k++)
+	{
+		n64_hud_rest(9), begun = n64_hud_begin(0, 0, 0, 320, 240), n64_hud_end();
+		printf("no room: made %d, kept %d, asked %d\n", begun, hud.recordings[0] != NULL, room_asked);
 	}
 	return 0;
 }
@@ -525,13 +543,17 @@ class SplitTest(unittest.TestCase):
             with self.subTest(build):
                 self.assertIn("drawn 0, 32 texels on 32 pixels; second out, others 1;", said)
 
-    def test_a_frame_without_a_world_is_not_recorded(self):
-        """the carnage report: drawn as it goes, and the last view's recording let go"""
+    def test_a_frame_without_a_world_is_recorded_once(self):
+        """the carnage report: recorded once for all that it shows, and shown again as long as it rests; drawn as it
+        goes while it changes, and where a recording has no room; the last view's recording let go"""
         for build, lines in self.lines.items():
             with self.subTest(build):
-                self.assertEqual([line for line in lines if line.startswith("blank")],
-                                 ["blank 0: drawn 0, recorded 1, kept 1"] + ["blank 1: drawn 0, recorded 0, kept 0"] * 3 +
-                                 ["blank 0: drawn 0, recorded 1, kept 1"])
+                new, again, goes = "made 1, recorded 1, kept 1", "made 0, recorded 0, kept 1", "made 1, recorded 0, kept 0"
+                self.assertEqual([line for line in lines if line.startswith("shown")], [f"shown {n}: {what}" for n, what in (
+                    (-1, new), (0, goes), (0, goes), (5, new), (5, again), (5, again), (6, new), (6, again), (0, goes),
+                    (0, goes), (7, new), (7, again), (7, again), (-1, new), (7, new), (7, again), (-1, new))])
+                self.assertEqual([line for line in lines if line.startswith("no room")],
+                                 [f"no room: made 1, kept 0, asked 1"] * 3)
 
     def test_a_full_arena(self):
         """the packed HUD: the second sprite takes none of the arena, is no critical one, and is the first to go"""

@@ -2057,6 +2057,7 @@ void render_frame(
 			/* (no world, no first person, and a view without a player has no
 			HUD of the game's, in either HUD STYLE: the report alone) */
 			n64_hud_carnage_prepare();
+			n64_hud_rest(n64_game_engine_report_shown());
 			if (n64_hud_begin(window_index, view.x0, view.y0, view.x1, view.y1))
 				n64_game_engine_score_table();
 			n64_hud_end();

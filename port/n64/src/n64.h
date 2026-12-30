@@ -549,6 +549,9 @@ marks then (the game draws nothing else of the world in such a view).
 Set before the frame begins; the frame's end clears it */
 void n64_render_set_blank(int blank);
 int n64_render_is_blank(void);
+/* what such a frame's view shows, before n64_hud_begin (n64_hud.c): a number,
+the same as long as that rests, 0 while it changes */
+void n64_hud_rest(long shown);
 /* before n64_render_view: the next view's w normalisation from this depth
 range (world units, near + far) instead of its planes' (the title's scene,
 n64_menu.c) */

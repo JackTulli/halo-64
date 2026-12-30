@@ -1,7 +1,8 @@
 """The postgame carnage report and what goes with it at a game's end, built for this computer from the port's own
 source, without retail data: the report's layout (every text inside the screen's HUD INSET, the headings kept for 2 to
 16 players, no cell over the next, the rows, the rule and the prompt apart, the header over the first row's ink); its
-module, which loads before the report records its HUD and leaves nothing behind game after game; the sound's fade to
+module, which loads before the report records its HUD and leaves nothing behind game after game; the one recording of all
+that it shows, kept as long as that rests; the sound's fade to
 Halo's gains and back; the header pictures that the converter writes."""
 import re
 import subprocess
@@ -19,6 +20,8 @@ from tools.n64 import rombuilder, ui
 ROOT = Path(__file__).resolve().parents[1]
 REPORT, GAME, TABLE, RENDER = ((ROOT / "port/n64" / name).read_text(encoding="utf-8")
                        for name in ("game/n64_report.c", "game/n64_hud_game.c", "src/n64_score_table.h", "game/n64_render_game.c"))
+
+ENGINE = (ROOT / "source/game/game_engine.c").read_text(encoding="latin-1")
 
 
 def without_includes(source):
@@ -313,8 +316,25 @@ ENDS = r"""
 typedef struct { int x0, y0, x1, y1; } view_t;
 static struct n64_table table = { 2 };
 static float alpha;
-static int n64_hud_begin(int view, int x0, int y0, int x1, int y1) { EXPECT(!recording); return recording = 1; }
-static void n64_hud_end(void) { recording = 0; }
+/* (what the view is said to show, and as the HUD keeps it: a recording for as long as that stays) */
+static long shown, kept;
+static int again;
+static void n64_hud_rest(long now) { shown = now; }
+static long n64_game_engine_report_shown(void) { return n64_hud_carnage_settled() ? 1 + (alpha > 0) : 0; }
+static int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
+{
+	EXPECT(!recording);
+	if (shown && shown == kept && recordings)
+		return again++, 0;
+	kept = shown, recordings = shown != 0;
+	return recording = 1;
+}
+static void n64_hud_end(void)
+{
+	/* (recorded for good only with the report or the table in it) */
+	EXPECT(!recording || !shown || reports + tables);
+	recording = 0;
+}
 static void n64_game_engine_score_table(void) { n64_hud_carnage_report(&table, alpha); }
 /* the view's part of the program's frame (n64_render_game.c), up to the world's objects */
 static void view_frame(int report_frame)
@@ -331,7 +351,7 @@ static int end(long free_bytes, int spare_bytes, long model_bytes, int frames)
 {
 	int black = 0;
 
-	heap = free_bytes, spare = spare_bytes, recordings = 4, reports = tables = prompts = 0;
+	heap = free_bytes, spare = spare_bytes, recordings = 4, reports = tables = prompts = again = kept = 0;
 	for (int i = 0; i < 4; i++)
 		models[i].bytes = model_bytes, models[i].drawn = frame;
 	for (int i = 0; i < frames; i++)
@@ -340,45 +360,84 @@ static int end(long free_bytes, int spare_bytes, long model_bytes, int frames)
 		/* (the prompt is up at the last frame) */
 		alpha = i == frames - 1;
 		view_frame(1);
-		EXPECT(!spare && !recordings && !recording);
+		EXPECT(!spare && !recording);
 		black += reports + tables == 0;
 	}
-	EXPECT(reports + tables == frames - black && !(reports && tables) && prompts == !!tables);
+	/* (drawn twice, without the prompt and with it, and shown again in all other frames) */
+	EXPECT(reports + tables == 2 && again == frames - black - 2 && !(reports && tables) && prompts == !!tables);
 	return black;
 }
 
 int main(void)
 {
 	/* room: the report from its first frame, its picture too */
-	EXPECT(end(400 * 1024, 0, 0, 100) == 0 && reports == 100 && pictures);
+	EXPECT(end(400 * 1024, 0, 0, 100) == 0 && reports == 2 && pictures);
 	n64_hud_carnage_release();
-	EXPECT(heap == 400 * 1024 && !modules);
+	EXPECT(heap == 400 * 1024 && !modules && !recordings);
 	/* 66 KB free and 12 KB of the HUD's spare: given back first */
-	EXPECT(end(66 * 1024, 12 * 1024, 0, 100) == 0 && reports == 100);
+	EXPECT(end(66 * 1024, 12 * 1024, 0, 100) == 0 && reports == 2);
 	n64_hud_carnage_release();
 	EXPECT(heap == 78 * 1024);
 	/* a full heap, its models drawn in the frames before: the screen black for three frames, then the report and its
 	picture */
-	EXPECT(end(10 * 1024, 0, 30 * 1024, 100) == 3 && reports == 97 && pictures);
+	EXPECT(end(10 * 1024, 0, 30 * 1024, 100) == 3 && reports == 2 && pictures);
 	n64_hud_carnage_release();
 	/* room for the module alone: at the last try, and no picture */
-	EXPECT(end(20 * 1024, 0, 0, 100) == 7 && reports == 93 && !pictures);
+	EXPECT(end(20 * 1024, 0, 0, 100) == 7 && reports == 2 && !pictures);
 	n64_hud_carnage_release();
 	/* no room at all, or no file: the ending table, soon, and the prompt in words */
-	EXPECT(end(5 * 1024, 0, 0, 100) == 7 && tables == 93);
+	EXPECT(end(5 * 1024, 0, 0, 100) == 7 && tables == 2);
 	n64_hud_carnage_release();
 	file = 0;
-	EXPECT(end(400 * 1024, 0, 0, 100) == 7 && tables == 93);
+	EXPECT(end(400 * 1024, 0, 0, 100) == 7 && tables == 2);
 	n64_hud_carnage_release();
 	file = 1;
 	/* ten games: each one's report, nothing kept; a map without a report gives back nothing */
 	for (int i = 0; i < 10; i++)
 	{
-		EXPECT(end(200 * 1024, 0, 0, 30) == 0 && reports == 30 && modules == 1);
+		EXPECT(end(200 * 1024, 0, 0, 30) == 0 && reports == 2 && modules == 1);
 		n64_hud_carnage_release();
 		n64_hud_carnage_release();
-		EXPECT(heap == 200 * 1024 && !modules && !pictures);
+		EXPECT(heap == 200 * 1024 && !modules && !pictures && !recordings);
 	}
+	return 0;
+}
+"""
+
+# what the report shows, in one number (game_engine.c), over the end's states: two players, a score each
+SHOWN = r"""
+#define PIN(value, low, high) ((value) < (low) ? (low) : (value) > (high) ? (high) : (value))
+typedef float real;
+static struct { long postgame_state; real postgame_progress; } game_engine_globals;
+static void *game_engine = &game_engine_globals;
+static long scores[2] = { 3, 5 };
+static int settled = 1;
+static int n64_hud_carnage_settled(void) { return settled; }
+static long n64_table_signature(void) { return scores[0] * 31 + scores[1]; }
+FUNCTIONS
+static long at(long state, real progress)
+{
+	game_engine_globals.postgame_state = state, game_engine_globals.postgame_progress = progress;
+	return n64_game_engine_report_shown();
+}
+int main(void)
+{
+	long before = at(2, 0), after = at(3, 1);
+
+	EXPECT(before && after && before != after);
+	/* (at rest: the same; state 2 has a progress of its own) */
+	EXPECT(at(2, .5f) == before && at(2, 1) == before && at(3, 1) == after && at(3, 40) == after && at(3, 0) == before);
+	/* the prompt fades in; the module not in yet */
+	EXPECT(!at(3, .01f) && !at(3, .5f) && !at(3, .99f));
+	settled = 0;
+	EXPECT(!at(2, 0) && !at(3, 1));
+	settled = 1, scores[1]++;
+	EXPECT(at(2, 0) && at(2, 0) != before && at(3, 1) != after && at(3, 1) != at(2, 0));
+	/* (a number of 0 would say that it changes) */
+	scores[0] = scores[1] = 0;
+	EXPECT(at(2, 0) && at(3, 1) && n64_report_prompt() == 1);
+	game_engine = NULL;
+	EXPECT(!at(2, 0));
 	return 0;
 }
 """
@@ -452,12 +511,15 @@ class CarnageReport(unittest.TestCase):
 
     def test_the_standings_in_its_place_leave_room_for_the_prompt(self):
         code = program.between(GAME, "#define END_CODE", "/* ---------- the carnage report")
-        code += program.between(GAME, "END_CODE void n64_hud_carnage_report(", "END_CODE void n64_hud_carnage_release(")
+        code += program.between(GAME, "END_CODE void n64_hud_carnage_report(", "/* whether the module, or the ending table")
         self.run_program(SCREEN + TABLE + STAND_IN.replace("TABLE_CODE", code))
 
     def test_the_module_comes_before_the_recording_and_leaves_nothing(self):
         self.run_program(HEAP + program.between(GAME, "#define REPORT_ROOM", "void rasterizer_text_set_shadow_color") +
                          ENDS.replace("VIEW_FRAME", program.between(RENDER, "\t\tif (report_frame)\n", "\t\trender_objects_for_view(")))
+
+    def test_what_it_shows_is_one_number_while_it_rests(self):
+        self.run_program(SHOWN.replace("FUNCTIONS", program.functions(ENGINE, "n64_report_prompt", "n64_game_engine_report_shown")))
 
     def test_the_sound_fades_and_the_next_game_is_as_loud(self):
         names = re.search(r"enum sound_class\n\{.*?\n\};\n", (last_place.CLASSES / "sound_classes.h").read_text(), re.S).group(0)
