@@ -129,7 +129,7 @@ static const char *card_open(void)
 	case FR_OK:
 		return NULL;
 	case FR_NO_FILESYSTEM:
-		return "THE SD CARD'S FORMAT IS NOT KNOWN";
+		return "THE SD CARD MUST BE FAT32 OR EXFAT";
 	default:
 		return "THE SD CARD CANNOT BE READ";
 	}
@@ -187,7 +187,7 @@ static const char *card_parts(FIL *file)
 	case FR_OK:
 		break;
 	case FR_NOT_ENOUGH_CORE:
-		return "THE PACK IS IN TOO MANY PARTS: COPY IT AGAIN";
+		return "THE MAP'S FILE IS IN TOO MANY PIECES: COPY IT AGAIN";
 	case FR_DISK_ERR:
 		return "THE SD CARD CANNOT BE READ";
 	default:
@@ -206,7 +206,7 @@ static const char *card_parts(FIL *file)
 		at += count;
 	}
 	part_mark = (part_mark * 31 + (uint32_t)f_size(file)) | 1;
-	return at >= (f_size(file) + CARD_SECTOR - 1) / CARD_SECTOR ? NULL : "THE PACK IS NOT COMPLETE: COPY IT AGAIN";
+	return at >= (f_size(file) + CARD_SECTOR - 1) / CARD_SECTOR ? NULL : "THE MAP'S FILE IS NOT COMPLETE: COPY IT AGAIN";
 }
 
 /* a range of the file into the cart's memory: the one place that lets
@@ -425,8 +425,8 @@ static int due(const struct n64_pack_header *header, uint32_t block, int samples
 
 static const char *load_checked(int map, uint8_t *memory, void (*progress)(float))
 {
-	static const char *const states[] = { [N64_PACK_OTHER] = "THE PACK IS FOR ANOTHER VERSION OF HALO 64",
-		[N64_PACK_BAD] = "THE PACK IS DAMAGED: COPY IT AGAIN", [N64_PACK_LARGE] = "NO ROOM FOR THE PACK IN THIS CART" };
+	static const char *const states[] = { [N64_PACK_OTHER] = "THE MAP'S FILE IS FOR ANOTHER VERSION OF HALO 64",
+		[N64_PACK_BAD] = "THE MAP'S FILE IS DAMAGED: COPY IT AGAIN", [N64_PACK_LARGE] = "NO ROOM FOR THE MAP IN THIS CART" };
 	static FIL file;
 	struct n64_pack *pack = &packs->map[map];
 	uint8_t *block[2] = { memory, memory + N64_PACK_BLOCK }, *front = memory + 2 * N64_PACK_BLOCK;
@@ -457,7 +457,7 @@ static const char *load_checked(int map, uint8_t *memory, void (*progress)(float
 			break;
 		case FR_NO_FILE:
 		case FR_NO_PATH:
-			return "THE PACK IS NOT ON THE SD CARD ANY MORE";
+			return "THE MAP'S FILE IS NOT ON THE SD CARD ANY MORE";
 		default:
 			return "THE SD CARD CANNOT BE READ";
 		}
@@ -467,7 +467,7 @@ static const char *load_checked(int map, uint8_t *memory, void (*progress)(float
 		return states[state];
 	/* (the maps' home was made for the pack that was there at boot) */
 	if (header->image_bytes != pack->image_bytes)
-		return "THE PACK HAS CHANGED: SWITCH OFF AND ON";
+		return "THE MAP'S FILE HAS CHANGED: SWITCH OFF AND ON";
 	if (crc_of(crcs, header->blocks * 4) != header->crcs_crc)
 		return states[N64_PACK_BAD];
 	if (!rom && (wrong = card_parts(&file)))
@@ -562,7 +562,7 @@ static int load(struct n64_packs *program, int map, void (*progress)(float))
 		n64_menu_map_folder(map), wrong ? wrong : "loaded", (unsigned long)read_us, (unsigned long)check_us,
 		(unsigned long)TICKS_TO_US(get_ticks() - started), (unsigned long)summed, (unsigned long)again,
 		(unsigned long)gap_us, (unsigned long)dry);
-	snprintf(packs->error, sizeof(packs->error), "%s", wrong ? wrong : "THE PACK HAS NO FILES");
+	snprintf(packs->error, sizeof(packs->error), "%s", wrong ? wrong : "THE MAP'S FILE IS DAMAGED: COPY IT AGAIN");
 	return !wrong;
 }
 

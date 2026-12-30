@@ -90,7 +90,7 @@ int n64_pack_load(int map, void (*progress)(float))
 	n64_sound_unload_map();
 	n64_packs->loaded = -1;
 	n64_romfs_mount(N64_ROMFS_PACK, 0);
-	strcpy(n64_packs->error, "NOT ENOUGH MEMORY TO READ THE PACK");
+	strcpy(n64_packs->error, "NOT ENOUGH MEMORY TO READ THE MAP'S FILE");
 	entries = module_load(&module);
 	if (entries && entries->load(n64_packs, map, progress) && n64_romfs_mount(N64_ROMFS_PACK, n64_packs->data))
 		n64_packs->loaded = map;
