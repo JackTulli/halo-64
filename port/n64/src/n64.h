@@ -980,6 +980,16 @@ void n64_particles_statistics(unsigned long *spawned, unsigned long *drawn, unsi
 /* the view's 3D done (n64_render_game.c, after the first-person weapon):
 its particles drawn */
 void n64_render_view_particles(void);
+/* a local player hurt by fire (source/objects/damage.c): the orange edge of
+their view (n64_burn.c), a frame of dt seconds of it, and it drawn in the view's
+rectangle (n64_render_view_particles) */
+void n64_burn_hit(int local_player);
+void n64_burn_keep(int local_player);
+void n64_burn_reset(void);
+void n64_burn_update(float dt);
+void n64_burn_edge_draw(int local_player, int x0, int y0, int x1, int y1);
+/* the RDP's mode, texture and colour were set by others */
+void n64_render_forget_modes(void);
 
 /* ---------- Halo's fonts (n64_font.c): rom:/fonts/<name>.* from
 tools/n64/ui.py (large, small, interstate) */

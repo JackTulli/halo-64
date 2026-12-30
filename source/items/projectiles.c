@@ -861,6 +861,9 @@ boolean projectile_update(
 			extern void n64_flame_trail(const float *, const float *);
 			n64_flame_trail((const float *)&projectile->object.position,
 				(const float *)&projectile->object.translational_velocity);
+			/* (it sticks to somebody: they burn until it goes out) */
+			if (projectile->object.parent_object_index != NONE)
+				n64_unit_burns(projectile->object.parent_object_index, FALSE);
 		}
 	}
 #endif

@@ -133,6 +133,7 @@ symbols in this file:
 #include "scenario/scenario.h"
 #ifdef HALO_N64
 #include "../../port/n64/game/n64_screen_cheat_module.h"
+#include "../../port/n64/src/n64.h"
 #endif
 #include "tag_files/tag_files.h"
 #include "text/draw_string.h"
@@ -1416,6 +1417,47 @@ static void object_damage_body(
 	return;
 }
 
+#ifdef HALO_N64
+/* whether a damage effect is fire's. Its category alone does not say it: the
+PC version's fuel rod has the flame's too. The colour of the screen flash that
+Halo's data asks for does: red more than green for every fire, green for the
+fuel rod (all the Xbox and PC maps, 24 Custom Edition maps) */
+boolean n64_damage_is_fire(
+	long definition_index)
+{
+	struct damage_effect_definition const *definition = damage_effect_definition_get(definition_index);
+
+	return definition->damage.category == _damage_category_flame &&
+		definition->screen_flash.screen_flash_color.red > definition->screen_flash.screen_flash_color.green;
+}
+
+/* a player's own unit burns: fire took something from it, or a flame of the
+PC version's still sticks to it (which only keeps the edge that a loss began:
+a team mate's flame that takes nothing shows none) */
+void n64_unit_burns(
+	long object_index,
+	boolean hurt)
+{
+	struct unit_datum *unit = unit_try_and_get(object_index);
+
+	if (unit && unit->unit.player_index != NONE)
+	{
+		struct player_datum *player = player_get(unit->unit.player_index);
+
+		/* (not a body that its player has left) */
+		if (player->unit_index == object_index)
+		{
+			if (hurt)
+				n64_burn_hit(player->local_player_index);
+			else
+				n64_burn_keep(player->local_player_index);
+		}
+	}
+
+	return;
+}
+#endif
+
 void object_cause_damage(
 	struct damage_data *damage,
 	long object_index,
@@ -1446,6 +1488,9 @@ void object_cause_damage(
 	short body_part;
 	short object_number;
 	long damaged_object_indices[16];
+#ifdef HALO_N64
+	real n64_vitality;
+#endif
 
 #ifdef HALO_LINUX
 	/* the distributed netcode (port/linux/NETCODE.md): the host deals
@@ -1678,6 +1723,9 @@ void object_cause_damage(
 			body_damage_multiplier = 0.f;
 			being_damaged_flags = 0;
 			body_part = NONE;
+#ifdef HALO_N64
+			n64_vitality = current_object->object.shield_vitality + current_object->object.body_vitality;
+#endif
 
 			if (collision_model_index != NONE)
 			{
@@ -1859,6 +1907,14 @@ void object_cause_damage(
 					material_effect_recorded = TRUE;
 				}
 			}
+#ifdef HALO_N64
+			/* (fire that took something from a player: the edge of their view) */
+			if (current_object->object.shield_vitality + current_object->object.body_vitality < n64_vitality &&
+				n64_damage_is_fire(damage->definition_index))
+			{
+				n64_unit_burns(current_object_index, TRUE);
+			}
+#endif
 
 			object_damage_aftermath(
 				current_object_index,

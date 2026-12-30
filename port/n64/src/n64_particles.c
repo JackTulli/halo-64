@@ -354,6 +354,7 @@ FLAME_END_RADIUS of that place; the explosion has no picture of its own
 them a second keep one fire a shooter there, that does not pulse with them
 (n64_burn.h) and is gone soon after the last. Visual only. */
 static struct n64_flame_ends flame_ends;
+/* (the players' edges wait for it too: n64_burn.c) */
 struct n64_burn_gate n64_burn_gate;
 
 /* a flame ended in the air: stream its shooter */
@@ -378,6 +379,7 @@ static void burns_reset(void)
 {
 	flame_ends.count = 0;
 	n64_burn_gate_clear(&n64_burn_gate);
+	n64_burn_reset();
 }
 
 void n64_particles_set_enhanced(int on) { enhanced_fx = !!on; }
@@ -906,6 +908,7 @@ void n64_particles_update(float dt)
 	}
 	if (flame_ends.count || n64_burn_gate.wants || n64_burn_gate.apart > 0.f)
 		flame_ends_update(dt);
+	n64_burn_update(dt);
 	/* (a shield pop's pictures given back once no pop particle is left: below) */
 	if (!fx.live)
 		pop_pictures_release();
