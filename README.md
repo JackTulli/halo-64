@@ -301,7 +301,7 @@ What you need:
 
 In the ROM Builder, tick **PC Expansion** and choose that folder. On macOS
 and Linux, add `--pc-expansion --pc-source <MAPS folder>` to the command.
-The builder first makes the PC maps Xbox maps (PREPARE_TIME), then the
+The builder first makes the PC maps Xbox maps (about 3 minutes), then the
 cartridge. If your maps' ROM would still pass 64 MB, it leaves out the last
 of the Xbox maps and says which.
 

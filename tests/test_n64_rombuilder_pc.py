@@ -561,6 +561,10 @@ class BuilderTests(unittest.TestCase):
                 self.assertEqual(len(copied), 1)
                 self.assertTrue(0 < copied[0] < 0.05, copied)
                 self.assertEqual(reports[-1][0], 1.0)
+        # (the smallest build: Custom Edition's cartridge with one map)
+        w = rb.WEIGHTS
+        one = w["ce map"] + w["map"] + w["compress"] + w["ui"] + w["music"] + w["sounds"] + w["pack"] + w["rom"]
+        self.assertLess(w["disc"] / (w["disc"] + one), 0.05)
 
     def test_real_tk_source_gui_constructs_and_toggles_optional_panel(self):
         import tkinter as tk

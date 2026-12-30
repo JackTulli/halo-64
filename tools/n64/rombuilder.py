@@ -68,8 +68,10 @@ CARTRIDGES = {
 }
 # what a conversion costs, roughly (the progress bar's shares). The disc's copy
 # is quick beside a map: the window reckons the time left from the shares done
-# once they are a twentieth (rombuilder_gui.py clock_text), so it stays below
-WEIGHTS = {"disc": 2, "map": 10, "campaign map": 60, "ce map": 20, "pc maps": 40, "compress": 1, "ui": 6, "music": 4,
+# once they are a twentieth (rombuilder_gui.py clock_text), so it stays below.
+# The PC maps' preparation took 3 minutes where one map took 7, and several maps
+# are converted at a time
+WEIGHTS = {"disc": 2, "map": 10, "campaign map": 60, "ce map": 20, "pc maps": 10, "compress": 1, "ui": 6, "music": 4,
            "sounds": 2, "pack": 2, "rom": 1, "online kit": 3}
 # Halo 64 Online's folder for a PC with a SummerCart64, beside the ROMs
 ONLINE_FOLDER = "Halo64Online"
