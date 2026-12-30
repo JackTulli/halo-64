@@ -223,6 +223,33 @@ static short const charge_chance[4] = { 10, 20, 30, 30 };
 /* (in 100, a roll a second: Halo's marines roll throw_grenade_chance 0.25
 each throw_grenade_delay of 1 s, a30's actor variants) */
 static short const grenade_chance[4] = { 10, 15, 20, 25 };
+#if BOT_OBJECTIVES
+/* (holding a place with no enemy in sight, bot_hold: the longest stop
+between two walks, in ticks) */
+static short const hold_stop[4] = { 50, 30, 18, 10 };
+#endif
+/* King of the Hill at easy: in the hill all are a step apart, no shot misses
+and two blows kill, whatever the bots' aim. So there an easy bot does as
+Halo's enemies do at easy (globals' difficulty_information, a30's elite
+minor), in ticks: 11.5 s from one blow to the next (melee_delay_scale 2 x
+melee_attack_delay 5 s + melee_delay_base 1.5 s), and only at one who has
+been in reach for a second; first shots 1.5 s late (first_burst_delay 0.25 to
+1.25 s x new_target_delay 1.4); three times the pause between two bursts (for
+their enemy_damage of 0.3, as a bot's shots hurt like a player's); a fifth of
+the grenades (grenade_chance_scale); and it stops between two walks in a
+fight, too */
+#define EASY_HILL_BLOW 345
+#define EASY_HILL_NEAR 30
+#define EASY_HILL_REACTION 45
+#define EASY_HILL_PAUSES 3
+#define EASY_HILL_GRENADES 5
+#define EASY_HILL_STOP 45
+#if BOT_OBJECTIVES
+#define bot_easy_hill(bot) \
+	(bots.skill == 0 && (bot)->role == _bot_role_hill && (bot)->ghost_profile != N64_GHOST_CHAOTIC)
+#else
+#define bot_easy_hill(bot) FALSE
+#endif
 
 /* their armour in free-for-all games (Halo's colour indices: pink, orange,
 purple, cyan, cobalt, brown, teal, sage, salmon, tan, maroon, white) */
@@ -372,12 +399,23 @@ struct bot
 	byte path_floor; /* (its way's: off that floor, no way any more) */
 	byte link_tries; /* (1: a teleporter did not take it, tried again) */
 	long link_avoid_until;
+#if BOT_OBJECTIVES
+	/* holding a place (bot_hold): whether it walks to a point in it or
+	stands, that point, and how long more (then another one); the way it
+	looks with no enemy in sight, and how long more */
+	real_point2d hold_point;
+	short hold_walk, hold_timer;
+	real_vector2d watch;
+	short watch_timer;
+	/* the free ways walked on its way to the hill with no progress since */
+	short side_tries;
+#endif
 };
 
 /* New LOD fields extend the old prefix; read diagnostic stride from DWARF.
 (The vehicles' fields come after the rest: the stride grows, the old offsets
 stay.) */
-typedef char n64_bot_observer_stride[sizeof(struct bot) == 540 ? 1 : -1];
+typedef char n64_bot_observer_stride[sizeof(struct bot) == (BOT_OBJECTIVES ? 564 : 540) ? 1 : -1];
 typedef char n64_bot_observer_ghost_offset[offsetof(struct bot, ghost_profile) == 246 ? 1 : -1];
 
 static struct
@@ -2601,11 +2639,13 @@ enum
 };
 
 /* what its role makes of a thought: walk to the goal, stay where it is (a
-fight in range strafes there), or fight as in Slayer */
+fight in range strafes there), hold a place by walking about in it
+(bot_hold), or fight as in Slayer */
 enum
 {
 	_bot_goal_fight = 0,
 	_bot_goal_move,
+	_bot_goal_stay,
 	_bot_goal_hold
 };
 
@@ -2662,8 +2702,9 @@ static void bot_goal_ground(
 	bot->role_surface = -2; /* (none under it: walked to straight) */
 	/* (a point inside something solid, such as the post in the middle of
 	Wizard's hill: the ground beside it; a hill with none in its middle, such
-	as Boarding Action's over the drop between the ships: inside its corner
-	nearest the bot) */
+	as Boarding Action's over the drop between the ships, or with a floor
+	under the hill there, such as Blood Gulch's on a base's roof with its
+	hole: inside its corner nearest the bot) */
 	if (bot->role == _bot_role_hill)
 	{
 		real_point3d at;
@@ -2676,8 +2717,10 @@ static void bot_goal_ground(
 				nearest = k;
 		}
 	}
-	for (k = 0; k <= 8 + corners && bot->role_surface == -2; k++)
+	for (k = 0; k <= 8 + corners; k++)
 	{
+		boolean counts;
+
 		if (k > 8)
 		{
 			real_point3d const *corner = &king_globals.hill_points[(nearest + k - 9) % corners];
@@ -2697,8 +2740,16 @@ static void bot_goal_ground(
 			FLAG(_collision_test_structure_bit), &from, &down, NONE, &collision) &&
 			collision.type == _collision_result_structure)
 		{
-			bot->role_ground = collision.point;
-			bot->role_surface = collision.surface_index;
+			/* (no ground in the hill at all: the first found, below it) */
+			counts = !corners ||
+				(collision.point.z + 0.35f > king_globals.hill_bottom && collision.point.z + 0.35f < king_globals.hill_top);
+			if (counts || bot->role_surface == -2)
+			{
+				bot->role_ground = collision.point;
+				bot->role_surface = collision.surface_index;
+			}
+			if (counts)
+				break;
 		}
 	}
 }
@@ -3072,6 +3123,72 @@ static boolean bot_role_point(
 	return FALSE;
 }
 
+/* King: whom to fight, of the three first (a ray each at most) the first in
+sight: for a bot in the hill, the enemies in it, then the others; for one on
+its way there, one in it as if at half his distance. The nearest alone would
+not do: in a hill with walls that is one behind a wall, kept as he never
+goes far, while others fire. None in sight: the nearest in the hill, for a
+bot in it, else NONE */
+static long bot_hill_target(
+	struct bot *bot,
+	real_point3d const *position)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+	boolean teams = game_engine_has_teams(), inside;
+	long units[3] = { NONE, NONE, NONE };
+	real values[3] = { 25.f, 25.f, 25.f }, edge;
+	real_point3d eye;
+	short k;
+
+	inside = bot_in_hill(&object_get(bot->unit_index)->object.bounding_sphere_center, &edge);
+	data_iterator_new(&iterator, player_data);
+	while ((player = data_iterator_next(&iterator)) != NULL)
+	{
+		real_point3d at;
+		real d;
+
+		if (iterator.datum_index == bot->player_index || !unit_alive(player->unit_index) ||
+			(teams && player->team_index == bot_team(bot)))
+		{
+			continue;
+		}
+		d = horizontal_distance(position, object_get_origin(player->unit_index, &at));
+		if (d >= 25.f || bot_camouflaged(bot, player->unit_index, d))
+			continue;
+		/* (the one it is fighting stays a little nearer than it is) */
+		if (player->unit_index == bot->target_unit && bot->target_visible)
+			d -= 1.f;
+		if (bot_in_hill(&object_get(player->unit_index)->object.bounding_sphere_center, &edge))
+			d = inside ? d - 100.f : 0.5f * d;
+		for (k = 3; k > 0 && d < values[k - 1]; k--)
+		{
+			if (k < 3)
+			{
+				values[k] = values[k - 1];
+				units[k] = units[k - 1];
+			}
+		}
+		if (k < 3)
+		{
+			values[k] = d;
+			units[k] = player->unit_index;
+		}
+	}
+	unit_get_camera_position(bot->unit_index, &eye);
+	for (k = 0; k < 3 && units[k] != NONE; k++)
+	{
+		real_point3d head;
+
+		if (units[k] == bot->target_unit && bot->target_visible)
+			return units[k];
+		unit_get_camera_position(units[k], &head);
+		if (n64_ai_clusters_may_see(bot->unit_index, units[k]) && line_of_sight(&eye, &head, bot->unit_index))
+			return units[k];
+	}
+	return inside && values[0] < 0.f ? units[0] : NONE;
+}
+
 /* the enemy its role puts first, or NONE (the nearest enemy then):
 CTF: its own flag's carrier for a chaser or a defender that knows where it
 is now; of the enemies it knows of (its target in sight, or on its motion
@@ -3129,8 +3246,22 @@ static long bot_objective_target(
 	}
 	case _bot_role_hunt:
 		return objective_carrier(objectives.flag[0]);
+	case _bot_role_hill:
+		return bot_hill_target(bot, position);
 	}
 	return NONE;
+}
+
+/* King: from outside the hill at one in it, twice as many grenades */
+static short bot_grenade_wish(
+	struct bot const *bot)
+{
+	real edge;
+
+	if (bot_easy_hill(bot))
+		return bot_random() % EASY_HILL_GRENADES == 0;
+	return bot->role == _bot_role_hill && bot_in_hill(&object_get(bot->target_unit)->object.bounding_sphere_center, &edge) &&
+		!bot_in_hill(&object_get(bot->unit_index)->object.bounding_sphere_center, &edge) ? 2 : 1;
 }
 
 /* how far it may search for a better weapon: near its way while it goes
@@ -3152,9 +3283,12 @@ static real bot_weapon_range(
 	{
 		real edge;
 
-		/* (on the hill: none, unless no weapon it carries can fire; on the way
-		to it, near its way) */
-		if (unit_alive(bot->unit_index) && bot_in_hill(&object_get(bot->unit_index)->object.bounding_sphere_center, &edge))
+		/* (on the hill and just off it -- 3 units round its centre, 2 of its
+		height --: none, unless no weapon it carries can fire; on the way to
+		it, near its way) */
+		if (unit_alive(bot->unit_index) && (bot_in_hill(&object_get(bot->unit_index)->object.bounding_sphere_center, &edge) ||
+			(horizontal_distance(&object_get(bot->unit_index)->object.position, &king_globals.hill_center) < 3.f &&
+			fabsf(object_get(bot->unit_index)->object.position.z - king_globals.hill_center.z) < 2.f)))
 		{
 			short i;
 
@@ -3208,6 +3342,236 @@ static boolean bot_role_walks(
 	return FALSE;
 }
 
+/* whether there is ground all along a horizontal way from a bot (its end
+first, then places no more than 0.4 apart, a body's width: it falls into no
+hole between them), no more than 0.8 over or under its own; in the hill,
+such that the bot counts as in it there (its unit's centre:
+king_engine_player_update) */
+static boolean bot_hold_ground(
+	struct unit_datum const *unit,
+	real_point3d const *position,
+	real i,
+	real j,
+	real length,
+	boolean hill)
+{
+	struct collision_result collision;
+	real_point3d from;
+	real_vector3d ray = { 0.f, 0.f, -1.6f };
+	real z, step = length / (real)((short)(length / 0.4f) + 1);
+
+	from.z = position->z + 0.8f;
+	for (; length > 0.1f; length -= step)
+	{
+		from.x = position->x + length * i;
+		from.y = position->y + length * j;
+		if (!collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit) |
+			FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+			FLAG(_collision_test_objects_machines_bit), &from, &ray, NONE, &collision))
+		{
+			return FALSE;
+		}
+		z = from.z - 1.6f * collision.t + unit->object.bounding_sphere_center.z - position->z;
+		if (hill && (z <= king_globals.hill_bottom + 0.05f || z >= king_globals.hill_top - 0.05f))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* where a bot that holds a place looks while it sees no enemy: to the
+nearest one its motion sensor shows, else round, each way it can see 5 units
+along for a second or so */
+static void bot_watch(
+	struct bot *bot,
+	real_point3d const *position,
+	real_point3d const *eye,
+	short step)
+{
+	struct data_iterator iterator;
+	struct player_datum *player;
+	real best = 1e9f, length;
+	real_vector2d way = { 0.f, 0.f };
+	boolean teams = game_engine_has_teams();
+	short k;
+
+	if ((bot->watch_timer -= step) > 0)
+		return;
+	data_iterator_new(&iterator, player_data);
+	while ((player = data_iterator_next(&iterator)) != NULL)
+	{
+		real_point3d at;
+		real d;
+
+		if (iterator.datum_index == bot->player_index || (teams && player->team_index == bot_team(bot)) ||
+			!bot_senses(bot, player->unit_index, position))
+		{
+			continue;
+		}
+		d = horizontal_distance(position, object_get_origin(player->unit_index, &at));
+		if (d < best && d > 0.01f)
+		{
+			best = d;
+			way.i = (at.x - position->x) / d;
+			way.j = (at.y - position->y) / d;
+		}
+	}
+	bot->watch_timer = bot_random_range(12, 24);
+	for (k = 0; k < 4 && best >= 1e9f; k++)
+	{
+		way.i = bot_random_real();
+		way.j = bot_random_real();
+		length = square_root(way.i * way.i + way.j * way.j);
+		if (length < 0.1f)
+			continue;
+		way.i /= length;
+		way.j /= length;
+		bot->watch_timer = bot_random_range(20, 45);
+		if (bot_way_free(bot, eye, 0.f, way.i, way.j, 5.f))
+			break;
+	}
+	bot->watch = way;
+}
+
+/* a bot that holds a place -- the hill (centre NULL), or all within a
+distance of a point -- walks about in it, never over its edge or down from
+its floor: to a place it picks (none behind something solid), a short stop,
+and to the next; with its enemy in sight no stop, sideways to it and at its
+weapon's range, or up to it where it stands in the hill too. In King of the
+Hill only the time a player is in the hill counts, and the time of all in it
+counts at once: an enemy in it is thrown out, and no step out of it pays */
+static void bot_hold(
+	struct bot *bot,
+	struct unit_datum *unit,
+	real_point3d const *position,
+	real_point3d const *centre,
+	real radius,
+	struct bot_weapon const *weapon,
+	real distance,
+	real_vector2d *move,
+	boolean *moving,
+	short step)
+{
+	boolean hill = centre == NULL, fight = bot->target_visible && distance < weapon->far_range + 2.f;
+	boolean contested = FALSE;
+	real room = radius, margin = 0.f, least = 0.f, dx, dy, d, edge;
+	real_vector2d enemy = { 0.f, 0.f };
+
+	/* (in the air -- off a link into the hill, thrown by a blast --: down
+	first; what is left of its way there is over) */
+	if (TEST_FLAG(((struct biped_datum *)unit)->biped.flags, _biped_airborne_bit))
+	{
+		bot->hold_walk = FALSE;
+		bot->hold_timer = 0;
+		return;
+	}
+	bot->path_valid = FALSE;
+	bot->link = 0;
+	bot->link_phase = _bot_link_none;
+	if (hill)
+		centre = &king_globals.hill_center;
+	if (fight)
+	{
+		real_point3d const *at = &object_get(bot->target_unit)->object.bounding_sphere_center;
+		real length = horizontal_distance(position, at);
+
+		if (length > 0.01f)
+		{
+			enemy.i = (at->x - position->x) / length;
+			enemy.j = (at->y - position->y) / length;
+		}
+		contested = hill ? bot_in_hill(at, &edge) : distance < 3.f;
+	}
+	dx = bot->hold_point.x - position->x;
+	dy = bot->hold_point.y - position->y;
+	d = square_root(dx * dx + dy * dy);
+	bot->hold_timer -= step;
+	/* (there: a stop, none in a fight) */
+	if (bot->hold_walk && d < 0.15f + 0.04f * step)
+	{
+		bot->hold_walk = FALSE;
+		bot->hold_timer = !fight ? bot_random_range(0, hold_stop[bots.skill]) :
+			bot_easy_hill(bot) ? bot_random_range(EASY_HILL_STOP / 3, EASY_HILL_STOP) : 0;
+	}
+	/* (its enemy in sight: no longer stop) */
+	else if (!bot->hold_walk && fight && bot->hold_timer > 10 && !bot_easy_hill(bot))
+		bot->hold_timer = 10;
+	/* (a point far off: from another time) */
+	if (bot->hold_timer <= 0 || (bot->hold_walk && d > 3.5f))
+	{
+		real side = bot_random() & 1 ? 1.f : -1.f, longest;
+		short k;
+
+		if (hill)
+		{
+			/* (its middle's distance from its edge: how wide it is) */
+			if (!bot_in_hill(centre, &room))
+				room = 1.f;
+			margin = MIN(0.45f, 0.4f * room);
+			/* (it stands nearer to the edge, as on the strip between a hole
+			and the edge: the last three tries may lead along it) */
+			least = bot_in_hill(&unit->object.bounding_sphere_center, &edge) && edge < margin ? MIN(margin, 0.1f) : margin;
+		}
+		longest = MIN(2.3f, 0.3f + 1.2f * room);
+		bot->hold_walk = FALSE;
+		bot->hold_timer = 10;
+		for (k = 0; k < 6 && !bot->hold_walk; k++, side = -side)
+		{
+			real_vector2d way;
+			real_point3d place = unit->object.bounding_sphere_center;
+			real length = longest * (0.7f + 0.3f * bot_random_real()), m;
+			short part;
+
+			if (k < 3 && (enemy.i != 0.f || enemy.j != 0.f))
+			{
+				real on = contested && distance > 1.2f ? 1.f : distance < weapon->near_range ? -0.5f :
+					distance > weapon->far_range ? 0.6f : 0.f;
+
+				on += 0.5f * bot_random_real();
+				way.i = on * enemy.i - side * enemy.j;
+				way.j = on * enemy.j + side * enemy.i;
+			}
+			else
+			{
+				way.i = bot_random_real();
+				way.j = bot_random_real();
+			}
+			if ((m = square_root(way.i * way.i + way.j * way.j)) < 0.1f)
+				continue;
+			way.i /= m;
+			way.j /= m;
+			/* (as far, half as far or a quarter: in the place, a margin from
+			its edge, nothing solid before it, and ground all the way) */
+			for (part = 0; part < 3; part++, length *= 0.5f)
+			{
+				place.x = position->x + length * way.i;
+				place.y = position->y + length * way.j;
+				if ((hill ? !bot_in_hill(&place, &edge) || edge < (k < 3 ? margin : least) : horizontal_distance(&place, centre) >= radius) ||
+					!bot_way_free(bot, position, 0.35f, way.i, way.j, length + 0.2f) ||
+					!bot_hold_ground(unit, position, way.i, way.j, length, hill))
+				{
+					continue;
+				}
+				bot->hold_point.x = place.x;
+				bot->hold_point.y = place.y;
+				/* (the time it takes, and half as long again: something
+				stops it, another place) */
+				bot->hold_timer = (short)(20.f * length + 10.f);
+				bot->hold_walk = TRUE;
+				dx = length * way.i;
+				dy = length * way.j;
+				d = length;
+				break;
+			}
+		}
+	}
+	if (bot->hold_walk && d > 0.01f)
+	{
+		move->i = dx / d;
+		move->j = dy / d;
+		*moving = TRUE;
+	}
+}
+
 /* the walk to its role's goal (a point by a path over the level, or the
 unit it goes with), unless a fight within its reach holds it: what it
 does this thought (move, hold, or fight as in Slayer) */
@@ -3218,6 +3582,7 @@ static short bot_walk_objective(
 	real_point3d const *position,
 	boolean in_range,
 	real distance,
+	struct bot_weapon const *weapon,
 	real_vector2d *move,
 	boolean *moving,
 	boolean *along_path,
@@ -3237,19 +3602,25 @@ static short bot_walk_objective(
 
 	if (bot->keep_timer > 0)
 		bot->keep_timer -= step;
-	/* (on the hill: it holds its place and fights from there, a pause or
-	not; a dodge that takes it off, and it walks back in) */
+	/* (on the hill: it walks about in it and fights from there, a pause or
+	not; thrown off it, it walks back in) */
 	if (bot->role == _bot_role_hill)
 	{
 		real edge;
 
-		if (bot_in_hill(&unit->object.bounding_sphere_center, &edge))
+		/* (up a ladder into it: to the ladder's end first and off it, while
+		it is still on its way over the link) */
+		if (!(bot->path_valid && bot->link_phase >= _bot_link_go && bot->link &&
+			bot_links.links[bot->link - 1].kind == _bot_link_ladder &&
+			game_time_get() - bot->link_last <= 2 * MAXIMUM_THINK_STEP) &&
+			bot_in_hill(&unit->object.bounding_sphere_center, &edge))
 		{
 			/* (and its count of no progress starts afresh: a dodge off
 			the hill gets its full 3 s) */
 			bot->role_pause = 0;
 			bot->role_still = 0;
 			bot->role_best = 1e9f;
+			bot_hold(bot, unit, position, NULL, 0.f, weapon, distance, move, moving, step);
 			return _bot_goal_hold;
 		}
 	}
@@ -3269,6 +3640,17 @@ static short bot_walk_objective(
 	{
 		/* (a goal given up a while ago: it fights as in Slayer) */
 		bot->role_pause -= step;
+		/* (then to the hill afresh: with its count of no progress from the
+		place it gave up at, and the rest of its walk aside there, it took
+		itself for stuck again as it walked past) */
+		if (bot->role == _bot_role_hill)
+		{
+			bot->role_from = *position;
+			bot->role_best = 1e9f;
+			bot->role_still = 0;
+			bot->side_timer = 0;
+			bot->side_tries = 0;
+		}
 		return _bot_goal_fight;
 	}
 	switch (bot->role)
@@ -3304,7 +3686,10 @@ static short bot_walk_objective(
 			if (d <= arrive + 3.f && in_range)
 				return _bot_goal_fight;
 			if (d <= arrive)
+			{
+				bot_hold(bot, unit, position, &goal, arrive, weapon, distance, move, moving, step);
 				return _bot_goal_hold;
+			}
 		}
 		/* (along a path to the one it goes with, as to a target) */
 		bot->path_age += step;
@@ -3321,15 +3706,17 @@ static short bot_walk_objective(
 		return _bot_goal_move;
 	case _bot_role_hill:
 	{
-		/* (just off it -- within 2 units of its widest point -- back in
-		first) */
+		/* (only the time in it counts: on its way there it stops for an
+		enemy within 3 units alone, and fires at the others as it goes; just
+		off it -- within 2 units of its widest point -- back in first) */
 		{
 			real reach = 0.f;
 			short i;
 
 			for (i = 0; i < (short)king_globals.hill_point_count; i++)
 				reach = MAX(reach, horizontal_distance(&king_globals.hill_center, &king_globals.hill_points[i]));
-			engage = in_range && distance < near_way && horizontal_distance(position, &king_globals.hill_center) > reach + 2.f;
+			engage = in_range && distance < MIN(near_way, 3.f) &&
+				horizontal_distance(position, &king_globals.hill_center) > reach + 2.f;
 		}
 		break;
 	}
@@ -3391,9 +3778,14 @@ static short bot_walk_objective(
 	if (!other_floor && d <= arrive && goal.z - position->z < (arrive >= 3.f ? 2.f : 0.4f) &&
 		position->z - goal.z < (arrive >= 3.f ? 2.f : 1.f))
 	{
+		if (bot->role == _bot_role_defend)
+		{
+			bot_hold(bot, unit, position, &goal, arrive, weapon, distance, move, moving, step);
+			return _bot_goal_hold;
+		}
 		return (bot->role == _bot_role_carry && objectives.engine == game_engine_ctf) || bot->role == _bot_role_return ||
 			bot->role == _bot_role_attack || bot->role == _bot_role_race || bot->role == _bot_role_hill ?
-			_bot_goal_move : _bot_goal_hold;
+			_bot_goal_move : _bot_goal_stay;
 	}
 	/* (a way up found backward from its point: to that bend first, then
 	its search from there) */
@@ -3438,7 +3830,12 @@ static short bot_walk_objective(
 		bot->role_best = MIN(d, bot->role_best);
 		bot->role_from = *position;
 		bot->role_still = 0;
+		bot->side_tries = 0;
 	}
+	/* (on a free way, on its way to the hill: these 2 s do not count, for
+	three of them) */
+	else if (bot->role == _bot_role_hill && bot->side_timer > 0 && bot->side_turn > 0 && (zone || bot->side_tries < 3))
+		;
 	else if (zone)
 	{
 		if ((bot->role_still += step) >= OBJECTIVE_PROGRESS_TICKS)
@@ -3447,6 +3844,7 @@ static short bot_walk_objective(
 	else if ((bot->role_still += step) >= OBJECTIVE_PROGRESS_TICKS)
 	{
 		bot->role_still = 0;
+		bot->side_tries = 0;
 		bot->path_valid = FALSE;
 		/* (a bend found backward and not reached: tried; the point itself
 		at once, its own search for the bend dropped) */
@@ -3505,7 +3903,7 @@ static short bot_walk_objective(
 		real ti = d > 0.01f ? (goal.x - position->x) / d : 0.f, tj = d > 0.01f ? (goal.y - position->y) / d : 0.f;
 		boolean pathed = surface >= 0 && (d > 1.f || fabsf(goal.z - position->z) > 0.4f) && bot->path_valid &&
 			bot->path.step_index < bot->path.step_count;
-		boolean aside;
+		boolean aside, ended = FALSE;
 
 		/* (on a link: only that) */
 		if (bot->link_phase != _bot_link_none)
@@ -3515,6 +3913,9 @@ static short bot_walk_objective(
 		{
 			bot->unstick_timer = 0;
 			bot->jump_timer = 1;
+			/* (a free way cut short by the next, wedged on it: a try too) */
+			if (bot->role == _bot_role_hill && !zone && bot->side_timer > 0 && bot->side_turn > 0 && ++bot->side_tries >= 3)
+				bot->role_still = OBJECTIVE_PROGRESS_TICKS;
 			bot->side_timer = 2 * TICKS_PER_SECOND;
 			bot->side_turn = pathed ? bot_free_way(bot, position, ti, tj, 0.5f, 3.f) : 0;
 			/* (wall walks only: five to one side, 10 s, then five to the
@@ -3529,9 +3930,7 @@ static short bot_walk_objective(
 		if (aside)
 		{
 			bot->side_timer -= step;
-			/* (a free way that ends: what it moved is no progress) */
-			if (bot->side_timer <= 0 && bot->side_turn > 0)
-				bot->role_from = *position;
+			ended = bot->side_timer <= 0 && bot->side_turn > 0;
 			if (bot->side_turn > 0)
 			{
 				move->i = bot_ways[bot->side_turn - 1][0];
@@ -3550,10 +3949,19 @@ static short bot_walk_objective(
 			if (pathed && bot_way_rim(position, move->i, move->j, 0.7f))
 			{
 				bot->side_timer = 0;
-				if (bot->side_turn > 0)
-					bot->role_from = *position;
+				ended = bot->side_turn > 0;
 				aside = FALSE;
 			}
+		}
+		/* (a free way that ends: what it moved is no progress; on its way to
+		the hill it tries its own way again first, for a second, up to three
+		times and near the hill always: the next free way came at once, and
+		it gave up without a second try) */
+		if (ended)
+		{
+			bot->role_from = *position;
+			if (bot->role == _bot_role_hill)
+				bot->role_still = zone || ++bot->side_tries < 3 ? 0 : OBJECTIVE_PROGRESS_TICKS;
 		}
 		if (!aside && surface >= 0 && (d > 1.f || fabsf(goal.z - position->z) > 0.4f) &&
 			follow_path(bot, &unit->object.position, move))
@@ -4011,9 +4419,10 @@ static long bot_hidden_enemy(
 
 #define bot_holds_objective(weapon_index) FALSE
 #define bot_objective_target(bot, position) NONE
+#define bot_grenade_wish(bot) 1
 #define bot_weapon_range(bot) WEAPON_SEARCH_RANGE
 #define bot_role_walks(bot, position) FALSE
-#define bot_walk_objective(bot, unit, position, in_range, distance, move, moving, along_path, step) _bot_goal_fight
+#define bot_walk_objective(bot, unit, position, in_range, distance, weapon, move, moving, along_path, step) _bot_goal_fight
 #define bot_near_pickup(bot, position) FALSE
 #define bot_watch_own_flag(bot, position, eye, step) ((void)0)
 #define bot_ride_done(bot, position) FALSE
@@ -5570,12 +5979,15 @@ static void think(
 		if ((bot->sight_timer -= step) <= 0)
 		{
 			real range = horizontal_distance(&position, &target_position);
+			boolean seen = bot->target_visible;
 
 			/* (one hidden by its camouflage: no ray) */
 			bot->sight_timer = 10;
 			bot->target_visible = range < SIGHT_RANGE && !bot_camouflaged(bot, bot->target_unit, range) &&
 				n64_ai_clusters_may_see(player->unit_index, bot->target_unit) &&
 				line_of_sight_past(&eye, &target_eye, sight_ignore, sight_end);
+			if (bot_easy_hill(bot) && bot->target_visible && !seen)
+				bot->fire_timer = MIN(bot->fire_timer, -EASY_HILL_REACTION);
 		}
 		if (bot->target_visible || (bot->last_seen.x == 0.f && bot->last_seen.y == 0.f))
 			bot->last_seen = target_eye;
@@ -5708,7 +6120,16 @@ static void think(
 	/* where to go: along a path while the enemy is out of sight or out of
 	range; in range, keep the weapon's range and move sideways (on foot) */
 	if (bot->role != _bot_role_none && bot->goal_weapon == NONE && !to_vehicle && vehicle_index == NONE)
-		objective = bot_walk_objective(bot, unit, &position, in_range, distance, &move, &moving, &along_path, step);
+		objective = bot_walk_objective(bot, unit, &position, in_range, distance, weapon, &move, &moving, &along_path, step);
+#if BOT_OBJECTIVES
+	/* (off the place it held: the point it walked to there is forgotten --
+	from elsewhere the way to it was never tested) */
+	if (objective != _bot_goal_hold)
+	{
+		bot->hold_walk = FALSE;
+		bot->hold_timer = 0;
+	}
+#endif
 	if (objective == _bot_goal_fight && bot->goal_weapon == NONE && bot->target_unit != NONE && !to_vehicle &&
 		vehicle_index == NONE)
 	{
@@ -5758,6 +6179,16 @@ static void think(
 		desired.k = bot->link_phase == _bot_link_go && bot_links.links[bot->link - 1].kind == _bot_link_ladder ? 1.f : 0.f;
 		normalize(&desired);
 	}
+#if BOT_OBJECTIVES
+	else if (objective == _bot_goal_hold && !bot->target_visible)
+	{
+		/* (holding a place with no enemy in sight: round it, the ways in) */
+		bot_watch(bot, &position, &eye, step);
+		desired.i = bot->watch.i;
+		desired.j = bot->watch.j;
+		desired.k = 0.f;
+	}
+#endif
 	else if (bot->target_unit != NONE && (bot->target_visible || (!along_path && bot->goal_weapon == NONE)))
 	{
 		desired.i = bot->last_seen.x - eye.x;
@@ -5783,9 +6214,13 @@ static void think(
 	}
 	else
 		desired = bot->aim;
-	/* turning: quick but not instant (half the way a tick) */
+	/* turning: quick but not instant (half the way a tick); slower as it
+	looks round */
 	{
 		real turn = step >= 3 ? 0.875f : step == 2 ? 0.75f : 0.5f;
+
+		if (objective == _bot_goal_hold && !bot->target_visible)
+			turn *= 0.4f;
 
 		bot->aim.i += (desired.i - bot->aim.i) * turn;
 		bot->aim.j += (desired.j - bot->aim.j) * turn;
@@ -5870,11 +6305,15 @@ static void think(
 		}
 		strafe = 0.8f * bot->strafe_direction;
 	}
-	/* (a role that holds its place: a dodge sideways only, and no walking
-	recovery that would carry it off) */
-	if (objective == _bot_goal_hold)
+	/* (a role that stays where it is: a dodge sideways only; one that holds
+	a place: bot_hold's walk alone; no walking recovery that would carry
+	either off) */
+	if (objective == _bot_goal_stay || objective == _bot_goal_hold)
 	{
-		forward = 0.f;
+		if (objective == _bot_goal_stay)
+			forward = 0.f;
+		else if (!moving)
+			forward = strafe = 0.f;
 		bot->unstick_timer = 0;
 	}
 
@@ -5887,8 +6326,8 @@ static void think(
 		forward = bot->unstick_throttle.i;
 		strafe = bot->unstick_throttle.j;
 	}
-	else if (along_path && bot->link_phase >= _bot_link_go)
-		bot->stuck_timer = 0; /* (up a ladder it moves nowhere across) */
+	else if ((along_path && bot->link_phase >= _bot_link_go) || objective == _bot_goal_hold)
+		bot->stuck_timer = 0; /* (up a ladder it moves nowhere across; bot_hold has its own) */
 	else if (vehicle_index == NONE && (bot->stuck_check -= step) <= 0)
 	{
 		bot->stuck_check = 16;
@@ -6008,6 +6447,8 @@ static void think(
 					bot->fire_timer = -(short)(bot_random_range(pause_ticks[combat_skill], pause_ticks[combat_skill] + 9) *
 						halves / 2);
 				}
+				if (bot_easy_hill(bot))
+					bot->fire_timer *= EASY_HILL_PAUSES;
 			}
 		}
 		else
@@ -6056,12 +6497,14 @@ static void think(
 	}
 
 	/* melee up close (on foot) */
+	if (bot_easy_hill(bot) && (!bot->target_visible || distance >= 1.6f))
+		bot->melee_timer = MAX(bot->melee_timer, EASY_HILL_NEAR);
 	if (bot->melee_timer > 0)
 		bot->melee_timer -= step;
 	else if (bot->target_visible && distance < 1.6f && vehicle_index == NONE)
 	{
 		flags |= FLAG(_unit_control_use_equipment_bit);
-		bot->melee_timer = 30;
+		bot->melee_timer = bot_easy_hill(bot) ? EASY_HILL_BLOW : 30;
 	}
 	/* a grenade now and then: of a kind it has (the one wanted, as
 	player_control.c picks one: the one in hand, else the next it has some
@@ -6087,7 +6530,7 @@ static void think(
 		vehicle_index == NONE && unit_get_grenade_count(player->unit_index, unit->unit.current_grenade_index) > 0 &&
 		!teammate_near(bot, &target_position))
 	{
-		if ((short)(bot_random() % 100) < grenade_chance[bots.skill])
+		if ((short)(bot_random() % 100) < grenade_chance[bots.skill] * bot_grenade_wish(bot))
 		{
 			/* (the grenade button sets both, as player_control.c does) */
 			flags |= FLAG(_unit_control_throw_grenade_bit) | FLAG(_unit_control_weapon_secondary_trigger_bit);
