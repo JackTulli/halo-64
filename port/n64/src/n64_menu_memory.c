@@ -1,6 +1,7 @@
 /* Transient menu sprites/fonts share the unused tail of the map arena.
  * The menu releases them after rspq_wait(), before any map can load there. */
 #include <libdragon.h>
+#include <malloc.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -68,14 +69,15 @@ void n64_menu_free(void *p)
 
 void *n64_menu_sprite_load(const char *path)
 {
-    if (!first) return sprite_load(path);
+    /* (sprite_load would stop the game without the file or the memory: in
+     * play, where the menu's arena is not there, from the heap) */
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     int file_size = ftell(f), size = file_size, needed = 0;
     rewind(f);
     asset_loadf_into(f, &size, NULL, &needed);
-    void *buffer = n64_menu_alloc(needed);
+    void *buffer = first ? n64_menu_alloc(needed) : memalign(16, needed);
     if (!buffer) { fclose(f); return NULL; }
     rewind(f); size = file_size;
     if (!asset_loadf_into(f, &size, buffer, &needed))

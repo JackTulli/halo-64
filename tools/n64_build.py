@@ -319,6 +319,11 @@ def main(argv=None):
                        "screencheat": "n64_screen_cheat_entries", "menupages": "n64_menu_pages_entries",
                        "titlestars": "n64_title_stars_entries", "loading": "n64_loading_entries"}
 
+    # (and HUD STYLE ORIGINAL's zoomed views, rom:/hudzoom.dso: the program
+    # keeps a stub, port/n64/game/n64_hud_zoom_stub.c)
+    module_sources["port/n64/src/n64_hud_zoom.c"] = "hudzoom"
+    module_exports["hudzoom"] = "n64_hud_zoom_entries"
+
     def module_flags(cflags):
         flags = [f for f in cflags.split(" ") if f not in ("-flto", "-ffat-lto-objects") and not re.fullmatch(r"-G\d+", f)]
         # (the module compiled for size, -Os: its image is memory a map gives HUD STYLE 64 while it plays; its few

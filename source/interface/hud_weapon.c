@@ -431,6 +431,9 @@ static void render_grenade_hud(
 	short local_player_index,
 	long unit_index);
 #ifdef HALO_N64
+/* a panel's count, drawn where 320 pixels across have room for it
+(n64_hud_game.c) */
+extern void n64_hud_game_place(point2d const *offset);
 /* HUD STYLE 64 (port/n64/game/n64_hud64_game.c): the view's values handed
 over, the design drawing them */
 extern int n64_hud64_active;
@@ -439,6 +442,11 @@ extern void n64_hud64_game_grenades(long unit_index, unsigned long fill, unsigne
 extern int n64_hud64_game_crosshair(long bitmap_tag, short sequence, short frame, point2d const *offset,
 	point2d const *placed, real scale, int red);
 extern int n64_hud64_game_crosshair_taken(long bitmap_tag, short sequence, point2d const *offset);
+/* a zoomed view's scope drawn with HUD STYLE ORIGINAL, its reticle with it
+(port/n64/game/n64_hud_zoom_stub.c) */
+extern int n64_hud_zoom_on;
+extern int n64_hud_zoom_crosshair(long bitmap_tag, short sequence, short frame, point2d const *offset,
+	point2d const *placed, real scale, int red);
 
 /* HUD STYLE 64 draws the ammunition itself: of the weapon HUD it keeps
 only the zoom parts -- the elements that follow the zoom level (the
@@ -708,6 +716,9 @@ static void render_grenade_hud(
 
 	if (definition->grenade_count_panel.numbers.digits)
 	{
+#ifdef HALO_N64
+		n64_hud_game_place(&definition->grenade_count_panel.numbers.placement.offset);
+#endif
 		hud_draw_numbers(
 			local_player_index,
 			&definition->absolute_placement,
@@ -719,6 +730,9 @@ static void render_grenade_hud(
 			draw_flags,
 			hud_state->last_grenade_flash_time,
 			0.0f);
+#ifdef HALO_N64
+		n64_hud_game_place(NULL);
+#endif
 	}
 
 	if (definition->overlays.bitmap.index != NONE)
@@ -1018,6 +1032,53 @@ finished:
 }
 
 #if defined(HALO_N64) && (defined(HALO_N64_PC_EXPANSION) || defined(HALO_N64_CUSTOM_MAPS))
+/* (N64) Whether a meter or a number of a weapon HUD is drawn: in every
+view (its map type 0), for one player (1) or in split screen (2). Halo PC
+has no split screen, and its flame thrower's layout ("ui\\hud\\master fuel")
+is unfinished for it: the fuel's count is for one player only, beside a type
+icon for every view, and the large heat bar for every view, with the small
+one of split screen -- two bars, and the fuel shown nowhere. So in split
+screen a count for one player whose type icon is drawn too is drawn at the
+same place, as the plasma weapons' is, and a bar with a small one is not.
+(The tag's elements tell, not its name: a count with a form of its own for
+split screen, or without the icon, stays as its author laid it out) */
+static boolean weapon_hud_element_shown(
+	struct weapon_hud_interface_definition *definition,
+	struct weapon_hud_element_header const *header,
+	boolean number,
+	short map_type_flags)
+{
+	struct tag_block *block = number ? &definition->numbers : &definition->meters;
+	boolean shown = TEST_FLAG(map_type_flags, header->use_on_map_type);
+	short i;
+
+	if (TEST_FLAG(header->runtime_flags, _hud_element_runtime_invalid_bit))
+		return FALSE;
+	if (!TEST_FLAG(map_type_flags, 2) || header->use_on_map_type != (number ? 1 : 0))
+		return shown;
+	for (i = 0; i < block->count; i++)
+	{
+		struct weapon_hud_element_header const *other = number ?
+			&TAG_BLOCK_GET_ELEMENT(block, i, struct weapon_hud_number_element)->header :
+			&TAG_BLOCK_GET_ELEMENT(block, i, struct weapon_hud_meter_element)->header;
+
+		if (!TEST_FLAG(other->runtime_flags, _hud_element_runtime_invalid_bit) &&
+			other->state_type == header->state_type &&
+			(other->use_on_map_type == 2 || (number && !other->use_on_map_type)))
+			return FALSE;
+	}
+	for (i = 0; number && i < definition->overlays.count; i++)
+	{
+		struct weapon_hud_overlays_element const *icon =
+			TAG_BLOCK_GET_ELEMENT(&definition->overlays, i, struct weapon_hud_overlays_element);
+
+		if (!TEST_FLAG(icon->runtime_flags, _hud_element_runtime_invalid_bit) &&
+			icon->state_type == header->state_type && !icon->use_on_map_type)
+			return TRUE;
+	}
+	return shown;
+}
+
 /* (the PC maps' cartridges: n64_hud.c HUD_PACKING) */
 /* (N64) The current weapon's meters, the panels behind its count (the
 static elements of a weapon HUD with numbers) and the grenades', and its
@@ -1085,8 +1146,7 @@ static void n64_weapon_hud_sprites(
 
 			if (n64_hud64_active && !hud_multitexture_overlays_follow_zoom(&element->meter_element.multitexture_overlays))
 				continue;
-			if (!TEST_FLAG(element->header.runtime_flags, _hud_element_runtime_invalid_bit) &&
-				TEST_FLAG(map_type_flags, element->header.use_on_map_type))
+			if (weapon_hud_element_shown(definition, &element->header, FALSE, map_type_flags))
 				n64_weapon_sequence(element->meter_element.meter_bitmap.index, element->meter_element.sequence_index, mark);
 		}
 		for (i = 0; !crosshairs_only && definition->numbers.count && i < definition->statics.count; i++)
@@ -1251,6 +1311,10 @@ void hud_weapon_n64_load_critical_first(
 		}
 	}
 }
+#else
+#define weapon_hud_element_shown(definition, header, number, map_type_flags) \
+	(!TEST_FLAG((header)->runtime_flags, _hud_element_runtime_invalid_bit) && \
+	TEST_FLAG(map_type_flags, (header)->use_on_map_type))
 #endif
 
 static void crosshairs_draw(
@@ -1515,9 +1579,11 @@ static void crosshairs_draw(
 									where it has one -- n64_hud64_game.c; anything else,
 									a Custom Edition map's own reticles among them, is
 									Halo's quad below. Red: the aim state's flash, over
-									an enemy) */
-									if (n64_hud64_active &&
-										n64_hud64_game_crosshair(element->crosshairs.bitmap.index, item->sequence_index,
+									an enemy. A zoomed view with HUD STYLE ORIGINAL:
+									that art too, n64_hud_zoom_stub.c) */
+									if ((n64_hud64_active || n64_hud_zoom_on) &&
+										(n64_hud64_active ? n64_hud64_game_crosshair : n64_hud_zoom_crosshair)(
+											element->crosshairs.bitmap.index, item->sequence_index,
 											frame_index, &item->placement.offset, &golden_placement.offset, scale,
 											state_index == _crosshair_state_aim &&
 												TEST_FLAG(item->flags, _hud_crosshair_flashes_bit) &&
@@ -1982,8 +2048,8 @@ static void render_weapon_hud(
 		{
 #ifdef HALO_N64
 			zoom_part = hud_multitexture_overlays_follow_zoom(&element->static_element.multitexture_overlays);
-			if (weapon_hud_zoom_parts_only &&
-				(!zoom_part || (n64_hud64_scope_frames && weapon_hud_angle_ticks(&element->static_element))))
+			if ((weapon_hud_zoom_parts_only && !zoom_part) ||
+				(zoom_part && n64_hud64_scope_frames && weapon_hud_angle_ticks(&element->static_element)))
 				continue;
 			if (zoom_part)
 				zoom_parts_window(&render.camera.window_bounds);
@@ -2010,8 +2076,7 @@ static void render_weapon_hud(
 			element_index,
 			struct weapon_hud_meter_element);
 
-		if (!TEST_FLAG(element->header.runtime_flags, _hud_element_runtime_invalid_bit) &&
-			TEST_FLAG(map_type_flags, element->header.use_on_map_type))
+		if (weapon_hud_element_shown(definition, &element->header, FALSE, map_type_flags))
 		{
 			byte value;
 
@@ -2048,8 +2113,7 @@ static void render_weapon_hud(
 			element_index,
 			struct weapon_hud_number_element);
 
-		if (!TEST_FLAG(element->header.runtime_flags, _hud_element_runtime_invalid_bit) &&
-			TEST_FLAG(map_type_flags, element->header.use_on_map_type))
+		if (weapon_hud_element_shown(definition, &element->header, TRUE, map_type_flags))
 		{
 			short magazine_size = 1;
 			short value;
@@ -2102,6 +2166,7 @@ static void render_weapon_hud(
 #ifdef HALO_N64
 			if (zoom_part)
 				zoom_parts_window(&render.camera.window_bounds);
+			n64_hud_game_place(&element->number_element.placement.offset);
 #endif
 			hud_draw_numbers(
 				local_player_index,
@@ -2113,6 +2178,7 @@ static void render_weapon_hud(
 				hud_state->last_weapon_flash_time[state_index],
 				0.0f);
 #ifdef HALO_N64
+			n64_hud_game_place(NULL);
 			render.camera.window_bounds = window_bounds;
 #endif
 		}
@@ -2268,6 +2334,11 @@ void hud_update_weapon(
 	return;
 }
 
+#ifdef HALO_N64
+/* (a function of its own, not in interface_draw_screen: each has its place
+in the order files, port/n64/order) */
+__attribute__((noinline))
+#endif
 void hud_render_weapon_interface(
 	struct player_datum *player)
 {

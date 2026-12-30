@@ -284,6 +284,15 @@ throw grenades with a port's controls ("Z", "R", "A", "D-LEFT", "LEFT Z",
 const char *n64_scheme_name(int scheme);
 const char *n64_fire_button_name(int port);
 const char *n64_grenade_button_name(int port);
+/* the button of a port's scheme for one that Halo names, 0-15 in its order
+(A B X Y, black, white, the left and right triggers, the D-pad, Start, Back,
+the sticks' clicks): 'A' 'B' 'Z' 'L' 'R', a GameCube controller's 'X' 'Y',
+'S' for START, the C buttons '^' 'v' '<' '>', the D-pad 'u' 'd' 'l' 'r';
+0: none */
+int n64_player_button(int port, int number);
+/* what moves and looks in it: "the C buttons", "the Control Stick" (the
+campaign's) */
+const char *n64_player_stick_name(int port, int look);
 /* the second controllers of the two-controller players (n64_input.c):
 partner[port] = the port of that player's other controller, or -1 (not a
 two-controller player, or no controller to be had). players: a bit each for
@@ -919,6 +928,20 @@ int n64_render_object_flare_only(const struct n64_object *object);
 /* the projectiles' module given back, before a model's or a HUD image's
 room is looked for (n64_render.c, n64_hud.c): 1 if it was in */
 int n64_projectiles_give_back(void);
+/* (with it) HUD STYLE ORIGINAL's text face and its zoomed views' module given
+back (n64_hud.c): 1 if one was in. They take only room that leaves
+N64_HUD_SPARE_MARGIN free (n64_render.c's MODEL_HEAP_MARGIN), and none while
+n64_hud_spare_hold counts views down */
+#define N64_HUD_SPARE_MARGIN (96 * 1024)
+extern unsigned short n64_hud_spare_hold;
+int n64_hud_give_back_spare(void);
+/* the heap's bytes that giving them back frees */
+unsigned long n64_hud_spare_bytes(void);
+/* (without that hold: before the heap is counted for a display or a level) */
+void n64_hud_release_spare(void);
+/* memalign and n64_module_load_spare, once more after they are given back */
+void *n64_hud_spare_memalign(unsigned long align, unsigned long size);
+void *n64_hud_spare_module(const char *path, const char *name, unsigned long margin, void **address);
 /* the frame's objects gathered again for its later views (n64_render_game.c) */
 void n64_render_gather_again(void);
 /* whether bytes more fit in the heap beside everything the map shows: every
@@ -1021,6 +1044,18 @@ void n64_text_draw(const struct n64_font *font, int x, int y, unsigned long colo
 /* text squeezed across (x_scale, the anamorphic picture's 3/4), filtered */
 void n64_text_draw_scaled(const struct n64_font *font, float x, int y, unsigned long color, const char *text,
 	float x_scale);
+/* the same on a ground of one colour, 0xRRGGBB: without an IA4 atlas's edge
+(N64_NO_GROUND: with it). held: the texels TMEM holds from the text before,
+left as this text leaves them, so that a text after another in the same rows
+of the atlas loads nothing (the HUD's hud.tmem_pixels); NULL: not known */
+#define N64_NO_GROUND 0xFFFFFFFFu
+/* (as a ground: with the edge, the letters see-through as Halo's notices are,
+n64_text_glass.h; an atlas without an edge: whole) */
+#define N64_GLASS 0xFFFFFFFEu
+void n64_text_draw_on(const struct n64_font *font, float x, int y, unsigned long color, unsigned long ground,
+	const char *text, float x_scale, const void **held);
+/* a character's left, top, width and height from the cursor on the baseline */
+void n64_font_box(const struct n64_font *font, int c, int box[4]);
 
 /* ---------- the controller's buttons in the menus' text (n64_icons.c):
 a byte in a line of text each, drawn as a small picture of the N64
@@ -1313,6 +1348,31 @@ void n64_hud_set_view_count(int count);
 word that the models keep their room: n64_render.c's hud_sprite_room), else
 the half-size set */
 void n64_hud_set_wide(int on, unsigned long room);
+/* the units from one digit of Halo's numbers to the next, for Halo's own */
+int n64_hud_digit_pitch(int width);
+/* a panel's count or type glyph, by its place in its HUD tag: the pixels it
+moves right with the half-size set, and the sprite in its image's place, or
+-1 (n64_hud.c; n64_hud_game.c n64_hud_game_place) */
+int n64_hud_place(int x, int y, int *sprite);
+/* HUD STYLE ORIGINAL's text in Halo's own HUD font, made for the HUD's
+display: the large (0) or small (1) face in memory before a view's HUD, or
+none (-1); it, NULL where the text is the N64's; text in it, its line's top
+at y, 0xAARRGGBB */
+struct n64_font;
+void n64_hud_set_text_face(int small);
+const struct n64_font *n64_hud_text_face(void);
+void n64_hud_face_text(int x, int y, unsigned long color, const char *text);
+/* one of its buttons (n64_player_button's), on the text line whose top is at
+y, its left at x; its width; without draw only that */
+int n64_hud_text_button(int x, int y, int button, int gamecube, int small, int draw);
+/* its zoomed views (port/n64/game/n64_hud_zoom_stub.c): the scope's module
+in memory before a zoomed view's HUD, and given back */
+void n64_hud_zoom_prepare(short local_player_index);
+void n64_hud_zoom_release(void);
+int n64_hud_zoom_give_back(void);
+unsigned long n64_hud_zoom_bytes(void);
+/* both, before each view's HUD, no recording open (n64_hud_game.c) */
+void n64_hud_game_prepare(void);
 /* the views' HUD recordings dropped (the display changed size) */
 void n64_hud_forget_recordings(void);
 /* the room lent for them that is not the models', and the check that ends a
@@ -1373,6 +1433,7 @@ float n64_hud_button(float x, int y, int top, int bottom, const char *label, flo
 void n64_hud_fill(float x0, float y0, float x1, float y1, unsigned long argb);
 int n64_hud_ensure_sprite(int number);
 int n64_hud_ensure_sprite_at(int number, float s, float t);
+int n64_hud_sprite_redrawn(int number);
 /* (the PC maps' cartridges) the sprite those would load, found once a map
 (n64_hud_map_generation), and such sprites asked for (a refused one asked
 for again later than other critical sprites) */

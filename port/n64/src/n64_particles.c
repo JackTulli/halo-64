@@ -296,8 +296,11 @@ void n64_projectiles_set_mode(int mode)
 
 int n64_projectiles_give_back(void)
 {
+	/* (HUD STYLE ORIGINAL's text face and scope with it, n64_hud.c) */
+	int given = n64_hud_give_back_spare();
+
 	if (!projectile_module)
-		return 0;
+		return given;
 	/* (the FULL part first: the projectiles' module calls it) */
 	if (projectile_full_module)
 	{
@@ -329,6 +332,22 @@ static void projectiles_reset(int mode, int live)
 	projectile_first = 1;
 }
 
+/* the first frames of a map, until its first drawn one has loaded a model:
+whether there is room for the module now. HUD STYLE ORIGINAL's text face and
+scope rank below it: where only they are in its way they go at once, for the
+models still to come would send it out again with them */
+static __attribute__((cold, noinline)) void projectiles_module_first(void)
+{
+	int room = n64_render_room_beside_models(PROJECTILE_MODULE_ROOM);
+	unsigned long spare = room ? 0 : n64_hud_spare_bytes();
+
+	if (spare && n64_render_room_beside_models(PROJECTILE_MODULE_ROOM - spare))
+		room = n64_hud_give_back_spare();
+	projectile_first = room < 0;
+	if (room > 0)
+		projectile_hold = projectile_frame;
+}
+
 /* the module in, where the setting wants it, the hold is over and the heap
 has its room (a frame's: n64_particles_update) */
 static void projectiles_module_start(void)
@@ -338,16 +357,11 @@ static void projectiles_module_start(void)
 	if (!projectile_map_mode || projectile_module)
 		return;
 	if (projectile_first)
-	{
-		int room = n64_render_room_beside_models(PROJECTILE_MODULE_ROOM);
-
-		projectile_first = room < 0;
-		if (room > 0)
-			projectile_hold = projectile_frame;
-	}
+		projectiles_module_first();
 	if (projectile_frame < projectile_hold)
 		return;
-	projectile_module = n64_module_load_spare(PROJECTILES_MODULE, N64_PROJECTILES_ENTRIES, PROJECTILE_HEAP_FREE, &address);
+	/* (HUD STYLE ORIGINAL's text face and scope rank below it) */
+	projectile_module = n64_hud_spare_module(PROJECTILES_MODULE, N64_PROJECTILES_ENTRIES, PROJECTILE_HEAP_FREE, &address);
 	if (!projectile_module)
 	{
 		projectile_hold = projectile_frame + PROJECTILE_REFUSED_FRAMES;
@@ -356,7 +370,7 @@ static void projectiles_module_start(void)
 	n64_projectiles_entry = (const struct n64_projectiles_entries *)address;
 	/* (FULL: its part too, where the heap has its room and the margin besides;
 	else the module draws HEAVY) */
-	if (projectile_map_mode == 3 && (projectile_full_module = n64_module_load_spare(PROJECTILES_FULL_MODULE,
+	if (projectile_map_mode == 3 && (projectile_full_module = n64_hud_spare_module(PROJECTILES_FULL_MODULE,
 		N64_PROJECTILES_FULL_ENTRIES, PROJECTILE_HEAP_FREE, &address)))
 		n64_projectiles_full_entry = (const struct n64_projectiles_full_entries *)address;
 	n64_projectiles_entry->begin(projectile_map_mode, projectile_frame_time);
@@ -775,7 +789,7 @@ static const uint8_t *fx_record(int tag_index)
 				!fx_rom_span(fx.rom, entry->offset, entry->size)) return NULL;
 			free(fx.cache[slot].data);
 			fx.cache[slot].tag_index = -1;
-			fx.cache[slot].data = memalign(16, size);
+			fx.cache[slot].data = n64_hud_spare_memalign(16, size);
 			if (!fx.cache[slot].data)
 				return NULL;
 			data_cache_hit_writeback_invalidate(fx.cache[slot].data, size);
@@ -1114,7 +1128,7 @@ static int pop_pictures_load(void)
 	for (int i = 0; i < pops->picture_count; i++)
 		total += (uint32_t)pops->pictures[i].width / 2 * pops->pictures[i].height * pops->pictures[i].frames;
 	/* (each picture's size a multiple of 16: its start stays aligned) */
-	if (!(pops->frames = memalign(16, total)) || !(pops->room = malloc(POP_CALL_ROOM)))
+	if (!(pops->frames = n64_hud_spare_memalign(16, total)) || !(pops->room = malloc(POP_CALL_ROOM)))
 		return 0;
 	/* (the cache's lines dropped first: the RDP reads the frames from memory,
 	where the DMA puts them) */

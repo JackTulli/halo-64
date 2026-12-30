@@ -7,7 +7,9 @@ text; port/n64/game/n64_hud_game.c hands each quad here. The bitmaps are
 half-size sprites on the cartridge (tools/n64/hud.py), loaded on first use;
 with the HUD 640 across (high detail's, HUD RESOLUTION's) the full-width set
 beside them where there is room (n64_hud_set_wide), drawn a texel a pixel
-across.
+across. The WIDESCREEN picture has sets of its own, three quarters as wide
+(<map>-ws.list): each is Halo's art made for the pixels it is drawn on. With
+HUD STYLE 64 the sets are the averaged art (<map>-64.list), in either picture.
 
 An upright quad is a blit (rdpq handles bitmaps larger than TMEM by parts);
 a rotated one is textured triangles. A meter's texture is made on the CPU,
@@ -53,6 +55,8 @@ HUD_RETRY_VIEWS views later */
 #endif
 /* packed sprites a map may have (rom:/hud/<map>.subs) */
 #define MAXIMUM_PACKED_SPRITES 64
+/* the panels' parts a map's lists place (tools/n64/hud_panels.py) */
+#define MAXIMUM_PLACES 4
 /* (v0.6.6's meter slots, without HUD_PACKING) */
 #define METER_CACHE 12
 #define MAXIMUM_VIEWS 4
@@ -165,6 +169,23 @@ static struct
 	/* rom:/hud/<map>.list: 16 characters a sprite */
 	char *names;
 	int name_count;
+	/* the sets for the WIDESCREEN picture in use, or HUD STYLE 64's (the
+	map's: both are chosen as a game starts); the units from one digit to the
+	next for the half-size set's hand-set digits (0: Halo's own); the sprites
+	whose meters are blended by their shape (meter_blended), the averaged
+	ones, not drawn again for the display and as wide as without WIDESCREEN
+	(texels_across), and the rounds' empty slots, drawn from their meter's
+	corner, a unit further left and some a unit higher (whole_texels), a bit
+	each */
+	int squeezed, style64, digit_pitch;
+	/* the sets' files: "-ws", "-64" or "" after the map's name (read_set) */
+	const char *set;
+	unsigned long blended[MAXIMUM_SPRITES / 32], averaged[MAXIMUM_SPRITES / 32];
+	unsigned long slots[MAXIMUM_SPRITES / 32], higher[MAXIMUM_SPRITES / 32];
+	/* the panels' parts that stand elsewhere than Halo's units put them, or
+	draw a sprite of their own (n64_hud_place): the half-size set's */
+	struct { short x, y, across, sprite; } places[MAXIMUM_PLACES];
+	int place_count;
 	/* rom:/hud/<map>-wide.list, the full-width set (the same numbers),
 	read when first asked for; the memory it all loads into (its first
 	line); whether it is drawn from (n64_hud_set_wide) */
@@ -173,7 +194,7 @@ static struct
 	unsigned long wide_bytes;
 	int wide;
 	sprite_t *sprites[MAXIMUM_SPRITES];
-	int missing[MAXIMUM_SPRITES];
+	unsigned char missing[MAXIMUM_SPRITES];
 	/* a loaded sprite's set: full width (twice the half-size set's texels
 	across) */
 	unsigned char sprite_wide[MAXIMUM_SPRITES];
@@ -224,8 +245,10 @@ static struct
 	unsigned long marker_bytes;
 	/* a view's markers' pass (draw_markers, n64_hud_marker_quad): 0 the
 	sprite not asked for yet, 1 asked for and there, -1 not there; whether
-	its mode is set and its texels loaded; its pixels and full width */
-	int marker_state, marker_loaded, marker_wide;
+	its mode is set and its texels loaded; its texels across for one of the
+	game's; its pixels */
+	int marker_state, marker_loaded;
+	float marker_across;
 	surface_t marker_surface;
 	/* the smallest sprite (not the markers') refused while a view's HUD was
 	recorded, where nothing can be given back (its bytes; 0 none): the
@@ -563,6 +586,261 @@ static void make_blip(void)
 /* the HUD's own font (Halo's small one, for its text) */
 static struct n64_font *hud_font;
 static int hud_font_loaded;
+
+/* HUD STYLE ORIGINAL's text: Halo's own HUD font as pixels of the HUD's
+display (tools/n64/ui.py export_hud_faces: large and small, 320 and 640
+across, 640 at 480 lines, WIDESCREEN), the one the game draws with now.
+text_face_is: which, a bit each; -1 none asked for */
+static struct n64_font *text_face;
+static int text_face_is = -1;
+/* the heap's bytes that it took */
+static unsigned long text_face_bytes;
+/* the heap a face takes at most (its atlas and its glyphs' places; one for
+480 lines, one for 240): only into room that leaves N64_HUD_SPARE_MARGIN free.
+Without it, or without the face's file, Halo's text keeps hud_font */
+#define TEXT_FACE_ROOM(full) ((full) ? 10 * 1024 : 7 * 1024)
+
+/* the face and the scope's module (n64_hud_zoom_stub.c) are spare: given back
+where the heap is short (n64_hud_give_back_spare), and asked for again, as a
+face that found no room, after so many views (about 34 seconds with one view at
+30 frames a second), doubled with each give-back in a map */
+#define SPARE_GIVEN_BACK_VIEWS 1024
+unsigned short n64_hud_spare_hold;
+/* spare_asked: asked back while a view's HUD was recorded, which may draw
+with them: given at the next view's start */
+static unsigned char spare_gives, spare_asked;
+
+static __attribute__((cold)) void free_text_face(void)
+{
+	n64_hud_forget_recordings();
+	rspq_wait();
+	n64_font_free(text_face);
+	text_face = NULL;
+	hud.tmem_pixels = NULL;
+}
+
+/* the heap short, for a model, its texture, a HUD image, a recording, a
+module, an effect: HUD STYLE ORIGINAL's face and scope given back before
+anything is dropped or refused, with the projectiles' module
+(n64_projectiles_give_back) or, for what that module does not give way to,
+alone. The text is hud_font's until the hold is over, and a zoom that goes on
+has no picture. 1 if one was in. While a view's HUD is recorded, not until
+the next view's (spare_asked) */
+__attribute__((cold)) int n64_hud_give_back_spare(void)
+{
+	int given;
+
+	if (hud.recording >= 0)
+	{
+		spare_asked = 1;
+		return 0;
+	}
+	given = n64_hud_zoom_give_back();
+	if (text_face)
+	{
+		free_text_face();
+		given = 1;
+	}
+	if (given)
+	{
+		text_face_is = -1;
+		n64_hud_spare_hold = SPARE_GIVEN_BACK_VIEWS << spare_gives;
+		if (spare_gives < 4)
+			spare_gives++;
+	}
+	return given;
+}
+
+/* the heap's bytes that they hold: free to what ranks above them */
+__attribute__((cold)) unsigned long n64_hud_spare_bytes(void)
+{
+	return (text_face ? text_face_bytes : 0) + n64_hud_zoom_bytes();
+}
+
+/* memalign, and a module's load into spare room (n64_module.c), once more
+after they are given back */
+__attribute__((cold)) void *n64_hud_spare_memalign(unsigned long align, unsigned long size)
+{
+	void *block = memalign(align, size);
+
+	return block || !n64_hud_give_back_spare() ? block : memalign(align, size);
+}
+
+__attribute__((cold)) void *n64_hud_spare_module(const char *path, const char *name, unsigned long margin, void **address)
+{
+	void *module = n64_module_load_spare(path, name, margin, address);
+
+	return module || !n64_hud_give_back_spare() ? module : n64_module_load_spare(path, name, margin, address);
+}
+
+/* before a view's HUD, no recording open: the face for Halo's large (0) or
+small (1) HUD font in memory, or none (-1: HUD STYLE 64 draws the text; the
+map's end; a display neither 320 nor 640 across, which hud_font fits as it
+is). At 480 lines (ULTRA DETAIL's 640x480 interlaced) the letters are Halo's
+own, pixel for pixel, with the edge. A face that no longer fits the display
+is given back first, the RSP and the RDP done with the recordings
+that draw it */
+__attribute__((cold)) void n64_hud_set_text_face(int small)
+{
+	int width, height, face, full;
+	char name[24];
+
+	/* (cleared after it: before the first map's first recording
+	hud.recording is 0, not none) */
+	if (spare_asked)
+		n64_hud_give_back_spare();
+	spare_asked = 0;
+	if (n64_hud_spare_hold)
+		n64_hud_spare_hold--;
+	n64_render_hud_size(&width, &height);
+	full = height >= 480;
+	face = small < 0 || (width != 640 && (width != 320 || full)) ? -1 :
+		small | (width == 640) << 1 | hud.squeezed << 2 | full << 3;
+	if (face == text_face_is)
+		return;
+	if (text_face)
+		free_text_face();
+	text_face_is = -1;
+	if (face < 0 || n64_hud_spare_hold)
+		return;
+	if (!n64_heap_has(TEXT_FACE_ROOM(full)) || n64_heap_free() < TEXT_FACE_ROOM(full) + N64_HUD_SPARE_MARGIN)
+	{
+		n64_hud_spare_hold = SPARE_GIVEN_BACK_VIEWS;
+		return;
+	}
+	/* (a face that the cartridge does not have is not looked for again) */
+	text_face_is = face;
+	snprintf(name, sizeof(name), "hud-%s-%d%s", small ? "small" : "large", full ? height : width,
+		hud.squeezed ? "-ws" : "");
+	text_face_bytes = n64_heap_free();
+	text_face = n64_font_load(name);
+	text_face_bytes -= n64_heap_free();
+}
+
+/* the map's end, and before a choice that counts the heap (a display, a level
+of the campaign): both given back, and the next view asks for them at once */
+void n64_hud_release_spare(void)
+{
+	spare_asked = 0;
+	n64_hud_set_text_face(-1);
+	n64_hud_zoom_release();
+	n64_hud_spare_hold = 0;
+	spare_gives = 0;
+}
+
+/* Halo's text's face, NULL where the text is hud_font's */
+const struct n64_font *n64_hud_text_face(void)
+{
+	return text_face;
+}
+
+/* 1 while Halo's message lines draw (hud_messaging.c): letters see-through */
+int n64_hud_text_see_through;
+
+/* text in it, its line's top at y */
+void n64_hud_face_text(int x, int y, unsigned long color, const char *text)
+{
+	n64_hud_recording_limit();
+	hud.mode = _mode_none;
+	n64_text_draw_on(text_face, (float)x, y + n64_font_ascent(text_face), color,
+		n64_hud_text_see_through ? N64_GLASS : N64_NO_GROUND, text, 1.f,
+		&hud.tmem_pixels);
+}
+
+/* the rows of a button's disc in one colour, in the mode of n64_hud_fill,
+wider at both ends by `more`: reach[j], how far row j reaches to the right of
+the middle; to the left: the row as far from the other end */
+__attribute__((cold, noinline)) static void button_rows(const signed char *reach, int height, int x, int y, int body,
+	int more)
+{
+	for (int j = 0; j < height; j++)
+		rdpq_fill_rectangle(x - reach[height - 1 - j] - more, y + j, x + reach[j] + body + more, y + j + 1);
+}
+
+/* a button in HUD STYLE ORIGINAL's text (n64_player_button's), on the line
+whose top is at y, its left at x: Halo's leaning disc -- 10 wide and 13 high
+at 320x240, an eighth of its height over to the right at its foot; 11 high
+beside the small font -- with the text's dark edge, in the colour the button
+has on the player's controller, as HUD STYLE 64 and the menus have it, its
+letter white on a dark colour and dark on a light one. START is a capsule.
+Drawn as rows, all of a colour together: nothing of it in memory. Its width;
+without draw only that */
+__attribute__((cold)) int n64_hud_text_button(int x, int y, int button, int gamecube, int small, int draw)
+{
+	/* (A, B, START, the N64's Z L R, its C buttons; a GameCube controller's
+	Z, its others; the first byte: a white letter) */
+	static const unsigned long colors[2][5] = {{0x013C6CE0, 0x28B450, 0x01D03838, 0xA0A0A0, 0xF0C020},
+		{0x28B450, 0x01E03C3C, 0xB4B4BC, 0xB49CFF, 0xA0A0A0}};
+	static const char order[] = "ABSZLR";
+	const char *place = strchr(order, button);
+	const unsigned long edge = 0x001430;
+	const struct n64_font *font;
+	/* (240 or 480 lines, and pixels across for one down) */
+	float lines = n64_render_layout_scale_y() * 2.f, squeeze, across;
+	int kind = !place ? 4 : place - order < 4 ? place - order : 3 + gamecube;
+	int height, top, reach = 0, body = 0, left, right, j, box[4];
+	signed char row[32];
+	char label[8] = {(char)button, 0};
+	unsigned long fill = colors[gamecube][kind], ink = fill >> 24 ? 0xFFFFFFFFu : 0xFF000000u | edge;
+	const void *held;
+
+	if (!text_face && !hud_font_loaded)
+		n64_hud_text(0, 0, 0, "");
+	font = text_face ? text_face : hud_font;
+	if (!font)
+		return 0;
+	squeeze = n64_render_hud_squeeze();
+	across = n64_render_layout_scale_x() / n64_render_layout_scale_y() * squeeze;
+	if (text_face)
+		squeeze = 1.f;
+	fill &= 0xFFFFFF;
+	if (button == 'S')
+	{
+		strcpy(label, "START");
+		body = (int)(n64_text_width(font, label) * squeeze + 0.5f);
+	}
+	height = (int)((small ? 11 : 13) * lines + 0.5f);
+	for (j = 0; j < height; j++)
+	{
+		float down = (2 * j + 1 - height) / (float)height;
+
+		row[j] = (signed char)((int)((sqrtf(1.f - down * down) * (5.f / 13.f) + down * 0.125f) * height * across + 32.5f) -
+			32);
+		if (row[j] > reach)
+			reach = row[j];
+	}
+	if (!draw)
+		return 2 * reach + body;
+	/* (here, not first in the fill: it may forget what TMEM holds) */
+	n64_hud_recording_limit();
+	held = hud.tmem_pixels;
+	/* (the disc's middle. Halo hangs it a little under the middle of the
+	capitals, here H without its edge) */
+	x += reach;
+	y += n64_font_ascent(font);
+	top = y - (n64_font_cap_height(font) - (text_face != NULL) + height) / 2 + (int)(lines + 0.5f);
+	left = x - row[height - 1];
+	right = x + row[0] + body;
+	/* (fills leave the letters in TMEM) */
+	n64_hud_fill(left, top - 1, right, top, 0xFF000000u | edge);
+	hud.tmem_pixels = held;
+	button_rows(row, height, x, top, body, 1);
+	rdpq_fill_rectangle(x - row[0], top + height, x + row[height - 1] + body, top + height + 1);
+	/* (the row above it: soft, as over the letters) */
+	rdpq_set_prim_color(color_from_packed32(fill << 8 | 0x49));
+	rdpq_fill_rectangle(left, top - 1, right, top);
+	rdpq_set_prim_color(color_from_packed32(fill << 8 | 0xFF));
+	button_rows(row, height, x, top, body, 0);
+	if (body)
+		n64_text_draw_on(font, x, y, ink, fill, label, squeeze, &hud.tmem_pixels);
+	else
+	{
+		n64_font_box(font, button, box);
+		n64_text_draw_on(font, (int)(x + (1.f - box[2] * squeeze) * 0.5f) - box[0] * squeeze,
+			top + (height - box[3]) / 2 - box[1], ink, fill, label, squeeze, &hud.tmem_pixels);
+	}
+	return 2 * reach + body;
+}
 
 #if HUD_PACKING
 /* what the HUD keeps from its first map on -- the meters' texture slots
@@ -1201,6 +1479,7 @@ void n64_hud_release(void)
 	hud.wide_name_count = 0;
 	hud.wide_bytes = 0;
 	hud.wide = 0;
+	n64_hud_release_spare();
 	hud.packed_count = 0;
 	memset(hud.has_packed, 0, sizeof(hud.has_packed));
 	memset(hud.whole, 0, sizeof(hud.whole));
@@ -1357,6 +1636,7 @@ void n64_hud_release(void)
 	hud.wide_name_count = 0;
 	hud.wide_bytes = 0;
 	hud.wide = 0;
+	n64_hud_release_spare();
 	/* (HUD STYLE 64's textures, when its module is loaded: the RDP done
 	with them first, n64_hud64_stub.c. With ORIGINAL nothing waits here:
 	the sprites' frees stay deferred, and the heap is laid out as without
@@ -1370,36 +1650,147 @@ static inline void check_layout(void)
 }
 #endif
 
-/* a list of sprite names (16 characters a line) read into names; the
-count. A first line "#<bytes>" (the full-width set's) into bytes */
-static int read_list(const char *path, char **names, unsigned long *bytes)
+/* a file of the map's set (hud.set): rom:/hud/<map><kind>, the WIDESCREEN
+picture's <map>-ws<kind>, HUD STYLE 64's <map>-64<kind> (its packed sprites'
+places, .subs, are <map>'s) */
+static __attribute__((cold)) void set_path(char path[64], const char *kind)
 {
-	char line[32];
+	snprintf(path, 64, "rom:/hud/%s%s%s", hud.map_name,
+		!strcmp(hud.set, "-64") && !strcmp(kind, ".subs") ? "" : hud.set, kind);
+}
+
+/* a list of the map's sprite names, 16 characters a line, read into names;
+the count. After a name: "*" its meters are blended by their shape, "+" it is
+averaged, "-" or "=" it is the rounds' empty slots. A first line "#<number>"
+into number: the full-width set's bytes, the half-size set's digit pitch (~0
+without that line: every image is averaged); before it the lines
+"#><x> <y> <pixels> <sprite>" of the half-size set, the panels' parts
+(hud.places) */
+static __attribute__((cold)) int read_list(const char *kind, char **names, unsigned long *number)
+{
+	char path[64], line[32];
 	int count = 0;
-	FILE *file = fopen(path, "r");
+	FILE *file;
 
 	*names = NULL;
+	*number = ~0ul;
+	set_path(path, kind);
+	file = fopen(path, "r");
 	if (!file)
 		return 0;
 	*names = malloc(MAXIMUM_SPRITES * 16);
 	while (*names && count < MAXIMUM_SPRITES && fgets(line, sizeof(line), file))
 	{
-		if (line[0] == '#' && bytes)
-			*bytes = strtoul(line + 1, NULL, 10);
+		if (line[0] == '#' && line[1] == '>')
+		{
+			char *at = line + 2;
+
+			if (hud.place_count < MAXIMUM_PLACES)
+			{
+				hud.places[hud.place_count].x = strtol(at, &at, 10);
+				hud.places[hud.place_count].y = strtol(at, &at, 10);
+				hud.places[hud.place_count].across = strtol(at, &at, 10);
+				hud.places[hud.place_count++].sprite = strtol(at, &at, 10);
+			}
+		}
+		else if (line[0] == '#')
+			*number = strtoul(line + 1, NULL, 10);
 		else if (strlen(line) >= 16)
+		{
+			if (line[16] == '*')
+				hud.blended[count / 32] |= 1ul << count % 32;
+			else if (line[16] == '+')
+				hud.averaged[count / 32] |= 1ul << count % 32;
+			else if (line[16] == '-' || line[16] == '=')
+				hud.slots[count / 32] |= 1ul << count % 32;
+			if (line[16] == '=')
+				hud.higher[count / 32] |= 1ul << count % 32;
 			memcpy(*names + 16 * count++, line, 16);
+		}
 	}
 	fclose(file);
+	/* (the names' own bytes kept, not the most a map may have; of a list
+	without names nothing: the callers read another one in its place) */
+	if (count)
+	{
+		char *kept = realloc(*names, count * 16);
+
+		*names = kept ? kept : *names;
+	}
+	else
+	{
+		free(*names);
+		*names = NULL;
+	}
 	return count;
+}
+
+/* the map's half-size set, for the picture and the style the game starts with */
+static __attribute__((cold)) void read_set(const char *map_name)
+{
+	unsigned long pitch;
+
+	snprintf(hud.map_name, sizeof(hud.map_name), "%s", map_name);
+	hud.style64 = n64_hud_style();
+	hud.squeezed = !hud.style64 && n64_render_hud_squeeze() < 1.f;
+	hud.set = hud.squeezed ? "-ws" : hud.style64 ? "-64" : "";
+	memset(hud.blended, 0, sizeof(hud.blended));
+	memset(hud.averaged, 0, sizeof(hud.averaged));
+	memset(hud.slots, 0, sizeof(hud.slots));
+	memset(hud.higher, 0, sizeof(hud.higher));
+	hud.place_count = 0;
+	hud.name_count = read_list(".list", &hud.names, &pitch);
+	/* (a map converted before these sets, version 0.9.0's or older: one set,
+	averaged, for every picture and style) */
+	if (!hud.name_count && *hud.set)
+	{
+		hud.set = "";
+		hud.name_count = read_list(".list", &hud.names, &pitch);
+	}
+	if (pitch == ~0ul)
+	{
+		memset(hud.averaged, 0xFF, sizeof(hud.averaged));
+		pitch = 0;
+	}
+	hud.digit_pitch = (int)pitch;
+}
+
+/* the units from one digit of Halo's numbers to the next, for its own
+width: with the half-size set the hand-set digits' whole pixels -- 5 at 320
+across, 4 in WIDESCREEN -- where Halo's 9 units are 4.5 and 3.4 (the digits
+touched) */
+int n64_hud_digit_pitch(int width)
+{
+	return hud.digit_pitch && !hud.wide ? hud.digit_pitch : width;
+}
+
+/* a panel's part -- a count or a type glyph, by its place in its HUD tag
+(its anchor offset) -- with the half-size set: the pixels it moves right,
+and in sprite the sprite drawn in its image's place, -1 its own */
+__attribute__((noinline)) int n64_hud_place(int x, int y, int *sprite)
+{
+	*sprite = -1;
+	for (int i = 0; !hud.wide && i < hud.place_count; i++)
+	{
+		if (hud.places[i].x == x && hud.places[i].y == y)
+		{
+			*sprite = hud.places[i].sprite;
+			return hud.places[i].across;
+		}
+	}
+	return 0;
 }
 
 #if HUD_PACKING
 /* the packed sprites (hud.packed), a line "<image> <sprite> <s0> <t0> <s1>
 <t1> [<whole>]" each, where the map has them */
-static void read_packed(const char *path)
+static void read_packed(void)
 {
 	char line[64];
-	FILE *file = fopen(path, "r");
+	FILE *file;
+
+	set_path(line, ".subs");
+	file = fopen(line, "r");
 
 	while (file && hud.packed_count < MAXIMUM_PACKED_SPRITES && fgets(line, sizeof(line), file))
 	{
@@ -1464,16 +1855,9 @@ void n64_hud_set_map(const char *map_name)
 	}
 	if (!hud.blip.buffer)
 		make_blip();
-	snprintf(hud.map_name, sizeof(hud.map_name), "%s", map_name);
 	/* the sprites' names, in number order (tools/n64/hud.py) */
-	{
-		char path[64];
-
-		snprintf(path, sizeof(path), "rom:/hud/%s.list", map_name);
-		hud.name_count = read_list(path, &hud.names, NULL);
-		snprintf(path, sizeof(path), "rom:/hud/%s.subs", map_name);
-		read_packed(path);
-	}
+	read_set(map_name);
+	read_packed();
 }
 #else
 void n64_hud_set_map(const char *map_name)
@@ -1487,14 +1871,8 @@ void n64_hud_set_map(const char *map_name)
 	}
 	if (!hud.blip.buffer)
 		make_blip();
-	snprintf(hud.map_name, sizeof(hud.map_name), "%s", map_name);
 	/* the sprites' names, in number order (tools/n64/hud.py) */
-	{
-		char path[64];
-
-		snprintf(path, sizeof(path), "rom:/hud/%s.list", map_name);
-		hud.name_count = read_list(path, &hud.names, NULL);
-	}
+	read_set(map_name);
 }
 #endif
 
@@ -1506,13 +1884,8 @@ and all made from them, are given back when the set changes */
 void n64_hud_set_wide(int on, unsigned long room)
 {
 	if (on && !hud.wide_names && hud.name_count)
-	{
-		char path[64];
-
-		snprintf(path, sizeof(path), "rom:/hud/%s-wide.list", hud.map_name);
-		hud.wide_name_count = read_list(path, &hud.wide_names, &hud.wide_bytes);
-	}
-	on = on && hud.wide_name_count == hud.name_count && hud.wide_bytes && room;
+		hud.wide_name_count = read_list("-wide.list", &hud.wide_names, &hud.wide_bytes);
+	on = on && hud.wide_name_count == hud.name_count && hud.wide_bytes && hud.wide_bytes != ~0ul && room;
 	if (!on && hud.wide_names)
 	{
 		free(hud.wide_names);
@@ -2003,6 +2376,12 @@ int n64_hud_ensure_sprite(int number)
 	return hud_sprite(number) != NULL;
 }
 #endif
+
+/* whether an image was drawn again for the display's pixels, not averaged */
+int n64_hud_sprite_redrawn(int number)
+{
+	return number >= 0 && number < hud.name_count && !(hud.averaged[number / 32] >> number % 32 & 1);
+}
 
 void n64_render_hud_phase(void);
 static void draw_markers(void);
@@ -2501,6 +2880,35 @@ meter */
 nine of them a texel) */
 #define div255 n64_div255
 
+/* a meter of one colour, not flashing, whose empty part is clear -- the
+rounds, the health's cells -- from art made for the display's pixels:
+blended by its shape, as Halo's shader blends it. Its texture is the shape
+in the alpha (IA16), its colour and strength the primitive colour's
+(_mode_over) */
+static int meter_blended(const struct n64_hud_quad *quad)
+{
+	return hud.blended[quad->sprite / 32] >> quad->sprite % 32 & 1 &&
+		!((quad->minimum_color ^ quad->maximum_color) & 0xFFFFFF) && !(quad->flash_color & 0xFFFFFF) &&
+		quad->background_color >> 24 >= 0x80;
+}
+
+/* such a meter's texture, from its sprite's texels (IA16), every step-th */
+static __attribute__((noinline)) void blend_meter(surface_t *texture, const surface_t *source, int s0, int t0, int width,
+	int height, int step, unsigned maximum_alpha)
+{
+	*texture = surface_make(texture->buffer, FMT_IA16, width, height, texture->stride);
+	for (int y = 0; y < height; y++)
+	{
+		const uint8_t *in = (const uint8_t *)source->buffer + (t0 + y) * source->stride + s0 * 2;
+		uint16_t row[METER_SLOT_WIDTH] __attribute__((aligned(8)));
+
+		for (int x = 0; x < width; x++, in += step * 2)
+			row[x] = in[0] < maximum_alpha ? 0xFF00 | in[1] : 0xFF00;
+		memcpy((uint8_t *)texture->buffer + y * texture->stride, row, width * sizeof(*row));
+	}
+	data_cache_hit_writeback(texture->buffer, texture->stride * texture->height);
+}
+
 static surface_t *meter_surface(const struct n64_hud_quad *quad, sprite_t *sprite, int s0, int t0, int width, int height,
 	int step)
 {
@@ -2614,6 +3022,11 @@ static surface_t *meter_surface(const struct n64_hud_quad *quad, sprite_t *sprit
 	entry->background_color = quad->background_color;
 	entry->tint_color = quad->tint_color;
 	entry->last_used = meter_clock;
+	if (meter_blended(quad))
+	{
+		blend_meter(&entry->surface, &source, s0, t0, width, height, step, maximum_alpha);
+		return &entry->surface;
+	}
 	/* the empty part: the background where it covers (its alpha is what
 	the framebuffer keeps), else nothing */
 	if (empty_alpha < 0x80)
@@ -2760,6 +3173,93 @@ static void draw_rotated(const struct n64_hud_quad *quad, const surface_t *surfa
 	}
 }
 
+/* whether a meter's texture slot holds this part of its sprite: no wider, or
+clear past the slot's width (the shotgun's rounds at 640 across: 130 texels,
+the last one drawn the 112th) */
+static int slot_holds(const surface_t *surface, int s0, int t0, int width, int height)
+{
+	if (width > METER_SLOT_WIDTH && surface_get_format(surface) != FMT_IA16)
+		return 0;
+	for (int t = t0; t < t0 + height; t++)
+	{
+		for (int s = s0 + METER_SLOT_WIDTH; s < s0 + width; s++)
+		{
+			if (((const uint8_t *)surface->buffer)[t * surface->stride + s * 2 + 1])
+				return 0;
+		}
+	}
+	return 1;
+}
+
+/* a loaded sprite's texels across for one of the half-size set's, the
+game's: twice as many in the full-width set, three quarters of either in
+WIDESCREEN's but for an averaged image */
+static inline float texels_across(int number)
+{
+	return (hud.sprite_wide[number] ? 2.f : 1.f) *
+		(hud.squeezed && !(hud.averaged[number / 32] >> number % 32 & 1) ? 0.75f : 1.f);
+}
+
+/* an upright quad of an image drawn again, at a whole number of pixels a
+texel: whole texels on whole pixels, from the texel (s0, t0) its corner lies
+in, as many as it holds -- never a row or a column of the image beside it,
+nor one of its own twice: 1, that quad in full (quad may be the same) and the
+end of its texels in s1, t1. Else 0 (a meter that no slot holds: every other
+column, n64_hud_quad) */
+static __attribute__((noinline)) int whole_texels(const struct n64_hud_quad *quad, struct n64_hud_quad *full,
+	const surface_t *surface, int s0, int t0, int *s1, int *t1)
+{
+	int flip_x = quad->s[0] > quad->s[2], flip_y = quad->t[0] > quad->t[2];
+	float left = quad->s[flip_x ? 2 : 0], top = quad->t[flip_y ? 2 : 0];
+	float right = quad->s[flip_x ? 0 : 2], bottom = quad->t[flip_y ? 0 : 2];
+	float across, down;
+	int kx, ky, w, h;
+
+	if (!(right > left && bottom > top))
+		return 0;
+	across = (quad->x[1] - quad->x[0]) / (right - left);
+	down = (quad->y[2] - quad->y[1]) / (bottom - top);
+	kx = floor_int(across + 0.5f);
+	ky = floor_int(down + 0.5f);
+	w = floor_int(right - max_f(left, 0) + 0.02f);
+	h = floor_int(bottom - max_f(top, 0) + 0.02f);
+	w = MIN(MAX(w, 1), surface->width - s0);
+	h = MIN(MAX(h, 1), surface->height - t0);
+	if (kx < 1 || ky < 1 || fabsf(across - kx) >= 0.02f * kx || fabsf(down - ky) >= 0.02f * ky ||
+		(quad->meter && !slot_holds(surface, s0, t0, w, h)))
+		return 0;
+	if (quad->meter)
+		w = MIN(w, METER_SLOT_WIDTH);
+	*s1 = s0 + w;
+	*t1 = t0 + h;
+	*full = *quad;
+	if (hud.slots[full->sprite / 32] >> full->sprite % 32 & 1)
+	{
+		full->x[0] -= n64_render_layout_scale_x() * n64_render_hud_squeeze();
+		if (hud.higher[full->sprite / 32] >> full->sprite % 32 & 1)
+			full->y[0] -= n64_render_layout_scale_y();
+	}
+	full->x[0] = full->x[3] = floor_int(full->x[0] + 0.5f);
+	full->x[1] = full->x[2] = full->x[0] + w * kx;
+	full->y[0] = full->y[1] = floor_int(full->y[0] + 0.5f);
+	full->y[2] = full->y[3] = full->y[0] + h * ky;
+	full->s[0] = full->s[3] = flip_x ? *s1 : s0;
+	full->s[1] = full->s[2] = flip_x ? s0 : *s1;
+	full->t[0] = full->t[1] = flip_y ? *t1 : t0;
+	full->t[2] = full->t[3] = flip_y ? t0 : *t1;
+	return 1;
+}
+
+/* a blended meter's colour, over the picture as strongly as
+_mode_meter_glow and _mode_meter */
+static __attribute__((noinline)) color_t blended_color(const struct n64_hud_quad *quad)
+{
+	unsigned scale = channel(quad->tint_color, 0);
+
+	return RGBA32(div255(channel(quad->minimum_color, 16) * scale), div255(channel(quad->minimum_color, 8) * scale),
+		div255(channel(quad->minimum_color, 0) * scale), quad->tint_color >> 24 >= 0x80 ? 0xB0 : 0xFF);
+}
+
 void n64_hud_quad(const struct n64_hud_quad *in)
 {
 	n64_hud_recording_limit();
@@ -2804,20 +3304,21 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 	surface_t surface;
 	float s0, t0, s1, t1;
 	int is0, it0, is1, it1;
-	int upright, drawn_upright, wide = sprite && hud.sprite_wide[in->sprite];
-	int mode = _mode_over, point = hud.point;
+	int upright, drawn_upright;
+	int mode = _mode_over, point = hud.point, whole = 0;
+	int averaged = sprite && !n64_hud_sprite_redrawn(in->sprite);
 	float scale_x = 0.f, scale_y = 0.f;
 
 	if (n64_hud_dense)
 		mode = _mode_dense;
 
 	/* (the game addresses the half-size set's texels; the full-width set
-	has twice as many across) */
-	if (wide)
+	has twice as many across, WIDESCREEN's three quarters) */
+	if (sprite && (scale_x = texels_across(in->sprite)) != 1.f)
 	{
 		full = *in;
 		for (int i = 0; i < 4; i++)
-			full.s[i] *= 2.f;
+			full.s[i] *= scale_x;
 		quad = &full;
 	}
 
@@ -2846,6 +3347,13 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 	it1 = ceil_int(min_f(t1, surface.height));
 	if (is1 <= is0 || it1 <= it0)
 		return;
+	if (upright && !averaged && whole_texels(quad, &full, &surface, is0, it0, &is1, &it1))
+	{
+		quad = &full;
+		s0 = is0, s1 = is1;
+		t0 = it0, t1 = it1;
+		whole = 1;
+	}
 	if (quad->meter)
 	{
 		unsigned long meter_start = TICKS_READ();
@@ -2866,30 +3374,36 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 		is1 = MIN(is1 - is0, surface.width);
 		it1 = MIN(it1 - it0, surface.height);
 		is0 = it0 = 0;
-		mode = quad->tint_color >> 24 >= 0x80 ? _mode_meter_glow : _mode_meter;
+		mode = surface_get_format(&surface) == FMT_IA16 ? _mode_over :
+			quad->tint_color >> 24 >= 0x80 ? _mode_meter_glow : _mode_meter;
 	}
 
 	/* the filter the quad wants, set with its mode (set_state); a rotated
 	quad's bilinear, a meter not drawn keeping the one in force. (Point
-	sampled at the screen's own multiple of the sprites' size: the
-	half-size set's 1 at 320x240, 2 at 640x480; the full-width set's 1
-	across at 640 -- whole texels to whole pixels) */
+	sampled where whole texels are on whole pixels; an averaged image at the
+	screen's own multiple of its size) */
 	drawn_upright = upright && s1 > s0 && t1 > t0;
 	if (drawn_upright)
 	{
-		float native_x = n64_render_layout_scale_x() * (wide ? 1.f : 2.f);
-		float native_y = n64_render_layout_scale_y() * 2.f;
-
 		scale_x = (quad->x[1] - quad->x[0]) / (s1 - s0);
 		scale_y = (quad->y[2] - quad->y[1]) / (t1 - t0);
-		point = native_x == (float)(int)native_x &&
-			fabsf(scale_x - native_x) < 0.02f && fabsf(scale_y - native_y) < 0.02f;
+		point = whole;
+		if (averaged)
+		{
+			float native_x = n64_render_layout_scale_x() * (hud.sprite_wide[quad->sprite] ? 1.f : 2.f);
+			float native_y = n64_render_layout_scale_y() * 2.f;
+
+			point = native_x == (float)(int)native_x &&
+				fabsf(scale_x - native_x) < 0.02f && fabsf(scale_y - native_y) < 0.02f;
+		}
 	}
 	else if (!quad->meter)
 		point = 0;
 	set_state(mode, point);
 	if (!quad->meter)
 		rdpq_set_prim_color(over_color(quad->color));
+	else if (mode == _mode_over)
+		rdpq_set_prim_color(blended_color(quad));
 
 	if (drawn_upright)
 	{
@@ -2991,7 +3505,7 @@ void n64_hud_marker_quad(const struct n64_hud_quad *quad)
 			return;
 		}
 		hud.marker_surface = sprite_get_pixels(sprite);
-		hud.marker_wide = hud.sprite_wide[quad->sprite];
+		hud.marker_across = texels_across(quad->sprite);
 		hud.marker_state = 1;
 	}
 	/* (TMEM's rows are 8-byte aligned, as n64_hud_quad's row_bytes; a sprite
@@ -3006,10 +3520,9 @@ void n64_hud_marker_quad(const struct n64_hud_quad *quad)
 		hud.marker_loaded = 0;
 		return;
 	}
-	/* (the game addresses the half-size set's texels; the full-width set
-	has twice as many across) */
-	s0 = quad->s[0] * (hud.marker_wide ? 2.f : 1.f);
-	s1 = quad->s[2] * (hud.marker_wide ? 2.f : 1.f);
+	/* (the game addresses the half-size set's texels) */
+	s0 = quad->s[0] * hud.marker_across;
+	s1 = quad->s[2] * hud.marker_across;
 	t0 = quad->t[0];
 	t1 = quad->t[2];
 	is0 = floor_int(max_f(s0, 0));
@@ -3024,7 +3537,7 @@ void n64_hud_marker_quad(const struct n64_hud_quad *quad)
 	{
 		/* (point sampled at the screen's own multiple of the sprite's size,
 		as n64_hud_quad: whole texels to whole pixels) */
-		float native_x = n64_render_layout_scale_x() * (hud.marker_wide ? 1.f : 2.f);
+		float native_x = n64_render_layout_scale_x() * n64_render_hud_squeeze() * 2.f / hud.marker_across;
 		float native_y = n64_render_layout_scale_y() * 2.f;
 
 		set_state(_mode_over, native_x == (float)(int)native_x &&
@@ -3277,6 +3790,8 @@ static PAUSE_CODE __attribute__((noinline)) void pause_font_in(void)
 		unsigned long before = n64_heap_free();
 
 		n64_hud_pause_font_release(0);
+		if (!(before >= PAUSE_FONT_SPARE && n64_heap_has(PAUSE_FONT_PIECE)) && n64_hud_give_back_spare())
+			before = n64_heap_free();
 		if (before >= PAUSE_FONT_SPARE && n64_heap_has(PAUSE_FONT_PIECE))
 			pause_font = n64_font_load(names[kind]);
 		pause_font_kind = kind;

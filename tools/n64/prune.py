@@ -27,12 +27,13 @@ def main():
         # <map>-low, the sets with better view models <map>[-low]-fp<n>)
         names = maps + [f"{m}-low" for m in maps]
         names += [f"{m}-fp{q}" for m in names for q in (1, 2)]
-        # (and the HUD's full-width sprites, hud/<map>-wide.list)
-        names += [f"{m}-wide" for m in maps]
+        # (and the HUD's other sets, hud.py SETS)
+        names += [f"{m}{s}" for m in maps for s in ("-wide", "-ws", "-ws-wide", "-64", "-64-wide")]
         for m in names:
             listing = root / list_name.format(map=m)
             if listing.exists():
-                used.update(line.strip() for line in listing.read_text().splitlines() if line.strip())
+                # (a mark after a name: hud.py's write_lists)
+                used.update(line.strip().rstrip("*+-=") for line in listing.read_text().splitlines() if line.strip())
         folder = root / directory
         if not folder.exists():
             continue

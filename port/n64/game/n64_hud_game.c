@@ -15,10 +15,13 @@ pixels_offset; the others have none, and the game skips them
 
 #include "cseries.h"
 
+#include "bitmaps/bitmap_color_conversion.h"
 #include "bitmaps/bitmap_group.h"
+#include "game/players.h"
 #include "rasterizer/rasterizer.h"
 #include "main/main_runtime.h"
 #include "render/render.h"
+#include "text/draw_string.h"
 
 #include "../src/n64.h"
 #include "../src/n64_score_table.h"
@@ -265,6 +268,21 @@ static void draw_masked_map(
 	}
 }
 
+/* (hud_draw.c, hud_weapon.c) the next quads are a panel's part at offset in
+its HUD tag, moved and drawn as the map's lists have it (n64_hud.c
+n64_hud_place): the pixels it moves right, and the sprite in its image's
+place, or -1. NULL after it */
+static real place_x;
+static int place_sprite = -1;
+
+void n64_hud_game_place(
+	point2d const *offset)
+{
+	place_sprite = -1;
+	place_x = offset ? (real)n64_hud_place(offset->x, offset->y, &place_sprite) : 0.f;
+	return;
+}
+
 void rasterizer_psuedo_dynamic_screen_quad_draw(
 	struct rasterizer_dynamic_screen_geometry_parameters *parameters,
 	struct dynamic_screen_vertex *vertices)
@@ -282,7 +300,7 @@ void rasterizer_psuedo_dynamic_screen_quad_draw(
 	}
 	if (!bitmap || bitmap->pixels_offset <= 0)
 		return;
-	quad.sprite = (short)(bitmap->pixels_offset - 1);
+	quad.sprite = (short)(place_sprite >= 0 ? place_sprite : bitmap->pixels_offset - 1);
 	origin_x = render.camera.viewport_bounds.x0 + (parameters->offset ? parameters->offset->i : 0.f);
 	origin_y = render.camera.viewport_bounds.y0 + (parameters->offset ? parameters->offset->j : 0.f);
 	/* linear (interface) bitmaps are addressed in texels, swizzled ones from
@@ -301,7 +319,7 @@ void rasterizer_psuedo_dynamic_screen_quad_draw(
 	texel_v *= parameters->map_texture_scale[0].j ? parameters->map_texture_scale[0].j : 1.f;
 	for (i = 0; i < 4; i++)
 	{
-		quad.x[i] = hud_x(origin_x + vertices[i].position.x);
+		quad.x[i] = hud_x(origin_x + vertices[i].position.x) + place_x;
 		quad.y[i] = hud_y(origin_y + vertices[i].position.y);
 		quad.s[i] = vertices[i].texture_coordinates.x * texel_u * 0.5f;
 		quad.t[i] = vertices[i].texture_coordinates.y * texel_v * 0.5f;
@@ -361,43 +379,280 @@ void n64_hud_game_marker(
 /* The native actor scan owns eligibility and the selected weapon. This only
 labels its real hold-to-pick-up action in the current split-screen viewport;
 B remains Xbox X in every preset, including both Golden schemes. */
-extern short n64_hud_original_action_icon(short x, short baseline, pixel32 color, short *bottom);
 /* HUD STYLE 64 (n64_hud64_game.c): 1 when it takes the prompt, a string */
 extern int n64_hud64_game_prompt(char const *name, int swap);
 extern int n64_hud64_game_collect_string(wchar_t const *string);
+extern int n64_hud64_active;
+
+/* this view's pickup prompt, until its message lines are drawn
+(hud_messaging_update): the weapon's name (empty: none), and whether it is
+swapped for. The top of the motion sensor drawn in this view, or of a prompt
+in the N64's font above it, SHORT_MAX without: no message goes lower */
+static struct { char name[48]; int swap; } prompt;
+static short sensor_top = SHORT_MAX;
+
+/* HUD STYLE ORIGINAL's text: Halo's own, in its HUD font made for the
+display (n64_hud.c n64_hud_text_face), its colour and its place in its
+bounds. Without the face -- no room for it, HUD STYLE 64 -- the N64's small
+font in white, as before it */
+
+enum
+{
+	/* (draw_string.c's) */
+	_text_justification_left,
+	_text_justification_right,
+	_text_justification_center
+};
+
+/* before a view's HUD: the face and, zoomed, the scope; with HUD STYLE 64
+asked for both given back, before that style looks for its room (where it
+finds none, Halo's HUD is drawn without them) */
+void n64_hud_game_prepare(
+	void)
+{
+	int style64 = n64_hud_style();
+	extern long hud_get_font_index(void);
+	extern char *tag_get_name(long tag_index);
+	long font = style64 ? NONE : hud_get_font_index();
+
+	sensor_top = SHORT_MAX;
+	prompt.name[0] = 0;
+	n64_hud_set_text_face(font == NONE ? -1 : strstr(tag_get_name(font), "large") == NULL);
+	if (style64)
+		n64_hud_zoom_release();
+	else
+		n64_hud_zoom_prepare(render.local_player_index);
+	return;
+}
+
+static real text_width(
+	char const *text)
+{
+	return n64_hud_text_face() ? (real)n64_text_width(n64_hud_text_face(), text) : n64_hud_text_width(text);
+}
+
+static int text_height(
+	void)
+{
+	return n64_hud_text_face() ? n64_font_height(n64_hud_text_face()) : n64_hud_text_height();
+}
+
+/* from one line of a broken text to the next: the N64's font, whose letters
+are higher, with less between them, as Halo has its messages */
+static int line_pitch(
+	void)
+{
+	return n64_hud_text_face() ? text_height() + 1 : text_height() * 4 / 5;
+}
+
+/* whether a message whose line ends at y1 is above the view's sensor */
+boolean n64_hud_game_message_fits(
+	short y1)
+{
+	return n64_hud64_active || y1 <= sensor_top;
+}
+
+/* split screen: the name of the player the view aims at is Halo's a pixel
+higher and the message lines a pixel lower (a pixel of 240 lines, in the
+view's units): in Halo's places the name's last rows are in the first line's
+letters */
+short n64_hud_game_name_gap(
+	void)
+{
+	return local_player_count() > 1 && n64_hud_text_face() ? 2 : 0;
+}
+
+/* Halo's text colours at the strength its letters need on the N64's pixels:
+Halo draws its HUD's text half see-through, and that half is the whole here,
+a fade its share of it. (The notices' letters are see-through again, by less:
+n64_text_glass.h) */
+pixel32 n64_hud_game_text_color(
+	pixel32 color)
+{
+	pixel32 alpha = color >> 24;
+
+	return n64_hud_text_face() ? (color & 0xFFFFFF) | (alpha < 0x7F ? alpha * 2 : 0xFF) << 24 : color;
+}
+
+/* a text with the N64's buttons in it, in Halo's font or without it the
+N64's, from x, its line's top at y, in the N64's pixels, its lines broken
+before right (0: never). A button is its number in Halo's order plus one
+(BUTTON); the N64's own button for it in the player's scheme is drawn, or
+its name where it is on the D-pad. A word longer than a line is broken where
+the line ends. A byte past ASCII is "?": the fonts have none of them. The lines
+it took; without draw only that */
+extern int n64_gamepad_ports[4];
+#define BUTTON_ACTION "\3"
+#define BUTTON_START "\15"
+
+static int button_text(
+	int x,
+	int y,
+	int right,
+	pixel32 color,
+	char const *text,
+	boolean draw)
+{
+	int port = n64_gamepad_ports[render.local_player_index & 3] & 3;
+	int left = x, lines = 1;
+	char words[128];
+
+	color = n64_hud_game_text_color(color);
+	while (*text)
+	{
+		short n = 0;
+		int button = 0, width = 0;
+
+		if ((unsigned char)*text < ' ')
+		{
+			button = n64_player_button(port, *text++ - 1);
+			if (button)
+				width = n64_hud_text_button(x, y, button, n64_controls_scheme(port) == N64_SCHEME_GAMECUBE,
+					local_player_count() > 1, draw);
+			if (width)
+			{
+				/* (its edge's pixel) */
+				x += width + 1;
+				continue;
+			}
+			words[n++] = button ? (char)button : '?';
+		}
+		/* (as many words as the line has room for, one at least) */
+		while ((unsigned char)*text >= ' ' && n < (short)sizeof(words) - 1)
+		{
+			short m = n;
+			char const *next = text;
+
+			while (*next == ' ' && m < (short)sizeof(words) - 1)
+				words[m++] = *next++;
+			for (; (unsigned char)*next > ' ' && m < (short)sizeof(words) - 1; next++)
+				words[m++] = (unsigned char)*next < 127 ? *next : '?';
+			words[m] = 0;
+			if (right && x + (int)text_width(words) > right)
+			{
+				if (n || x > left)
+					break;
+				while (m > 1 && x + (int)text_width(words) > right)
+				{
+					words[--m] = 0;
+					next--;
+				}
+				n = m;
+				text = next;
+				break;
+			}
+			n = m;
+			text = next;
+		}
+		words[n] = 0;
+		if (n && draw && n64_hud_text_face())
+			n64_hud_face_text(x, y, color, words);
+		else if (n && draw)
+			n64_hud_text(x, y, color, words);
+		if ((unsigned char)*text >= ' ')
+		{
+			while (*text == ' ')
+				text++;
+			x = left;
+			y += line_pitch();
+			lines++;
+		}
+		else
+			x += (int)(text_width(words) + 0.5f);
+	}
+	return lines;
+}
+
+/* where the last text drawn on a HUD line ended (Halo's virtual pixels):
+the next piece of that line, and its button icon, start there
+(hud_messaging.c render_state_bitmap); reset at each state message;
+"button" when a button was placed there since */
+static struct { short x, y, dy, button; } text_pen = {0, SHORT_MIN, 0, 0};
+
+/* a state line of the game's or the port's own, or a message (its bottom at
+y1, else 0), at x and y in Halo's units: button_text broken into lines inside
+the view, as far from its right edge as it begins from its left; the messages
+under it move down (n64_hud_text_pen_wrapped). A message whose last line would
+be over the motion sensor is not drawn, nor those under it, which moved down
+as far */
+static void state_line(
+	int x,
+	int y,
+	int y1,
+	pixel32 color,
+	char const *text)
+{
+	int left = (int)hud_x(x + render.camera.viewport_bounds.x0), top = (int)hud_y(y + render.camera.viewport_bounds.y0);
+	int right = (int)(hud_x(render.camera.window_bounds.x1) + hud_x(render.camera.window_bounds.x0)) - left;
+	int lines = y1 && left + (int)text_width(text) <= right ? 1 : button_text(left, top, right, color, text, !y1);
+
+	text_pen.y = y;
+	text_pen.dy = (short)((lines - 1) * line_pitch() / n64_render_layout_scale_y());
+	if (y1 && n64_hud_game_message_fits((short)(y1 + text_pen.dy)))
+		button_text(left, top, lines > 1 ? right : 0, color, text, TRUE);
+	return;
+}
+
+/* the pickup prompt as Halo has it: the view's state message, whose line
+begins at x and y in the view (hud_messaging_update), in its font and
+colour, the button in the line, the weapon's name in Halo's words (Plasma
+Rifle). None while an objective, a help text or another state message has
+the line (taken). TRUE if drawn: the messages begin a line lower, and lower
+again by what the prompt wrapped */
+boolean n64_hud_game_message_prompt(
+	short x,
+	short y,
+	pixel32 color,
+	boolean taken)
+{
+	char words[80];
+	char const *name = prompt.name;
+	short i;
+	boolean first = TRUE;
+
+	if (!*name || taken)
+		return FALSE;
+	i = (short)snprintf(words, sizeof(words), "Hold " BUTTON_ACTION " to %s ", prompt.swap ? "swap for" : "pick up");
+	for (; *name && i < (short)sizeof(words) - 1; name++, i++)
+	{
+		words[i] = !first && *name >= 'A' && *name <= 'Z' ? (char)(*name + 'a' - 'A') : *name;
+		first = *name == ' ';
+	}
+	words[i] = 0;
+	state_line(x, y, 0, color, words);
+	return TRUE;
+}
+
 void n64_hud_game_weapon_prompt(char const *name, int swap)
 {
 	real virtual_x = render.camera.viewport_bounds.x0 + 16;
 	real virtual_y = render.camera.viewport_bounds.y0 +
 		(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0) * 0.64f;
 	int x = (int)hud_x(virtual_x), y = (int)hud_y(virtual_y);
-	real text_scale = n64_render_layout_scale_x() * n64_render_hud_squeeze();
-	short icon_x, after_icon, icon_bottom = (short)virtual_y;
-	int name_y = y + 16;
+	int right = (int)hud_x(render.camera.viewport_bounds.x1) - 1, lines, more;
+	char const *words = swap ? "HOLD " BUTTON_ACTION " TO SWAP FOR" : "HOLD " BUTTON_ACTION " TO PICK UP";
 
 	if (n64_hud64_game_prompt(name, swap))
 		return;
-	/* Keep the existing HOLD / action / weapon flow and the original font.
-	   Pixel advance is measured after the existing lazy font load. */
-	n64_hud_text(x, y, 0xFF8CC0FFu, "HOLD ");
-	if (name_y < y + n64_hud_text_height() + 2)
-		name_y = y + n64_hud_text_height() + 2;
-	icon_x = (short)(virtual_x + n64_hud_text_width("HOLD ") / text_scale);
-	after_icon = n64_hud_original_action_icon(icon_x, (short)(virtual_y + 24), 0xFF8CC0FFu, &icon_bottom);
-	if (after_icon > icon_x)
+	if (n64_hud_text_face())
 	{
-		real bottom_y = hud_y(icon_bottom);
-		int below_icon = (int)bottom_y;
-		if ((real)below_icon < bottom_y) below_icon++;
-		if (name_y < below_icon + 2) name_y = below_icon + 2;
-		n64_hud_text((int)hud_x(after_icon + 3), y, 0xFF8CC0FFu,
-			swap ? " TO SWAP FOR" : " TO PICK UP");
+		/* (drawn by the message lines, by Halo's order: the function above) */
+		snprintf(prompt.name, sizeof(prompt.name), "%s", name);
+		prompt.swap = swap;
+		return;
 	}
-	else
-		n64_hud_text((int)hud_x(icon_x), y, 0xFF8CC0FFu,
-			swap ? "B TO SWAP FOR" : "B TO PICK UP");
-	/* Follow the actual authored icon and original font at every HUD scale. */
-	n64_hud_text(x, name_y, 0xFFFFFFFFu, name);
+	/* (lines past the two begin so much higher: the last stays where it is) */
+	lines = button_text(x, y, right, 0, words, FALSE) - 1;
+	more = (lines + button_text(x, y, right, 0, name, FALSE) - 1) * line_pitch();
+	y -= more;
+	/* (no message over them) */
+	sensor_top = MIN(sensor_top, (short)(virtual_y - render.camera.viewport_bounds.y0 - more / n64_render_layout_scale_y()));
+	button_text(x, y, right, 0xFF8CC0FFu, words, TRUE);
+	y += lines * line_pitch();
+	/* (under the button, which hangs under its line) */
+	y += MAX(text_height() + (int)(2.f + 2.f * n64_render_layout_scale_y()), 16);
+	button_text(x, y, right, 0xFFFFFFFFu, name, TRUE);
+	return;
 }
 
 static void draw_text(
@@ -420,6 +675,23 @@ static void draw_text(
 		x = (short)hud_x(render.camera.window_bounds.x0);
 		y = (short)hud_y(render.camera.window_bounds.y0);
 	}
+	if (n64_hud_text_face())
+	{
+		extern short draw_string_justification(void);
+		short justification = draw_string_justification();
+		real_argb_color color;
+
+		if (justification != _text_justification_left)
+		{
+			short right = (short)hud_x(bounds ? bounds->x1 + render.camera.viewport_bounds.x0 :
+				render.camera.window_bounds.x1) - (short)text_width(text);
+
+			x = justification == _text_justification_right ? right : (x + right) / 2;
+		}
+		draw_string_get_color(&color);
+		n64_hud_face_text(x, y, n64_hud_game_text_color(real_argb_color_to_pixel32(&color)), text);
+		return;
+	}
 	n64_hud_text(x, y, 0xFFFFFFFF, text);
 }
 
@@ -438,12 +710,6 @@ void rasterizer_draw_string(
 	return;
 }
 
-/* where the last text drawn on a HUD line ended (Halo's virtual pixels):
-the next piece of that line, and its button icon, start there
-(hud_messaging.c render_state_bitmap); reset at each state message;
-"button" when a button was placed there since */
-static struct { short x, y, dy, button; } text_pen = {0, SHORT_MIN, 0, 0};
-
 void n64_hud_text_pen_reset(void)
 {
 	text_pen.y = SHORT_MIN;
@@ -458,6 +724,20 @@ short n64_hud_text_pen_wrapped(void)
 	return text_pen.y != SHORT_MIN ? text_pen.dy : 0;
 }
 
+/* before a message of the list is drawn (TRUE), whatever draws its words:
+rasterizer_draw_unicode_string breaks them; after it (FALSE), how far the
+messages under it move down */
+static boolean message_line;
+
+short n64_hud_game_message_line(
+	boolean begin)
+{
+	message_line = begin;
+	if (begin)
+		n64_hud_text_pen_reset();
+	return n64_hud_text_pen_wrapped();
+}
+
 short n64_hud_text_pen(short y)
 {
 	/* (a button after a wrapped piece stays where Halo put it) */
@@ -465,6 +745,97 @@ short n64_hud_text_pen(short y)
 		return SHORT_MIN;
 	text_pen.button = 1;
 	return text_pen.x;
+}
+
+/* one of Halo's button icons on the state message's line (icon: its number),
+its cursor moved on: drawn as the button of the N64's controller that is it
+for the view's player. NONE if drawn, else what to draw instead: Halo's word
+for a direction of the D-pad (8-11); a stick's name in *words */
+short n64_hud_game_message_button(
+	rectangle2d const *bounds,
+	rectangle2d *cursor,
+	short icon,
+	wchar_t const **words)
+{
+	int port = n64_gamepad_ports[render.local_player_index & 3] & 3;
+	int button, width;
+	short pen;
+	real scale = n64_render_layout_scale_x() * n64_render_hud_squeeze();
+
+#ifdef HALO_N64_CAMPAIGN
+	/* (only the campaign's texts name the sticks) */
+	if (icon == 16 || icon == 17)
+	{
+		static wchar_t name[24];
+		char const *stick = n64_player_stick_name(port, icon == 17);
+		int i;
+
+		for (i = 0; stick[i]; i++)
+			name[i] = (wchar_t)stick[i];
+		name[i] = 0;
+		*words = name;
+		return NONE;
+	}
+#endif
+	button = n64_player_button(port, icon);
+	if (button == 'u' || button == 'd' || button == 'l' || button == 'r')
+		return button == 'u' ? 8 : button == 'd' ? 9 : button == 'l' ? 10 : 11;
+	pen = n64_hud_text_pen(bounds->y0);
+	if (pen == SHORT_MIN)
+		pen = cursor->x0;
+	width = button ? n64_hud_text_button((int)hud_x(pen + render.camera.viewport_bounds.x0),
+		(int)hud_y(bounds->y0 + render.camera.viewport_bounds.y0), button, n64_controls_scheme(port) == N64_SCHEME_GAMECUBE,
+		local_player_count() > 1, TRUE) : 0;
+	if (!width)
+		return icon;
+	cursor->x0 = (short)(pen + (width + 1) / scale + 0.5f);
+	return NONE;
+}
+
+/* whether a text of Halo's begins with word */
+static boolean is_word(
+	wchar_t const *text,
+	char const *word)
+{
+	while (*word && *text == *word)
+		text++, word++;
+	return !*word;
+}
+
+/* the game engine's own state line ("The enemy has your flag.", "Rejoin in
+5"), whose buttons Halo writes as names (draw_string_and_hack_in_icons):
+%action, and BACK, which the N64 has not: its scores are START's pause
+screen */
+void n64_hud_game_state_text(
+	rectangle2d const *bounds,
+	wchar_t const *string)
+{
+	char text[96];
+	real_argb_color color;
+	int i = 0, n = 0;
+
+	/* (a press, where Halo has a button held; the PC maps have a place for
+	the key's name, as long as the word) */
+	if (is_word(string, "Hold BACK") || is_word(string, "Hold \"%s\""))
+	{
+		strcpy(text, "Press " BUTTON_START);
+		i = 9;
+		n = 7;
+	}
+	for (; string[i] && n < (int)sizeof(text) - 1; i++)
+	{
+		text[n] = string[i] < 128 ? (char)string[i] : '?';
+		if (is_word(string + i, "%action"))
+		{
+			text[n] = BUTTON_ACTION[0];
+			i += 6;
+		}
+		n++;
+	}
+	text[n] = 0;
+	draw_string_get_color(&color);
+	/* (white without the face, as draw_text) */
+	state_line(bounds->x0, bounds->y0, 0, n64_hud_text_face() ? real_argb_color_to_pixel32(&color) : 0xFFFFFFFFu, text);
 }
 
 void rasterizer_draw_unicode_string(
@@ -485,7 +856,18 @@ void rasterizer_draw_unicode_string(
 	for (i = 0; i < (short)sizeof(text) - 1 && string[i]; i++)
 		text[i] = string[i] < 128 ? (char)string[i] : '?';
 	text[i] = 0;
-	if (i)
+	if (message_line && bounds)
+	{
+		real_argb_color color;
+
+		/* (a byte under a space would be a button) */
+		for (i = 0; text[i]; i++)
+			text[i] = MAX(text[i], ' ');
+		draw_string_get_color(&color);
+		state_line(bounds->x0, bounds->y0, bounds->y1, n64_hud_text_face() ? real_argb_color_to_pixel32(&color) : 0xFFFFFFFFu,
+			text);
+	}
+	else if (i)
 	{
 		/* (Halo lays a state message out piece by piece, the first line of
 		each indented to where the last piece ended: draw_string's initial
@@ -508,7 +890,7 @@ void rasterizer_draw_unicode_string(
 		placed at the pen) */
 		short line_y = indented.y0, dy = 0;
 		char *piece = text;
-		real width = n64_hud_text_width(piece) / text_scale;
+		real width = text_width(piece) / text_scale;
 		short right = (short)(render.camera.window_bounds.x1 - render.camera.viewport_bounds.x0);
 
 		if (indent > 0 && line_y == text_pen.y)
@@ -524,17 +906,17 @@ void rasterizer_draw_unicode_string(
 			if (bounds && indented.x0 + width > right && indented.x0 > bounds->x0)
 			{
 				indented.x0 = bounds->x0;
-				dy += (short)(n64_hud_text_height() / n64_render_layout_scale_y() + 2.f);
+				dy += (short)(text_height() / n64_render_layout_scale_y() + 2.f);
 				while (*piece == ' ')
 					piece++;
-				width = n64_hud_text_width(piece) / text_scale;
+				width = text_width(piece) / text_scale;
 			}
 		}
 		indented.y0 += dy;
 		draw_text(&indented, piece);
 		/* (measured again: the first text drawn loads the font, and before
 		that the width was a guess) */
-		width = n64_hud_text_width(piece) / text_scale;
+		width = text_width(piece) / text_scale;
 		text_pen.x = (short)(indented.x0 + width + 0.5f);
 		text_pen.y = line_y;
 		text_pen.dy = dy;
@@ -1001,8 +1383,15 @@ void rasterizer_text_cache_flush(void) { return; }
 drew them into a texture it laid over the sensor) */
 
 #define MOTION_SENSOR_RADIUS 32.f
+/* (its art's edge, from its centre) */
+#define MOTION_SENSOR_EDGE 41.f
 
-void rasterizer_hud_motion_sensor_blip_begin(void) { return; }
+void rasterizer_hud_motion_sensor_blip_begin(
+	void)
+{
+	sensor_top = MIN(sensor_top, (short)(center_point.y - MOTION_SENSOR_EDGE * scale[0]));
+	return;
+}
 
 void rasterizer_hud_motion_sensor_blip_draw(
 	real_point2d const *position,

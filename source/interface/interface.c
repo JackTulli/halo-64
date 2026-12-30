@@ -109,6 +109,7 @@ symbols in this file:
 /* HUD STYLE 64 (port/n64/game/n64_hud64_game.c): a scope's mask */
 extern int n64_hud64_active;
 extern void n64_hud64_game_scope(long mask_tag);
+extern void n64_hud_zoom_scope(long mask_tag);
 #endif
 
 /* ---------- constants */
@@ -709,6 +710,13 @@ void interface_draw_screen(
 				long mask_tag_index = main_get_window_count() <= 1 ?
 					screen_effect->mask_fullscreen.index :
 					screen_effect->mask_splitscreen.index;
+
+#ifdef HALO_N64
+				/* (HUD STYLE ORIGINAL: the scope's picture,
+				port/n64/game/n64_hud_zoom_stub.c) */
+				if (zoomed && !n64_hud64_active && mask_tag_index != NONE)
+					n64_hud_zoom_scope(mask_tag_index);
+#endif
 
 				if (mask_tag_index != NONE)
 				{

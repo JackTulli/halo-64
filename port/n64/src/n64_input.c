@@ -229,6 +229,52 @@ const char *n64_grenade_button_name(int port)
 		scheme == N64_SCHEME_GOLDEN_STYLE ? "D-LEFT" : "R";
 }
 
+/* the scheme that a port plays now: the standard one where its two-controller
+scheme has no second controller (pad_to_gamepad) */
+static int scheme_in_use(int port)
+{
+	int scheme = n64_controls_scheme(port);
+
+	return N64_SCHEME_IS_DUAL(scheme) && n64_input_partners[port & 3] < 0 ? N64_SCHEME_STANDARD : scheme;
+}
+
+/* (pad_to_gamepad the other way round: xdk_input.c) */
+__attribute__((cold)) int n64_player_button(int port, int number)
+{
+	/* A B X Y, black, white, LT, RT and the sticks' clicks: STANDARD,
+	BUMPER JUMPER, GOLDEN STYLE (R aims, C up zooms while it is held, D-left
+	throws), D-PAD MOVE, two controllers, GAMECUBE */
+	static const char buttons[6][11] = {"ALBurrRZdl", "RLBurrAZdl", "ALBurrlZd^", "ALB^>>RZv<", "A<B^rrRZv>", "AXBYrrLRdZ"};
+	static const unsigned char rows[N64_SCHEME_GAMECUBE + 1] = {0, 1, 0, 0, 2, 3, 4, 4, 4, 4, 5};
+	int scheme = scheme_in_use(port);
+
+	/* (the D-pad's own: Halo's words) */
+	if ((unsigned)number > 15 || (number & 12) == 8)
+		return 0;
+	if (number > 11)
+		return number < 14 ? 'S' : buttons[rows[scheme]][number - 6];
+	/* (fire and grenades swapped; two controllers: a Z fires still, and R
+	throws the grenade beside the other Z) */
+	if (n64_controls[port & 3].swap_fire && !N64_SCHEME_IS_DUAL(scheme) && number > 5)
+		number ^= 1;
+	return buttons[rows[scheme]][number];
+}
+
+#ifdef HALO_N64_CAMPAIGN
+__attribute__((cold)) const char *n64_player_stick_name(int port, int look)
+{
+	int scheme = scheme_in_use(port);
+
+	if (N64_SCHEME_IS_DUAL(scheme))
+		return N64_SCHEME_DUAL_LEFT_AIMS(scheme) != !look ? "the left stick" : "the right stick";
+	if (scheme == N64_SCHEME_GAMECUBE)
+		return look ? "the C Stick" : "the Control Stick";
+	if (scheme == N64_SCHEME_GOLDENEYE || scheme == N64_SCHEME_GOLDEN_STYLE || (scheme == N64_SCHEME_NORTH) != !!look)
+		return "the Control Stick";
+	return scheme == N64_SCHEME_DPAD ? "the D-pad" : "the C buttons";
+}
+#endif
+
 void n64_input_pairs(int players, signed char partner[4])
 {
 	/* (the CONTROLS page: each port a player in turn unless taken already) */

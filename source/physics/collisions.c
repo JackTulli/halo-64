@@ -2008,8 +2008,13 @@ static struct n64_pill_cache *n64_pill_cache_get(
 		unsigned long size = N64_PILL_CACHES_MORE * sizeof(struct n64_pill_cache);
 
 		n64_pill_caches_more_asked = TRUE;
-		if (n64_heap_has(size) && n64_heap_free() >= size + N64_PILL_CACHES_SPARE)
-			n64_pill_caches_more = (struct n64_pill_cache *)malloc(size);
+		/* (once more after HUD STYLE ORIGINAL's text face and scope, which rank
+		below them, are given back) */
+		do
+		{
+			if (n64_heap_has(size) && n64_heap_free() >= size + N64_PILL_CACHES_SPARE)
+				n64_pill_caches_more = (struct n64_pill_cache *)malloc(size);
+		} while (!n64_pill_caches_more && n64_hud_give_back_spare());
 		if (n64_pill_caches_more)
 			n64_pill_caches_empty(n64_pill_caches_more, N64_PILL_CACHES_MORE);
 	}

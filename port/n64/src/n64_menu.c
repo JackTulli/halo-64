@@ -333,8 +333,8 @@ static struct
 	int shield_flare;
 	/* HUD STYLE 64: the HUD redrawn for the N64 (n64_hud_set_style) */
 	int hud_style;
-	/* ZOOM SHADE (HUD STYLE 64's): N64_ZOOM_SHADE_*, one of zoom_shades
-	(n64_hud_set_zoom_shade) */
+	/* ZOOM SHADE (the HUD's zoomed views): N64_ZOOM_SHADE_*, one of
+	zoom_shades (n64_hud_set_zoom_shade) */
 	int zoom_shade;
 	/* FIELD OF VIEW: degrees, FOV_MINIMUM to FOV_MAXIMUM a FOV_STEP at a
 	time (n64_field_of_view) */
@@ -1245,13 +1245,11 @@ enum { SOUND_MEASURE_NONE, SOUND_MEASURE_FAST, SOUND_MEASURE_SLOW };
 
 /* the Settings rows shown: HUD RESOLUTION is not on the campaign cartridge
 (its level leaves no room for a 640x240 HUD after the menu: the row would do
-nothing); ZOOM SHADE only with HUD STYLE 64 (it is that style's); TEAMMATE
-MARKERS only on the online cartridge (it has no game setup: the Link's game
-decides whether markers exist, the row hides them) */
+nothing); TEAMMATE MARKERS only on the online cartridge (it has no game
+setup: the Link's game decides whether markers exist, the row hides them) */
 static int setting_shown(int s)
 {
-	return (!CAMPAIGN_CARTRIDGE || s != SETTING_HUD) && (s != SETTING_ZOOM_SHADE || menu.hud_style) &&
-		(s != SETTING_MARKERS || ONLINE_CARTRIDGE);
+	return (!CAMPAIGN_CARTRIDGE || s != SETTING_HUD) && (s != SETTING_MARKERS || ONLINE_CARTRIDGE);
 }
 #define SETTING_SHOWN(s) setting_shown(s)
 

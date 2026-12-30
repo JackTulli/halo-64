@@ -1192,6 +1192,12 @@ pixel32 get_flash_color(
 	return real_argb_color_to_pixel32(&result);
 }
 
+#ifdef HALO_N64
+/* (N64) a panel's part, a count or a type glyph, drawn where 320 pixels
+across have room for it (n64_hud_game.c) */
+extern void n64_hud_game_place(point2d const *offset);
+#endif
+
 void hud_draw_weapon_overlays(
 	short local_player_index,
 	struct hud_absolute_placement_definition const *absolute_placement,
@@ -1262,6 +1268,9 @@ void hud_draw_weapon_overlays(
 					FALSE,
 					TRUE))
 				{
+#ifdef HALO_N64
+					n64_hud_game_place(&item->placement.offset);
+#endif
 					hud_draw_bitmap_with_meter(
 						NULL,
 						bitmap,
@@ -1274,6 +1283,9 @@ void hud_draw_weapon_overlays(
 						in_multiplayer,
 						FALSE,
 						FALSE);
+#ifdef HALO_N64
+					n64_hud_game_place(NULL);
+#endif
 				}
 			}
 		}
@@ -1910,7 +1922,9 @@ void hud_draw_n64_load_overlays_first(
 	struct weapon_hud_overlay_definition const *overlays,
 	boolean mark)
 {
+	extern int n64_hud_place(int x, int y, int *sprite);
 	long item_index;
+	int sprite;
 
 	for (item_index = 0; overlays->bitmap.index != NONE && item_index < overlays->items.count; item_index++)
 	{
@@ -1919,7 +1933,16 @@ void hud_draw_n64_load_overlays_first(
 
 		if (TEST_FLAG(item->flags, _hud_overlay_runtime_invalid_bit) || item->sequence_index < 0)
 			continue;
-		if (mark)
+		/* (the sprite the item draws in its image's place, n64_hud.c) */
+		n64_hud_place(item->placement.offset.x, item->placement.offset.y, &sprite);
+		if (sprite >= 0)
+		{
+			if (mark)
+				n64_hud_mark_carried_at(sprite, 0.f, 0.f);
+			else
+				n64_hud_ensure_sprite(sprite);
+		}
+		else if (mark)
 			hud_draw_n64_mark_sequence_carried(overlays->bitmap.index, item->sequence_index);
 		else
 			hud_draw_n64_load_sequence_first(overlays->bitmap.index, item->sequence_index);
@@ -2012,6 +2035,14 @@ void hud_draw_numbers(
 			0,
 			0);
 		boolean kilometers = value > 999;
+#ifdef HALO_N64
+		/* (320 across, whole pixels from digit to digit: n64_hud.c) */
+		extern int n64_hud_digit_pitch(int width);
+		struct hud_number_definition n64_number = *hud_number;
+
+		n64_number.screen_width = n64_hud_digit_pitch(hud_number->screen_width);
+		hud_number = &n64_number;
+#endif
 
 		if (_texture_cache_bitmap_get_hardware_format(source_bitmap, FALSE, TRUE))
 		{

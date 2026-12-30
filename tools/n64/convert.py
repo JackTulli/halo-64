@@ -729,7 +729,8 @@ def convert(path, output, filesystem=None, campaign=False, pc_expansion=False, p
         # (the Custom Edition and PC Expansion cartridges' meter images
         # packed too: hud.py PACKED_METER_TEXELS)
         repacker.policy.hud = HudExporter(xmap, repacker.defs, xmap.name, filesystem,
-                                          pack_meters=custom or pc_expansion, custom=custom)
+                                          pack_meters=custom or pc_expansion, custom=custom,
+                                          cache=Path(filesystem).parent / "hud-cache")
         print(f"{xmap.name} hud: {repacker.policy.hud.collect()} images")
         if savings:
             repacker.policy.stub_bitmaps = bitmap_stubs(xmap, repacker.defs, repacker.policy.hud.reached)
