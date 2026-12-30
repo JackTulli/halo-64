@@ -1067,6 +1067,39 @@ static boolean first_person_arms(
 	return interface && interface->hands.index == model_index;
 }
 
+/* the display on a player's own weapon just drawn, drawn after it
+(n64_weapon_details.c) as its shaders read the weapon's function values in
+Halo. (A function of its own: what is drawn each frame stays on its place in
+the instruction cache, port/n64/order) */
+static __attribute__((noinline)) void first_person_display(
+	struct n64_object const *n64,
+	short const *node_remap,
+	long model_index)
+{
+	extern long n64_first_person_weapon_held(short local_player_index, boolean *turned);
+	boolean turned;
+	long weapon_index = n64_first_person_weapon_held(render.local_player_index, &turned);
+	int drawn = n64_render_first_person_model == n64->model_tag_index;
+	short k;
+
+	/* (not in the view, or its model had no room) */
+	n64_render_first_person_model = -1;
+	if (!drawn || weapon_index == NONE || !n64_weapon_has_display(n64->model_tag_index, tag_get_name(model_index)))
+		return;
+	n64_weapon_display.model = n64->model_tag_index;
+	n64_weapon_display.node_matrices = n64->node_matrices;
+	n64_weapon_display.node_remap = node_remap;
+	n64_weapon_display.matrices = n64_render_first_person_matrices;
+	n64_weapon_display.functions = object_get(weapon_index)->object.outgoing_function_values;
+	/* (within the hour: the float keeps its fraction) */
+	n64_weapon_display.seconds = (real)(game_time_get() % (3600 * TICKS_PER_SECOND)) / TICKS_PER_SECOND +
+		render.time_delta_since_tick_sec;
+	for (k = 0; k < 3; k++)
+		n64_weapon_display.moved[k] = first_person_motion ? first_person_motion->move[k] : 0.f;
+	n64_weapon_display.opacity = n64->tint[3];
+	n64_weapon_display.turned = turned;
+}
+
 void n64_first_person_model_draw(
 	long model_index,
 	struct real_matrix4x3 const *node_matrices,
@@ -1140,6 +1173,9 @@ void n64_first_person_model_draw(
 	n64_render_object_remapped(&n64, node_remap);
 	if (first_person_motion)
 		n64_render_set_motion(NULL, 0);
+	/* (a weapon, not the hands, which have a tint) */
+	if (!tint)
+		first_person_display(&n64, node_remap, model_index);
 }
 
 /* ---------- the view's frustum */

@@ -35,7 +35,7 @@ class Stand(models.ModelConverter):
         self.position_scales, self.extra_flags, self.budgets, self.lod_preferences = {}, {}, {}, {}
         self.first_person, self.units, self.hands, self.no_far = set(), set(), set(), {7}
         self.reduce_open_shapes, self.first_person_texture_scale = False, 1.0
-        self.first_person_graphs, self.scale_shifts, self.node_counts = {}, {}, {}
+        self.first_person_graphs, self.scale_shifts, self.node_counts, self.displays = {}, {}, {}, {}
         model, part, permutation = self.f("Model"), self.f("ModelGeometryPart"), self.f("ModelRegionPermutation")
         at = self.put(model["shaders"], 32, len(FLAGS))
         for shader in FLAGS:

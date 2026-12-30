@@ -59,13 +59,13 @@ import tempfile
 import weakref
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from .bitmaps import bitmap_images, decode
 from .level import is_light_volume
 from .unfold import corner, folded_pieces
 from .stages import evaluate as evaluate_stages
-from . import first_person
+from . import displays, first_person
 from .decimate import decimate
 from .level import (LevelBuilder, MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_CHANGE_COLOR, MATERIAL_GLOW,
                     MATERIAL_SHIELD, MATERIAL_SLIDE, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS,
@@ -216,6 +216,13 @@ POWERUP_ENERGY_SHADERS = frozenset(("powerups\\over shield\\shaders\\over shield
                                     "powerups\\active camoflage\\shaders\\active camoflage"))
 # their models (tinted_glass_texture: their glass alone)
 POWERUP_MODELS = frozenset(("powerups\\over shield\\over shield", "powerups\\active camoflage\\active camoflage"))
+# a first-person part's own light (lit_grey): the share of it lit from which
+# its texture is stretched and tinted by itself, and the light (of 255) where
+# the map that says where is empty: the PC maps' files lost the assault
+# rifle's, whose glass has this much in Halo's own (a Custom Edition map's
+# is its maker's)
+OWN_LIGHT_LEAST = 0.1
+OWN_LIGHT_LOST = 56
 
 
 def is_powerup_energy(shader_name):
@@ -554,6 +561,8 @@ class ModelConverter:
         self.textures.texture_brightness = 1.0
         # (base map, multipurpose map) -> texture with a split palette
         self.masked = {}
+        # the weapons' displays by model (displays.py)
+        self.displays = {}
         # glow textures of one emitted colour (glow_texture: MATERIAL_BLEND)
         self.solid_glows = set()
         # intensity textures of translucent glows, their vertices' colour
@@ -771,8 +780,13 @@ class ModelConverter:
             cut_flags = (MATERIAL_ALPHA_TEST | (DECAL if model_flags & 8 else 0)) if cut else 0
             texture = self.chosen_texture(base, bool(cut), None,
                                           player_colour=bool(change_source and self.map.tag(multipurpose) is not None))
+            source = (base, None)
+            light = self.own_light(tag, multipurpose)
+            choice = self.object_choice(base, first_person=True)
+            if light is not None and choice is not None and choice.option.endswith("-tint"):
+                source = (base, None, channel, light)
             if texture is not None:
-                return texture, flags | cut_flags, (base, None)
+                return texture, flags | cut_flags, source
             dither = self.colours_dithered(base)
             if change_source and self.map.tag(multipurpose) is not None:
                 texture = self.masked_texture(base, multipurpose, cut, channel, dither=dither)
@@ -780,7 +794,7 @@ class ModelConverter:
                     return texture, flags | MATERIAL_CHANGE_COLOR | cut_flags, (base, multipurpose, channel)
             if cut:
                 return self.textures.cutout_texture(base, dither=dither)[0], flags | cut_flags, (base, None)
-            return self.textures.texture(base, dither=dither), flags, (base, None)
+            return self.textures.texture(base, dither=dither), flags, source
         if tag.group_name == "senv":
             so = self.f("ShaderEnvironment")
             base = struct.unpack("<I", self.map.read(tag.address + so["base map"] + 12, 4))[0]
@@ -1238,6 +1252,44 @@ class ModelConverter:
         """
         source = getattr(shader, "source", None) or self.map
         return "A" if source.name in PC_INTERMEDIATE_MAPS and not flags & 64 else "B"
+
+    def own_light(self, shader, multipurpose):
+        """the light an object's shader gives itself in Halo: (its
+        multipurpose map, whose green says where, the colour), or None where
+        it has none or changes it with the time"""
+        so = self.f("ShaderModel")
+        moves = struct.unpack("<H", self.map.read(shader.address + so["animation function"], 2))[0]
+        colour = struct.unpack("<3f", self.map.read(shader.address + so["animation color upper bound"], 12))
+        return (multipurpose, colour) if not moves and max(colour) > 0 and self.map.tag(multipurpose) is not None else None
+
+    def lit_grey(self, atlas, light, vertices, triangles):
+        """a first-person part's grey atlas (its greys, the multiplier) where
+        the part is lit by itself all over -- the assault rifle's display:
+        its own light on its colours, and the stretch and the tint those of
+        the texels it uses, not of the whole atlas, whose bright parts are
+        others' -- or None"""
+        width, height = atlas.size
+        mask = self.change_mask(light[0], atlas.size, "G")
+        if mask is None:
+            return None
+        if (not self.custom and not mask.getextrema()[1] and
+                not self.change_mask(light[0], atlas.size, "A").getextrema()[1]):
+            mask = Image.new("L", atlas.size, OWN_LIGHT_LOST)
+        used = set()
+        for tri in triangles:
+            us, vs = ([vertices[i][2][k] * size for i in tri] for k, size in enumerate(atlas.size))
+            used.update((x % width, y % height) for x in range(math.floor(min(us)), math.ceil(max(us)))
+                        for y in range(math.floor(min(vs)), math.ceil(max(vs))))
+        if not used or sum(mask.getpixel(at) for at in used) < OWN_LIGHT_LEAST * 255 * len(used):
+            return None
+        lit = Image.merge("RGB", [ImageChops.add(band, ImageChops.multiply(band, mask.point(lambda v, c=c: int(v * c + 0.5))))
+                                  for band, c in zip(atlas.convert("RGB").split(), light[1])])
+        grey = lit.convert("L")
+        top = max(grey.getpixel(at) for at in used) or 1
+        texels = [(grey.getpixel(at), lit.getpixel(at)) for at in used]
+        square = sum(g * g for g, _ in texels) or 1
+        return (grey.point(lambda v: int(round(min(15, round(v / top * 15)) * 17))),
+                tuple(top / 255.0 * sum(c[k] * g for g, c in texels) / square for k in range(3)))
 
     def change_mask(self, multipurpose, size, channel="B"):
         """The source shader's colour-change channel at size."""
@@ -1806,6 +1858,7 @@ class ModelConverter:
         if plan is None:
             return None
         tag, image, multipurpose, channel, choice, grey, atlas_limit, shapes, window = plan
+        light = bitmap[3] if len(bitmap) > 3 else None
         bitmap = bitmap[0]
         if choice is not None and choice[0].startswith("grey") and not grey:
             print(f"{self.map.name}: {tag.name} (first person): {choice[0]} chosen, kept in 16 colours "
@@ -1831,6 +1884,12 @@ class ModelConverter:
             alpha = atlas.getchannel("A").point(lambda v: 255 if v >= 128 else 0) if cutout else None
             tint = (choice[1] or self.textures.grey_tint(bitmap)) if choice[0].endswith("-tint") else (1.0, 1.0, 1.0)
             grey_atlas = (lum, alpha, tuple(top / 255.0 * t for t in tint), shapes)
+            lit = self.lit_grey(atlas, light, vertices, triangles) if light and not cutout else None
+            if lit is not None:
+                grey_atlas = (lit[0], None, lit[1], shapes)
+                # (as bright on the side away from the sky)
+                for i in {i for tri in triangles for i in tri}:
+                    vertices[i] = (*vertices[i][:3], 1.0, *vertices[i][4:])
         elif multipurpose is not None:
             whole = self.masked_texture(bitmap, multipurpose, cutout, channel)
         elif cutout:
@@ -2154,6 +2213,24 @@ class ModelConverter:
         self.use_small_textures(True)
         self.current_scale = self.position_scales.get(tag.index, 1.0)
         self.current_flags = self.extra_flags.get(tag.index, 0)
+        return (*self.mesh_setup(tag), self.model_shaders(tag))
+
+    def model_shaders(self, tag):
+        """a model's shaders' textures (shader_texture), those of a weapon's
+        display left out: drawn by themselves (displays.py)"""
+        drawn = displays.left_out(self, tag)
+        mf = self.f("Model")
+        count, pointer = self.block(tag.address + mf["shaders"])
+        parts, geometries = self.block(tag.address + mf["geometries"])
+        v_scale = struct.unpack("<2f", self.map.read(tag.address + mf["base map u scale"], 8))[1] or 1.0
+        return [(None, 0, None) if i in drawn else
+                self.shader_texture(struct.unpack("<I", self.map.read(pointer + i * 32 + 12, 4))[0],
+                                    lambda i=i: self.shader_v_floor(geometries, parts, i, v_scale))
+                for i in range(count)]
+
+    def mesh_setup(self, tag):
+        """what a model's vertices are read with: its nodes' inverse
+        matrices, the texture coordinates' u and v scales"""
         mf, nf = self.f("Model"), self.f("ModelNode")
         count, pointer = self.block(tag.address + mf["nodes"])
         nodes_inverse = []
@@ -2162,11 +2239,8 @@ class ModelConverter:
             nodes_inverse.append(matrix4x3(struct.unpack_from("<f", raw, nf["scale"]) +
                                            struct.unpack_from("<9f", raw, nf["rotation"]) +
                                            struct.unpack_from("<3f", raw, nf["translation"])))
-        count, pointer = self.block(tag.address + mf["shaders"])
-        shaders = [self.shader_texture(struct.unpack("<I", self.map.read(pointer + i * 32 + 12, 4))[0])
-                   for i in range(count)]
         u_scale, v_scale = struct.unpack("<2f", self.map.read(tag.address + mf["base map u scale"], 8))
-        return nodes_inverse, u_scale or 1.0, v_scale or 1.0, shaders
+        return nodes_inverse, u_scale or 1.0, v_scale or 1.0
 
     def geometry_parts(self, tag, gi):
         """the addresses of a model's geometry's parts"""
@@ -2269,12 +2343,8 @@ class ModelConverter:
                 rot = struct.unpack_from("<9f", raw, nf["rotation"])
                 trans = struct.unpack_from("<3f", raw, nf["translation"])
                 nodes_inverse.append(matrix4x3((scale,) + rot + trans))
-            sc, sp = self.block(a + mf["shaders"])
+            shaders = self.model_shaders(tag)
             gc, gp = self.block(a + mf["geometries"])
-            shaders = []
-            for i in range(sc):
-                datum = struct.unpack("<I", self.map.read(sp + i * 32 + 12, 4))[0]
-                shaders.append(self.shader_texture(datum, lambda i=i: self.shader_v_floor(gp, gc, i, v_scale)))
             geometry_map = {}
 
             budget = self.budgets.get(tag.index, MODEL_BUDGET)

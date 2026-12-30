@@ -2600,6 +2600,9 @@ static __attribute__((cold, noinline)) void game_display_init(void)
 /* the display closed, the game's z-buffer with it */
 static __attribute__((cold, noinline)) void game_display_close(void)
 {
+	/* (the weapons' details lie under the z-buffer at the heap's end) */
+	n64_weapon_details_give_back();
+	n64_heap_end_part();
 	/* (display_close with the CPU's interrupts off: libdragon's
 	vi_wait_vblank, with which display_close waits for the blanked picture
 	before it frees the buffers, then makes the VI's pending register writes
@@ -4868,9 +4871,13 @@ static __attribute__((cold, noinline)) int texture_give_way(int texture, int tri
 /* heap for a model of that size: the projectiles' module given back first,
 n64_particles.c, then the teammates' markers' sprite, n64_hud.c. Nothing gives
 way to a projectile's model or to one past the game's range but HUD STYLE
-ORIGINAL's text face and scope, which rank below every model */
+ORIGINAL's text face and scope, which rank below every model, and the displays
+on the weapons. Those go first and alone (n64_weapon_details_stub.c): the
+model is tried again before anything else goes */
 static __attribute__((cold, noinline)) int model_give_way(unsigned long size)
 {
+	if (n64_weapon_details_give_back())
+		return 1;
 	if (loading_lowest || loading_far)
 		return n64_hud_give_back_spare();
 	return n64_projectiles_give_back() || n64_hud_give_back_markers(size);
@@ -9529,6 +9536,7 @@ static void draw_particles(int first_person)
 		draw_mist_feet();
 #endif
 	n64_particles_draw(&view);
+	n64_weapon_details_draw(&view, renderer.frame_index);
 	/* (their mode and TMEM -- the whole of it, the palettes' half too --
 	are the models' no longer) */
 	n64_render_forget_modes();
@@ -9722,6 +9730,8 @@ void n64_render_sift(const float *first, int stride, int count, unsigned long *k
 
 /* (render_object's culling passed: the object is in the view) */
 static int object_in_view;
+int n64_render_first_person_model;
+unsigned long n64_render_first_person_matrices;
 /* it stands past the game's range (n64_render_object_far) */
 static int object_past_range;
 
@@ -11595,6 +11605,12 @@ static void render_object(const struct n64_object *object)
 		}
 	}
 	convert_node_matrices(object, model, matrices, node_count, NULL);
+	/* (what a display on the weapon needs: n64_weapon_details.c) */
+	if (renderer.first_person)
+	{
+		n64_render_first_person_model = object->model_tag_index;
+		n64_render_first_person_matrices = (unsigned long)matrices;
+	}
 converted_already:
 	renderer.objects++;
 	unsigned long color = ((unsigned long)object->tint[3] << 24) | ((unsigned long)object->tint[0] << 16) |

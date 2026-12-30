@@ -877,6 +877,9 @@ def write_campaign_assets(xmap, repacker, filesystem):
     print(f"{xmap.name} stand-ins: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
     stats = EffectParticles(xmap, repacker.defs).write(filesystem / "fx" / f"{xmap.name}.fx")
     print(f"{xmap.name} particles: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+    from . import displays
+    stats = displays.write(model_sets[0], filesystem / "fx" / f"{xmap.name}.dsp")
+    print(f"{xmap.name} weapon displays: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
     write_shield_pop(xmap, repacker.defs, filesystem)
     write_list(filesystem / "tex" / f"{xmap.name}.list",
                sorted(builder.used_textures.union(*(m.textures.used_textures for m in model_sets))))
@@ -1004,6 +1007,10 @@ def main():
         from . import dynamic
         stats = dynamic.write(xmap, repacker.defs, args.filesystem / "fx" / f"{xmap.name}.dyn")
         print(f"{xmap.name} dynamic geometry: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+        # the displays on the first-person weapons (port/n64/src/n64_weapon_details.c)
+        from . import displays
+        stats = displays.write(model_sets[0], args.filesystem / "fx" / f"{xmap.name}.dsp")
+        print(f"{xmap.name} weapon displays: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
         write_shield_pop(xmap, repacker.defs, args.filesystem)
         # a space map's sky (port/n64/src/n64_render.c draw_space_sky): the
         # original game's maps

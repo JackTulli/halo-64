@@ -669,23 +669,11 @@ static __attribute__((cold)) int free_split_sprites(void)
 	return given;
 }
 
-/* the heap short, for a model, its texture, a HUD image, a recording, a
-module, an effect: HUD STYLE ORIGINAL's face and scope and split screen's
-second sprites given back before anything is dropped or refused, with the
-projectiles' module (n64_projectiles_give_back) or, for what that module does
-not give way to, alone. The text is hud_font's until the hold is over, and a
-zoom that goes on has no picture. 1 if one was in. While a view's HUD is
-recorded, not until the next view's (spare_asked) */
-__attribute__((cold)) int n64_hud_give_back_spare(void)
+/* the HUD's own of what n64_hud_give_back_spare gives back */
+static __attribute__((cold)) int give_back_own_spare(void)
 {
-	int given;
+	int given = n64_hud_zoom_give_back() | free_split_sprites();
 
-	if (hud.recording >= 0)
-	{
-		spare_asked = 1;
-		return 0;
-	}
-	given = n64_hud_zoom_give_back() | free_split_sprites();
 	if (text_face)
 	{
 		free_text_face();
@@ -701,10 +689,31 @@ __attribute__((cold)) int n64_hud_give_back_spare(void)
 	return given;
 }
 
+/* the heap short, for a model, its texture, a HUD image, a recording, a
+module, an effect: HUD STYLE ORIGINAL's face and scope and split screen's
+second sprites given back before anything is dropped or refused, with the
+projectiles' module (n64_projectiles_give_back) or, for what that module does
+not give way to, alone. The text is hud_font's until the hold is over, and a
+zoom that goes on has no picture. 1 if one was in. While a view's HUD is
+recorded, not until the next view's (spare_asked). The displays on the weapons
+with them at once, not with the next view's: they have a hold of their own
+(n64_weapon_details_stub.c) */
+__attribute__((cold)) int n64_hud_give_back_spare(void)
+{
+	int displays = n64_weapon_details_give_back();
+
+	if (hud.recording >= 0)
+	{
+		spare_asked = 1;
+		return displays;
+	}
+	return give_back_own_spare() | displays;
+}
+
 /* the heap's bytes that they hold: free to what ranks above them */
 __attribute__((cold)) unsigned long n64_hud_spare_bytes(void)
 {
-	return (text_face ? text_face_bytes : 0) + n64_hud_zoom_bytes() + hud.split_loaded;
+	return (text_face ? text_face_bytes : 0) + n64_hud_zoom_bytes() + hud.split_loaded + n64_weapon_details_bytes();
 }
 
 /* memalign, and a module's load into spare room (n64_module.c), once more
@@ -735,10 +744,11 @@ __attribute__((cold)) void n64_hud_set_text_face(int small)
 	int width, height, face, full;
 	char name[24];
 
-	/* (cleared after it: before the first map's first recording
-	hud.recording is 0, not none) */
+	/* (cleared after it: before the first map's first recording hud.recording is
+	0, not none. The displays on the weapons went when it was asked, or go with
+	their next draw: the others in now came after it) */
 	if (spare_asked)
-		n64_hud_give_back_spare();
+		give_back_own_spare();
 	spare_asked = 0;
 	if (n64_hud_spare_hold)
 		n64_hud_spare_hold--;
@@ -772,6 +782,7 @@ of the campaign): all given back, and the next view asks for them at once */
 void n64_hud_release_spare(void)
 {
 	spare_asked = 0;
+	n64_weapon_details_release();
 	n64_hud_set_text_face(-1);
 	n64_hud_zoom_release();
 	free_split_sprites();
