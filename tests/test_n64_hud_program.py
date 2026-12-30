@@ -600,7 +600,7 @@ int main(void)
 {
 	spare = 1, heap = 3000;
 	EXPECT(n64_hud_spare_memalign(16, 3000) && spare && n64_hud_spare_memalign(16, 3001) && !spare && !n64_hud_spare_memalign(16, 1 << 20));
-	spare = 1, heap = PAUSE_FONT_SPARE - 1, pause_font_in();
+	spare = 1, heap = PAUSE_FONT_SPARE - 1, pause_font_in(0);
 	EXPECT(pause_font && !spare);
 	spare = 1, heap = PROJECTILE_HEAP_FREE + 8 * 1024 - 1, projectiles_module_start();
 	EXPECT(projectile_module && !spare && projectile_full_module && !projectile_hold);

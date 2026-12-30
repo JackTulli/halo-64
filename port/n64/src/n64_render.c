@@ -6735,6 +6735,20 @@ static surface_t *menu_display_get(void)
 	return surface;
 }
 
+/* the frame shows no world (n64_render_set_blank, before the frame begins;
+until its end): black, and its views draw no sky, level or marks */
+static int blank_frame;
+
+void n64_render_set_blank(int blank)
+{
+	blank_frame = blank != 0;
+}
+
+int n64_render_is_blank(void)
+{
+	return blank_frame;
+}
+
 void n64_render_frame_begin(void)
 {
 	unsigned long before_display = TICKS_READ();
@@ -6832,12 +6846,13 @@ void n64_render_frame_begin(void)
 	{
 		int full_width = 0, tiled = display_mode != DISPLAY_MENU && views_tile_picture(&full_width);
 
-		renderer.clear_left_out = !tiled ? 0 : space_sky_covers() ? CLEAR_BY_SPACE :
+		renderer.clear_left_out = blank_frame || !tiled ? 0 : space_sky_covers() ? CLEAR_BY_SPACE :
 			full_width && sky_set && renderer.fog ? CLEAR_BY_GRADIENT : 0;
 	}
 	renderer.view_bounds_count = 0;
 	if (!renderer.clear_left_out)
-		t3d_screen_clear_color(renderer.fog ? renderer.fog_color : renderer.clear_color);
+		t3d_screen_clear_color(blank_frame ? RGBA32(0, 0, 0, 0xFF) : renderer.fog ? renderer.fog_color :
+			renderer.clear_color);
 	clear_depth(0);
 	renderer.view_count = 0;
 	renderer.frame_index++;
@@ -9058,11 +9073,16 @@ void n64_render_view(const struct n64_view *view)
 	t3d_light_set_ambient(white);
 	t3d_light_set_count(0);
 	apply_fog();
-	draw_sky(view);
-	draw_space_sky(view);
+	if (!blank_frame)
+	{
+		draw_sky(view);
+		draw_space_sky(view);
+	}
 	rdpq_set_env_color(RGBA32(0xFF, 0xFF, 0xFF, 0xFF));
 	render_phase(PHASE_LEVEL);
-	draw_level(viewport, view);
+	if (!blank_frame)
+		draw_level(viewport, view);
+	if (!blank_frame)
 	{
 		/* the game's decals (bullet holes, blood, scorch marks) and paint,
 		on the level before the objects: n64_paint.c draws them a little
@@ -11858,6 +11878,9 @@ void n64_render_frame_end(void)
 	renderer.frame_open = 0;
 	/* (views given for a frame that had already begun: not the next one's) */
 	renderer.view_bounds_count = 0;
+	/* (a frame's own: the menu's and the loading screen's frames are never
+	blank) */
+	blank_frame = 0;
 	n64_sound_poll();
 	/* (measuring, "debug_fog_test=5": each frame's counts) */
 	if (debug_fog_test == 5)

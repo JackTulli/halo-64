@@ -25,7 +25,7 @@ models' quality (n64_render_set_view_model_quality), the animation rate
 the screen's edges for a television's overscan (n64_hud_set_inset), the FPS
 counter (off unless turned on); the settings and controls are kept in the
 cartridge's EEPROM (settings_load, settings_save). After a
-game's end, its setup again (the game's own results table showed the
+game's end, its setup again (the game's carnage report showed the
 scores; after Firefight's end, its results page first; the pause menu's
 MAIN MENU goes to the title). n64_menu_run returns the choices; the
 game side (port/n64/game/n64_game.c) makes the game.
@@ -3125,7 +3125,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		n64_debug_text("debug_players", cycle_text, sizeof(cycle_text));
 	float cycle_frame = menu.frame;
 	/* (right after a game, on its setup: what a controller pressed while
-	the menu loaded -- the A or START that left the game's results table, one
+	the menu loaded -- the A or START that left the carnage report, one
 	more, a B, Z, R or a push of the stick -- does nothing. A controller's
 	input is taken once the setup has shown for 10 frames, counted from
 	cycle_frame, the menu's first, and that controller's A and START are up.

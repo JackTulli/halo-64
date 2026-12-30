@@ -2711,7 +2711,10 @@ int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
 			hud.push_gave_up[sprite] = 1;
 		hud.push_need[view] = 0;
 	}
-	if (live_next_take(view))
+	/* (a frame without a world, a game's end, is drawn as it goes: it asks
+	so little of the RSP that libdragon frees the recordings replaced later
+	than new ones come -- with 16 players seven of 47 KB each waited) */
+	if (n64_render_is_blank() || live_next_take(view))
 		hud.live = 1;
 	else if (recording_room(view))
 	{
@@ -3765,6 +3768,13 @@ int n64_hud_text_metrics(int *ascent, int *descent, int *top)
 	return 1;
 }
 
+/* where a text's first glyph's ink starts, right of where it is drawn from
+(squeezed as n64_hud_text_width) */
+__attribute__((cold)) float n64_hud_text_ink(const char *text)
+{
+	return hud_font ? n64_font_ink_left(hud_font, text) * n64_render_hud_squeeze() : 0.f;
+}
+
 /* text squeezed across by scale (the anamorphic picture's included), from
 the top of its box; its width */
 float n64_hud_text_squeezed(int x, int y, unsigned long color, const char *text, float scale)
@@ -3796,6 +3806,102 @@ void n64_hud_fill(float x0, float y0, float x1, float y1, unsigned long argb)
 	rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
 	rdpq_set_prim_color(RGBA32((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF, argb >> 24));
 	rdpq_fill_rectangle(x0, y0, x1, y1);
+}
+
+/* a rectangle shaded from top's colour (0xRRGGBB) at y0 to bottom's at y1,
+opaque, dithered as the sky's gradient: two triangles */
+__attribute__((cold)) void n64_hud_gradient(float x0, float y0, float x1, float y1, unsigned long top, unsigned long bottom)
+{
+	float r0 = ((top >> 16) & 0xFF) / 255.f, g0 = ((top >> 8) & 0xFF) / 255.f, b0 = (top & 0xFF) / 255.f;
+	float r1 = ((bottom >> 16) & 0xFF) / 255.f, g1 = ((bottom >> 8) & 0xFF) / 255.f, b1 = (bottom & 0xFF) / 255.f;
+	float v0[6] = {x0, y0, r0, g0, b0, 1.f}, v1[6] = {x1, y0, r0, g0, b0, 1.f};
+	float v2[6] = {x0, y1, r1, g1, b1, 1.f}, v3[6] = {x1, y1, r1, g1, b1, 1.f};
+
+	n64_hud_recording_limit();
+	hud.mode = _mode_none;
+	hud.tmem_pixels = NULL;
+	rdpq_sync_pipe();
+	rdpq_set_mode_standard();
+	rdpq_mode_combiner(RDPQ_COMBINER_SHADE);
+	rdpq_mode_dithering(DITHER_SQUARE_SQUARE);
+	rdpq_triangle(&TRIFMT_SHADE, v0, v1, v2);
+	rdpq_triangle(&TRIFMT_SHADE, v1, v3, v2);
+}
+
+/* ---------- the carnage report's header (n64.h): Halo's own picture,
+converted by tools/n64/ui.py (--carnage) from ui.map's report background, for
+each display: ui/carnage320.sprite (276x27 for 320x240), carnage640 (552x27,
+640x240), carnage480 (552x54, 480 lines) -- CI4, opaque, the picture over
+black. Loaded when the report first draws it, only where the heap has
+REPORT_HEADER_SPARE free and a REPORT_HEADER_PIECE piece (else the report
+writes the header as text), and freed with the map
+(n64_hud_report_header_release) */
+#define REPORT_HEADER_SPARE (48 * 1024)
+#define REPORT_HEADER_PIECE (16 * 1024)
+static sprite_t *report_header;
+static int report_header_kind = -1;
+/* (the report took the pause screens' font: n64_hud_report_font) */
+static int report_font;
+
+/* the picture alone (the font stays: a display's other picture) */
+static __attribute__((cold)) void report_header_free(void)
+{
+	if (report_header)
+	{
+		/* (the RDP done with it first: the map's unload, no frame lost) */
+		rspq_wait();
+		sprite_free(report_header);
+		report_header = NULL;
+	}
+	report_header_kind = -1;
+}
+
+__attribute__((cold)) int n64_hud_report_header_draw(int kind, float x, float y, float scale_x)
+{
+	static const char *const paths[3] = {"rom:/ui/carnage320.sprite", "rom:/ui/carnage640.sprite",
+		"rom:/ui/carnage480.sprite"};
+	int filter = scale_x != 1.f;
+
+	if (kind < 0 || kind > 2)
+		return 0;
+	if (kind != report_header_kind)
+	{
+		long file;
+
+		report_header_free();
+		report_header_kind = kind;
+		file = n64_file_open(paths[kind]);
+		if (file >= 0)
+		{
+			unsigned long before = n64_heap_free();
+
+			n64_file_close(file);
+			if (before >= REPORT_HEADER_SPARE && n64_heap_has(REPORT_HEADER_PIECE))
+				report_header = sprite_load(paths[kind]);
+			debugf("n64: report header %s %s, heap %lu B free before, %lu after\n", paths[kind] + 8,
+				report_header ? "loaded" : "not loaded", before, n64_heap_free());
+		}
+	}
+	if (!report_header)
+		return 0;
+	n64_hud_recording_limit();
+	hud.mode = _mode_none;
+	hud.tmem_pixels = NULL;
+	rdpq_sync_pipe();
+	rdpq_set_mode_standard();
+	rdpq_mode_combiner(RDPQ_COMBINER_TEX);
+	rdpq_mode_filter(filter ? FILTER_BILINEAR : FILTER_POINT);
+	rdpq_sprite_blit(report_header, x, y, &(rdpq_blitparms_t){ .scale_x = scale_x, .filtering = filter });
+	return 1;
+}
+
+__attribute__((cold)) void n64_hud_report_header_release(void)
+{
+	report_header_free();
+	/* (and the font the report took: its release waits for the RDP too) */
+	if (report_font)
+		n64_hud_pause_font_release(0);
+	report_font = 0;
 }
 
 int n64_hud_text_height(void)
@@ -3896,10 +4002,15 @@ STANDARD (320x240) and ULTRA DETAIL (480 lines) Halo's small font, the HUD's
 (it reads better there: at 320 pixels across the large font's letters are
 blockier). The 240-line font (6.3 KB of the heap; pause640w 5.3 KB) is
 loaded when a pause screen first needs it and freed when the pause ends
-(n64_game.c) or the display no longer uses it; only where the heap has
+(n64_game.c) or the display no longer uses it -- the carnage report's text
+too (n64_hud_report_font), freed with the map; only where the heap has
 PAUSE_FONT_SPARE free and a PAUSE_FONT_PIECE piece, else the small font for
-that pause. pause_small: the small font; pause_font_pre: the font's own
-squeeze (3/4 for pause640w, else 1) */
+that pause. A report of more than 12 players at 320x240, whose rows would
+touch in the small font (a 10-line capital), has HUD STYLE ORIGINAL's face
+of Halo's large font there (hud-large-320, a 7-line capital; -ws for the
+anamorphic picture), in the same way. pause_small: the small font;
+pause_font_pre: the font's own squeeze (3/4 for the two made for the
+anamorphic picture, else 1) */
 #define PAUSE_FONT_SPARE (48 * 1024)
 #define PAUSE_FONT_PIECE (16 * 1024)
 static struct n64_font *pause_font, *pause_small;
@@ -3932,11 +4043,11 @@ void n64_hud_pause_font_release(int late)
 	pause_font_kind = -1;
 }
 
-static PAUSE_CODE __attribute__((noinline)) void pause_font_in(void)
+static PAUSE_CODE __attribute__((noinline)) void pause_font_in(int many)
 {
-	static const char *const names[2] = {"pause640", "pause640w"};
+	static const char *const names[4] = {"pause640", "pause640w", "hud-large-320", "hud-large-320-ws"};
 	float squeeze = n64_render_hud_squeeze();
-	int kind = squeeze < 1.f ? 1 : 0;
+	int kind = (n64_render_screen_width() < 640 ? 2 : 0) + (squeeze < 1.f ? 1 : 0);
 
 	if (!hud_font_loaded)
 	{
@@ -3945,7 +4056,7 @@ static PAUSE_CODE __attribute__((noinline)) void pause_font_in(void)
 	}
 	pause_small = hud_font;
 	pause_font_pre = 1.f;
-	if (!hud_font || n64_render_screen_width() < 640 || n64_render_screen_height() >= 480)
+	if (!hud_font || (kind >= 2 && !many) || n64_render_screen_height() >= 480)
 	{
 		n64_hud_pause_font_release(0);
 		return;
@@ -3966,7 +4077,7 @@ static PAUSE_CODE __attribute__((noinline)) void pause_font_in(void)
 	if (!pause_font)
 		return;
 	hud_font = pause_font;
-	pause_font_pre = kind ? squeeze : 1.f;
+	pause_font_pre = kind & 1 ? squeeze : 1.f;
 	n64_icon_font_squeeze = pause_font_pre;
 }
 
@@ -3976,6 +4087,20 @@ static PAUSE_CODE void pause_font_out(void)
 	hud_font = pause_small;
 	pause_font_pre = 1.f;
 	n64_icon_font_squeeze = 1.f;
+}
+
+/* the carnage report's font (n64.h): the pause screens' (pause_font_in),
+kept until the report's header goes (n64_hud_report_header_release) */
+__attribute__((cold)) float n64_hud_report_font(int on)
+{
+	if (!on)
+	{
+		pause_font_out();
+		return 1.f;
+	}
+	pause_font_in(on > 1);
+	report_font = 1;
+	return pause_font_pre;
 }
 
 /* the display's pixels from its left for x units from the layout's left */
@@ -4952,7 +5077,7 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 {
 	int hidden;
 
-	pause_font_in();
+	pause_font_in(0);
 	hidden = pause_card(screen);
 	pause_font_out();
 	return hidden;
@@ -4960,7 +5085,7 @@ PAUSE_CODE int n64_hud_pause(const struct n64_pause_screen *screen)
 
 void n64_hud_pause_controls(const int *ports, int count, const int *selected_rows)
 {
-	pause_font_in();
+	pause_font_in(0);
 	pause_page(ports, count, selected_rows, NULL);
 	pause_font_out();
 }
@@ -4968,7 +5093,7 @@ void n64_hud_pause_controls(const int *ports, int count, const int *selected_row
 #if N64_PLAYER_COLOURS
 void n64_hud_pause_colours(const int *ports, int count, const signed char *colours)
 {
-	pause_font_in();
+	pause_font_in(0);
 	pause_page(ports, count, NULL, colours);
 	pause_font_out();
 }

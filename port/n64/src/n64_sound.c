@@ -537,8 +537,10 @@ void n64_voice_set(long voice, float volume, float pan, float pitch)
 
 	if (slot < 0)
 		return;
-	/* (only a change worth hearing: each one starts the mixer's ramps) */
-	if (fabsf(volume - sound.voices[slot].volume) > 0.01f || fabsf(pan - sound.voices[slot].pan) > 0.02f)
+	/* (only a change worth hearing: each one starts the mixer's ramps; but
+	silence always -- a fade's last step, a game's end, ends at 0) */
+	if (fabsf(volume - sound.voices[slot].volume) > 0.01f || fabsf(pan - sound.voices[slot].pan) > 0.02f ||
+		(volume == 0.f && sound.voices[slot].volume != 0.f))
 	{
 		voice_volume(slot, volume, pan);
 		sound.voices[slot].volume = volume;

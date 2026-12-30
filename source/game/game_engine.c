@@ -1742,15 +1742,22 @@ static long select_players_to_display(
 port after the view's HUD, n64_score_table.h. The views note their alpha
 here (game_engine_rasterize_in_game_score); the table is built when the
 first view draws it, and again only when a score changes; it is on the
-heap from then to the map's end (game_engine_dispose_from_old_map);
-without room there, on the stack, built each time) */
+heap from then to the map's end (game_engine_dispose_from_old_map; after
+a game main_menu_load frees it first, with the report's picture); without
+room there, on the stack, built each time) */
 extern int n64_firefight_active(void);
+/* (n64_game.c) the report's presses since the last call: 1 A or START, 2
+B, 0 none; B quits to the menu's title */
+extern int n64_game_report_take(void);
+extern void n64_game_quit_to_title(void);
 
 static struct
 {
 	struct n64_table *table;
 	long rows; /* the table's: as many as the game has players */
 	int kind; /* 0 none, 1 while the game ends, 2 after it */
+	/* the report's prompt was up at the last update (a press then counts) */
+	boolean report_ready;
 	long alpha_frame[MAXIMUM_LOCAL_PLAYERS];
 	real alpha[MAXIMUM_LOCAL_PLAYERS];
 } n64_table_globals;
@@ -1969,18 +1976,18 @@ void n64_game_engine_score_table(
 	}
 	if (postgame)
 	{
-		/* (PRESS A as Halo shows its prompt: hidden in state 2, fading in over
-		state 3's first second, when A and START begin to work) */
+		/* (the carnage report's prompt as Halo shows it: hidden in state 2,
+		fading in over state 3's first second, 12 seconds after the end) */
 		real prompt = game_engine_globals.postgame_state == 3 ?
 			PIN(game_engine_globals.postgame_progress, 0.f, 1.f) : 0.f;
 
-		n64_hud_score_table(table, NULL, NONE, 1.f, prompt);
+		n64_hud_carnage_report(table, prompt);
 		return;
 	}
 	csmemset(title, 0, sizeof(title));
 	game_engine_generate_title_string(title, local_player_get_player_index((short)local));
 	n64_table_text(text, sizeof(text), title);
-	n64_hud_score_table(table, text, local_player_get_player_index((short)local), n64_table_globals.alpha[local], 0.f);
+	n64_hud_score_table(table, text, local_player_get_player_index((short)local), n64_table_globals.alpha[local]);
 }
 
 static void n64_table_dispose(
@@ -1990,6 +1997,16 @@ static void n64_table_dispose(
 	if (n64_table_globals.table)
 		free(n64_table_globals.table);
 	csmemset(&n64_table_globals, 0, sizeof(n64_table_globals));
+	/* (the report's module and header picture, if they were loaded) */
+	n64_hud_carnage_release();
+}
+
+/* main.c's (main_menu_load): the end's table and the report's picture freed
+as the map unloads */
+void n64_game_engine_report_dispose(
+	void)
+{
+	n64_table_dispose();
 }
 #endif
 
@@ -4398,10 +4415,16 @@ void game_engine_update(
 		if (game_engine_globals.postgame_timer <= 2.0f &&
 			!TEST_FLAG(game_engine_globals.flags, 4))
 		{
+#ifdef HALO_N64
+			/* (the N64: Firefight's end is its own, as before: no fade) */
+			if (!n64_firefight_active())
+#endif
+			{
 			sound_class_set_gain("", 0.0f, 30);
 			sound_class_set_gain("ambient_nature", 0.2f, 30);
 			sound_class_set_gain("ambient_machinery", 0.2f, 30);
 			sound_class_set_gain("ambient_computers", 0.2f, 30);
+			}
 			game_engine_globals.flags |= FLAG(4);
 		}
 
@@ -4691,6 +4714,10 @@ void game_engine_update_non_deterministic(
 		{
 		case 2:
 			rumble_clear_all_now();
+#ifdef HALO_N64
+			/* (presses before the report's prompt: dropped) */
+			n64_game_report_take();
+#endif
 			game_engine_globals.postgame_timer -= delta_seconds;
 			if (game_engine_globals.postgame_timer <= 0.0f)
 				game_engine_globals.postgame_state = 3;
@@ -4703,18 +4730,38 @@ void game_engine_update_non_deterministic(
 				game_engine_globals.postgame_progress = 1.0f;
 
 #ifdef HALO_N64
-			/* back to the N64's own menu (port/n64/src/n64_menu.c), on its
-			setup screen with the game's choices (the results table showed
-			the scores; after Firefight, which has no table, its results
-			page comes first): any player's A or START once the scores are
-			up, or by itself fifteen seconds into state 3 */
 			game_engine_globals.postgame_timer -= delta_seconds;
-			if (game_engine_globals.postgame_progress >= 1.0f &&
-				(test_any_gamepad_button(_gamepad_analog_button_a) ||
-				test_any_gamepad_button(_gamepad_binary_button_start) ||
-				game_engine_globals.postgame_timer < -15.0f))
+			if (n64_firefight_active())
 			{
-				main_goto_main_menu();
+				/* (Firefight, which has no report: its results page in the
+				menu, then setup -- any player's A or START once progress is
+				up, or by itself fifteen seconds into state 3, as before) */
+				if (game_engine_globals.postgame_progress >= 1.0f &&
+					(test_any_gamepad_button(_gamepad_analog_button_a) ||
+					test_any_gamepad_button(_gamepad_binary_button_start) ||
+					game_engine_globals.postgame_timer < -15.0f))
+				{
+					main_goto_main_menu();
+				}
+			}
+			else
+			{
+				/* the carnage report waits, as Halo's: once its prompt is up
+				(progress 1, 13 seconds after the end), a player's A or START picks
+				the next game (the N64's menu on its setup screen, the game's
+				choices kept), B quits to the menu's title. The controllers'
+				own buttons, whatever the controls (n64_game.c); a press
+				before the prompt is up does nothing (taken in a frame
+				before the update that brought it up: dropped) */
+				int pressed = n64_game_report_take();
+
+				if (n64_table_globals.report_ready && pressed)
+				{
+					if (pressed == 2)
+						n64_game_quit_to_title();
+					main_goto_main_menu();
+				}
+				n64_table_globals.report_ready = game_engine_globals.postgame_progress >= 1.0f;
 			}
 #else
 			if (test_any_gamepad_button(0) || test_any_gamepad_button(12))

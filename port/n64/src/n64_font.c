@@ -152,6 +152,38 @@ void n64_font_box(const struct n64_font *font, int c, int box[4])
 	box[3] = g->height;
 }
 
+/* where a text's first glyph's ink starts, in pixels right of the cursor:
+its box's first column with a texel at least a quarter covered (the atlas
+I8 or I4; IA4: a quarter of the way from the edge's colour to the text's), less
+its origin; 0 without one */
+__attribute__((cold)) int n64_font_ink_left(const struct n64_font *font, const char *text)
+{
+	const struct glyph *g;
+	surface_t atlas;
+	int c = (unsigned char)text[0], four;
+
+	if (!font || c < FIRST_CHARACTER || c >= FIRST_CHARACTER + CHARACTER_COUNT)
+		return 0;
+	g = &font->glyphs[c - FIRST_CHARACTER];
+	if (!g->present)
+		return 0;
+	atlas = sprite_get_pixels(font->atlas);
+	four = TEX_FORMAT_BITDEPTH(surface_get_format(&atlas)) == 4;
+	for (int i = 0; i < g->width; i++)
+	{
+		int x = g->x + i;
+
+		for (int j = 0; j < g->height; j++)
+		{
+			const uint8_t *row = (const uint8_t *)atlas.buffer + (g->y + j) * atlas.stride;
+
+			if (four ? ((row[x >> 1] >> ((x & 1) ? 0 : 4)) & 0xF) >= 4 : row[x] >= 64)
+				return i - g->origin_x;
+		}
+	}
+	return 0;
+}
+
 int n64_text_width(const struct n64_font *font, const char *text)
 {
 	int width = 0;

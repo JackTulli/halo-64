@@ -288,7 +288,6 @@ void sound_classes_dispose(void) {  } /* source/sound/sound_classes.h */
 void sound_classes_dispose_from_old_map(void) {  } /* source/sound/sound_classes.h */
 void sound_classes_initialize(void) {  } /* source/sound/sound_classes.h */
 void sound_classes_initialize_for_new_map(void) {  } /* source/sound/sound_classes.h */
-void sound_class_set_gain(char const *name, real gain, short interpolation_ticks) {  } /* source/game/game_engine.c */
 void sound_dispose(void) {  } /* source/sound/sound_manager.h */
 void sound_dispose_from_old_map(void) {  } /* source/sound/sound_manager.h */
 void sound_idle(void) {  } /* source/sound/sound_manager.h */

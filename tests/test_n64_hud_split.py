@@ -145,8 +145,12 @@ void *memalign(size_t alignment, size_t size)
 	return malloc(size);
 }
 /* (a recording that only loads a texture, n64_hud.c uploads: the sprite) */
+/* (a frame without a world; the blocks made) */
+static int blank, made;
+int n64_render_is_blank(void) { return blank; }
 rspq_block_t *rspq_block_end(void)
 {
+	made++;
 	rspq_block_t *block = malloc(sizeof(*block));
 
 	block->number = uploaded;
@@ -397,6 +401,14 @@ int main(void)
 	view(0, IMAGE, 0, 32), say("a needed one in its room");
 	printf("needed %s, old %s\n", hud.sprites[NEEDED] ? "loaded" : "out", hud.sprites[OLD] ? "kept" : "gone");
 #endif
+	/* a view recorded; three frames without a world; a view again */
+	start(1, all, all);
+	for (int k = 0; k < 5; k++)
+	{
+		blank = k > 0 && k < 4, made = 0, drawn = -1;
+		view(0, -1, 0, 32);
+		printf("blank %d: drawn %d, recorded %d, kept %d\n", blank, drawn, made > 0, hud.recordings[0] != NULL);
+	}
 	return 0;
 }
 """
@@ -512,6 +524,14 @@ class SplitTest(unittest.TestCase):
             said = next(line for line in self.lines[build] if line.startswith("a needed one left out"))
             with self.subTest(build):
                 self.assertIn("drawn 0, 32 texels on 32 pixels; second out, others 1;", said)
+
+    def test_a_frame_without_a_world_is_not_recorded(self):
+        """the carnage report: drawn as it goes, and the last view's recording let go"""
+        for build, lines in self.lines.items():
+            with self.subTest(build):
+                self.assertEqual([line for line in lines if line.startswith("blank")],
+                                 ["blank 0: drawn 0, recorded 1, kept 1"] + ["blank 1: drawn 0, recorded 0, kept 0"] * 3 +
+                                 ["blank 0: drawn 0, recorded 1, kept 1"])
 
     def test_a_full_arena(self):
         """the packed HUD: the second sprite takes none of the arena, is no critical one, and is the first to go"""
