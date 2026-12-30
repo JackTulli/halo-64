@@ -140,15 +140,6 @@ def map_title(name):
     return {"beavercreek": "Battle Creek", "bloodgulch": "Blood Gulch", "hangemhigh": "Hang 'Em High"}.get(name, name.title())
 
 
-def remove_map_files(folder, name):
-    """a map's own files out of a cartridge's tree: <map>.* and <map>-<kind>.*
-    in each folder (what maps share has no map's name; prune.py takes it out
-    when no map left uses it)"""
-    for path in folder.rglob("*"):
-        if path.is_file() and path.name.split(".")[0].split("-")[0] == name:
-            path.unlink()
-
-
 # ---------- the payload: what the builder carries besides Python
 
 def payload_root():
@@ -1026,8 +1017,8 @@ class RomBuilder:
                 name = self.map_to_leave_out(cartridge, names)
                 if name is None:
                     raise
+                # (its files go when the tree is tidied: prune.py)
                 names.remove(name)
-                remove_map_files(fsdir, name)
                 self.log(f"{error}: {name} left out, packing again")
                 self.notes.append(f"{CARTRIDGES[cartridge]['rom']} has {len(names)} maps: {map_title(name)} did not fit in "
                                   "a cartridge's 64 MB")

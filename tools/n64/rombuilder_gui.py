@@ -121,9 +121,9 @@ class App:
         self.source = None
         self.pc_source = None
         # (run from the repository: the conversion tools of the PC maps and of the
-        # Custom Edition maps, one folder; a package has its own)
-        self.ce_tools = tk.StringVar(value=self.settings.get("ce_tools", os.environ.get("N64_CE_TOOLS", ""))
-                                     if payload_root() is None else "")
+        # Custom Edition maps, one folder, two before; a package has its own)
+        self.ce_tools = tk.StringVar(value=(self.settings.get("ce_tools") or os.environ.get("N64_CE_TOOLS") or
+                                            self.settings.get("pc_tools", "")) if payload_root() is None else "")
         self.custom_maps = [p for p in self.settings.get("custom_maps", []) if Path(p).is_file()]
         self.builder_thread = None
         self.cancel = threading.Event()

@@ -189,7 +189,10 @@ class BuildGraphTests(unittest.TestCase):
         self.assertNotIn('.owner.json', outputs)
         self.assertNotIn('/filesystem-packed/', inputs)
         self.assertTrue(any('/fx-pool-validate: phony' in line for line in edges))
-        self.assertIn('restat = 1', text.split('rule fx_pool', 1)[1].split('rule paint_masks', 1)[0])
+        rule = text.split('rule fx_pool', 1)[1].split('rule paint_masks', 1)[0]
+        self.assertIn('restat = 1', rule)
+        # (the maps of an earlier build go first)
+        self.assertLess(rule.index('tools.n64.prune $source_fs $maps ui'), rule.index('tools.n64.fx_pool'))
         converters = [line for line in edges if ': convert_map ' in line]
         self.assertTrue(all('fx_pool.py' not in line for line in converters))
         dfs = [line for line in edges if ': mkdfs' in line]

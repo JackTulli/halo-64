@@ -3,6 +3,7 @@ import gc
 import json
 from pathlib import Path
 import queue
+import shutil
 import struct
 import sys
 import tempfile
@@ -51,8 +52,12 @@ class RecordingBuilder(rb.RomBuilder):
             (folder / "result.json").write_text(json.dumps({"maps": str(maps), "ui_bitmap": str(bitmap)}))
         elif module == "fx_pool":
             folder = Path(arguments[arguments.index("--output") + 1])
-            folder.mkdir()
+            shutil.copytree(arguments[arguments.index("--filesystem") + 1], folder)
             folder.with_name(folder.name + ".fx-pool.json").write_text(json.dumps({"source_unchanged": True}))
+        elif module == "prune":
+            from tools.n64 import prune
+            with patch.object(sys, "argv", ["prune", *arguments]):
+                prune.main()
         elif module == "music":
             folder = Path(arguments[arguments.index("--filesystem") + 1]) / "music"
             folder.mkdir()
@@ -207,9 +212,10 @@ class BuilderTests(unittest.TestCase):
             if module == "convert":
                 name = Path(arguments[0]).stem
                 tree = Path(arguments[arguments.index("--filesystem") + 1])
-                for file in (f"maps/{name}.map", f"levels/{name}.lvl", f"levels/{name}-low.lvl", f"fx/{name}.fx", "shared/all.sprite"):
+                for file in (f"maps/{name}.map", f"levels/{name}.lvl", f"levels/{name}-low.lvl", f"fx/{name}.fx",
+                             f"tex/{name}.list", f"tex/{name}-low.list", f"tex/of-{name}.sprite", "tex/all.sprite"):
                     (tree / file).parent.mkdir(parents=True, exist_ok=True)
-                    (tree / file).write_bytes(b"content")
+                    (tree / file).write_text(f"all\nof-{name}\n" if file.endswith(".list") else name)
             elif module == "soundbank":
                 count[:] = [len(arguments[2:])]
         def run_tool(text, command):
@@ -227,7 +233,7 @@ class BuilderTests(unittest.TestCase):
         builder.report = lambda fraction, step: fractions.append(fraction)
         def run_tool(text, command):
             if command[0] == "mkdfs":
-                tree = Path(command[-1]).with_name("filesystem")
+                tree = Path(command[-1])
                 kept[Path(command[-1]).name] = {p.relative_to(tree).as_posix() for p in tree.rglob("*") if p.is_file()}
             original_tool(text, command)
         builder.run_tool = run_tool
@@ -235,10 +241,13 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(output.is_file())
         self.assertEqual(sorted(kept), ["packed-filesystem-17", "packed-filesystem-18", "packed-filesystem-19"])
         gone = {f for name in ("stock11", "stock10") for f in
-                (f"maps/{name}.map", f"levels/{name}.lvl", f"levels/{name}-low.lvl", f"fx/{name}.fx")}
+                (f"maps/{name}.map", f"levels/{name}.lvl", f"levels/{name}-low.lvl", f"fx/{name}.fx", f"tex/{name}.list",
+                 f"tex/{name}-low.list", f"tex/of-{name}.sprite")}
         self.assertEqual(kept["packed-filesystem-19"] - kept["packed-filesystem-17"], gone)
         self.assertIn("maps/stock1.map", kept["packed-filesystem-17"])  # (not stock11's or stock10's)
-        self.assertIn("shared/all.sprite", kept["packed-filesystem-17"])
+        self.assertIn("tex/all.sprite", kept["packed-filesystem-17"])
+        self.assertEqual({f for f in kept["packed-filesystem-17"] if f.startswith("maps/")},
+                         {f"maps/{name}.map" for name in BASE[:-2] + list(PC_MAPS)})
         # (every step that reads the choice of maps gets the smaller one, and no map is converted again)
         left = BASE[:-2] + list(PC_MAPS)
         for module, start in (("soundbank", 2), ("prune", 1)):
@@ -522,6 +531,12 @@ class BuilderTests(unittest.TestCase):
         root = gui.TkinterDnD.Tk() if gui.TkinterDnD is not None else tk.Tk()
         root.withdraw()
         try:
+            for settings, folder in (({"pc_tools": "old"}, "old"), ({"pc_tools": "old", "ce_tools": "both"}, "both")):
+                with patch.object(gui, "load_settings", return_value=settings), patch.object(gui, "payload_root", return_value=None), \
+                        patch.dict("os.environ", N64_CE_TOOLS=""):
+                    self.assertEqual(gui.App(root).ce_tools.get(), folder)
+                for child in root.winfo_children():
+                    child.destroy()
             with patch.object(gui, "load_settings", return_value={}), patch.object(gui, "payload_root", return_value=None):
                 app = gui.App(root)
                 root.update_idletasks()

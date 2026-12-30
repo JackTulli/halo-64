@@ -1,4 +1,5 @@
-"""Removes the shared files no map of the cartridge uses any more.
+"""Removes the files of maps the cartridge no longer has, and the shared files
+no map of it uses any more.
 
 The converter shares textures, HUD sprites, animation graphs and model data
 between maps by content (tex/, hud/, anim/, mdl/ in the cartridge's file
@@ -18,9 +19,21 @@ SHARED = (("tex", ".sprite", "tex/{map}.list"), ("hud", ".sprite", "hud/{map}.li
           ("anim", ".anim", "maps/{map}.anims"), ("mdl", ".bin", "mdl/{map}.list"))
 
 
+def remove_other_maps(root, maps):
+    """the files of the tree's maps (maps/<map>.map) that are not among these:
+    <map>.* and <map>-<kind>.* in each folder. An earlier build's, or a map the
+    ROM Builder leaves out of a cartridge that would be too large; the program
+    of the PC maps' cartridge would list them (n64_menu.c cartridge_maps)"""
+    others = {path.stem for path in (root / "maps").glob("*.map")} - set(maps)
+    for path in [path for path in root.rglob("*") if path.is_file()] if others else ():
+        if path.name.split(".")[0].split("-")[0] in others:
+            path.unlink()
+
+
 def main():
     root = Path(sys.argv[1])
     maps = sys.argv[2:]
+    remove_other_maps(root, maps)
     for directory, suffix, list_name in SHARED:
         used = set()
         # (each map's lighter models of 3-4 player games list theirs as

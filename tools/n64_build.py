@@ -391,7 +391,8 @@ def main(argv=None):
     # Packing is an independent, serialized PC-only step after raw assets exist.
     # Its helper must not invalidate the expensive per-map conversions.
     n.pool("pack", 1)
-    n.rule("fx_pool", command="cd $root && $python -m tools.n64.fx_pool --filesystem $source_fs --output $packed_fs --maps $maps --stamp $stamp",
+    # (first the files of maps an earlier build had: fx_pool.py takes no other maps' records)
+    n.rule("fx_pool", command="cd $root && $python -m tools.n64.prune $source_fs $maps ui && $python -m tools.n64.fx_pool --filesystem $source_fs --output $packed_fs --maps $maps --stamp $stamp",
            pool="pack", description="N64 PC SHARED FX $packed_fs", restat=True)
     n.rule("paint_masks", command="cd $root && export INVADER_DEFINITIONS=$definitions && $python -m tools.n64.paint_masks --map $source_map --output $out", description="N64 PAINT $out")
     n.rule("decal_bank", command="cd $root && export INVADER_DEFINITIONS=$definitions && $python -m tools.n64.decal_bank --maps $sources --output $out $convert_flags", pool="convert", description="N64 DECALS $out")
@@ -650,8 +651,8 @@ def main(argv=None):
         dfsdir = fsdir
         dfs_files = fs_files
         if pc_expansion:
-            # Preserve the complete raw conversion tree. The helper creates a
-            # distinct owned tree; pruning and DragonFS packing use only that tree.
+            # The raw conversion tree is pruned as the other cartridges'. The helper
+            # then creates a distinct owned tree; DragonFS packing uses only that tree.
             dfsdir = variant_dir / "filesystem-packed"
             stamp = variant_dir / "filesystem-packed.fx-pool.stamp"
             manifest = variant_dir / "filesystem-packed.fx-pool.json"
