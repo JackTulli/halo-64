@@ -206,6 +206,9 @@ struct path_state
 	byte *closed_surfaces;
 	short opened_count;
 	boolean cleared, clearing_over;
+	/* what a way over an edge costs besides its length, for a caller that sets
+	this after path_state_new (n64_bots.c: a driver's room) */
+	real (*entry_cost)(long surface_index, real_point3d const *entry_point, real distance);
 #endif
 };
 

@@ -51,7 +51,10 @@ Firefight use too, and what lasts from game to game.
 #include "memory/data.h"
 #include "objects/objects.h"
 #include "physics/collisions.h"
+#include "physics/collision_models.h"
+#include "physics/collision_model_definitions.h"
 #include "physics/collision_bsp_definitions.h"
+#include "game/game_globals.h"
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
 #include "units/unit_definitions.h"
@@ -141,6 +144,49 @@ it tries to get in, how long one it gave up on is left alone */
 #define VEHICLE_SEARCH_TICKS 45
 #define VEHICLE_ENTRY_TICKS (12 * TICKS_PER_SECOND)
 #define VEHICLE_GIVE_UP_TICKS (6 * TICKS_PER_SECOND)
+/* how far off one that lies tipped may be (bot_flip_vehicle) */
+#define VEHICLE_FLIP_RANGE 14.f
+/* a driver's road (bot_drive_road): the longest wait for a search, the room it
+leaves at a corner, how near it comes to a place, a roof how low above its
+ground makes a place a door, how far from its goal a road begins and a door is
+gone round; its places at most and how far apart, how many left when the next
+piece is searched, how far ahead it steers, how near its goal it needs none,
+and the room that its places take from walls; how far to its side a place
+counts as passed, and the ticks at its speed that make a vehicle's turning
+circle (4 units at 5 a second, on every map) */
+#define DRIVE_WAY_WAIT (3 * TICKS_PER_SECOND)
+#define DRIVE_WAY_RADIUS 0.8f
+#define DRIVE_WAY_REACH 2.5f
+#define DRIVE_WAY_ROOF 2.f
+#define DRIVE_WAY_FAR 35.f
+#define DRIVE_ROAD_PLACES 40
+#define DRIVE_ROAD_SPACING 2.f
+#define DRIVE_ROAD_LEFT 8
+#define DRIVE_ROAD_SIGHT 16.f
+#define DRIVE_ROAD_NEAR 15.f
+#define DRIVE_WALL_ROOM 2.4f
+#define DRIVE_PASS_WIDE 10.f
+#define DRIVE_TURN_TICKS 25.f
+/* round a rock (bot_drive_round): the room a vehicle's middle keeps from its
+side, how far ahead one counts */
+#define DRIVE_ROCK_ROOM 0.95f
+#define DRIVE_ROCK_AHEAD 13.f
+/* a driver that gets nowhere backs up and turns so often before it leaves,
+so often with a person aboard; so far from there they count afresh; so near
+its goal it leaves at once, to walk */
+#define DRIVE_TRIES 2
+#define DRIVE_TRIES_PERSON 5
+#define DRIVE_TRIES_DISTANCE 12.f
+#define DRIVE_TRIES_NEAR 25.f
+/* the whole drive's end: so long without 5 units less to its goal (longer with
+a person aboard); a goal that moved so far, or a quarter of the way there, is
+another one */
+#define DRIVE_LATE (40 * TICKS_PER_SECOND)
+#define DRIVE_LATE_PERSON (60 * TICKS_PER_SECOND)
+#define DRIVE_GOAL_MOVED 8.f
+#define DRIVE_GOAL_ROOM(position, goal) MAX(DRIVE_GOAL_MOVED, 0.25f * horizontal_distance(position, goal))
+/* a Warthog's full speed, units a tick */
+#define DRIVE_FULL_SPEED 0.25f
 /* an approach that gets no nearer its door (by a unit) this long is given
 up; after it, no seat of that goal's kind is chosen this long on foot */
 #define VEHICLE_PROGRESS_TICKS (3 * TICKS_PER_SECOND)
@@ -152,6 +198,7 @@ some 0.8-1.6 units a second, its net move short when its strafe turns back) */
 /* no new driver goal while this many bots drive or have one: a moving vehicle's
 physics and pose are the dearest part of a bot's driving */
 #define MAXIMUM_BOT_DRIVERS 2
+#define MAXIMUM_BOT_ROADS MAXIMUM_BOT_DRIVERS
 /* objectives (the objectives section): a goal that gets no unit nearer
 this long (its thoughts) is left for a while */
 #define OBJECTIVE_SHARE_TICKS 30
@@ -325,7 +372,7 @@ struct bot
 	how long they count), its time backing up, the side it circles on */
 	short seat_role;
 	short upset_ticks, reach_ticks, wait_ticks;
-	short drive_check, drive_stuck, stuck_events, stuck_window, reverse_timer, detour_timer, circle;
+	short drive_check, drive_stuck, reverse_timer, detour_timer, circle;
 	real_point3d drive_position;
 	/* the door of the seat it goes for, and when it is worked out again */
 	real_point3d goal_door;
@@ -340,6 +387,12 @@ struct bot
 	its stick and trigger (n64_bots_actions) */
 	long seen_parent;
 	short seen_seat;
+	/* a driver's tries to get on from where it got stuck, that place, the
+	free way it takes after backing up (bot_ways' number + 1); the side on
+	which it goes round a rock (-1, 1; 0: none), and how long more that side
+	stands */
+	real_point3d tries_from;
+	short drive_tries, detour_way, round_side, round_ticks;
 	/* after a give-up: the on-foot ticks left before it chooses that kind
 	of seat again (a driver's, a rider's) */
 	short driver_pause, rider_pause;
@@ -415,13 +468,17 @@ struct bot
 	where the first of them was */
 	short fresh_starts;
 	real_point3d fresh_from;
+	/* a driver's road (bot_drive_road): how far it is with it, its time left to
+	wait for a search, and where the next piece is searched from */
+	short drive_way, drive_way_wait;
+	real_point3d drive_end;
 #endif
 };
 
 /* New LOD fields extend the old prefix; read diagnostic stride from DWARF.
 (The vehicles' fields come after the rest: the stride grows, the old offsets
 stay.) */
-typedef char n64_bot_observer_stride[sizeof(struct bot) == (BOT_OBJECTIVES ? 580 : 540) ? 1 : -1];
+typedef char n64_bot_observer_stride[sizeof(struct bot) == (BOT_OBJECTIVES ? 612 : 556) ? 1 : -1];
 typedef char n64_bot_observer_ghost_offset[offsetof(struct bot, ghost_profile) == 246 ? 1 : -1];
 
 static struct
@@ -469,7 +526,56 @@ static struct
 	byte gate_values[MAXIMUM_BOT_GATE_SURFACES];
 	short gate_surface_count;
 	boolean gate_searching;
+#if BOT_OBJECTIVES
+	/* (whether the last search was for a driver, and when a walker (0) and a
+	driver (1) last asked for one in vain: bot_search_turn) */
+	boolean search_driver;
+	long search_wanted[2];
+#endif
+	/* the up.k at or under which the game offers a vehicle's flip */
+	real tipped;
+	/* the map's solid scenery that a vehicle does not drive over, as circles
+	on the ground (bots_find_rocks); the vehicles that stand without a
+	driver, looked for each second */
+	struct bot_rock *rocks;
+	real rock_widest, drive_room;
+	short rock_count, parked_count;
+	long parked_time;
+	struct bot_rock
+	{
+		short x, y, z; /* (ROCK_UNIT to a unit) */
+		byte radius; /* (ROCK_RADIUS_UNIT to a unit) */
+	} parked[16];
+	long parked_vehicles[16];
 } bots;
+#define ROCK_UNIT 32.f
+#define ROCK_RADIUS_UNIT 24.f
+
+#if BOT_OBJECTIVES
+/* a driver's road: the way that a search found, up to DRIVE_ROAD_PLACES of
+its places (path_result holds four steps, some 13 units); index: the one it
+drives to; checked: how many were looked at for a door; whole: it ends at its
+goal or as near as a search came; goal: where it leads; least: the shortest
+way that was left to there, and late: the ticks since (bot_drive_to) */
+struct bot_road
+{
+	short bot; /* (its number + 1) */
+	short count, index, checked;
+	boolean whole;
+	boolean door, ends; /* (one was found on it: gone round; ends there) */
+	boolean used, rolls, back; /* (a road was asked for; the first piece of another one, as it drives; a fight since) */
+	short late;
+	real least;
+	real_point3d goal;
+	short look_ticks, pace_ticks; /* (to the next look ahead, bot_drive_road's and bot_drive_pace's) */
+	long surface; /* (the ground last found under it, and where: bot_road_ground) */
+	real_point3d ground;
+	real pace;
+	word surfaces[DRIVE_ROAD_PLACES];
+	short places[DRIVE_ROAD_PLACES][3]; /* (ROCK_UNIT to a unit) */
+};
+static struct bot_road bot_roads[MAXIMUM_BOT_ROADS];
+#endif
 
 /* the gates found (bots_find_gates), kept from game to game with the map's
 image (n64_map_load loads a map again only for another): the program's
@@ -892,6 +998,12 @@ static void bots_stop(
 		free(bots.bots);
 		bots.bots = NULL;
 	}
+	if (bots.rocks)
+	{
+		free(bots.rocks);
+		bots.rocks = NULL;
+	}
+	bots.rock_count = 0;
 	bots_free_links();
 }
 
@@ -1010,6 +1122,7 @@ static boolean bots_path_data(void);
 static void bot_gate_drop(byte *pathfinding);
 static void bots_load_links(void);
 static short surface_floor(long surface_index);
+static void bots_find_rocks(void);
 static void bots_look_for_gates(
 	void)
 {
@@ -1064,6 +1177,7 @@ static void bots_create_players(
 		return;
 	bots_load_links();
 	bots_look_for_gates();
+	bots_find_rocks();
 	data_iterator_new(&iterator, player_data);
 	while ((player = data_iterator_next(&iterator)) != NULL && human_count < 4)
 		human_teams[human_count++] = player->network_player_data.team_index & 1;
@@ -1757,6 +1871,12 @@ static boolean bot_passes_avoided(
 	return i * i + j * j < distance * distance && fabsf(from->z + t * (to->z - from->z) - bot->avoid.z) < 1.5f;
 }
 
+static boolean bot_in_driver_seat(struct bot const *bot);
+static real bot_drive_cost(long surface_index, real_point3d const *entry_point, real distance);
+static real bot_drive_room(long vehicle_index);
+static boolean bot_road_wide(real_point3d const *from, long from_surface, real_point3d const *to, long to_surface, real room,
+	boolean whole);
+
 /* the last node of the way found by the search, and that way's end, as
 path_state_build_path takes them */
 static struct path_node const *bots_way_end(
@@ -1902,6 +2022,166 @@ static void bots_clear_places(
 	}
 }
 
+/* whether a place is one that 16 bits hold in ROCK_UNITs, 1,000 units each
+way (an odd Custom Edition map may lie farther off): no road and no circle
+there, a driver goes straight */
+static boolean bot_place_fits(
+	real_point3d const *point)
+{
+	return fabsf(point->x) < 1000.f && fabsf(point->y) < 1000.f && fabsf(point->z) < 1000.f;
+}
+
+#if BOT_OBJECTIVES
+/* a bot's road; make: one for it if it has none (NULL: none free) */
+static struct bot_road *bot_road(
+	struct bot const *bot,
+	boolean make)
+{
+	short number = (short)(bot - bots.bots) + 1, i;
+	struct bot_road *none = NULL;
+
+	for (i = 0; i < MAXIMUM_BOT_ROADS; i++)
+	{
+		struct bot_road *road = &bot_roads[i];
+
+		if (road->bot == number)
+			return road;
+		if (!none && (!road->bot || road->bot > bots.created || !unit_alive(bots.bots[road->bot - 1].unit_index) ||
+			!bot_in_driver_seat(&bots.bots[road->bot - 1])))
+		{
+			none = road;
+		}
+	}
+	if (!make || !none)
+		return NULL;
+	csmemset(none, 0, sizeof(*none));
+	none->bot = number;
+	return none;
+}
+
+static real_point3d *bot_road_place(
+	struct bot_road const *road,
+	short i,
+	real_point3d *point)
+{
+	point->x = road->places[i][0] / ROCK_UNIT;
+	point->y = road->places[i][1] / ROCK_UNIT;
+	point->z = road->places[i][2] / ROCK_UNIT;
+	return point;
+}
+
+/* a place that fits kept on a road */
+static void bot_road_put(
+	struct bot_road *road,
+	short i,
+	real_point3d const *point,
+	long surface_index)
+{
+	road->surfaces[i] = (word)surface_index;
+	road->places[i][0] = (short)(point->x * ROCK_UNIT);
+	road->places[i][1] = (short)(point->y * ROCK_UNIT);
+	road->places[i][2] = (short)(point->z * ROCK_UNIT);
+}
+
+/* a driver's search is over: the places of the way that it found (where the
+way leaves each surface: the middle of an edge, not a wall's corner), one
+each DRIVE_ROAD_SPACING units or more, behind those that the bot has still to
+drive */
+static void bots_keep_road(
+	struct bot *bot)
+{
+	struct bot_road *road = bot_road(bot, FALSE);
+	short had = (short)(road->count - road->index), count = 0, turn, k, at;
+	boolean found, fits = TRUE;
+
+	for (k = 0; k < had; k++)
+	{
+		road->surfaces[k] = road->surfaces[road->index + k];
+		csmemcpy(road->places[k], road->places[road->index + k], sizeof(road->places[k]));
+	}
+	road->checked = (short)MAX(road->checked - road->index, 0);
+	road->index = 0;
+	/* (from the way's end back to its start: counted first, then kept) */
+	for (turn = 0; turn < 2; turn++)
+	{
+		real_point3d const *place, *last = NULL;
+		struct path_node const *node = bots_way_end(&place);
+
+		at = 0;
+		while (TRUE)
+		{
+			if (!last || distance_squared3d(place, last) >= DRIVE_ROAD_SPACING * DRIVE_ROAD_SPACING)
+			{
+				k = (short)(had + count - 1 - at);
+				if (turn && k < DRIVE_ROAD_PLACES)
+				{
+					if (bot_place_fits(place))
+						bot_road_put(road, k, place, node->surface_index);
+					else
+						fits = FALSE;
+				}
+				at++;
+				last = place;
+			}
+			if (node->parent_node_index == NONE)
+				break;
+			place = &node->entry_point;
+			node = path_get_node(bots_path_state, node->parent_node_index);
+		}
+		count = at;
+	}
+	found = path_node_from_hash_table(bots_path_state, bots_path_state->destination.surface_index) != NONE;
+	road->count = (short)MIN(had + count, DRIVE_ROAD_PLACES);
+	/* (no farther than it was: no more searches) */
+	road->whole = (found && had + count <= DRIVE_ROAD_PLACES) || count <= 1;
+	/* (a place too far off to be kept: no road there) */
+	if (!fits)
+	{
+		road->count = had = 0;
+		road->whole = TRUE;
+	}
+	/* (the new piece turns back past what is still to drive, out of a corner
+	that the last one ended in: from there straight over to it) */
+	for (k = 0; k < had; k++)
+	{
+		short on;
+
+		for (on = (short)(road->count - 1); on > k + 2; on--)
+		{
+			short x = road->places[on][0] - road->places[k][0], y = road->places[on][1] - road->places[k][1];
+			real_point3d from, to;
+			struct path_collision_result result;
+
+			if (abs(x) > 3 * (short)ROCK_UNIT || abs(y) > 3 * (short)ROCK_UNIT ||
+				abs(road->places[on][2] - road->places[k][2]) > 2 * (short)ROCK_UNIT)
+			{
+				continue;
+			}
+			bot_road_place(road, k, &from);
+			bot_road_place(road, on, &to);
+			if (structure_test_line2d(global_structure_bsp_get(), FALSE, (real_point2d const *)&from, road->surfaces[k],
+				(real_point2d const *)&to, road->surfaces[on], &result))
+			{
+				continue;
+			}
+			for (at = 0; on + at < road->count; at++)
+			{
+				road->surfaces[k + 1 + at] = road->surfaces[on + at];
+				csmemcpy(road->places[k + 1 + at], road->places[on + at], sizeof(road->places[k]));
+			}
+			road->count = (short)(k + 1 + at);
+			road->checked = MIN(road->checked, k + 1);
+			had = 0;
+			break;
+		}
+	}
+	bot->path_valid = TRUE;
+	bot->path.step_count = bot->path.step_index = 0;
+	bot->link = 0;
+	bot->link_phase = _bot_link_none;
+}
+#endif
+
 /* the search going on: this tick's part, and once it is over the path to
 its bot (a bot that died or changed bodies since gives it up); the next
 search may begin TICKS_BETWEEN_PATHS after */
@@ -1938,6 +2218,13 @@ static void bots_search_step(
 	/* (on a link by now: over it first) */
 	if (bot->link_phase != _bot_link_none && bot->path_valid)
 		return;
+#if BOT_OBJECTIVES
+	if (bots.search_driver && !bots.search_backward && bot_road(bot, FALSE))
+	{
+		bots_keep_road(bot);
+		return;
+	}
+#endif
 	profile_start = bot_profile_start();
 	if (!bots.search_backward)
 		first = bots_cut_way(&cut);
@@ -1990,7 +2277,9 @@ static void bots_search_step(
 		bot->link = bots.search_link;
 		bot->link_phase = _bot_link_none;
 #if BOT_OBJECTIVES
-		/* (its time without a way does not count against this one) */
+		/* (its time without a way does not count against this one; a driver
+		drives on meanwhile) */
+		if (!bots.search_driver)
 		{
 			real_point3d position;
 
@@ -2087,7 +2376,41 @@ static boolean bot_way_rim(
 		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
 		FLAG(_collision_test_objects_machines_bit), &from, &ray, NONE, &collision);
 }
+
 #endif
+
+/* whether the ground ends within a length along a vehicle's horizontal way:
+at one of the places 2.5 units apart there is none from as far above it to as
+far below as the place is off, 5 units at most (a slope that it drives) */
+static boolean bot_drive_edge(
+	real_point3d const *position,
+	real i,
+	real j,
+	real length)
+{
+	real off;
+
+	for (off = 2.5f; off <= length; off += 2.5f)
+	{
+		real height = MIN(off, 5.f);
+		struct collision_result collision;
+		real_point3d from;
+		real_vector3d ray;
+
+		from.x = position->x + off * i;
+		from.y = position->y + off * j;
+		from.z = position->z + height;
+		ray.i = ray.j = 0.f;
+		ray.k = -2.f * height;
+		if (!collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit) |
+			FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+			FLAG(_collision_test_objects_machines_bit), &from, &ray, NONE, &collision))
+		{
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
 
 /* a bot stopped or blocked on its way: of the eight ways round it (rays of
 a length, at a height above its point), the free one nearest its goal's,
@@ -2109,11 +2432,13 @@ static short bot_free_way(
 
 		if (along > 0.9f || along <= best || !bot_way_free(bot, position, height, bot_ways[k][0], bot_ways[k][1], length))
 			continue;
+		/* (not over a rim; a vehicle, no height given: not over an edge) */
 #if BOT_OBJECTIVES
-		/* (on foot, a height given: not over a rim) */
 		if (height > 0.f && bot_way_rim(position, bot_ways[k][0], bot_ways[k][1], 1.f))
 			continue;
 #endif
+		if (height <= 0.f && bot_drive_edge(position, bot_ways[k][0], bot_ways[k][1], length))
+			continue;
 		best = along;
 		way = (short)(k + 1);
 	}
@@ -2602,6 +2927,53 @@ static void bot_link_tick(
 	}
 }
 
+#if BOT_OBJECTIVES
+/* a driver's road (bot_drive_road) */
+enum
+{
+	_bot_drive_way_new = 0, /* none yet, or another wanted */
+	_bot_drive_way_search, /* its next piece searched, driving on meanwhile */
+	_bot_drive_way_on, /* driven */
+	_bot_drive_way_over /* driven, or none: straight at its goal */
+};
+#endif
+
+#if BOT_OBJECTIVES
+/* whether the search a bot asks for is for a driver's way */
+static boolean bot_drive_way_asks(
+	struct bot const *bot)
+{
+	return bot->drive_way == _bot_drive_way_search;
+}
+
+/* whether a bot may begin a search: one is free, and it is its turn. While
+both ask, drivers and walkers take turns: a driver stands still without its
+way's next piece, but must not keep the walkers from theirs. One that asked
+in vain in the last 8 ticks, the longest between two thoughts, still waits */
+static boolean bot_search_turn(
+	struct bot const *bot,
+	boolean free)
+{
+	short driver = bot_drive_way_asks(bot) ? 1 : 0;
+	long now = game_time_get();
+
+	if (free && (bots.search_driver ? 1 : 0) == driver && bots.search_wanted[1 - driver] &&
+		(unsigned long)(now - bots.search_wanted[1 - driver]) <= 8)
+		free = FALSE;
+	if (!free && bots.search_owner != (short)(bot - bots.bots) + 1)
+		bots.search_wanted[driver] = now;
+	return free;
+}
+
+/* the tick's search is this bot's */
+static void bot_search_taken(
+	struct bot const *bot)
+{
+	bots.search_driver = bot_drive_way_asks(bot);
+	bots.search_wanted[bots.search_driver ? 1 : 0] = 0;
+}
+#endif
+
 /* a path to the target, if this tick still has one to find: Halo's own
 over the collision BSP's surfaces; partial paths are kept */
 static void plan_path(
@@ -2611,6 +2983,7 @@ static void plan_path(
 	long goal_point_surface)
 {
 	struct path_input input;
+	real radius = 0.3f;
 	real_point3d start, goal, final;
 	long start_surface, goal_surface;
 	short link;
@@ -2638,10 +3011,23 @@ static void plan_path(
 		bot->link_tries = 0;
 		return;
 	}
+#if BOT_OBJECTIVES
+	search = bot_search_turn(bot, search);
+#endif
 	/* (its own search still going on: it waits for that) */
 	if (!bots_path_state || (!search && !direct) || bots.search_owner == (short)(bot - bots.bots) + 1)
 		return;
-	start_surface = biped_find_pathfinding_surface_index(bot->unit_index, &start);
+#if BOT_OBJECTIVES
+	if (bot_drive_way_asks(bot))
+	{
+		/* (from the ground under its vehicle, or its piece's end: a seated
+		body finds none) */
+		start_surface = bot_ground(&bot->drive_end, &start);
+		radius = DRIVE_WAY_RADIUS;
+	}
+	else
+#endif
+		start_surface = biped_find_pathfinding_surface_index(bot->unit_index, &start);
 	/* (a unit's own point on its surface, or a point and its surface: an
 	objective's) */
 	if (target_unit != NONE)
@@ -2676,12 +3062,25 @@ static void plan_path(
 	}
 	if (start_surface == NONE || goal_surface == NONE)
 	{
+#if BOT_OBJECTIVES
+		/* (a driver's way: none from there, however long it waits, and the
+		tick's search stays free) */
+		if (bot_drive_way_asks(bot))
+		{
+			bot->drive_way_wait = 0;
+			bots.search_wanted[1] = 0;
+			return;
+		}
+#endif
 		if (search)
 		{
 			bots.paths_this_tick++;
 			bots.path_cooldown = TICKS_BETWEEN_PATHS;
 			bot->path_age = 0;
 			bot->path_valid = FALSE;
+#if BOT_OBJECTIVES
+			bot_search_taken(bot);
+#endif
 		}
 		return;
 	}
@@ -2707,7 +3106,13 @@ static void plan_path(
 	if (direct)
 	{
 		bots.direct_tests_this_tick++;
-		if (bot_direct_path(&start, start_surface, &goal, goal_surface, &bot->path))
+		if (bot_direct_path(&start, start_surface, &goal, goal_surface, &bot->path)
+#if BOT_OBJECTIVES
+			/* (a driver's: as wide as its vehicle) */
+			&& (!bot_drive_way_asks(bot) || bot_road_wide(&start, start_surface, &goal, goal_surface,
+			bot_drive_room(object_get(bot->unit_index)->object.parent_object_index), TRUE))
+#endif
+			)
 		{
 			bot->path_valid = TRUE;
 			bot->path_age = 0;
@@ -2725,7 +3130,10 @@ static void plan_path(
 	bots.path_cooldown = TICKS_BETWEEN_PATHS;
 	bot->path_age = 0;
 	bot->path_valid = FALSE;
-	path_input_new(&input, 0.3f, FALSE, bot->unit_index);
+#if BOT_OBJECTIVES
+	bot_search_taken(bot);
+#endif
+	path_input_new(&input, radius, FALSE, bot->unit_index);
 	path_input_set_start(&input, &start, start_surface);
 	/* (Halo's own bound for its AI's searches: a way much longer than the
 	straight line is not worth the search -- the closest point instead; to
@@ -2739,7 +3147,14 @@ static void plan_path(
 	grenade is for Halo's AI: another way if there is one) */
 	if (bot->avoid_ticks > 0)
 	{
-		path_input_set_attractor(&input, &bot->avoid, 1.f, NONE, 20.f);
+		/* (a door on a driver's road: dearer than a long way round) */
+#if BOT_OBJECTIVES
+		boolean door = bot_drive_way_asks(bot);
+#else
+		boolean door = FALSE;
+#endif
+
+		path_input_set_attractor(&input, &bot->avoid, door ? 1.5f : 1.f, NONE, door ? 60.f : 20.f);
 		input.attractor_nearest = TRUE;
 	}
 	/* (Halo's own search ends once its ways cost 50 units more than the one
@@ -2752,6 +3167,13 @@ static void plan_path(
 	/* (a bit for each surface of the level that was loaded when the state
 	was made: a multiplayer map keeps its one level) */
 	bots_path_state->closed_surfaces = (byte *)(bots_path_state + 1);
+#if BOT_OBJECTIVES
+	if (bot_drive_way_asks(bot))
+	{
+		bots_path_state->entry_cost = bot_drive_cost;
+		bots.drive_room = bot_drive_room(object_get(bot->unit_index)->object.parent_object_index);
+	}
+#endif
 	/* (any way that leads nearer is kept, however far off it ends: over a
 	large map the search is over long before the goal) */
 	path_state_destination(bots_path_state, &goal, goal_surface, 1000.f);
@@ -2891,6 +3313,8 @@ static void bot_goal_ground(
 	real_point3d from = *point;
 	real_vector3d down = { 0.f, 0.f, -3.f };
 	short k, corners = 0, nearest = 0;
+	real_point3d own;
+	real room = 2.f;
 
 	/* (the same point as asked for last, within half a unit) */
 	if (bot->role_surface != NONE && fabsf(bot->role_point.x - point->x) < 0.5f &&
@@ -2909,9 +3333,12 @@ static void bot_goal_ground(
 	bot->side_timer = bot->side_ticks = 0;
 	bot->approach_state = 0;
 	/* (its own path search going on, a search backward or one for a point
-	over 2 units from this one: dropped) */
+	over 2 units from this one: dropped. A driver's goal may move farther, as
+	its road does: one after a carrier would never have an end) */
+	if (bot_drive_way_asks(bot))
+		room = DRIVE_GOAL_ROOM(object_get_origin(bot->unit_index, &own), point);
 	if (bots.search_owner == (short)(bot - bots.bots) + 1 &&
-		(bots.search_backward || horizontal_distance(point, &bots.search_goal) > 2.f))
+		(bots.search_backward || horizontal_distance(point, &bots.search_goal) > room))
 	{
 		bots.search_owner = 0;
 		bots.path_cooldown = TICKS_BETWEEN_PATHS;
@@ -4879,9 +5306,23 @@ static void bot_vehicle_riders(
 	}
 }
 
+/* whether a vehicle lies so far over that the game offers its flip in place
+of its seats (players.c, player_examine_nearby_vehicle) */
+static boolean bot_vehicle_tipped(
+	long vehicle_index)
+{
+	if (bots.tipped == 0.f)
+	{
+		struct game_globals_player_control const *control = TAG_BLOCK_GET_ELEMENT(
+			&scenario_get_game_globals()->player_control, 0, struct game_globals_player_control);
+
+		bots.tipped = cosf(_pi * 0.5f - control->minimum_vehicle_flipping_angle);
+	}
+	return object_get(vehicle_index)->object.up.k <= bots.tipped;
+}
+
 /* a vehicle a bot may get into: one of the kinds it knows, not destroyed,
-open to players, standing free, upright (Halo's AI: up.k at least 0.5,
-action_vehicle.c) */
+open to players, standing free, upright (as the game offers its seats) */
 static boolean bot_vehicle_usable(
 	long vehicle_index)
 {
@@ -4892,7 +5333,8 @@ static boolean bot_vehicle_usable(
 	vehicle = unit_get(vehicle_index);
 	return !TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit) &&
 		!TEST_FLAG(vehicle->unit.flags, _unit_not_enterable_by_player_bit) &&
-		vehicle->object.parent_object_index == NONE && vehicle->object.up.k >= 0.5f;
+		vehicle->object.parent_object_index == NONE &&
+		!bot_vehicle_tipped(vehicle_index);
 }
 
 /* still: under half a unit a second (Halo's AI: (1/60)^2 a tick,
@@ -4904,11 +5346,23 @@ static boolean bot_vehicle_still(
 		1.f / (60.f * 60.f);
 }
 
+/* whether a vehicle is over with those in it: past 60 degrees, or lying still
+where the game offers its flip (it drives over a hill of 45 degrees) */
+static boolean bot_vehicle_upset(
+	long vehicle_index)
+{
+	return object_get(vehicle_index)->object.up.k < 0.5f ||
+		(bot_vehicle_tipped(vehicle_index) && bot_vehicle_still(vehicle_index));
+}
+
 /* whether a person (a player on a controller) on foot is within 4 units of
-a vehicle, or within 15 and walking to it: the vehicle is left to them */
+a vehicle, or within 15 and walking to it: the vehicle is left to them.
+walking: only one that walks (out of its own wheel's vehicle, one that was
+thrown out with it stands there) */
 static boolean bot_vehicle_persons(
 	struct bot *bot,
-	long vehicle_index)
+	long vehicle_index,
+	boolean walking)
 {
 	real_point3d const *at = &object_get(vehicle_index)->object.position;
 	short local_player_index;
@@ -4931,11 +5385,11 @@ static boolean bot_vehicle_persons(
 		dx = at->x - unit->object.position.x;
 		dy = at->y - unit->object.position.y;
 		d = square_root(dx * dx + dy * dy);
-		if (d < 4.f)
-			return TRUE;
 		vi = unit->object.translational_velocity.i;
 		vj = unit->object.translational_velocity.j;
 		speed = square_root(vi * vi + vj * vj);
+		if (d < 4.f && (!walking || speed > 1.f / TICKS_PER_SECOND))
+			return TRUE;
 		/* (over a unit a second -- its velocity is a tick's -- within ~37
 		degrees of the way to it) */
 		if (d < 15.f && speed > 1.f / TICKS_PER_SECOND && vi * dx + vj * dy > 0.8f * speed * d)
@@ -4967,7 +5421,11 @@ static short bot_drivers(
 
 		if (bot == self || !unit_alive(bot->unit_index))
 			continue;
-		if (bot_in_driver_seat(bot) || (bot->goal_vehicle != NONE && bot->goal_role == _bot_seat_driver))
+		/* (one thrown out of a vehicle, or turning one over, keeps its place;
+		a defender drives none) */
+		if (bot_in_driver_seat(bot) || bot->seat_role == _bot_seat_driver ||
+			(bot->flip_vehicle != NONE && bot->role != _bot_role_defend) ||
+			(bot->goal_vehicle != NONE && bot->goal_role == _bot_seat_driver))
 		{
 			count++;
 		}
@@ -5079,10 +5537,59 @@ static unsigned long bot_unlike_seats(
 	return seats;
 }
 
+/* whether a vehicle that a bot could drive lies tipped, with nobody at the
+wheel */
+static boolean bot_vehicle_lies(
+	long vehicle_index)
+{
+	struct unit_datum *vehicle;
+
+	if (bot_vehicle_kind(vehicle_index) == _bot_vehicle_none)
+		return FALSE;
+	vehicle = unit_get(vehicle_index);
+	return !TEST_FLAG(vehicle->object.damage_flags, _object_dead_bit) &&
+		!TEST_FLAG(vehicle->unit.flags, _unit_not_enterable_by_player_bit) &&
+		vehicle->object.parent_object_index == NONE && vehicle->unit.driver_object_index == NONE &&
+		bot_vehicle_tipped(vehicle_index);
+}
+
+/* whether another bot is at a vehicle to turn it over */
+static boolean bot_flips(
+	struct bot *self,
+	long vehicle_index)
+{
+	short i;
+
+	for (i = 0; i < bots.created; i++)
+	{
+		if (&bots.bots[i] != self && bots.bots[i].flip_vehicle == vehicle_index && unit_alive(bots.bots[i].unit_index))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* a seat it goes for from now on (none: NONE) */
+static void bot_go_for_vehicle(
+	struct bot *bot,
+	long vehicle_index,
+	short seat_index,
+	short role)
+{
+	bot->goal_vehicle = seat_index == NONE ? NONE : vehicle_index;
+	bot->goal_seat = seat_index;
+	bot->goal_role = role;
+	bot->vehicle_ticks = 0;
+	bot->door_timer = 0;
+	bot->goal_still_ticks = 0;
+	bot->goal_best_distance = 1e9f;
+}
+
 /* a vehicle to get into, looked for now and then on foot: a teammate's
 almost still one first (team games), else the nearest with no driver
 (fewer than MAXIMUM_BOT_DRIVERS bots driving) -- in a fight, only a
-teammate's (Halo's AI joins a player's vehicle in combat too: actions.c) */
+teammate's (Halo's AI joins a player's vehicle in combat too: actions.c).
+One that lies tipped near it is turned over first, by a defender too, which
+then stays on foot */
 static void find_vehicle(
 	struct bot *bot,
 	real_point3d const *position,
@@ -5099,6 +5606,8 @@ static void find_vehicle(
 	returner and a bot near its hill walk; a defender and a returner ride
 	with nobody) */
 	boolean passenger_only = bot->role == _bot_role_carry;
+	/* (a defender only turns over a near one that lies tipped) */
+	boolean may_turn = bot->role == _bot_role_defend;
 
 	if (bot_role_walks(bot, position))
 		may_drive = FALSE;
@@ -5111,7 +5620,9 @@ static void find_vehicle(
 	short best_seat = NONE, best_role = _bot_seat_none;
 	real best_value = 1e9f;
 
-	if (!may_drive && !may_ride)
+	if (fighting || bot->target_visible)
+		may_turn = FALSE;
+	if (!may_drive && !may_ride && !may_turn)
 		return;
 	object_iterator_new(&iterator, _object_mask_vehicle, 0);
 	while ((object = object_iterator_next(&iterator)) != NULL)
@@ -5121,7 +5632,9 @@ static void find_vehicle(
 		short seat_index, role;
 		real d, value;
 
-		if (vehicle_index == bot->given_up_vehicle || !bot_vehicle_usable(vehicle_index) ||
+		boolean tipped = (may_drive || may_turn) && !fighting && !bot->target_visible && bot_vehicle_lies(vehicle_index);
+
+		if (vehicle_index == bot->given_up_vehicle || (!tipped && !bot_vehicle_usable(vehicle_index)) ||
 			!bot_vehicle_still(vehicle_index))
 		{
 			continue;
@@ -5130,7 +5643,9 @@ static void find_vehicle(
 		if (d > VEHICLE_SEARCH_RANGE || fabsf(object->object.position.z - position->z) > 4.f)
 			continue;
 		bot_vehicle_riders(bot, vehicle_index, &riders);
-		if (riders.opponent || bot_vehicle_persons(bot, vehicle_index))
+		/* (one left to a person on foot by it -- its own, turned over just
+		now, to one that walks to it -- and not one that lies tipped) */
+		if (riders.opponent || (!tipped && bot_vehicle_persons(bot, vehicle_index, vehicle_index == bot->seat_vehicle)))
 			continue;
 		/* (a seat another bot goes for counts as taken; SCREEN CHEAT: a
 		teammate's, as teammates share their plans, or a noticed enemy's) */
@@ -5151,13 +5666,20 @@ static void find_vehicle(
 		}
 		if (riders.driver == NONE)
 		{
-			if (fighting || !may_drive || (seat_index = bot_driver_seat(vehicle_index)) == NONE ||
+			if (fighting || (!may_drive && !tipped) || (seat_index = bot_driver_seat(vehicle_index)) == NONE ||
 				(riders.seats & (1UL << seat_index)))
 			{
 				continue;
 			}
 			role = _bot_seat_driver;
 			value = d;
+			/* (one that lies tipped: turned over first; one bot a vehicle) */
+			if (tipped)
+			{
+				if (d > VEHICLE_FLIP_RANGE || bot_flips(bot, vehicle_index))
+					continue;
+				value += 8.f;
+			}
 		}
 		else
 		{
@@ -5180,13 +5702,13 @@ static void find_vehicle(
 			best_role = role;
 		}
 	}
-	bot->goal_vehicle = best;
-	bot->goal_seat = best_seat;
-	bot->goal_role = best_role;
-	bot->vehicle_ticks = 0;
-	bot->door_timer = 0;
-	bot->goal_still_ticks = 0;
-	bot->goal_best_distance = 1e9f;
+	if (best != NONE && best_role == _bot_seat_driver && bot_vehicle_tipped(best))
+	{
+		bot->flip_vehicle = best;
+		bot->flip_timer = VEHICLE_ENTRY_TICKS;
+		best = NONE;
+	}
+	bot_go_for_vehicle(bot, best, best_seat, best_role);
 }
 
 /* a vehicle it no longer goes for (or got out of): left alone a while */
@@ -5228,7 +5750,8 @@ static boolean bot_go_to_vehicle(
 	/* (still to be had: free, with no opponent, nobody's at the wheel to
 	drive it -- or its teammate driver's still there and near -- and no
 	person coming for it; not tried too long) */
-	wanted = !riders.opponent && !(riders.seats & (1UL << bot->goal_seat)) && !bot_vehicle_persons(bot, vehicle_index) &&
+	wanted = !riders.opponent && !(riders.seats & (1UL << bot->goal_seat)) &&
+		!bot_vehicle_persons(bot, vehicle_index, vehicle_index == bot->seat_vehicle) &&
 		(bot->vehicle_ticks += step) <= VEHICLE_ENTRY_TICKS;
 	if (bot->goal_role == _bot_seat_driver)
 		wanted = wanted && riders.driver == NONE;
@@ -5340,14 +5863,29 @@ static boolean bot_flip_vehicle(
 	if (!object || object->object.type != _object_type_vehicle ||
 		TEST_FLAG(object->object.damage_flags, _object_dead_bit) || (bot->flip_timer -= step) <= 0)
 	{
+		/* (it does not turn over, caught below a cliff: left alone long) */
+		if (object && object->object.type == _object_type_vehicle)
+		{
+			bot_give_up_vehicle(bot, bot->flip_vehicle);
+			bot->given_up_vehicle_timer = 60 * TICKS_PER_SECOND;
+		}
 		bot->flip_vehicle = NONE;
 		return FALSE;
 	}
-	if (object->object.up.k >= 0.5f)
+	if (!bot_vehicle_tipped(bot->flip_vehicle))
 	{
-		/* (over again: its to take once more) */
+		/* (over again: its to take once more, at once) */
 		if (bot->given_up_vehicle == bot->flip_vehicle)
 			bot->given_up_vehicle = NONE;
+		bot->vehicle_timer = 0;
+		/* (and to its wheel, as long as fewer than MAXIMUM_BOT_DRIVERS drive;
+		left to a person who walks to it, and one that it did not drive to a
+		person beside it) */
+		if (!bot_role_walks(bot, position) && bot_drivers(bot) < MAXIMUM_BOT_DRIVERS &&
+			!bot_vehicle_persons(bot, bot->flip_vehicle, bot->seat_vehicle == bot->flip_vehicle))
+		{
+			bot_go_for_vehicle(bot, bot->flip_vehicle, bot_driver_seat(bot->flip_vehicle), _bot_seat_driver);
+		}
 		bot->flip_vehicle = NONE;
 		return FALSE;
 	}
@@ -5420,12 +5958,13 @@ static boolean bot_seat_kept(
 		bot->upset_ticks = bot->reach_ticks = 0;
 		bot->drive_check = TICKS_PER_SECOND;
 		bot->drive_path = 0.f;
-		bot->drive_stuck = bot->stuck_events = bot->stuck_window = bot->reverse_timer = bot->detour_timer = 0;
+		bot->drive_stuck = bot->reverse_timer = bot->detour_timer = 0;
 		object_get_origin(bot->unit_index, &bot->drive_position);
 		bot->circle = (short)(bot_random() & 1 ? 1 : -1);
 		bot->wait_ticks = (short)(role == _bot_seat_driver && kind != _bot_vehicle_scout && game_engine_has_teams() ?
 			4 * TICKS_PER_SECOND : 0);
 		bot->ferry_ticks = 0;
+		bot->drive_tries = bot->detour_way = bot->round_side = bot->round_ticks = 0;
 		/* (a driver's progress to a point counted from its seat, not from its
 		walk to the vehicle) */
 		bot->role_best = 1e9f;
@@ -5471,6 +6010,17 @@ static void bot_seat_changed(
 	bot->seen_parent = vehicle_index;
 	bot->path_valid = FALSE;
 	bot->path_age = 0;
+#if BOT_OBJECTIVES
+	/* (its progress on a driver's way was to a bend of it) */
+	if (bot->drive_way != _bot_drive_way_new && bot->drive_way != _bot_drive_way_over)
+	{
+		bot->role_best = 1e9f;
+		bot->role_still = 0;
+	}
+	bot->drive_way = _bot_drive_way_new;
+	if (bot_road(bot, FALSE))
+		bot_road(bot, FALSE)->bot = 0;
+#endif
 	if (bots.search_owner == (short)(bot - bots.bots) + 1)
 	{
 		bots.search_owner = 0;
@@ -5483,6 +6033,530 @@ static void bot_seat_changed(
 	bot->last_position = unit->object.position;
 	bot->sight_timer = 0;
 	bot->action_timer = 0;
+}
+
+/* ---------- what a driver goes round
+
+Halo's path data and the bots' straight lines know the level alone: a map's
+boulders and trees are objects placed on it. Each solid one is read once, as
+the game starts, from its collision model where it stands: the circle round
+it between the ground and a vehicle's height (a tree's trunk, not its crown).
+A driver then goes round these circles and round the vehicles that stand
+without a driver, with no ray a tick */
+
+static struct bot_rock bot_circle(
+	real x,
+	real y,
+	real z,
+	real radius)
+{
+	struct bot_rock rock;
+
+	rock.x = (short)(x * ROCK_UNIT);
+	rock.y = (short)(y * ROCK_UNIT);
+	rock.z = (short)(z * ROCK_UNIT);
+	rock.radius = (byte)MIN(radius * ROCK_RADIUS_UNIT + 0.5f, 255.f);
+	return rock;
+}
+
+/* a solid object's circle on the ground: round the box of its collision
+model's edges between 0.1 and 1.2 units above the ground; FALSE for one that a
+vehicle drives over (a flag's base) or that stands well above the ground */
+static boolean bot_rock_measure(
+	long object_index,
+	struct bot_rock *rock)
+{
+	struct collision_model_instance instance;
+	struct collision_result collision;
+	real_point3d from = object_get(object_index)->object.position;
+	real_vector3d down = { 0.f, 0.f, -6.f };
+	real low, high, top = -1e9f, x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+	real_point3d middle;
+	short n;
+
+	if (!collision_model_instance_new(&instance, object_index) || !instance.matrices)
+		return FALSE;
+	low = from.z;
+	from.z += 2.f;
+	if (collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit),
+		&from, &down, NONE, &collision))
+	{
+		low = collision.point.z;
+	}
+	low += 0.1f;
+	high = low + 1.1f;
+	for (n = 0; n < instance.model->nodes.count; n++)
+	{
+		struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&instance.model->nodes, n, struct collision_node);
+		struct collision_bsp const *bsp;
+		short shape = node->region_index != NONE ? instance.region_permutation_indices[node->region_index] : NONE;
+		long e;
+
+		if (shape == NONE || node->bsps.count <= 0)
+			continue;
+		bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, PIN(shape, 0, node->bsps.count - 1), struct collision_bsp);
+		for (e = 0; e < bsp->edges.count; e++)
+		{
+			struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, e, struct collision_edge);
+			real_point3d p[2];
+			short k;
+
+			for (k = 0; k < 2; k++)
+			{
+				matrix4x3_transform_point(&instance.matrices[n],
+					&TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[k], struct collision_vertex)->point, &p[k]);
+				top = MAX(top, p[k].z);
+			}
+			if (MAX(p[0].z, p[1].z) < low || MIN(p[0].z, p[1].z) > high)
+				continue;
+			for (k = 0; k < 2; k++)
+			{
+				real z = PIN(p[k].z, low, high);
+				real t = z != p[k].z ? (z - p[k].z) / (p[1 - k].z - p[k].z) : 0.f;
+				real x = p[k].x + t * (p[1 - k].x - p[k].x), y = p[k].y + t * (p[1 - k].y - p[k].y);
+
+				x0 = MIN(x0, x);
+				x1 = MAX(x1, x);
+				y0 = MIN(y0, y);
+				y1 = MAX(y1, y);
+			}
+		}
+	}
+	if (x1 < x0 || top < low + 0.25f)
+		return FALSE;
+	middle.x = 0.5f * (x0 + x1);
+	middle.y = 0.5f * (y0 + y1);
+	middle.z = low;
+	if (!bot_place_fits(&middle))
+		return FALSE;
+	*rock = bot_circle(middle.x, middle.y, low, 0.51f * MAX(x1 - x0, y1 - y0));
+	return TRUE;
+}
+
+/* as the game starts: the circles of the map's scenery */
+static void bots_find_rocks(
+	void)
+{
+	struct object_iterator iterator;
+	struct bot_rock rock;
+	short count = 0;
+	unsigned long start = n64_ticks();
+	char line[96];
+
+	if (bots.rocks)
+		return;
+	object_iterator_new(&iterator, _object_mask_scenery, 0);
+	while (object_iterator_next(&iterator) != NULL)
+		count++;
+	if (!count || (bots.rocks = (struct bot_rock *)malloc(count * sizeof(struct bot_rock))) == NULL)
+		return;
+	count = 0;
+	object_iterator_new(&iterator, _object_mask_scenery, 0);
+	while (object_iterator_next(&iterator) != NULL)
+	{
+		short k;
+
+		if (!bot_rock_measure(iterator.index, &rock))
+			continue;
+		/* (in the order of their places along x: bot_rock_first) */
+		for (k = count++; k > 0 && bots.rocks[k - 1].x > rock.x; k--)
+			bots.rocks[k] = bots.rocks[k - 1];
+		bots.rocks[k] = rock;
+		bots.rock_widest = MAX(bots.rock_widest, rock.radius / ROCK_RADIUS_UNIT);
+	}
+	bots.rock_count = count;
+	snprintf(line, sizeof(line), "n64: the bots' rocks: %d, %lu us", bots.rock_count, (n64_ticks() - start) / 375 * 8);
+	n64_log(line);
+}
+
+/* the first rock whose place along x is not under one */
+static short bot_rock_first(
+	real x)
+{
+	short low = 0, high = bots.rock_count, at = (short)PIN(x * ROCK_UNIT, -32000.f, 32000.f);
+
+	while (low < high)
+	{
+		short middle = (low + high) / 2;
+
+		if (bots.rocks[middle].x < at)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	return low;
+}
+
+/* the room a vehicle's middle keeps from what it could hit, a Scorpion wider */
+static real bot_drive_room(
+	long vehicle_index)
+{
+	return bot_vehicle_kind(vehicle_index) == _bot_vehicle_tank ? DRIVE_ROCK_ROOM + 0.7f : DRIVE_ROCK_ROOM;
+}
+
+/* whether a driver slides at a rock: it meets one within 25 ticks on the
+line it moves along, which after a sharp turn is not the one its nose is on */
+static boolean bot_drive_slides(
+	long vehicle_index,
+	real_point3d const *position,
+	real_vector3d const *velocity)
+{
+	real speed = square_root(velocity->i * velocity->i + velocity->j * velocity->j);
+	real wide = bot_drive_room(vehicle_index), reach = 25.f * speed + wide + bots.rock_widest;
+	short i;
+
+	for (i = bot_rock_first(position->x - reach); i < bots.rock_count; i++)
+	{
+		struct bot_rock const *rock = &bots.rocks[i];
+		real dx = rock->x / ROCK_UNIT - position->x, dy = rock->y / ROCK_UNIT - position->y;
+		real radius = rock->radius / ROCK_RADIUS_UNIT, along = dx * velocity->i + dy * velocity->j;
+
+		if (dx > reach)
+			break;
+		if (along > 0.f && along < (25.f * speed + wide + radius) * speed &&
+			fabsf(dx * velocity->j - dy * velocity->i) < (radius + 0.7f * wide) * speed &&
+			fabsf(rock->z / ROCK_UNIT - position->z) < 4.f)
+		{
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* whether a rock lies within a vehicle's room of the straight line between
+two places (from itself: a line from a place inside its room out of it) */
+static boolean bot_rock_between(
+	real_point3d const *from,
+	real_point3d const *to,
+	real room)
+{
+	real i = to->x - from->x, j = to->y - from->y, square = i * i + j * j;
+	real last = MAX(from->x, to->x) + bots.rock_widest + room;
+	short k;
+
+	for (k = bot_rock_first(MIN(from->x, to->x) - bots.rock_widest - room); k < bots.rock_count; k++)
+	{
+		struct bot_rock const *rock = &bots.rocks[k];
+		real dx = rock->x / ROCK_UNIT - from->x, dy = rock->y / ROCK_UNIT - from->y, d, t;
+
+		if (dx + from->x > last)
+			break;
+		d = rock->radius / ROCK_RADIUS_UNIT + room;
+		t = square > 0.0001f ? (dx * i + dy * j) / square : 0.f;
+		if (t < 0.f)
+		{
+			if (square > 0.0001f)
+				continue;
+			t = 0.f;
+		}
+		t = MIN(t, 1.f);
+		dx -= t * i;
+		dy -= t * j;
+		if (dx * dx + dy * dy < d * d && fabsf(rock->z / ROCK_UNIT - from->z - t * (to->z - from->z)) < 4.f)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* the vehicles that stand without a driver, looked for once a second at most */
+static void bots_find_parked(
+	void)
+{
+	struct object_iterator iterator;
+	struct object_datum *object;
+	long now = game_time_get();
+	real_point3d drivers[4];
+	short count = 0, i;
+
+	if (now - bots.parked_time < TICKS_PER_SECOND && now >= bots.parked_time)
+		return;
+	bots.parked_time = now;
+	bots.parked_count = 0;
+	for (i = 0; i < bots.created && count < (short)NUMBEROF(drivers); i++)
+	{
+		if (unit_alive(bots.bots[i].unit_index) && bot_in_driver_seat(&bots.bots[i]))
+			object_get_origin(bots.bots[i].unit_index, &drivers[count++]);
+	}
+	object_iterator_new(&iterator, _object_mask_vehicle, 0);
+	while (bots.parked_count < (short)NUMBEROF(bots.parked) && (object = object_iterator_next(&iterator)) != NULL)
+	{
+		struct bot_rock *rock = &bots.parked[bots.parked_count];
+
+		if (object->object.parent_object_index != NONE || unit_get(iterator.index)->unit.driver_object_index != NONE ||
+			magnitude_squared3d(&object->object.translational_velocity) > 1.f / (30.f * 30.f) ||
+			!bot_place_fits(&object->object.bounding_sphere_center))
+		{
+			continue;
+		}
+		/* (none is met within the second farther from a driver) */
+		for (i = 0; i < count && horizontal_distance(&drivers[i], &object->object.position) > 30.f; i++)
+			;
+		if (i >= count)
+			continue;
+		*rock = bot_circle(object->object.bounding_sphere_center.x, object->object.bounding_sphere_center.y,
+			object->object.position.z, 0.85f * object->object.bounding_sphere_radius);
+		bots.parked_vehicles[bots.parked_count++] = iterator.index;
+	}
+}
+
+static real bot_turn(
+	real angle)
+{
+	return angle > _pi ? angle - 2.f * _pi : angle < -_pi ? angle + 2.f * _pi : angle;
+}
+
+/* a driver's way round what stands before its goal: each circle ahead,
+widened by the vehicle's own room, closes the directions that lead into it.
+Two rocks side by side with too little room between them close one range
+together. It takes the open direction nearest its goal's, on the side it
+chose first as long as that is not much longer; rays for a wall and for an
+edge beside the rock when it chooses, none on the other ticks. goal: moved to
+that direction */
+static void bot_drive_round(
+	struct bot *bot,
+	long vehicle_index,
+	real_point3d const *position,
+	real_point3d *goal,
+	short step)
+{
+	struct { real x, y, angle, half, near; } closed[8];
+	real gi = goal->x - position->x, gj = goal->y - position->y, length = square_root(gi * gi + gj * gj);
+	real wanted, turn[2], near = DRIVE_ROCK_AHEAD;
+	real wide = bot_drive_room(vehicle_index);
+	short px, py, count = 0, i, k, side, last;
+	boolean met = FALSE;
+
+	if (bot->round_ticks > 0 && (bot->round_ticks -= step) <= 0)
+		bot->round_side = 0;
+	if (length < 1.f || !bot_place_fits(position))
+		return;
+	bots_find_parked();
+	px = (short)(position->x * ROCK_UNIT);
+	py = (short)(position->y * ROCK_UNIT);
+	last = (DRIVE_ROCK_AHEAD + bots.rock_widest + wide) * ROCK_UNIT;
+	for (i = bot_rock_first(position->x - last / ROCK_UNIT); i < bots.rock_count + bots.parked_count; i++)
+	{
+		struct bot_rock const *rock = i < bots.rock_count ? &bots.rocks[i] : &bots.parked[i - bots.rock_count];
+		short sx = rock->x - px, sy = rock->y - py;
+		real dx, dy, d, room;
+
+		/* (the rocks lie in the order of x: no other is near) */
+		if (sx > last && i < bots.rock_count)
+		{
+			i = bots.rock_count - 1;
+			continue;
+		}
+		if (sx > last || sx < -last || sy > last || sy < -last ||
+			(i >= bots.rock_count && bots.parked_vehicles[i - bots.rock_count] == vehicle_index))
+		{
+			continue;
+		}
+		dx = sx / ROCK_UNIT;
+		dy = sy / ROCK_UNIT;
+		d = square_root(dx * dx + dy * dy);
+		room = rock->radius / ROCK_RADIUS_UNIT + wide;
+		if (d - room > MIN(length, DRIVE_ROCK_AHEAD) || d < 0.01f || fabsf(rock->z / ROCK_UNIT - position->z) > 4.f)
+			continue;
+		/* (its goal lies in it) */
+		if ((gi - dx) * (gi - dx) + (gj - dy) * (gj - dy) < room * room)
+			continue;
+		/* (whether it lies on the straight line there) */
+		met |= dx * gi + dy * gj > 0.f && fabsf(dx * gj - dy * gi) < room * length;
+		k = count;
+		if (count < (short)NUMBEROF(closed))
+			count++;
+		else
+		{
+			/* (the farthest goes) */
+			short j;
+
+			for (j = k = 0; j < count; j++)
+				if (closed[j].near > closed[k].near)
+					k = j;
+			if (closed[k].near <= d - room)
+				continue;
+		}
+		closed[k].x = dx;
+		closed[k].y = dy;
+		closed[k].half = d > room ? room / d : 1.f;
+		closed[k].near = d - room;
+	}
+	if (!met)
+		return;
+	wanted = atan2f(gj, gi);
+	for (k = 0; k < count; k++)
+	{
+		closed[k].angle = atan2f(closed[k].y, closed[k].x);
+		closed[k].half = asinf(closed[k].half);
+	}
+	for (side = 0; side < 2; side++)
+	{
+		real sign = side ? 1.f : -1.f, angle = wanted;
+
+		turn[side] = 0.f;
+		for (i = 0; i < 2 * count; i++)
+		{
+			for (k = 0; k < count; k++)
+			{
+				real off = bot_turn(angle - closed[k].angle);
+
+				if (fabsf(off) < closed[k].half - 0.01f)
+				{
+					near = MIN(near, closed[k].near);
+					turn[side] += closed[k].half - sign * off;
+					angle = bot_turn(closed[k].angle + sign * closed[k].half);
+					break;
+				}
+			}
+			if (k == count)
+				break;
+		}
+	}
+	if (turn[0] == 0.f && turn[1] == 0.f)
+		return;
+	side = bot->round_side ? bot->round_side > 0 : turn[1] < turn[0];
+	if (bot->round_side && turn[side] > turn[1 - side] + 0.7f)
+		side = 1 - side;
+	/* (a moment ago an edge on both sides) */
+	if (!bot->round_side && bot->round_ticks > 0)
+		return;
+	if (bot->round_side != (side ? 1 : -1))
+	{
+		short ground = NONE;
+
+		for (i = 0; i < 2; i++, side = 1 - side)
+		{
+			real angle = wanted + (side ? turn[side] : -turn[side]), reach = MAX(near, 0.f) + 3.f;
+			boolean free = turn[side] < 2.2f && bot_way_free(bot, position, 0.f, cosf(angle), sinf(angle), MIN(reach, 8.f));
+
+			if ((free || ground == NONE) && !bot_drive_edge(position, cosf(angle), sinf(angle), reach))
+			{
+				if (free)
+					break;
+				ground = side;
+			}
+		}
+		/* (neither is free: the first with ground, a wall there it backs up
+		from; an edge on both: straight on, it brakes before the rock) */
+		if (i == 2)
+		{
+			if (ground == NONE)
+			{
+				bot->round_side = 0;
+				bot->round_ticks = 8;
+				return;
+			}
+			side = ground;
+		}
+	}
+	bot->round_side = side ? 1 : -1;
+	bot->round_ticks = TICKS_PER_SECOND;
+	wanted += side ? turn[side] : -turn[side];
+	length = MAX(length, 8.f);
+	goal->x = position->x + length * cosf(wanted);
+	goal->y = position->y + length * sinf(wanted);
+}
+
+#if BOT_OBJECTIVES
+/* whether a place of a road lies in a circle that the driver goes round, a
+rock's or a parked vehicle's (0.1 more: bot_drive_round counts in ROCK_UNITs) */
+static boolean bot_place_covered(
+	real_point3d const *place,
+	long vehicle_index)
+{
+	real room = bot_drive_room(vehicle_index) + 0.1f;
+	short i;
+
+	for (i = 0; i < bots.parked_count; i++)
+	{
+		struct bot_rock const *rock = &bots.parked[i];
+		real dx = rock->x / ROCK_UNIT - place->x, dy = rock->y / ROCK_UNIT - place->y;
+		real d = rock->radius / ROCK_RADIUS_UNIT + room;
+
+		if (bots.parked_vehicles[i] != vehicle_index && dx * dx + dy * dy < d * d && fabsf(rock->z / ROCK_UNIT - place->z) < 4.f)
+			return TRUE;
+	}
+	return bot_rock_between(place, place, room);
+}
+#endif
+
+/* whether a person (a player on a controller) sits in a vehicle */
+static boolean bot_vehicle_person_aboard(
+	long vehicle_index)
+{
+	short local_player_index;
+
+	for (local_player_index = 0; local_player_index < MAXIMUM_LOCAL_PLAYERS; local_player_index++)
+	{
+		long player_index = local_player_get_player_index(local_player_index);
+		long unit_index = player_index != NONE ? player_get(player_index)->unit_index : NONE;
+
+		if (unit_alive(unit_index) && object_get(unit_index)->object.parent_object_index == vehicle_index)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* a driver that gets nowhere, before a wall: it backs up, its nose turning to
+the free way nearest its goal's, goes that way a while and on from there by a
+new road; DRIVE_TRIES times from one place, more with a person aboard. FALSE:
+tried so often, out */
+static boolean bot_drive_again(
+	struct bot *bot,
+	long vehicle_index,
+	real_point3d const *position,
+	real_point3d const *goal)
+{
+	real_vector3d const *nose = &object_get(vehicle_index)->object.forward;
+	real i = goal->x - position->x, j = goal->y - position->y, d = square_root(i * i + j * j);
+	short last = bot->drive_tries ? bot->detour_way : 0;
+
+	/* (near its goal it walks the rest) */
+	if (bot->drive_tries >= (bot_vehicle_person_aboard(vehicle_index) ? DRIVE_TRIES_PERSON : DRIVE_TRIES))
+		return FALSE;
+#if BOT_OBJECTIVES
+	if (bot->drive_point && horizontal_distance(position, &bot->role_point) < DRIVE_TRIES_NEAR &&
+		!bot_vehicle_person_aboard(vehicle_index))
+	{
+		return FALSE;
+	}
+#endif
+	if (!bot->drive_tries++)
+		bot->tries_from = *position;
+	if (d < 0.01f)
+	{
+		i = nose->i;
+		j = nose->j;
+		d = 1.f;
+	}
+	/* (another one than the last time) */
+	bot->detour_way = bot_free_way(bot, position, i / d, j / d, 0.f, 5.f);
+	if (last && bot->detour_way == last)
+		bot->detour_way = bot_free_way(bot, position, bot_ways[last - 1][0], bot_ways[last - 1][1], 0.f, 5.f);
+	/* (something close behind it: hardly back) */
+	bot->reverse_timer = bot_way_free(bot, position, 0.f, -nose->i, -nose->j, 3.f) ? 3 * TICKS_PER_SECOND / 2 :
+		TICKS_PER_SECOND / 3;
+	bot->detour_timer = 0;
+	bot->side_timer = 0;
+	bot->drive_stuck = 0;
+	bot->round_side = bot->round_ticks = 0;
+	bot->role_best = 1e9f;
+	bot->role_still = 0;
+	/* (what stopped it, just ahead: its next road goes round it) */
+	bot->avoid = *position;
+	bot->avoid.x += 1.5f * nose->i;
+	bot->avoid.y += 1.5f * nose->j;
+	bot->avoid_ticks = 10 * TICKS_PER_SECOND;
+#if BOT_OBJECTIVES
+	bot->drive_way = _bot_drive_way_new;
+	bot->path_valid = FALSE;
+	if (bots.search_owner == (short)(bot - bots.bots) + 1)
+	{
+		bots.search_owner = 0;
+		bots.path_cooldown = TICKS_BETWEEN_PATHS;
+	}
+#endif
+	return TRUE;
 }
 
 /* why a driver gets out */
@@ -5511,14 +6585,21 @@ nearest the point's: round a base, a rock). FALSE when it got no nearer the
 point (1 unit) in 3 s of driving: out, to walk */
 static boolean bot_drive_waypoint(
 	struct bot *bot,
+	long vehicle_index,
 	real_point3d const *position,
 	real_point3d *goal,
 	short step)
 {
+	boolean road = bot->drive_way == _bot_drive_way_on || bot->drive_way == _bot_drive_way_search;
 	real d;
 
-	/* (a new point: its progress counted afresh) */
-	bot_goal_ground(bot, goal);
+	/* (backing up, or on its way off a wall: no count) */
+	if (bot->reverse_timer > 0 || bot->detour_timer > 0)
+	{
+		bot->role_best = 1e9f;
+		bot->role_still = 0;
+		return TRUE;
+	}
 	d = horizontal_distance(position, goal);
 	if (d < bot->role_best - 1.f)
 	{
@@ -5530,6 +6611,22 @@ static boolean bot_drive_waypoint(
 		bot->role_still = 0;
 		bot->role_best = d;
 		return FALSE;
+	}
+	bot_drive_round(bot, vehicle_index, position, goal, step);
+	d = horizontal_distance(position, goal);
+	/* (its road leads over free ground) */
+	if (road)
+	{
+		bot->side_timer = 0;
+		return TRUE;
+	}
+	/* (an evasion that comes to an edge ends there) */
+	if (bot->side_timer > 0 && bot->side_turn > 0)
+	{
+		real const *way = bot_ways[bot->side_turn - 1];
+
+		if (bot_way_free(bot, position, 0.f, way[0], way[1], 5.f) && bot_drive_edge(position, way[0], way[1], 5.f))
+			bot->side_timer = 0;
 	}
 	if (bot->side_timer > 0)
 		bot->side_timer -= step;
@@ -5547,8 +6644,572 @@ static boolean bot_drive_waypoint(
 	return TRUE;
 }
 
-/* a driver to a point (bot_drive_waypoint); no nearer in 3 s: out, and
-that vehicle left a while, as #72 leaves a stuck one */
+/* whether a place of a way is in a door, a roof less than DRIVE_WAY_ROOF
+above its ground: a walker's way leads through doors and the halls behind,
+where a vehicle gets caught; a tunnel is higher */
+static boolean bot_drive_door(
+	real_point3d const *point)
+{
+	struct collision_result collision;
+	real_point3d from = *point;
+	real_vector3d up = { 0.f, 0.f, DRIVE_WAY_ROOF - 0.3f };
+
+	from.z += 0.3f;
+	return collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit),
+		&from, &up, NONE, &collision);
+}
+
+/* what a driver's way over an edge costs besides its length (path.c): dear
+where a rock leaves its vehicle no room, over ground so steep that it slides,
+and a little on ground beside a wall, so that it keeps to the middle */
+static real bot_drive_cost(
+	long surface_index,
+	real_point3d const *entry_point,
+	real distance)
+{
+	struct structure_bsp const *structure = global_structure_bsp_get();
+	struct collision_bsp const *bsp = TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp);
+	struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index, struct collision_surface);
+	byte const *pathfinding = (byte const *)structure->pathfinding_surfaces.address;
+	real rise = fabsf(TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, surface->plane_designator & LONG_MAX, real_plane3d)->n.k);
+	real cost = rise < 0.75f ? 4.f * distance : rise < 0.84f ? 1.5f * distance : 0.f;
+	long e = surface->first_edge_index;
+	short n = 0;
+
+	if (bot_rock_between(entry_point, entry_point, bots.drive_room))
+		cost += 30.f;
+	do
+	{
+		struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, e, struct collision_edge);
+		short right = edge->surface_indices[1] == surface_index;
+		long beside = edge->surface_indices[!right];
+
+		if (beside == NONE || !(pathfinding[beside] & 0x40))
+		{
+			cost += 0.6f * distance;
+			break;
+		}
+		e = edge->edge_indices[right];
+	} while (e != surface->first_edge_index && ++n < MAXIMUM_EDGES_PER_COLLISION_SURFACE);
+	return cost;
+}
+
+/* the ground under a driver on its road, and its surface or NONE: from where
+it was a moment ago over the path data, a ray only when that leads nowhere */
+static long bot_road_ground(
+	struct bot_road *road,
+	real_point3d const *position)
+{
+	if (road->surface != NONE && horizontal_distance(position, &road->ground) < 6.f)
+	{
+		struct path_collision_result result;
+
+		if (!structure_test_line2d(global_structure_bsp_get(), FALSE, (real_point2d const *)&road->ground, road->surface,
+			(real_point2d const *)position, NONE, &result) && fabsf(result.point.z - position->z) < 3.f)
+		{
+			road->ground = result.point;
+			return road->surface = result.surface_index;
+		}
+	}
+	return road->surface = bot_ground(position, &road->ground);
+}
+
+/* a place of a road moved off the walls and edges round it: the walkers' way
+leads along them and close round their corners, a cliff's foot is too steep
+for wheels. In the middle of a narrow way it stays */
+static void bot_road_off_walls(
+	struct bot_road *road,
+	short k)
+{
+	struct path_collision_result result;
+	real_point3d place;
+	real_point2d to;
+	real i = 0.f, j = 0.f, d;
+	short way;
+
+	bot_road_place(road, k, &place);
+	for (way = 0; way < 8; way++)
+	{
+		to.x = place.x + DRIVE_WALL_ROOM * bot_ways[way][0];
+		to.y = place.y + DRIVE_WALL_ROOM * bot_ways[way][1];
+		if (structure_test_line2d(global_structure_bsp_get(), FALSE, (real_point2d const *)&place, road->surfaces[k], &to, NONE,
+			&result))
+		{
+			d = DRIVE_WALL_ROOM - horizontal_distance(&place, &result.point);
+			i -= d * bot_ways[way][0];
+			j -= d * bot_ways[way][1];
+		}
+	}
+	d = square_root(i * i + j * j);
+	if (d < 0.2f)
+		return;
+	d = MIN(d, 1.6f) / d;
+	to.x = place.x + d * i;
+	to.y = place.y + d * j;
+	structure_test_line2d(global_structure_bsp_get(), FALSE, (real_point2d const *)&place, road->surfaces[k], &to, NONE, &result);
+	if (result.surface_index == NONE)
+		return;
+	bot_road_put(road, k, &result.point, result.surface_index);
+}
+
+/* how fast the ground ahead of a vehicle lets it drive, of its full speed:
+slower before a crest, where it would take off, and on ground that falls to
+its side: there it rolls over */
+static real bot_drive_pace(
+	struct bot_road *road,
+	real_point3d const *position,
+	real_vector3d const *velocity,
+	short step)
+{
+	struct structure_bsp const *structure = global_structure_bsp_get();
+	struct collision_bsp const *bsp = TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp);
+	real speed = square_root(velocity->i * velocity->i + velocity->j * velocity->j), i, j, z[3];
+	real aside = 0.f, crest, most = DRIVE_FULL_SPEED;
+	real_point3d ground;
+	real_point2d at;
+	long surface;
+	short n;
+
+	/* (looked at each 6 ticks: it moves 1.5 units at most) */
+	if (road && (road->pace_ticks -= step) > 0)
+		return road->pace;
+	if (road)
+	{
+		road->pace_ticks = 6;
+		road->pace = 1.f;
+	}
+	if (speed < 0.08f || !bots_path_state)
+		return 1.f;
+	surface = road ? bot_road_ground(road, position) : bot_ground(position, &ground);
+	if (surface == NONE)
+		return 1.f;
+	if (road)
+		ground = road->ground;
+	i = velocity->i / speed;
+	j = velocity->j / speed;
+	z[0] = ground.z;
+	at.x = ground.x;
+	at.y = ground.y;
+	for (n = 1; n < 3; n++)
+	{
+		real_point2d next;
+		real_plane3d const *plane;
+		real side;
+
+		next.x = at.x + 3.f * i;
+		next.y = at.y + 3.f * j;
+		surface = structure_surface_index_from_point(structure, FALSE, &at, surface, &next);
+		/* (a wall or an edge: it stops there) */
+		if (surface == NONE || fabsf(next.x - at.x - 3.f * i) + fabsf(next.y - at.y - 3.f * j) > 0.1f)
+			break;
+		at = next;
+		plane = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes,
+			TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface, struct collision_surface)->plane_designator & LONG_MAX, real_plane3d);
+		if (fabsf(plane->n.k) < 0.1f)
+			break;
+		z[n] = (plane->d - plane->n.i * at.x - plane->n.j * at.y) / plane->n.k;
+		side = fabsf(plane->n.j * i - plane->n.i * j);
+		aside = MAX(aside, side);
+	}
+	/* (it ends there) */
+	if (n < 3)
+	{
+		if (road)
+			road->pace = 0.6f;
+		return 0.6f;
+	}
+	/* (a wheel leaves the ground where that bends away faster than the
+	vehicle falls: v * v * bend > gravity, 0.0036 a tick) */
+	crest = 2.f * z[1] - z[0] - z[2];
+	if (crest > 0.3f)
+		most = square_root(0.0036f * 9.f / crest) * (aside < 0.15f ? 1.4f : 1.1f);
+	if (aside > 0.35f)
+		most = MIN(most, 0.12f);
+	else if (aside > 0.22f)
+		most = MIN(most, 0.17f);
+	most = PIN(most / DRIVE_FULL_SPEED, 0.4f, 1.f);
+	if (road)
+		road->pace = most;
+	return most;
+}
+
+/* whether the ground of the path data between two places is as wide as a
+vehicle: straight over it, with its room on both sides, less at the start,
+there where there is ground; whole: all its room, and ground there */
+static boolean bot_road_wide(
+	real_point3d const *from,
+	long from_surface,
+	real_point3d const *to,
+	long to_surface,
+	real room,
+	boolean whole)
+{
+	struct structure_bsp const *structure = global_structure_bsp_get();
+	struct path_collision_result result;
+	real i = to->x - from->x, j = to->y - from->y, d = square_root(i * i + j * j);
+	short side;
+
+	if (d < 0.1f)
+		return TRUE;
+	if (structure_test_line2d(structure, FALSE, (real_point2d const *)from, from_surface, (real_point2d const *)to, to_surface,
+		&result))
+	{
+		return FALSE;
+	}
+	for (side = -1; side <= 1; side += 2)
+	{
+		real near = whole ? room : room - 0.35f, far = whole ? room : room + 0.25f;
+		real_point2d a, b, wanted_a, wanted_b;
+		long sa, sb;
+
+		a.x = from->x - side * near * j / d;
+		a.y = from->y + side * near * i / d;
+		b.x = to->x - side * far * j / d;
+		b.y = to->y + side * far * i / d;
+		wanted_a = a;
+		wanted_b = b;
+		sa = structure_surface_index_from_point(structure, FALSE, (real_point2d const *)from, from_surface, &a);
+		sb = structure_surface_index_from_point(structure, FALSE, (real_point2d const *)to, to_surface, &b);
+		/* (moved back to where the ground ends) */
+		if (whole && fabsf(a.x - wanted_a.x) + fabsf(a.y - wanted_a.y) + fabsf(b.x - wanted_b.x) + fabsf(b.y - wanted_b.y) > 0.02f)
+			return FALSE;
+		if (structure_test_line2d(structure, FALSE, sa != NONE ? &a : (real_point2d const *)from,
+			sa != NONE ? sa : from_surface, sb != NONE ? &b : (real_point2d const *)to, sb != NONE ? sb : to_surface, &result))
+		{
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/* whether a vehicle may drive straight from its place to one of its road:
+over ground wide enough and past no rock */
+static boolean bot_road_open(
+	real_point3d const *from,
+	long from_surface,
+	real_point3d const *to,
+	long to_surface,
+	real room)
+{
+	return horizontal_distance(from, to) < 0.1f ||
+		(!bot_rock_between(from, to, room) && bot_road_wide(from, from_surface, to, to_surface, room, FALSE));
+}
+
+/* whether a vehicle has a place of its road behind it: it is over the line
+through it across the road, or has it inside its turning circle at this
+speed, where it would go round it */
+static boolean bot_road_passed(
+	struct bot_road const *road,
+	short i,
+	real_point3d const *position,
+	real_vector3d const *nose,
+	real speed)
+{
+	boolean last = i + 1 >= road->count;
+	real circle = DRIVE_TURN_TICKS * speed, x, y, d, ahead, beside;
+	real_point3d place, other;
+
+	bot_road_place(road, i, &place);
+	x = position->x - place.x;
+	y = position->y - place.y;
+	/* (the road's direction there: to its next place, at its end from the
+	one before) */
+	if (!last || i > 0)
+	{
+		real ti, tj;
+
+		bot_road_place(road, (short)(last ? i - 1 : i + 1), &other);
+		ti = last ? place.x - other.x : other.x - place.x;
+		tj = last ? place.y - other.y : other.y - place.y;
+		if (x * ti + y * tj > 0.f && fabsf(x * tj - y * ti) < DRIVE_PASS_WIDE * square_root(ti * ti + tj * tj))
+			return TRUE;
+	}
+	d = square_root(nose->i * nose->i + nose->j * nose->j);
+	if (d < 0.1f)
+		return FALSE;
+	ahead = (x * nose->i + y * nose->j) / d;
+	beside = fabsf(x * nose->j - y * nose->i) / d - circle;
+	return ahead * ahead + beside * beside < 0.8f * circle * circle;
+}
+
+/* how far a driver still has to its goal: along its road, from there straight */
+static real bot_road_left(
+	struct bot_road const *road,
+	real_point3d const *position,
+	real_point3d const *goal)
+{
+	real_point3d from = *position, to;
+	real left = 0.f;
+	short i;
+
+	for (i = road->index; i < road->count; i++)
+	{
+		left += horizontal_distance(&from, bot_road_place(road, i, &to));
+		from = to;
+	}
+	return left + horizontal_distance(&from, goal);
+}
+
+/* a driver's road: it follows the walkers' way for the whole drive, through a
+map's tunnels too, up to DRIVE_ROAD_NEAR from its goal. One search keeps up to
+DRIVE_ROAD_PLACES places, the next goes on from the last while it still has a
+few to drive. It steers to the farthest of the next places that it could
+drive to in a straight line, past those that it has behind it. A door on the way (a roof under DRIVE_WAY_ROOF)
+is gone round if there is another way, else it gets out there.
+_bot_drive_goal_point: goal is the next place, or its goal still;
+_bot_drive_goal_wait: held still for its first piece; _bot_drive_goal_arrived:
+at such a door */
+static short bot_drive_road(
+	struct bot *bot,
+	long vehicle_index,
+	real_point3d const *position,
+	real_point3d *goal,
+	short step)
+{
+	struct object_datum const *vehicle = object_get(vehicle_index);
+	real speed = square_root(magnitude_squared3d(&vehicle->object.translational_velocity));
+	struct bot_road *road;
+	real_point3d place, next;
+	real d;
+	long surface;
+	short tests;
+	boolean lost = FALSE;
+
+	/* (after a fight: on along its road, if the way to it is open; else
+	another from here, as for a first piece searched from elsewhere) */
+	road = bot_road(bot, FALSE);
+	if (road && road->back)
+	{
+		road->back = FALSE;
+		if (road->index >= road->count ? bot->drive_way == _bot_drive_way_on ||
+			(bot->drive_way == _bot_drive_way_search && horizontal_distance(position, &bot->drive_end) > DRIVE_WAY_REACH) :
+			(bot->drive_way == _bot_drive_way_on || bot->drive_way == _bot_drive_way_search) &&
+			(horizontal_distance(position, bot_road_place(road, road->index, &place)) > DRIVE_ROAD_SIGHT ||
+			(surface = bot_road_ground(road, position)) == NONE ||
+			!bot_road_open(position, surface, &place, road->surfaces[road->index], bot_drive_room(vehicle_index))))
+		{
+			bot->drive_way = _bot_drive_way_new;
+			bot->path_valid = FALSE;
+			if (bots.search_owner == (short)(bot - bots.bots) + 1)
+			{
+				bots.search_owner = 0;
+				bots.path_cooldown = TICKS_BETWEEN_PATHS;
+			}
+		}
+	}
+	if (bot->drive_way == _bot_drive_way_over)
+	{
+		/* (now and then another try) */
+		if ((bot->drive_way_wait -= step) > 0 || horizontal_distance(position, goal) <= DRIVE_ROAD_NEAR)
+			return _bot_drive_goal_point;
+		bot->drive_way = _bot_drive_way_new;
+	}
+	if (bot->drive_way == _bot_drive_way_new)
+	{
+		if (bot->reverse_timer > 0)
+			return _bot_drive_goal_point;
+		/* (a goal that near at the start: straight, as between Danger
+		Canyon's bases, whose road leads through their halls) */
+		road = bot_road(bot, TRUE);
+		if (!road || bot->role_surface < 0 || !bots_path_state || !bot_place_fits(position) || !bot_place_fits(goal) ||
+			horizontal_distance(position, goal) <= (road->used ? DRIVE_ROAD_NEAR : DRIVE_WAY_FAR))
+		{
+			bot->drive_way = _bot_drive_way_over;
+			bot->drive_way_wait = 3 * TICKS_PER_SECOND;
+			return _bot_drive_goal_point;
+		}
+		road->count = road->index = road->checked = 0;
+		road->whole = road->door = road->ends = FALSE;
+		road->used = TRUE;
+		road->surface = NONE;
+		bot->drive_way = _bot_drive_way_search;
+		bot->drive_way_wait = DRIVE_WAY_WAIT;
+		bot->drive_end = *position;
+		bot->path_valid = FALSE;
+		if (bot->approach_state == 1)
+			bot->approach_state = 0;
+	}
+	road = bot_road(bot, TRUE);
+	if (!road || bot->role_surface < 0)
+	{
+		bot->drive_way = _bot_drive_way_over;
+		return _bot_drive_goal_point;
+	}
+	/* the next piece, from the road's end on while it drives there */
+	if (bot->drive_way == _bot_drive_way_on && !road->whole && road->count - road->index < DRIVE_ROAD_LEFT && road->count > 0)
+	{
+		bot_road_place(road, road->count - 1, &bot->drive_end);
+		bot->drive_way = _bot_drive_way_search;
+		bot->drive_way_wait = DRIVE_WAY_WAIT;
+		bot->path_valid = FALSE;
+	}
+	if (bot->drive_way == _bot_drive_way_search)
+	{
+		if (!bot->path_valid && bot->drive_way_wait > 0)
+		{
+			plan_path(bot, NONE, &bot->role_ground, bot->role_surface);
+			/* (none from where it is: on a base's floor, in the air) */
+			lost = bot->drive_way_wait <= 0;
+		}
+		if (bot->path_valid)
+		{
+			/* (a straight walk to its goal needs no search) */
+			if (bot->path.step_count > 0)
+				road->whole = TRUE;
+			bot->path_valid = FALSE;
+			bot->drive_way = _bot_drive_way_on;
+			road->rolls = FALSE;
+		}
+		else if (bot->drive_way_wait <= 0)
+		{
+			road->whole = TRUE;
+			bot->drive_way = _bot_drive_way_on;
+		}
+	}
+	/* on to the farthest place near that it could drive straight to */
+	surface = NONE;
+	for (tests = 0; road->index < road->count; )
+	{
+		bot_road_place(road, road->index, &place);
+		d = horizontal_distance(position, &place);
+		/* (none that a rock covers, but the last: round that to the next) */
+		if (d > DRIVE_WAY_REACH && (road->index + 1 >= road->count || !bot_place_covered(&place, vehicle_index)))
+		{
+			boolean passed = bot_road_passed(road, road->index, position, &vehicle->object.forward, speed);
+
+			if (tests >= 2 || (road->index + 1 >= road->count && !passed))
+				break;
+			if (road->index + 1 < road->count)
+			{
+				bot_road_place(road, road->index + 1, &next);
+				if (!passed && horizontal_distance(position, &next) > DRIVE_ROAD_SIGHT)
+					break;
+				if (!tests++)
+				{
+					/* (it was not a moment ago) */
+					if ((road->look_ticks -= step) > 0)
+						break;
+					surface = bot_road_ground(road, position);
+				}
+				if (surface == NONE || !bot_road_open(position, surface, &next, road->surfaces[road->index + 1],
+					bot_drive_room(vehicle_index)))
+				{
+					road->look_ticks = 6;
+					break;
+				}
+			}
+		}
+		road->index++;
+		bot->role_best = 1e9f;
+		bot->role_still = 0;
+	}
+	if (road->index < road->count)
+	{
+		/* (far off it, as after a fight: afresh from here) */
+		if (d > 2.f * DRIVE_ROAD_SIGHT)
+		{
+			bot->drive_way = _bot_drive_way_new;
+			return _bot_drive_goal_point;
+		}
+		*goal = place;
+		/* (its places moved off the walls and looked at for a door, one a
+		thought) */
+		road->checked = MAX(road->checked, road->index);
+		if (road->checked < road->count)
+			bot_road_off_walls(road, road->checked);
+		if (road->checked < road->count && bot_drive_door(bot_road_place(road, road->checked++, &next)))
+		{
+			if (!road->door && horizontal_distance(&next, &bot->role_point) > DRIVE_WAY_FAR)
+			{
+				road->door = TRUE;
+				road->count = road->index = road->checked = 0;
+				bot->avoid = next;
+				bot->avoid_ticks = 20 * TICKS_PER_SECOND;
+				bot->drive_end = *position;
+				bot->drive_way = _bot_drive_way_search;
+				bot->drive_way_wait = DRIVE_WAY_WAIT;
+				bot->path_valid = FALSE;
+				*goal = bot->role_point;
+				return _bot_drive_goal_wait;
+			}
+			road->count = (short)MAX(road->checked - 1, road->index + 1);
+			road->whole = road->ends = TRUE;
+		}
+		return _bot_drive_goal_point;
+	}
+	if (bot->drive_way == _bot_drive_way_search && bot->detour_timer <= 0 && (bot->drive_way_wait -= step) > 0)
+		return road->rolls ? _bot_drive_goal_point : _bot_drive_goal_wait;
+	if (bot->drive_way == _bot_drive_way_search && bot->detour_timer > 0)
+		return _bot_drive_goal_point;
+	/* (driven, or none found in time) */
+	if (road->ends)
+		return _bot_drive_goal_arrived;
+	bot->drive_way = _bot_drive_way_over;
+	bot->drive_way_wait = lost ? TICKS_PER_SECOND / 2 : 6 * TICKS_PER_SECOND;
+	bot->role_best = 1e9f;
+	bot->role_still = 0;
+	return _bot_drive_goal_point;
+}
+
+/* a driver in a fight: after it on along its road (bot_drive_road looks at the
+way to it, and whether a search still leads from where it is), else a new one
+from where it is then */
+static void bot_drive_fights(
+	struct bot *bot)
+{
+	struct bot_road *road = bot_road(bot, FALSE);
+
+	if (road && (bot->drive_way == _bot_drive_way_on || bot->drive_way == _bot_drive_way_search))
+		road->back = TRUE;
+	else if (bot->drive_way == _bot_drive_way_over || bot->drive_way == _bot_drive_way_on)
+		bot->drive_way = _bot_drive_way_new;
+}
+
+/* a driver's goal, looked at for another one than its road leads to: the next
+checkpoint, its base with the carrier aboard, a carrier on its way, a moved
+hill. The road goes on to that one from a few places ahead, the wait without a
+road is over, and its drive's end is counted afresh */
+static void bot_drive_goal(
+	struct bot *bot,
+	struct bot_road *road,
+	real_point3d const *position,
+	real_point3d const *goal)
+{
+	real moved = horizontal_distance(&road->goal, goal);
+	short left = (short)(road->count - road->index);
+
+	if (road->least > 0.f && moved <= DRIVE_GOAL_ROOM(position, goal))
+		return;
+	road->goal = *goal;
+	road->least = 1e9f;
+	road->late = 0;
+	if (bot->drive_way == _bot_drive_way_new)
+		return;
+	/* (its own search going on: for the old one) */
+	if (bot->drive_way == _bot_drive_way_search && bots.search_owner == (short)(bot - bots.bots) + 1)
+	{
+		bots.search_owner = 0;
+		bots.path_cooldown = TICKS_BETWEEN_PATHS;
+	}
+	bot->path_valid = FALSE;
+	if (bot->drive_way != _bot_drive_way_over && left > 0)
+	{
+		road->count = (short)(road->index + MIN(left, DRIVE_ROAD_LEFT - 1));
+		road->checked = MIN(road->checked, road->count);
+		road->whole = road->door = road->ends = FALSE;
+		bot->drive_way = _bot_drive_way_on;
+	}
+	else
+	{
+		road->rolls = TRUE;
+		bot->drive_way = _bot_drive_way_new;
+	}
+}
+
+/* a driver to a point: by its road (bot_drive_road), then straight; no nearer
+in 3 s: back and another way (bot_drive_again); when that is of no more use,
+or its whole way there got no shorter in DRIVE_LATE, out, and that vehicle
+left a while, as #72 leaves a stuck one */
 static short bot_drive_to(
 	struct bot *bot,
 	long vehicle_index,
@@ -5556,8 +7217,38 @@ static short bot_drive_to(
 	real_point3d *goal,
 	short step)
 {
-	if (bot_drive_waypoint(bot, position, goal, step))
+	struct bot_road *road = bot_road(bot, TRUE);
+	boolean late = FALSE;
+	short way;
+
+	/* (another role: no wait for a road) */
+	if (bot->role_surface == NONE && bot->drive_way == _bot_drive_way_over)
+		bot->drive_way_wait = 0;
+	/* (a new point: its progress counted afresh) */
+	bot_goal_ground(bot, goal);
+	if (road)
+		bot_drive_goal(bot, road, position, goal);
+	way = bot_drive_road(bot, vehicle_index, position, goal, step);
+	if (way != _bot_drive_goal_point)
+		return way;
+	/* (the way left, once a second) */
+	if (road && (road->late += step) % TICKS_PER_SECOND < step)
+	{
+		real left = bot_road_left(road, position, &bot->role_point);
+
+		if (left < road->least - 5.f)
+		{
+			road->least = left;
+			road->late = 0;
+		}
+		else
+			late = road->late >= (bot_vehicle_person_aboard(vehicle_index) ? DRIVE_LATE_PERSON : DRIVE_LATE);
+	}
+	if (!late && (bot_drive_waypoint(bot, vehicle_index, position, goal, step) ||
+		bot_drive_again(bot, vehicle_index, position, goal)))
+	{
 		return _bot_drive_goal_point;
+	}
 	bot->given_up_vehicle = vehicle_index;
 	bot->given_up_vehicle_timer = VEHICLE_GIVE_UP_TICKS;
 	return _bot_drive_goal_arrived;
@@ -5567,7 +7258,7 @@ static short bot_drive_to(
 carrying the enemy flag aboard: to its base, held still there for it to
 get out; a teammate carrying it on foot within its ride range (10 units)
 with a passenger's seat free: held still up to 5 s for it to board; else,
-no target in sight within 18 units: its role's point -- there (within 5
+no target in sight within 18 units: its role's point -- there (within 8
 units) out to walk to it, but a racer drives on to its next checkpoint
 unless it stands over 1 unit higher within 20 units. An escort drives to
 the carrier, waits for it to board (after #72's wait, 5 s in that seat),
@@ -5664,7 +7355,7 @@ static short bot_drive_objective(
 	case _bot_role_chase:
 	case _bot_role_ball:
 	case _bot_role_hill:
-		if (horizontal_distance(position, goal) < 5.f)
+		if (horizontal_distance(position, goal) < 8.f)
 			return _bot_drive_goal_arrived;
 		break;
 	default:
@@ -5684,10 +7375,10 @@ its target in its gun's range, and there a Ghost strafes and a Scorpion goes
 to and fro. Steering as Halo's AI (actor_moving.c): the way
 to the goal at most three times as far round, at most the tag's
 ai_steering_max_angle off the nose, at the tag's ai_steering_max_throttle.
-Stuck (under a unit in a second, twice running): it backs up 1.5 s, then
-goes 1.5 s some 60 degrees off its way; stuck three times in 10 s, flipped a
-second, or its target out of reach (beside it with the vehicle stopped, or
-well above it) a second: out (the reason) */
+Stuck (under a unit in a second, twice running): back and another way
+(bot_drive_again); its tries used up, flipped a second, or its target out of
+reach (beside it with the vehicle stopped, or well above it) a second: out
+(the reason) */
 static short bot_drive(
 	struct bot *bot,
 	long vehicle_index,
@@ -5719,10 +7410,7 @@ static short bot_drive(
 		bot->role_still = 0;
 	}
 	bot->drive_point = FALSE;
-	/* (the stuck spells' window runs on, driving or not) */
-	if (bot->stuck_window > 0 && (bot->stuck_window -= step) <= 0)
-		bot->stuck_events = 0;
-	if (vehicle->object.up.k < 0.5f)
+	if (bot_vehicle_upset(vehicle_index))
 	{
 		bot->reach_ticks = bot->drive_stuck = 0;
 		if ((bot->upset_ticks += step) >= TICKS_PER_SECOND)
@@ -5730,9 +7418,14 @@ static short bot_drive(
 		return _bot_drive_on;
 	}
 	bot->upset_ticks = 0;
-	/* (stuck three times: out, until it is) */
-	if (bot->stuck_events >= 3)
+	/* (its tries used up: out, until it is) */
+	if (bot->drive_tries > DRIVE_TRIES_PERSON)
 		return _bot_drive_stuck;
+	if (bot->drive_tries && bot->reverse_timer <= 0 &&
+		horizontal_distance(position, &bot->tries_from) > DRIVE_TRIES_DISTANCE)
+	{
+		bot->drive_tries = 0;
+	}
 	if (kind == _bot_vehicle_jeep)
 	{
 		struct bot_riders riders;
@@ -5781,7 +7474,14 @@ static short bot_drive(
 		return _bot_drive_on;
 	}
 	if (!bot->drive_point)
+	{
 		object_get_origin(bot->target_unit, &goal);
+#if BOT_OBJECTIVES
+		bot_drive_fights(bot);
+#endif
+		if (kind == _bot_vehicle_jeep && bot->reverse_timer <= 0 && bot->detour_timer <= 0)
+			bot_drive_round(bot, vehicle_index, position, &goal, step);
+	}
 	/* its target out of the vehicle's reach a second: beside it with the
 	vehicle stopped (a Warthog that cannot run it over), or above it on a
 	ledge (on a base, up a cliff) */
@@ -5830,9 +7530,35 @@ static short bot_drive(
 		facing->j = ni * sinf(steer) + nj * cosf(steer);
 		facing->k = 0.f;
 		*forward = throttle;
-		/* (near its point and turning hard: slower, so as not to circle it) */
-		if (bot->drive_point && goal_length < 8.f && fabsf(angle) > 1.f)
+		/* (before a turn slower: at its full speed a vehicle slides, and near
+		its point it circles it) */
+		if (fabsf(angle) > 1.f)
 			*forward = 0.5f * throttle;
+		else if (fabsf(angle) > 0.5f)
+			*forward = 0.75f * throttle;
+#if BOT_OBJECTIVES
+		if (bot->drive_point && kind != _bot_vehicle_tank)
+		{
+			real pace = bot_drive_pace(bot_road(bot, FALSE), position, &vehicle->object.translational_velocity, step);
+
+			*forward = MIN(*forward, pace);
+			/* (much too fast for the ground ahead: it would roll on for a
+			second and more, so the brake) */
+			if (pace < 0.99f && speed_squared > 1.7f * pace * pace * DRIVE_FULL_SPEED * DRIVE_FULL_SPEED)
+				*forward = -0.5f * throttle;
+		}
+#endif
+		/* (it slides at a rock: the brake) */
+		if (*forward > 0.f && speed_squared > 0.1f * 0.1f &&
+			bot_drive_slides(vehicle_index, position, &vehicle->object.translational_velocity))
+		{
+			*forward = -throttle;
+		}
+#if BOT_OBJECTIVES
+		/* (to its goal slowly: a base's wall, a flag's stand) */
+		if (bot->drive_point && horizontal_distance(position, &bot->role_point) < 14.f)
+			*forward = MIN(*forward, 0.5f);
+#endif
 	}
 	else
 	{
@@ -5860,42 +7586,45 @@ static short bot_drive(
 				*strafe = 0.8f * bot->strafe_direction;
 		}
 	}
-	/* stuck: backing up a while (still steering for the goal, which
-	vehicles.c turns round when it goes backwards), then 1.5 s some 60
-	degrees off the way to the goal, to a side picked at random, round what
-	stopped it -- the phase taken once, before its timers count down: it
-	decides the stick, the stuck check and (bot_drive's caller) the facing */
+	/* stuck: backing up a while, its nose to the free way that bot_drive_again
+	picked (vehicles.c turns the wheels round when it goes backwards), then
+	1.5 s along that way, round what stopped it -- the phase taken once,
+	before its timers count down: it decides the stick, the stuck check and
+	(bot_drive's caller) the facing */
 	reversing = bot->reverse_timer > 0;
 	*detoured = !reversing && bot->detour_timer > 0;
 	if (reversing)
 	{
 		if ((bot->reverse_timer -= step) <= 0)
-		{
 			bot->detour_timer = 45;
-			bot->circle = (short)(bot_random() & 1 ? 1 : -1);
-		}
 		*forward = -throttle;
 		*strafe = 0.f;
+		/* (its nose to the free way as it backs up) */
+		if (bot->detour_way)
+		{
+			facing->i = bot_ways[bot->detour_way - 1][0];
+			facing->j = bot_ways[bot->detour_way - 1][1];
+			facing->k = 0.f;
+		}
 	}
 	else if (*detoured)
 	{
-		real gi = goal.x - position->x, gj = goal.y - position->y;
-		real goal_length = square_root(gi * gi + gj * gj);
-
 		bot->detour_timer -= step;
-		if (goal_length > 0.01f)
+		if (bot->detour_way)
 		{
-			real c = cosf(1.f), s = sinf(1.f) * bot->circle;
-
-			gi /= goal_length;
-			gj /= goal_length;
-			facing->i = gi * c - gj * s;
-			facing->j = gi * s + gj * c;
+			facing->i = bot_ways[bot->detour_way - 1][0];
+			facing->j = bot_ways[bot->detour_way - 1][1];
 			facing->k = 0.f;
 		}
 		*forward = throttle;
 		*strafe = 0.f;
 		dodging = FALSE;
+	}
+	/* (rolling over as it climbs what stopped it: back at once) */
+	if (bot->drive_point && !reversing && !*detoured && *forward > 0.3f && vehicle->object.up.k < 0.8f &&
+		speed_squared < 0.07f * 0.07f && bot_drive_again(bot, vehicle_index, position, &goal))
+	{
+		return _bot_drive_on;
 	}
 	bot->drive_path += square_root(vehicle->object.translational_velocity.i * vehicle->object.translational_velocity.i +
 		vehicle->object.translational_velocity.j * vehicle->object.translational_velocity.j) * step;
@@ -5907,22 +7636,55 @@ static short bot_drive(
 		bot->drive_check = TICKS_PER_SECOND;
 		bot->drive_position = *position;
 		bot->drive_path = 0.f;
-		if (!reversing && moved < 1.f && (dodging || fabsf(*strafe) > 0.3f ? path < DRIVE_STRAFE_BLOCK :
+		/* (one that picks up speed, slowly on ice, is not) */
+		if (!reversing && moved < 1.f && speed_squared < MAX(0.0004f, 0.0019f * moved * moved) &&
+			(dodging || fabsf(*strafe) > 0.3f ? path < DRIVE_STRAFE_BLOCK :
 			fabsf(*forward) > 0.3f))
 		{
 			if (++bot->drive_stuck >= 2)
 			{
 				bot->drive_stuck = 0;
-				bot->reverse_timer = 45;
-				bot->stuck_window = 10 * TICKS_PER_SECOND;
-				if (++bot->stuck_events >= 3)
-					return _bot_drive_stuck;
+				if (bot_drive_again(bot, vehicle_index, position, &goal))
+					return _bot_drive_on;
+				bot->drive_tries = DRIVE_TRIES_PERSON + 1;
+				return _bot_drive_stuck;
 			}
 		}
 		else
 			bot->drive_stuck = 0;
 	}
 	return _bot_drive_on;
+}
+
+/* a bot out of a vehicle that lies tipped: it turns it over. One bot a
+vehicle, its driver before the others that sat in it; longer with a person
+beside it, thrown out with it */
+static void bot_turns_over(
+	struct bot *bot,
+	long vehicle_index,
+	boolean driver)
+{
+	short i;
+
+	if (bot->flip_vehicle == vehicle_index)
+		return;
+	for (i = 0; i < bots.created; i++)
+	{
+		struct bot *other = &bots.bots[i];
+
+		if (other == bot || !unit_alive(other->unit_index))
+			continue;
+		if (driver && other->flip_vehicle == vehicle_index)
+			other->flip_vehicle = NONE;
+		else if (!driver && (other->flip_vehicle == vehicle_index ||
+			(other->seat_role == _bot_seat_driver && other->seat_vehicle == vehicle_index)))
+		{
+			return;
+		}
+	}
+	bot->flip_vehicle = vehicle_index;
+	bot->flip_timer = (short)(bot_vehicle_person_aboard(vehicle_index) || bot_vehicle_persons(bot, vehicle_index, FALSE) ?
+		VEHICLE_ENTRY_TICKS : 4 * TICKS_PER_SECOND);
 }
 
 /* out of its vehicle (the action button, once a second until it is out:
@@ -5940,11 +7702,17 @@ static void bot_leave_vehicle(
 		bot->action_timer = TICKS_PER_SECOND;
 	}
 	bot_give_up_vehicle(bot, vehicle_index);
-	if (flipped && bot->flip_vehicle != vehicle_index)
-	{
-		bot->flip_vehicle = vehicle_index;
-		bot->flip_timer = 4 * TICKS_PER_SECOND;
-	}
+	if (flipped)
+		bot_turns_over(bot, vehicle_index, bot->seat_role == _bot_seat_driver);
+}
+
+/* another target: a new way; in a seat the way is a driver's, not to it */
+static void bot_drop_way(
+	struct bot *bot,
+	long vehicle_index)
+{
+	if (vehicle_index == NONE)
+		bot->path_valid = FALSE;
 }
 
 /* the bot's action for a tick: it thinks every step ticks (its timers
@@ -6097,8 +7865,18 @@ static void think(
 	unit_get_camera_position(player->unit_index, &eye);
 	if (vehicle_index == NONE)
 	{
+		/* (out of one that lies tipped, thrown out by the game too: turned
+		over; its driver takes it again) */
+		if (bot->seat_role != _bot_seat_none)
+		{
+			boolean driver = bot->seat_role == _bot_seat_driver;
+
+			if (bot->flip_vehicle == NONE && object_try_and_get(bot->seat_vehicle) && bot_vehicle_tipped(bot->seat_vehicle))
+				bot_turns_over(bot, bot->seat_vehicle, driver);
+			if (!driver)
+				bot->seat_vehicle = NONE;
+		}
 		bot->seat_role = _bot_seat_none;
-		bot->seat_vehicle = NONE;
 	}
 	else
 		kind = bot->seat_kind;
@@ -6144,7 +7922,7 @@ static void think(
 			bot->sight_timer = 0;
 			/* (its way to an objective stays: not one to the target) */
 			if (bot->role == _bot_role_none || bot->role == _bot_role_hunt || bot->role_pause > 0)
-				bot->path_valid = FALSE;
+				bot_drop_way(bot, vehicle_index);
 			bot->last_seen.x = bot->last_seen.y = bot->last_seen.z = 0.f;
 		}
 	}
@@ -6155,7 +7933,7 @@ static void think(
 	{
 		bot->target_unit = NONE;
 		bot->target_visible = FALSE;
-		bot->path_valid = FALSE;
+		bot_drop_way(bot, vehicle_index);
 		bot->last_seen.x = bot->last_seen.y = bot->last_seen.z = 0.f;
 	}
 	/* (CTF: its own flag's carrier, no longer known: another target, its
@@ -6164,7 +7942,7 @@ static void think(
 	{
 		bot->target_unit = nearest_enemy(bot, &position);
 		bot->sight_timer = 0;
-		bot->path_valid = FALSE;
+		bot_drop_way(bot, vehicle_index);
 		bot->last_seen.x = bot->last_seen.y = bot->last_seen.z = 0.f;
 	}
 	if (bot->target_unit != NONE)
@@ -6340,6 +8118,11 @@ static void think(
 		}
 	}
 
+	/* (its own wheel only while it turns that vehicle over or goes back to
+	it) */
+	if (vehicle_index == NONE && bot->flip_vehicle != bot->seat_vehicle && bot->goal_vehicle != bot->seat_vehicle)
+		bot->seat_vehicle = NONE;
+
 	/* where to go: along a path while the enemy is out of sight or out of
 	range; in range, keep the weapon's range and move sideways (on foot) */
 	if (bot->role != _bot_role_none && bot->goal_weapon == NONE && !to_vehicle && vehicle_index == NONE)
@@ -6486,7 +8269,7 @@ static void think(
 		rider does not use for reach and a new target does not restart; the
 		vehicle flipped in upset_ticks) */
 		bot->reach_ticks = (short)(riders.driver == NONE ? bot->reach_ticks + step : 0);
-		bot->upset_ticks = (short)(unit_get(vehicle_index)->object.up.k < 0.5f ? bot->upset_ticks + step : 0);
+		bot->upset_ticks = (short)(bot_vehicle_upset(vehicle_index) ? bot->upset_ticks + step : 0);
 		if (bot->reach_ticks >= TICKS_PER_SECOND || bot->upset_ticks >= TICKS_PER_SECOND)
 			bot_leave_vehicle(bot, vehicle_index, bot->upset_ticks >= TICKS_PER_SECOND, &flags);
 		/* (a carrier riding: out near its base; a defender or a returner: out) */
