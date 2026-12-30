@@ -147,6 +147,14 @@ MATERIAL_SLIDE = 16384
 # a shield's energy (a model batch: is_energy_shield): drawn in the object's
 # own shield colour, which the renderer asks the game for
 MATERIAL_SHIELD = 32768
+# a level material a permanent decal lies on (level_decals.py), and its
+# nearer copies: drawn before the decals, the other opaque materials after
+# them. The models' MATERIAL_SHIELD bit, which no level material has
+MATERIAL_DECAL_HOST = MATERIAL_SHIELD
+# on a permanent decal's material (transparent, nearer: never a host), the
+# same bit: a decal Halo adds (level_decals.py ADD_BLEND), its texture the
+# coverage alone (I4), its colour the vertices'
+MATERIAL_DECAL_ADD = MATERIAL_SHIELD
 # Halo's map animation function "slide": the map's offset moves a whole
 # repeat (its animation scale) in its period
 ANIMATION_SLIDE = 6
@@ -1079,6 +1087,24 @@ class LevelBuilder:
         colour = tuple(sum(p[k] for p in pixels) / len(pixels) / 255.0 for k in range(3))
         self.textures.append(Texture(name, w2, h2, colour, fmt=fmt))
         return index
+
+    def decal_texture(self, image, tint, fmt="IA8"):
+        """a permanent decal's texture (level_decals.py ink_texture: an "LA"
+        image, IA8's sixteen levels of brightness and of coverage; an added
+        decal's coverage_texture: "L", I4) and the ink's colour: (texture,
+        colour)"""
+        index = len(self.textures)
+        work_dir = self.out_dir / "tex" / f".{self.map_name}"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        png = work_dir / f"{self.texture_prefix}d{index:02d}.png"
+        image.save(png)
+        name = self.make_sprite(png, fmt)
+        if image.mode == "L":
+            mean = sum(image.getdata()) / max(1, image.width * image.height) / 255.0
+        else:
+            mean = sum(i for i, a in image.getdata() if a) / max(1, sum(1 for _, a in image.getdata() if a)) / 255.0
+        self.textures.append(Texture(name, image.width, image.height, tuple(mean * t for t in tint), fmt=fmt))
+        return index, tint
 
     def make_sprite(self, png, fmt, mipmaps=False):
         """the sprite of a saved image, shared by content: its name"""
@@ -2703,6 +2729,34 @@ class LevelBuilder:
             stats.update(self.cut_under_panels(surface_info, clusters, panels, dropped))
         return stats
 
+    def draw_first(self, materials):
+        """these materials drawn before the decals that lie on them, the other
+        opaque ones after those (n64_render.c order_level_materials); a material
+        and its nearer copies alike: the renderer links a copy to the material
+        of its texture and flags but the layers. Returns how many"""
+        from .level_panels import MATERIAL_NEARER_LAYERS
+        families = {(self.materials[m][0], self.materials[m][1] & ~MATERIAL_NEARER_LAYERS) for m in materials}
+        marked = [m for m, (texture, flags) in enumerate(self.materials) if (texture, flags & ~MATERIAL_NEARER_LAYERS) in families]
+        for m in marked:
+            self.materials[m] = (self.materials[m][0], self.materials[m][1] | MATERIAL_DECAL_HOST)
+        return len(marked)
+
+    def bake_decals(self, surface_info, bsp_tag):
+        """the BSP's permanent decals as triangles of the level (level_decals.py),
+        a nearer layer above the surfaces they lie on; returns counts. (Not a
+        streamed campaign level's -- the campaign has none -- nor a Custom
+        Edition map's: its maps convert as before, the engine laying their
+        decals as marks)"""
+        if getattr(self, "streamed", False) or self.custom:
+            return {}
+        from .level_decals import bake_permanent_decals
+        from .level_panels import MATERIAL_NEARER, MATERIAL_NEARER_LAYERS
+        # (none laid on what is blended -- water, glass, light -- nor on a
+        # two-sided surface: Halo's decals skip two-sided collision surfaces)
+        return bake_permanent_decals(self, surface_info, bsp_tag, (MATERIAL_NEARER, MATERIAL_NEARER_LAYERS),
+                                     MATERIAL_TRANSPARENT, MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND |
+                                     MATERIAL_FALLS | MATERIAL_TWO_SIDED, MATERIAL_DECAL_ADD)
+
     def cut_under_panels(self, surface_info, clusters, panels, dropped):
         """the walls cut out under the panel triangles left as before
         (level_cut.py: only when CUT_UNDER_PANELS); returns counts"""
@@ -2782,6 +2836,8 @@ class LevelBuilder:
         # the panels, drawn nearer, or the walls cut out under them
         # (level_panels.py, level_cut.py)
         self.panel_stats = self.fix_panels(surface_info, bsp_tag, clusters)
+        # the permanent decals laid on it, drawn with it (level_decals.py)
+        self.decal_stats = self.bake_decals(surface_info, bsp_tag)
         # the mist on its floor and on what stands in it (level_mist.py)
         if self.mist and not self.mist.fills_pit:
             misty += level_mist.lay(self, clusters, surface_info, self.mist)
@@ -2997,6 +3053,20 @@ class LevelBuilder:
         }
         if misty:
             stats["triangles in the mist"] = misty
+        if self.decal_stats.get("baked"):
+            stats["permanent decals"] = self.decal_stats["baked"]
+            stats["decal triangles"] = self.decal_stats["triangles"]
+            # (the decals' lift off their surfaces and their corners' least
+            # clearance, units: level_decals.py lift_decal)
+            stats["decal lift"] = round(self.decal_stats["most lift"], 4)
+            if self.decal_stats.get("most gain"):
+                stats["decal gain"] = self.decal_stats["most gain"]
+            stats["decal hosts"] = self.decal_stats.get("hosts", 0)
+            if self.decal_stats["closest"] is not None:
+                stats["decal clearance"] = round(self.decal_stats["closest"], 4)
+                if self.decal_stats["closest"] < 1.0 / 1024:
+                    print(f"{self.map_name}: warning: a permanent decal's corner lies "
+                          f"{-self.decal_stats['closest']:.4f} unit behind its surface")
         if tiles is not None:
             for k, v in tiles.write(Path(path).with_suffix(".tiles")).items():
                 stats["terrain " + k] = v

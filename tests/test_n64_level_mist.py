@@ -500,7 +500,8 @@ class WriteTests(unittest.TestCase):
             floor = [(vertex(0, 0, 0), vertex(1, 0, 0), vertex(0, 1, 0))]
             info = [[(grey,) + t for t in s] for s in surfaces or [floor]]
             return clusters or [([0], [0])], info
-        b.build = build
+        # (no scenario: no permanent decals)
+        b.build, b.bake_decals = build, lambda surface_info, bsp_tag: {}
         b.make_sprite = lambda png, fmt, mipmaps=False: "sprite"
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(level_mist, "grain", grain), \
                 mock.patch.object(level_light, "light_walls", return_value={}), \
@@ -640,6 +641,12 @@ def compiled(harness, *arguments):
 def flags_from(source):
     """the renderer's materials' flags, as numbers for the compiler"""
     return "".join(f"#define MATERIAL_{n} {v}\n" for n, v in re.findall(r"^\tMATERIAL_(\w+) = (\d+),", source, re.M))
+
+
+def macros_from(source):
+    """what the renderer asks of a material's flags: the mist's, the nearer
+    layers and the permanent decals"""
+    return "".join(re.findall(r"#define (?:MATERIAL_MISTY|MATERIAL_NEARER_LAYERS|NEARER_LAYER|MATERIAL_DECAL_\w+|LEVEL_DECAL\w*)\b.*\n", source))
 
 
 @unittest.skipUnless(CC, "no C compiler")
@@ -782,7 +789,7 @@ enum { TERRAIN_FULL, TERRAIN_HIGH, TERRAIN_MEDIUM, TERRAIN_LOW };
     def mode(self, code, *material):
         """(texture, flags) recorded by code"""
         source = RENDERER.read_text(encoding="latin-1")
-        return compiled(self.PIT_MODE + flags_from(source) + "".join(re.findall(r"#define MATERIAL_MISTY.*\n", source)) +
+        return compiled(self.PIT_MODE + flags_from(source) + macros_from(source) +
                         code + """
 int main(int count, char **at)
 {
@@ -823,19 +830,23 @@ int main(int count, char **at)
 #include <stdlib.h>
 """ + flags_from(source) + """
 #define LEVEL_MISTS 1
-""" + "".join(re.findall(r"#define MATERIAL_MISTY.*\n", source)) + """
+""" + macros_from(source) + """
+#include <stdint.h>
 enum { TERRAIN_LOW = 1, TERRAIN_MEDIUM };
 struct level_material { int texture, flags; };
-static struct { int mist_material; struct level_material *materials; void **sprites; struct { int base, first, next; } *nearer; } level;
+static struct { int mist_material, horizon, decals_baked, order_count, order_opaque; uint16_t *material_starts, *material_order;
+	struct { int material_count; } *header; struct level_material *materials; void **sprites; struct { int base, first, next; } *nearer; } level;
 static struct { int horizon; } renderer;
 static int fog, material_count, tiled, debug_untextured, terrain_detail;
 #define draw_horizon(horizon, viewport)
+#define draw_far_decals()
 #define material_in_view(m) (level.materials[m].texture >= 0)
 #define n64_debug_flag(name) 0
 #define material_tiled(m) 0
-#define draw_material_batches(m, t)
+#define draw_material_batches(m, t, after)
 static void set_mist_fog(int misty) { fog = misty; }
 static void set_material(int m) { printf("%d:%d ", level.materials[m].flags, fog); }
+""" + cut_from(source, "static __attribute__((cold, noinline)) void order_level_materials(void)\n{") + """
 static void draw(void)
 {
 """ + body[:body.index("\n}\n") + 3] + """
@@ -843,10 +854,15 @@ int main(int count, char **at)
 {
 	void *sprites[1] = { &level };
 	struct level_material materials[32];
+	uint16_t starts[65];
+	__typeof__(*level.header) header;
 
 	level.materials = materials, level.sprites = sprites, level.mist_material = atoi(at[1]);
+	level.material_starts = starts, level.header = &header;
 	for (material_count = 0; material_count < count - 2; material_count++)
 		materials[material_count].flags = abs(atoi(at[material_count + 2])), materials[material_count].texture = atoi(at[material_count + 2]) < 0 ? -1 : 0;
+	header.material_count = material_count;
+	order_level_materials();
 	draw();
 	printf("%d", fog);
 }
@@ -860,6 +876,11 @@ int main(int count, char **at)
             for flag, fog in (d.split(":") for d in drawn):
                 self.assertEqual(fog, str(int(int(flag) in misty)))
             self.assertEqual(last, "0")
+        # (with permanent decals: a pit's mist, which has no depth, before all;
+        # what decals lie on; the decals; the rest; what is see-through)
+        ordered = level.MATERIAL_MIST, level.MATERIAL_DECAL_HOST, level.MATERIAL_TRANSPARENT | 16, 0, 1, level.MATERIAL_TRANSPARENT
+        *drawn, last = compiled(harness, -1, *(ordered[i] for i in (0, 3, 5, 4, 2, 1))).split()
+        self.assertEqual([int(d.split(":")[0]) for d in drawn], list(ordered))
 
 
 @unittest.skipUnless(CC, "no C compiler")

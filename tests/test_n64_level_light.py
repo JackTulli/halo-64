@@ -264,7 +264,8 @@ class ShaderTests(unittest.TestCase):
                     b.directions.update((id(v), self.FALLS) for v in corners)
                     surfaces.append([(material, *corners)])
                 return [([0, 1], [0])], surfaces
-            b.build = build
+            # (no scenario: no permanent decals)
+            b.build, b.bake_decals = build, lambda surface_info, bsp_tag: {}
             path = Path(folder) / "level.lvl"
             b.write(path, None)
             level_file, tiles = path.read_bytes(), path.with_suffix(".tiles").read_bytes()

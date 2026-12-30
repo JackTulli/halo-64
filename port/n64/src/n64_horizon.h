@@ -436,6 +436,17 @@ static int horizon_near_batches(struct level_horizon *horizon, int visible_count
 	return count;
 }
 
+/* whether a permanent decal's batch b is so far off that the hills may stand for
+the wall it lies on: they do where a whole cell is horizon_from away, and what lies
+in the cell is no nearer. A unit less, because the cells are chosen again only when
+the eye has moved (HORIZON_STEP on each axis) */
+static int horizon_decal_far(int b)
+{
+	float from = (horizon_from() - 1.f) * WORLD_SCALE;
+
+	return horizon_box_distance_squared(level.batches[b].minimum, level.batches[b].maximum) >= from * from;
+}
+
 /* a mode's start, one of the hills' or of a dimmed material's (record_material's,
 for an opaque texture) */
 static void begin_horizon_mode(void)

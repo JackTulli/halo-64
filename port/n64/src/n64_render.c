@@ -184,6 +184,23 @@ MATERIAL_CHANGE_COLOR and MATERIAL_GLOW, model flags no level material has */
 #define MATERIAL_NEARER 16
 #define MATERIAL_NEARER_LAYERS 0x30
 #define NEARER_LAYER(flags) (((flags) & MATERIAL_NEARER_LAYERS) >> 4)
+/* a permanent decal laid in the level (tools/n64/level_decals.py): a
+transparent material drawn nearer -- the panels are never transparent. Part
+of the map: drawn with DECALS off too (the bullet holes, blood and scorch
+marks' setting) */
+#define LEVEL_DECAL(flags) (((flags) & MATERIAL_TRANSPARENT) && NEARER_LAYER(flags))
+/* a material a permanent decal lies on, or a nearer copy of one: drawn
+before the decals, the level's other opaque materials after them, so a
+surface in front of a decal, within the decal's nearer layer, is drawn over
+it (draw_level). The models' MATERIAL_SHIELD bit, no level material's
+(tools/n64/level_decals.py) */
+#define MATERIAL_DECAL_HOST MATERIAL_SHIELD
+/* on a permanent decal, the same bit: one Halo adds to the wall (its blend
+function "add": the team symbols, the stripes), drawn as that sum over the
+mean colour of the wall under it -- its texture the coverage alone (I4), x a
+gain, its colour on the vertices (tools/n64/level_decals.py ADD_BLEND) */
+#define MATERIAL_DECAL_ADD MATERIAL_SHIELD
+#define LEVEL_DECAL_ADD(flags) (LEVEL_DECAL(flags) && ((flags) & MATERIAL_DECAL_ADD))
 /* a nearer layer (MATERIAL_NEARER) in tiny3d's depth steps: the panels sit
 1/64 to 1/16 unit out, a fifth of a step 18 units away; each vertex's
 depth is rounded to a whole step, so one step was not always enough */
@@ -418,6 +435,13 @@ static struct
 	/* (its sliding textures' rates, texture_slide: last, so that no
 	member before it moves) */
 	struct texture_slide *slides;
+	/* its materials in the order they are drawn in, without the nearer copies
+	(order_level_materials): how many, and how many of them are opaque */
+	uint16_t *material_order;
+	int order_count, order_opaque;
+	/* it has permanent decals laid in it (LEVEL_DECAL materials): the engine
+	makes no marks for them (n64_render_level_decals_baked) */
+	int decals_baked;
 } level;
 
 struct level_nearer
@@ -486,6 +510,7 @@ struct nearer_trees
 #define NEARER_MARKED(trees, key) (((trees)->marked[((key) >> 5) & 7] >> ((key) & 31)) & 1)
 
 static void link_nearer_materials(void);
+static void order_level_materials(void);
 #if LEVEL_MISTS
 static void find_mist(void);
 #endif
@@ -6415,12 +6440,14 @@ __attribute__((cold)) int n64_render_load_level(const char *map_name, int low)
 	}
 	level.visible = malloc(level.header->batch_count * sizeof(uint16_t));
 	level.sorted = malloc(level.header->batch_count * sizeof(uint16_t));
-	level.material_starts = malloc((level.header->material_count + 1) * sizeof(uint16_t));
+	/* (and the materials' order behind them) */
+	level.material_starts = malloc((2 * level.header->material_count + 1) * sizeof(uint16_t));
 	if (!level.visible || !level.sorted || !level.material_starts)
 		n64_fatal("no memory for native level draw tables");
 	/* (the level file in ROM: a mark's look at its panels, mark_on_batch) */
 	level.rom = dfs_rom_addr(path + 5);
 	link_nearer_materials();
+	order_level_materials();
 	/* (a streamed level is culled by its chunks instead) */
 	if (!level.stream)
 		build_level_groups();
@@ -7180,6 +7207,9 @@ static void record_material(int index)
 	else if (textured && (material->flags & MATERIAL_DOUBLE))
 		rdpq_mode_combiner(RDPQ_COMBINER2((TEX0, 0, SHADE, 0), (0, 0, 0, TEX0),
 			(COMBINED, 0, ENV, COMBINED), (0, 0, 0, COMBINED)));
+	else if (textured && LEVEL_DECAL_ADD(material->flags))
+		/* (an added decal: the vertices' colour at the texture's coverage) */
+		rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, SHADE), (0, 0, 0, TEX0)));
 	else if (textured)
 		rdpq_mode_combiner(RDPQ_COMBINER_TEX_SHADE);
 	else
@@ -7830,6 +7860,11 @@ static void find_mist(void)
 }
 #endif
 
+/* the layer of a panel that hides what is behind it. A blended one leaves its
+wall's depth as it is: an object or a mark in front of it is drawn over it all
+the same, and pulled nearer it would show through a wall that it is behind */
+#define SOLID_LAYER(flags) ((flags) & MATERIAL_TRANSPARENT ? 0 : NEARER_LAYER(flags))
+
 /* A nearer panel's material (MATERIAL_NEARER) is drawn right after the
 material it copies -- the same texture and mode, so no change of material
 between them, only of tiny3d's depth offset -- and alone (set_material)
@@ -7858,7 +7893,7 @@ static void link_nearer_materials(void)
 	int n = 0;
 
 	for (int b = 0; b < level.header->batch_count; b++)
-		n += NEARER_LAYER(level.materials[level.batches[b].material].flags) != 0;
+		n += SOLID_LAYER(level.materials[level.batches[b].material].flags) != 0;
 	level.nearer_batch_count = level.header->batch_count;
 	if (!n)
 		level.nearer_batch_count = 0;
@@ -7882,7 +7917,7 @@ static void link_nearer_materials(void)
 		for (int b = 0; b < level.header->batch_count; b++)
 		{
 			const struct level_batch *batch = &level.batches[b];
-			int layer = NEARER_LAYER(level.materials[batch->material].flags);
+			int layer = SOLID_LAYER(level.materials[batch->material].flags);
 			struct nearer_box *run = &runs[i / NEARER_RUN];
 
 			if (!layer)
@@ -7939,6 +7974,44 @@ static void link_nearer_materials(void)
 			}
 		}
 	}
+}
+
+/* The order the level's materials are drawn in: the opaque ones, then the
+overlays over them (natural materials' detail), then the transparent ones. With
+permanent decals the materials that decals lie on come first, then the decals,
+then the other opaque ones -- a surface within a decal's nearer layer in front
+of it, at a grazing angle, covers it as it should: drawn last, the decal showed
+over it as a line. A pit's mist is before them all: it is drawn without depth.
+A nearer copy has no place of its own: it is drawn with the material it copies */
+static __attribute__((cold, noinline)) void order_level_materials(void)
+{
+	int count = level.header->material_count, n = 0;
+
+	level.material_order = level.material_starts + count + 1;
+	level.decals_baked = 0;
+	for (int pass = 0; pass < 5; pass++)
+	{
+		if (pass == 3)
+			level.order_opaque = n;
+		for (int m = 0; m < count; m++)
+		{
+			int flags = level.materials[m].flags;
+			int own = LEVEL_DECAL(flags) ? 1 : flags & MATERIAL_TRANSPARENT ? 4 :
+				flags & MATERIAL_OVERLAY ? 3 : flags & MATERIAL_DECAL_HOST ||
+				!(~flags & (MATERIAL_UNTEXTURED | MATERIAL_DETAIL)) ? 0 : 2;
+
+			if (own != pass || (level.nearer && level.nearer[m].base >= 0))
+				continue;
+			level.decals_baked |= pass == 1;
+			level.material_order[n++] = (uint16_t)m;
+		}
+	}
+	level.order_count = n;
+}
+
+int n64_render_level_decals_baked(void)
+{
+	return level.data && level.decals_baked;
 }
 
 /* a mark lies on a panel's triangle when the triangle's vertices are on
@@ -8271,7 +8344,7 @@ static int nearer_layer_met(const int low[3], const int high[3])
 		for (int b = 0; b < level.nearer_batch_count; b++)
 		{
 			const struct level_batch *batch = &level.batches[b];
-			int layer = NEARER_LAYER(level.materials[batch->material].flags), k;
+			int layer = SOLID_LAYER(level.materials[batch->material].flags), k;
 
 			if (layer <= layers)
 				continue;
@@ -8345,7 +8418,7 @@ int n64_render_level_nearer_steps(const float centre[3], const float normal[3])
 		for (int b = 0; b < level.nearer_batch_count; b++)
 		{
 			const struct level_batch *batch = &level.batches[b];
-			int layer = NEARER_LAYER(level.materials[batch->material].flags), k;
+			int layer = SOLID_LAYER(level.materials[batch->material].flags), k;
 
 			if (layer <= layers)
 				continue;
@@ -8380,9 +8453,11 @@ static int material_in_view(int m)
 }
 
 /* material m's batches in view (draw_level's order), with tiny3d's depth
-offset for its layer if it is a nearer copy */
-static void draw_material_batches(int m, int tiled)
+offset for its layer if it is a nearer copy; of a decal's those that are drawn
+before the far hills, or after them */
+static void draw_material_batches(int m, int tiled, int after_hills)
 {
+	int split = renderer.horizon && LEVEL_DECAL(level.materials[m].flags);
 	int first = m ? level.material_starts[m - 1] : 0;
 	int layers = NEARER_LAYER(level.materials[m].flags);
 
@@ -8394,6 +8469,8 @@ static void draw_material_batches(int m, int tiled)
 	{
 		int b = level.sorted[i];
 
+		if (split && horizon_decal_far(b) != after_hills)
+			continue;
 		if (tiled)
 			bind_tile(b);
 		/* (measuring, "debug_level_parts=2": the materials alone) */
@@ -8404,6 +8481,25 @@ static void draw_material_batches(int m, int tiled)
 	}
 	if (layers)
 		t3d_state_set_depth_offset(0);
+}
+
+/* the decals that are so far off that the wall under them can be the hills'
+mesh: over the hills */
+static __attribute__((noinline)) void draw_far_decals(void)
+{
+	for (int i = 0; i < level.order_opaque; i++)
+	{
+		int m = level.material_order[i], far = 0;
+
+		if (!LEVEL_DECAL(level.materials[m].flags))
+			continue;
+		for (int k = m ? level.material_starts[m - 1] : 0; k < level.material_starts[m] && !far; k++)
+			far = horizon_decal_far(level.sorted[k]);
+		if (!far)
+			continue;
+		set_material(m);
+		draw_material_batches(m, 0, 1);
+	}
 }
 
 static void draw_level(T3DViewport *viewport, const struct n64_view *view)
@@ -8588,47 +8684,50 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 		level.material_starts[m + 1] += level.material_starts[m];
 	for (int i = 0; i < visible_count; i++)
 		level.sorted[level.material_starts[level.batches[level.visible[i]].material]++] = level.visible[i];
-	/* (material m's batches end at material_starts[m] now); the opaque
-	materials first, then the overlays over them (natural materials'
-	detail), then the transparent ones. The level's vertices are in the
+	/* (material m's batches end at material_starts[m] now), in the order of
+	order_level_materials. The level's vertices are in the
 	world's place: loaded under the camera's matrix as the viewport left it
 	(an identity pushed on it made the same numbers on the RSP, its 16.16
 	product by 1 and 0 exact, at a matrix push and pop a view) */
 #if LEVEL_MISTS
 	int misty = 0;
 #endif
-	for (int pass = 0; pass < 3; pass++)
+	for (int i = 0;; i++)
 	{
-		if (pass == 1 && renderer.horizon)
-			draw_horizon(level.horizon, viewport);
-		for (int m = 0; m < material_count; m++)
+		/* (the far hills behind all that is opaque) */
+		if (i == level.order_opaque && renderer.horizon)
 		{
-			int flags = level.materials[m].flags;
-			int material_pass = flags & MATERIAL_TRANSPARENT ? 2 : flags & MATERIAL_OVERLAY ? 1 : 0;
-			int any = material_in_view(m);
-
-			/* (a nearer copy is drawn with the material it copies; that
-			material is set when either has batches in view) */
-			if (material_pass != pass || (level.nearer && level.nearer[m].base >= 0))
-				continue;
-			for (int c = level.nearer ? level.nearer[m].first : -1; c >= 0 && !any; c = level.nearer[c].next)
-				any = material_in_view(c);
-			if (!any)
-				continue;
-			if (pass == 1 && (debug_untextured || level.materials[m].texture < 0 ||
-				!level.sprites[level.materials[m].texture] || n64_debug_flag("debug_no_overlay") ||
-				terrain_detail == TERRAIN_MEDIUM || terrain_detail == TERRAIN_LOW))
-				continue;
-#if LEVEL_MISTS
-			if (level.mist_material >= 0 && MATERIAL_MISTY(flags) != misty)
-				set_mist_fog(misty = MATERIAL_MISTY(flags));
-#endif
-			set_material(m);
-			tiled = material_tiled(&level.materials[m]);
-			draw_material_batches(m, tiled);
-			for (int c = level.nearer ? level.nearer[m].first : -1; c >= 0; c = level.nearer[c].next)
-				draw_material_batches(c, tiled);
+			draw_horizon(level.horizon, viewport);
+			/* (then the decals on walls that are the hills' by now) */
+			if (level.decals_baked)
+				draw_far_decals();
 		}
+		if (i == level.order_count)
+			break;
+
+		int m = level.material_order[i];
+		int flags = level.materials[m].flags;
+		int any = material_in_view(m);
+
+		/* (a nearer copy is drawn with the material it copies; that
+		material is set when either has batches in view) */
+		for (int c = level.nearer ? level.nearer[m].first : -1; c >= 0 && !any; c = level.nearer[c].next)
+			any = material_in_view(c);
+		if (!any)
+			continue;
+		if ((flags & MATERIAL_OVERLAY) && (debug_untextured || level.materials[m].texture < 0 ||
+			!level.sprites[level.materials[m].texture] || n64_debug_flag("debug_no_overlay") ||
+			terrain_detail == TERRAIN_MEDIUM || terrain_detail == TERRAIN_LOW))
+			continue;
+#if LEVEL_MISTS
+		if (level.mist_material >= 0 && MATERIAL_MISTY(flags) != misty)
+			set_mist_fog(misty = MATERIAL_MISTY(flags));
+#endif
+		set_material(m);
+		tiled = material_tiled(&level.materials[m]);
+		draw_material_batches(m, tiled, 0);
+		for (int c = level.nearer ? level.nearer[m].first : -1; c >= 0; c = level.nearer[c].next)
+			draw_material_batches(c, tiled, 0);
 	}
 #if LEVEL_MISTS
 	if (misty)
