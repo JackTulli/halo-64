@@ -29,8 +29,10 @@ their results are historical baselines, not substitutes for those gates.
 
 The expansion uses Multiplayer's existing Content screen and menu style.
 
-- WEAPONS **PC PICKUPS** adds optional Flamethrower and PC Fuel Rod world pickups
-  to the original thirteen multiplayer maps. Starting equipment follows MAP
+- WEAPONS **EXTRA PICKUPS** adds the Xbox game's own Flamethrower and the PC
+  version's Fuel Rod Gun as world pickups to the original thirteen multiplayer
+  maps; the PC's six maps have both already, except Infinity in Race, where
+  neither lies and none is added. Starting equipment follows MAP
   DEFAULT, including the Pistol + AR rule in Pro variants. Other weapon choices
   keep their existing indices and behavior.
 - The existing Derelict Flamethrower keeps its authored modes. Its additional

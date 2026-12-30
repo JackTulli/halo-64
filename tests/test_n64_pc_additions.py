@@ -2,6 +2,7 @@
 
 Run: python -m unittest discover -s tests -p test_n64_pc_additions.py
 """
+import re
 from pathlib import Path
 import struct
 import tempfile
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 from tools.n64 import pc_additions as pc
 from tools.n64.pc_placement_geometry import empty_aabb
-from tools.n64.pc_placements import map_placements, AIRCRAFT_PLACEMENTS
+from tools.n64.pc_placements import map_placements, AIRCRAFT_PLACEMENTS, PLACEMENTS
 
 
 class Layouts:
@@ -185,6 +186,22 @@ class AdditionsTests(unittest.TestCase):
              patch('tools.n64.convert.XboxMap',return_value=self.map), \
              patch.object(pc,'add_original_map_content',side_effect=AssertionError('unused')):
             self.assertIs(open_map(Path(directory)/'synthetic.map'),self.map)
+
+    def test_the_menu_says_where_the_pickups_come(self):
+        """EXTRA PICKUPS' help goes by the map's place in the menu's list: the first FIREFIGHT_MAP_COUNT, the Xbox
+        game's, are those that get the weapons"""
+        menu = (Path(__file__).resolve().parents[1] / "port/n64/src/n64_menu.c").read_text(encoding="utf-8")
+        listed = re.findall(r'^\t\{"(\w+)", "[^"]+", \d+\},$', menu, re.M)
+        count = int(re.search(r"#define FIREFIGHT_MAP_COUNT (\d+)", menu).group(1))
+        self.assertEqual(sorted(listed[:count]), sorted(name for name, plan in PLACEMENTS.items() if plan["weapons"]))
+        self.assertEqual(len(listed), 19)
+        # the maps with a flamethrower of their own: its added row is for the game types without it (1: Capture the Flag)
+        own = {name: row["game_types"] for name, plan in PLACEMENTS.items() for row in plan["weapons"]
+               if row["game_types"] != [12, 0, 0, 0]}
+        self.assertEqual(own, {"carousel": [1, 0, 0, 0]})
+        help_text = menu[menu.index("*extra_pickups_help(const"):]
+        self.assertIn('!strcmp(map, "carousel") && strcmp(variant, "ctf")',
+                      help_text[:help_text.index("\n}")])
 
     def test_reserved_vehicle_marker_fails_before_merge(self):
         a,data=self.map.regions[0];raw=bytearray(data)

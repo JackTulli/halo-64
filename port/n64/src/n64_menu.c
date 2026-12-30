@@ -1180,7 +1180,7 @@ enum { CONTENT_WEAPONS, CONTENT_VEHICLES, CONTENT_SHIELDS, CONTENT_MARKERS, CONT
 	CONTENT_FEEDBACK, CONTENT_BIG_HEAD, CONTENT_PAINTBALL, CONTENT_BACK, CONTENT_COUNT };
 static const char *const weapon_sets[] = {"MAP DEFAULT", "PISTOL + AR",
 #ifdef HALO_N64_PC_EXPANSION
-	"FUEL ROD + PISTOL", "FLAME + PISTOL", "PC PICKUPS",
+	"FUEL ROD + PISTOL", "FLAME + PISTOL", "EXTRA PICKUPS",
 #endif
 };
 #define WEAPON_SET_COUNT ((int)(sizeof(weapon_sets) / sizeof(weapon_sets[0])))
@@ -2412,6 +2412,25 @@ static __attribute__((cold, noinline)) int content_text(const void *context, int
 	return GROUP_ROW;
 }
 
+#ifdef HALO_N64_PC_EXPANSION
+/* what EXTRA PICKUPS adds to the map chosen. The converter puts both weapons
+on the Xbox game's maps, the first of the list (tools/n64/pc_placements.py);
+Derelict has Halo's own flamethrower but in Capture the Flag, and gets one
+only there. The PC's six maps have both of their own, but Infinity in Race */
+static __attribute__((cold, noinline)) const char *extra_pickups_help(const struct n64_menu_choice *c)
+{
+	const char *map = maps[c->map].folder, *variant = game_types[c->game_type].variant;
+
+	if (!strcmp(map, "infinity") && strstr(variant, "race"))
+		return "NO FLAMETHROWER OR FUEL ROD GUN HERE IN RACE";
+	if (c->map >= FIREFIGHT_MAP_COUNT)
+		return "MAP HAS FLAMETHROWER + FUEL ROD GUN ALREADY";
+	if (!strcmp(map, "carousel") && strcmp(variant, "ctf"))
+		return "ADDS PC FUEL ROD GUN; MAP HAS FLAMETHROWER ALREADY";
+	return "ADDS XBOX FLAMETHROWER + PC FUEL ROD GUN";
+}
+#endif
+
 static void draw_content(const struct n64_menu_choice *c, int item)
 {
 	const char *help, *note = "OPTIONAL MODIFIERS; ORIGINAL WEAPON DAMAGE";
@@ -2424,8 +2443,7 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 	box(68, 372, 572, 424);
 	help = item == CONTENT_WEAPONS ?
 #ifdef HALO_N64_PC_EXPANSION
-        (c->weapon_set == N64_WEAPONS_PC_ADDITIVE ? "PC PICKUPS; MAP STARTING WEAPONS" :
-         "STARTING WEAPONS FOR PLAYERS AND BOTS") :
+		(c->weapon_set == N64_WEAPONS_PC_ADDITIVE ? extra_pickups_help(c) : "STARTING WEAPONS FOR PLAYERS AND BOTS") :
 #else
         "STARTING WEAPONS FOR PLAYERS AND BOTS" :
 #endif
@@ -2449,6 +2467,10 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 		note = "HALO'S OTHER PLAYERS ON RADAR; SAVED WITH THE SETTINGS";
 	else if (item == CONTENT_FEEDBACK)
 		note = "NO PARTICLES AT ALL: PARTICLES OFF IN SETTINGS";
+#ifdef HALO_N64_PC_EXPANSION
+	else if (item == CONTENT_WEAPONS && c->weapon_set == N64_WEAPONS_PC_ADDITIVE)
+		note = "THE STARTING WEAPONS DO NOT CHANGE";
+#endif
 	text_centered(menu.small, SCREEN_W / 2, 394, TEXT_COLOR, help);
 	text_centered(menu.small, SCREEN_W / 2, 414, TEXT_DIM, note);
 	hints("A, LEFT, RIGHT  CHANGE        B  BACK");

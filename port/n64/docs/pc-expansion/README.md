@@ -5,7 +5,7 @@ and campaign programs retain their own source inputs and outputs.
 
 ## Existing menu flow
 
-Use Multiplayer's existing Content screen. Under WEAPONS, select **PC PICKUPS**
+Use Multiplayer's existing Content screen. Under WEAPONS, select **EXTRA PICKUPS**
 to add Flamethrower and PC Fuel Rod world pickups on the original thirteen maps.
 Starting weapons follow MAP DEFAULT, including the Pistol + AR override in Pro
 variants. The other four weapon choices keep their indices and behavior.
