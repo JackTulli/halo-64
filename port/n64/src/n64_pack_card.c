@@ -154,6 +154,8 @@ static void card_close(void)
 	io_write(SC_DATA1_REG, 0);
 	io_write(SC_COMMAND_REG, SC_CONFIG_SET);
 	__sc_sync();
+	io_write(SC_KEY_REG, SC_KEY_RESET);
+	io_write(SC_KEY_REG, SC_KEY_LOCK);
 }
 
 /* a map's pack opened, its first bytes read (whole sectors, to aligned to

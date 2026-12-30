@@ -151,7 +151,8 @@ build/n64/build.ninja custom pc-expansion map-packs` (not built by default;
 one for maps on an SD card) and the Windows tools of the first two
 come from `tools/n64/invader_lite/build.sh <Invader's source> <build folder>
 windows` (packaged with `--custom-elf build/n64/custom --pc-expansion-elf
-build/n64/pc-expansion --ce-tools <the tools' folder>`).
+build/n64/pc-expansion --map-packs-elf build/n64/map-packs --ce-tools <the
+tools' folder>`).
 From the repository the builder makes them too: `python3 -m
 tools.n64.rombuilder <Xbox maps> -o <folder> --custom-edition <maps or
 zips> --ce-tools <invader-lite's build, with ogg2wav or ffmpeg>`.
@@ -330,8 +331,10 @@ made as before.
    FAT32 or exFAT.
 
 After each new build, copy both again. A map's file goes with the ROM it was
-made with; the game checks that, and never plays a wrong or damaged file. The
-title says how many maps it found. A map that cannot be played is in the list
+made with, and the game does not start one that belongs to another. It checks
+the whole file when a map is played for the first time after switching on, and
+a part of it each time after that; a damaged one does not start. The title says
+how many maps it found. A map that cannot be played is in the list
 with the reason:
 
 | The menu says | What to do |
@@ -341,6 +344,8 @@ with the reason:
 | `DAMAGED: COPY IT AGAIN` | copy the file again |
 | `TOO LARGE FOR THIS CART` | this flash cart has too little memory for the map |
 | `NO SD CARD`, `THE SD CARD CANNOT BE READ` | switch off, put the card in again |
+| `THE SD CARD MUST BE FAT32 OR EXFAT` | save the card's files, format it, copy them back |
+| `NO FLASH CART WITH AN SD CARD` | the ROM found no SD card reader that it knows |
 
 ### The online cartridge (optional)
 

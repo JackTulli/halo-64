@@ -41,6 +41,7 @@ import zlib
 from pathlib import Path
 
 from .compress_map import decode
+from .prune import listed
 
 FRONT = BLOCK = 65536
 HEADER = CRCS = 512
@@ -66,22 +67,15 @@ def owner(path, maps):
     return next((m for m in maps if re.match(re.escape(m) + r"[.-]", name)), None)
 
 
-def names_in(path):
-    """a list's names (a header's line starts with #, a mark can follow a
-    name: hud.py's write_lists)"""
-    return [line.strip().rstrip("*+-=") for line in path.read_text().splitlines()
-            if line.strip() and not line.startswith("#")]
-
-
 def used_by(root, own):
     """the shared files that these files' lists name"""
     used = set()
     for path in own:
         folder, _, name = path.rpartition("/")
         if folder in LISTS and name.endswith(".list"):
-            used.update(f"{folder}/{n}{LISTS[folder]}" for n in names_in(root / path))
+            used.update(f"{folder}/{n}{LISTS[folder]}" for n in listed(root / path))
         elif folder == "maps" and name.endswith(".anims"):
-            used.update(f"anim/{n}.anim" for n in names_in(root / path))
+            used.update(f"anim/{n}.anim" for n in listed(root / path))
         elif folder == "fx" and name.endswith(".pop"):
             # (tools/n64/effects.py PopPictures)
             data = (root / path).read_bytes()

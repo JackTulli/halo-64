@@ -1257,9 +1257,10 @@ static const char *const weapon_sets[] = {"MAP DEFAULT", "PISTOL + AR",
 #endif
 };
 #ifdef HALO_N64_MAP_PACKS
-/* (the first two alone on a cartridge that was made without Halo PC's maps:
-it has not the weapons of the others) */
-#define WEAPON_SET_COUNT (MAP_COUNT == xbox_map_count ? 2 : (int)(sizeof(weapon_sets) / sizeof(weapon_sets[0])))
+/* (a cartridge that was made without Halo PC's maps has not their weapons and
+vehicles: the multiplayer cartridge's choices) */
+#define HALO_PC_CHOICES (MAP_COUNT != xbox_map_count)
+#define WEAPON_SET_COUNT (HALO_PC_CHOICES ? (int)(sizeof(weapon_sets) / sizeof(weapon_sets[0])) : 2)
 #else
 #define WEAPON_SET_COUNT ((int)(sizeof(weapon_sets) / sizeof(weapon_sets[0])))
 #endif
@@ -1272,6 +1273,13 @@ static const int vehicle_choices[] = {N64_VEHICLES_MAP_DEFAULT,
 #endif
 	N64_VEHICLES_NONE};
 #define VEHICLE_CHOICE_COUNT ((int)(sizeof(vehicle_choices) / sizeof(vehicle_choices[0])))
+#ifdef HALO_N64_MAP_PACKS
+enum { ALL_VEHICLE_CHOICES = VEHICLE_CHOICE_COUNT };
+static const int halo_vehicle_choices[] = {N64_VEHICLES_MAP_DEFAULT, N64_VEHICLES_NONE};
+#define vehicle_choices (HALO_PC_CHOICES ? vehicle_choices : halo_vehicle_choices)
+#undef VEHICLE_CHOICE_COUNT
+#define VEHICLE_CHOICE_COUNT (HALO_PC_CHOICES ? ALL_VEHICLE_CHOICES : 2)
+#endif
 
 /* a vehicle set's place among this cartridge's choices (0 if it isn't one) */
 static int vehicle_choice(int set)

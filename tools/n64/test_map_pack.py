@@ -45,8 +45,8 @@ class MapPacks(unittest.TestCase):
         self.write("tex/one.list", b"#12\naa*\nbb\n")
         self.write("tex/two.list", b"bb+\ncc-\n")
         self.write("tex/ui.list", b"dd\n")
-        self.write("hud/one-ws-wide.list", b"ee=\n")
-        for f in ("tex/aa.sprite", "tex/bb.sprite", "tex/cc.sprite", "tex/dd.sprite", "hud/ee.sprite", "bots.dso"):
+        self.write("hud/one-ws-wide.list", b"#gauge 1 2\nee=\nff/30\n")
+        for f in ("tex/aa.sprite", "tex/bb.sprite", "tex/cc.sprite", "tex/dd.sprite", "hud/ee.sprite", "hud/ff.sprite", "bots.dso"):
             self.write(f, f.encode())
 
     def tearDown(self):
@@ -60,7 +60,7 @@ class MapPacks(unittest.TestCase):
         stays, packs, taken = map_pack.divide(self.root, [])
         self.assertEqual(stays, {"tex/bb.sprite", "tex/dd.sprite", "tex/ui.list", "bots.dso"})
         self.assertEqual(packs["one"], {"maps/one.map", "maps/one.anims", "levels/one-low.lvl", "tex/one.list",
-                                        "hud/one-ws-wide.list", "tex/aa.sprite", "hud/ee.sprite"})
+                                        "hud/one-ws-wide.list", "tex/aa.sprite", "hud/ee.sprite", "hud/ff.sprite"})
         self.assertIn("tex/cc.sprite", packs["two"])
         self.assertEqual(taken, {"one": {"tex/bb.sprite"}, "two": {"tex/bb.sprite"}})
         # one map alone: what the other one uses stays, too
