@@ -5,7 +5,8 @@
 #     tools/release/windows_tools.sh <output folder>
 #
 # <output folder>/tools       libdragon's tools and our own for Windows (tools/n64/build_windows_tools.sh)
-# <output folder>/ce-tools    invader-lite and ogg2wav for Windows (tools/n64/invader_lite/build.sh)
+# <output folder>/ce-tools    invader-lite and ogg2wav for Windows (tools/n64/invader_lite/build.sh): the
+#                             Custom Edition and PC Expansion cartridges' map conversion
 # <output folder>/invader     the files of Invader's source the package carries
 # <output folder>/online-kit  Halo 64 Link's kit
 #

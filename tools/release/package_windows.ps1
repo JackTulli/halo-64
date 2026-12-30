@@ -13,7 +13,7 @@ python -m pip install --disable-pip-version-check --only-binary :all: --require-
 if ($LASTEXITCODE) { throw "pip failed" }
 $sight = @(if ($Tables -and (Test-Path $Tables)) { "--sight-tables", $Tables })
 python tools/n64/package_rombuilder.py --out $Out --tools "$Tools/tools" --elf $Programs --invader "$Tools/invader" `
-	--custom-elf "$Programs/custom" --ce-tools "$Tools/ce-tools" --online-kit "$Tools/online-kit" @sight
+	--custom-elf "$Programs/custom" --pc-expansion-elf "$Programs/pc-expansion" --ce-tools "$Tools/ce-tools" --online-kit "$Tools/online-kit" @sight
 if ($LASTEXITCODE) { throw "package_rombuilder.py failed" }
 
 # its window opens, with this version in its title
