@@ -27,6 +27,9 @@ that swell, rise and cool from white through orange to dark red, and a
 little smoke that rises after it, each puff a billowy blob (made here, 32x32
 I8) coloured hot in its middle and cooler at its edge (the combiner mixes
 the two colours by the texel), all drawn like the particles.
+
+The Xbox maps' flamethrower has a fire at its flame's end, where Halo's
+explosion hurts (n64_flame_end).
 */
 
 #include <libdragon.h>
@@ -36,6 +39,7 @@ the two colours by the texel), all drawn like the particles.
 #include <string.h>
 
 #include "n64.h"
+#include "n64_burn.h"
 #include "n64_sniper_ribbon.h"
 #include "n64_fx_format.h"
 #include "n64_projectiles_module.h"
@@ -49,6 +53,15 @@ the two colours by the texel), all drawn like the particles.
 #define SPAWNS_PER_SECOND 300.f
 /* a particle's largest half-size in pixels, in a full-screen view */
 #define MAXIMUM_PIXELS 20.f
+/* the fires at flames' ends (n64_flame_end), drawn with the particles: this
+flag of struct drawn's */
+#define FLAME_END_FLAG 128
+/* the flame's picture is fire to FLAME_END_SEEN texels from its middle, and
+clear past FLAME_END_TEXELS (not drawn: a third of the pixels) */
+#define FLAME_END_SEEN 5.4f
+#define FLAME_END_TEXELS 6.5f
+/* (their MAXIMUM_PIXELS: a fire at the eye takes no more of the RDP's time) */
+#define FLAME_END_PIXELS 56.f
 #define SPAWN_BURST 64.f
 
 /* ---------- a shield's pop (SHIELD FLARE): its particles' own pictures
@@ -333,6 +346,42 @@ static void projectiles_module_start(void)
 static void make_fireball(void);
 static int enhanced_fx;
 static unsigned char flame_cell;
+
+/* ---------- the fire at a flame's end. An Xbox map's flame that hits nothing
+explodes 2.5 units from the gun, and hurts whoever is within
+FLAME_END_RADIUS of that place; the explosion has no picture of its own
+(weapons\flamethrower\effects\flame detonation: only the damage). 15 of
+them a second keep one fire a shooter there, that does not pulse with them
+(n64_burn.h) and is gone soon after the last. Visual only. */
+static struct n64_flame_ends flame_ends;
+/* (the players' edges wait for it too: n64_burn.c) */
+struct n64_burn_gate n64_burn_gate;
+
+/* a flame ended in the air: stream its shooter */
+void n64_flame_end(long stream, const float *position)
+{
+	n64_flame_ends_strike(&flame_ends, &n64_burn_gate, stream, position);
+}
+
+/* a frame of dt seconds of the game's, the gate's first, which goes by the
+frame's real ones (source/main/main.c). In a function of its own: every frame
+runs its caller, few run this */
+static __attribute__((noinline)) void flame_ends_update(float dt)
+{
+	extern float main_get_seconds_elapsed(void);
+
+	n64_burn_gate_step(&n64_burn_gate, dt, main_get_seconds_elapsed());
+	n64_flame_ends_step(&flame_ends, &n64_burn_gate, dt);
+}
+
+/* nothing burns, as at a map's start */
+static void burns_reset(void)
+{
+	flame_ends.count = 0;
+	n64_burn_gate_clear(&n64_burn_gate);
+	n64_burn_reset();
+}
+
 void n64_particles_set_enhanced(int on) { enhanced_fx = !!on; }
 int n64_particles_enhanced(void) { return enhanced_fx; }
 
@@ -377,6 +426,7 @@ void n64_particles_release(void)
 	memset(fx.particles, 0, sizeof(fx.particles));
 	fx.live = 0;
 	memset(fx.explosions, 0, sizeof(fx.explosions));
+	burns_reset();
 }
 
 /* a small hash: 0..1 */
@@ -524,6 +574,7 @@ __attribute__((cold)) void n64_particles_load(const char *map_name)
     fx_free();
     flame_cell = 0;
     memset(fx.particles, 0, sizeof(fx.particles)); fx.live = 0;
+    burns_reset();
     memset(fx.explosions, 0, sizeof(fx.explosions)); fx.paint_splash_budget = 4;
     if (!fx.fireball.buffer) make_fireball();
 
@@ -855,6 +906,9 @@ void n64_particles_update(float dt)
 		if (e->live && (e->age += n64_min_f(dt, 0.25f)) >= (e->paint ? .48f : SMOKE_START + SMOKE_TIME))
 			e->live = 0;
 	}
+	if (flame_ends.count || n64_burn_gate.wants || n64_burn_gate.apart > 0.f)
+		flame_ends_update(dt);
+	n64_burn_update(dt);
 	/* (a shield pop's pictures given back once no pop particle is left: below) */
 	if (!fx.live)
 		pop_pictures_release();
@@ -1368,15 +1422,74 @@ static void draw_pops(const struct n64_particle_view *view, float m22, float m32
 	}
 }
 
+/* a view's fires at the flames' ends, as draw_particles' particles: how many
+were put at d */
+static __attribute__((noinline)) int flame_ends_drawn(const struct n64_particle_view *view, struct drawn *d, float m22,
+	float m32)
+{
+	const struct drawn *first = d;
+	const int player = view->local_player & (FLAME_END_VIEWS - 1);
+	const float *eye = n64_flame_ends_eye(&flame_ends, player, view->eye);
+	/* (its pixels are a fraction of the picture's: FLAME_END_TEXELS) */
+	const float size = FLAME_END_RADIUS * (FLAME_END_TEXELS / FLAME_END_SEEN) * view->pixels_per_unit;
+	const float largest = FLAME_END_PIXELS * view->pixels_per_unit / 207.f;
+
+	for (int i = 0; i < flame_ends.count; i++)
+	{
+		struct n64_flame_end *end = &flame_ends.end[i];
+		float dx = end->place[0] - eye[0], dy = end->place[1] - eye[1], dz = end->place[2] - eye[2];
+		float x = dx * view->right[0] + dy * view->right[1] + dz * view->right[2];
+		float y = dx * view->up[0] + dy * view->up[1] + dz * view->up[2];
+		float z = dx * view->forward[0] + dy * view->forward[1] + dz * view->forward[2];
+		/* (also of one out of sight: the eye may be in it) */
+		float alpha = n64_flame_end_strength(end, &n64_burn_gate, player, sqrtf(dx * dx + dy * dy + dz * dz), view->z_least);
+		float scale, radius, depth;
+
+		if (z < view->z_least || (view->fog_end > 0.f && z > view->fog_end))
+			continue;
+		scale = 1.f / z;
+		x = view->center_x + x * view->x_scale * view->pixels_per_unit * scale;
+		y = view->center_y - y * view->pixels_per_unit * scale;
+		radius = n64_min_f(size * scale, largest);
+		if (radius < 0.4f || x + radius < view->x0 || x - radius > view->x1 || y + radius < view->y0 ||
+			y - radius > view->y1)
+			continue;
+		if (view->fog_end > 0.f && z > view->fog_start)
+			alpha *= 1.f - (z - view->fog_start) / (view->fog_end - view->fog_start);
+		alpha *= FLAME_END_STRENGTH;
+		if (alpha < 0.02f)
+			continue;
+		/* (a ball's front, not its middle: a floor or a wall that it touches
+		does not cut it in half) */
+		depth = (-m22 + m32 / n64_max_f(z - FLAME_END_RADIUS * 0.6f, view->z_least)) * 0.5f + 0.5f - view->depth_pull;
+		d->depth = (uint16_t)(n64_max_f(n64_min_f(depth, 1.f), 0.f) * 0x7FFF);
+		d->x0 = x - radius;
+		d->x1 = x + radius;
+		d->y0 = y - radius;
+		d->y1 = y + radius;
+		if (view->chunky)
+		{
+			d->x0 = view->x0 + (d->x0 - view->x0) * view->chunky_scale;
+			d->x1 = view->x0 + (d->x1 - view->x0) * view->chunky_scale;
+		}
+		d->z = z;
+		d->color = FLAME_END_COLOR | (uint32_t)(alpha * 255.f);
+		d->cell = flame_cell;
+		d->flags = N64_PARTICLE_FLAME | FLAME_END_FLAG;
+		d++;
+	}
+	return (int)(d - first);
+}
+
 static void draw_particles(const struct n64_particle_view *view)
 {
 	int popped = 0;
 
-	static struct drawn drawn[MAXIMUM_PARTICLES];
+	static struct drawn drawn[MAXIMUM_PARTICLES + FLAME_ENDS];
 	int count = 0;
 	float m22, m32, largest;
 
-	if (!fx.live || !fx.atlas.buffer)
+	if ((!fx.live && !flame_ends.count) || !fx.atlas.buffer)
 		return;
 	/* tiny3d's depth: OpenGL's projection, then (ndc / 2 + 1/2) x 0x7FFF */
 	m22 = (view->z_far + view->z_near) / (view->z_near - view->z_far);
@@ -1483,6 +1596,8 @@ static void draw_particles(const struct n64_particle_view *view)
 		d->flags = p->flags;
 		count++;
 	}
+	if (flame_ends.count && !view->first_person)
+		count += flame_ends_drawn(view, drawn + count, m22, m32);
 	if (!count)
 	{
 		if (popped)
@@ -1510,15 +1625,15 @@ static void draw_particles(const struct n64_particle_view *view)
 		struct drawn const *d = &drawn[i];
 		/* (one clean soft glow for every particle, in its own colour: Halo's
 		pictures at 16x16 were noise) */
-		int s = 0, t = 0;
-		int flame = !!(d->flags & N64_PARTICLE_FLAME);
+		int s = 0, t = 0, texels = CELL;
+		int flame = d->flags & (N64_PARTICLE_FLAME | FLAME_END_FLAG);
 		if (flame != last_flame)
 		{
 			rdpq_sync_pipe();
 			if (flame)
 			{
 				rdpq_mode_combiner(RDPQ_COMBINER1((PRIM, ENV, TEX0, ENV), (TEX0, 0, PRIM, 0)));
-				rdpq_set_env_color(RGBA32(200, 32, 0, 255));
+				rdpq_set_env_color(flame & FLAME_END_FLAG ? color_from_packed32(FLAME_END_RIM) : RGBA32(200, 32, 0, 255));
 			}
 			else rdpq_mode_combiner(RDPQ_COMBINER1((0, 0, 0, PRIM), (TEX0, 0, PRIM, 0)));
 			last_flame = flame;
@@ -1527,11 +1642,17 @@ static void draw_particles(const struct n64_particle_view *view)
 		{
 			s = (d->cell % ATLAS_COLUMNS) * CELL;
 			t = (d->cell / ATLAS_COLUMNS) * CELL;
+			if (d->flags & FLAME_END_FLAG)
+			{
+				s++;
+				t++;
+				texels = (int)(2.f * FLAME_END_TEXELS);
+			}
 		}
 
 		rdpq_set_prim_color(RGBA32(d->color >> 24, (d->color >> 16) & 0xFF, (d->color >> 8) & 0xFF, d->color & 0xFF));
 		rdpq_set_prim_depth_raw(d->depth, 0);
-		rdpq_texture_rectangle_scaled(TILE0, d->x0, d->y0, d->x1, d->y1, s, t, s + CELL, t + CELL);
+		rdpq_texture_rectangle_scaled(TILE0, d->x0, d->y0, d->x1, d->y1, s, t, s + texels, t + texels);
 	}
 	rdpq_mode_zoverride(false, 0.f, 0);
 	fx.drawn += count;

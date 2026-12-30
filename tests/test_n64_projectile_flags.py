@@ -34,6 +34,7 @@ enum { FALSE, TRUE, NONE = -1, TICKS_PER_SECOND = 30, UNSIGNED_SHORT_MAX = 65535
 #define NUMBEROF(a) ((int)(sizeof(a) / sizeof((a)[0])))
 #define VALID_INDEX(index, count) ((index) >= 0 && (index) < (count))
 #define DATUM_INDEX_TO_IDENTIFIER(index) (index)
+#define DATUM_INDEX_TO_ABSOLUTE_INDEX(index) ((index) & 0xFFFF)
 #define _real_epsilon 0.0001f
 #define _pi 3.1415927f
 #define match_assert(file, line, what) ((what) ? (void)0 : (printf("assertion: %s\n", #what), exit(3)))
@@ -201,6 +202,8 @@ struct sound_location { real_point3d position; real_vector3d forward, translatio
 /* (the N64's look of a projectile: not here) */
 static int n64_projectile_kind(int index) { return index % 3 + 1; }
 void n64_flame_trail(float const *position, float const *velocity) { (void)position, (void)velocity; }
+void n64_flame_end(long stream, float const *position) { (void)stream, (void)position; }
+void n64_unit_burns(long unit, int hurt) { (void)unit, (void)hurt; }
 void n64_sniper_ribbon(float const *from, float const *to) { (void)from, (void)to; }
 #define n64_projectile_moved(index, projectile, to) ((void)0)
 '''
@@ -469,6 +472,37 @@ class ProjectileFlagsTest(unittest.TestCase):
 
     def test_other_projectiles_are_the_same(self):
         self.same_without_the_flags(self.n64)
+
+    def test_a_flame_with_a_timer_gets_no_fire_at_its_end(self):
+        # (n64_flame_end: the Xbox maps' flame, which has none)
+        stand_in = 'void n64_flame_end(long stream, float const *position) { (void)stream, (void)position; }'
+        self.assertEqual(self.code.count(stand_in), 1)
+        code = '#define HALO_N64\n' + self.code.replace(stand_in, stand_in.replace('{ ', '{ exit(4); '))
+        kind = '{ return index % 3 + 1; }'
+        self.assertEqual(code.count(kind), 1)
+        code = code.replace(kind, '{ return 2; }')  # (every projectile a flame)
+        self.flames(self.made(code, 'fire'), FLAME, count=60)
+        condition = 'definition->projectile.timer_upper_bound == 0.0f &&\n\t\t\tn64_projectile_kind('
+        self.assertEqual(code.count(condition), 1)
+        fault = self.made(code.replace(condition, 'n64_projectile_kind('), 'fire-fault')
+        self.assertEqual(subprocess.run([str(fault), str(FLAME), 'stands', '0', '60'], capture_output=True).returncode, 4)
+
+    def test_a_flame_that_sticks_burns_whom_it_sticks_to(self):
+        # (n64_unit_burns: each tick, without a hurt; never one in flight)
+        stand_in = 'void n64_unit_burns(long unit, int hurt) { (void)unit, (void)hurt; }'
+        kind = '{ return index % 3 + 1; }'
+        condition = '			if (projectile->object.parent_object_index != NONE)\n				n64_unit_burns('
+        code = '#define HALO_N64\n' + self.code
+        for text in (stand_in, kind, condition):
+            self.assertEqual(code.count(text), 1)
+        code = code.replace(kind, '{ return 2; }').replace(stand_in, 'void n64_unit_burns(long unit, int hurt) '
+                                                           '{ exit(!hurt && unit != NONE && unit == stuck_to ? 5 : 6); }')
+
+        def ends(program, hit_at):
+            return subprocess.run([str(program), str(FLAME), 'stands', str(hit_at), '40'], capture_output=True).returncode
+        program, fault = self.made(code, 'sticks'), self.made(code.replace(condition, '				n64_unit_burns('), 'sticks-fault')
+        self.assertEqual((ends(program, 0), ends(program, 2)), (0, 5))
+        self.assertEqual(ends(fault, 0), 6)
 
     def test_the_original_code_does_not_read_the_flags(self):
         for who, hit_at in (('runs', 0), ('sits', 0), ('stands', 2)):

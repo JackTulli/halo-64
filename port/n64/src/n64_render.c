@@ -9395,6 +9395,11 @@ static void draw_particles(int first_person)
 	n64_particles_draw(&view);
 	/* (their mode and TMEM -- the whole of it, the palettes' half too --
 	are the models' no longer) */
+	n64_render_forget_modes();
+}
+
+void n64_render_forget_modes(void)
+{
 	current_model_mode = -1;
 	renderer.current_texture = -2;
 	current_color = 0xFFFFFFFF;
@@ -9433,6 +9438,13 @@ void n64_render_view_particles(void)
 	}
 	else if (renderer.first_person)
 		draw_particles(1);
+	/* (its player burns: the last of the 3D, under the HUD) */
+	if (renderer.view_count > 0)
+	{
+		short const *rect = renderer.rects[renderer.view_count - 1];
+
+		n64_burn_edge_draw(renderer.local_player, rect[0], rect[1], rect[2], rect[3]);
+	}
 }
 
 void n64_render_first_person_begin(void)
