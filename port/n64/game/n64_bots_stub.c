@@ -41,7 +41,7 @@ game without bots.
 
 /* the module's file (n64_module.c finds it room) */
 #define BOTS_MODULE "rom:/bots.dso"
-#define MAXIMUM_BOTS 15
+#define MAXIMUM_BOTS N64_MAXIMUM_BOTS
 
 /* (the module's, kept here from game to game) */
 struct n64_bot_gates n64_bot_gates;

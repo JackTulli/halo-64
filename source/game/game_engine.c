@@ -1749,10 +1749,17 @@ extern int n64_firefight_active(void);
 static struct
 {
 	struct n64_table *table;
+	long rows; /* the table's: as many as the game has players */
 	int kind; /* 0 none, 1 while the game ends, 2 after it */
 	long alpha_frame[MAXIMUM_LOCAL_PLAYERS];
 	real alpha[MAXIMUM_LOCAL_PLAYERS];
 } n64_table_globals;
+
+static long n64_table_bytes(
+	long rows)
+{
+	return offsetof(struct n64_table, rows) + rows * sizeof(struct n64_table_row);
+}
 
 static void n64_table_text(
 	char *out,
@@ -1840,17 +1847,18 @@ static long n64_table_signature(
 
 static void n64_table_build(
 	struct n64_table *table,
+	long rows, /* that it has room for */
 	boolean postgame)
 {
 	static long const headings[N64_TABLE_COLUMNS] = { 0x43, 0x44, -1, 0x45, 0x46, 0x47 };
-	struct postgame_statistic_entry entries[12];
+	struct postgame_statistic_entry entries[N64_TABLE_PLAYERS];
 	boolean teams = global_variant.universal_variant.teams, time = n64_table_time();
 	/* (Halo's engines copy their score heading and texts unbounded, into
 	Halo's own 256-character buffers) */
 	wchar_t text[256];
 	long count, k, c, generation = table->generation;
 
-	csmemset(table, 0, sizeof(*table));
+	csmemset(table, 0, n64_table_bytes(rows));
 	table->generation = generation + 1;
 	table->postgame = postgame;
 	/* (the teams' rows and totals need the engine's scores) */
@@ -1890,10 +1898,10 @@ static void n64_table_build(
 			n64_table_score(table->team_score[k], sizeof(table->team_score[k]), game_engine_get_team_score(team), time);
 		}
 	}
-	/* Halo's rows: the best 6 (12 after the game), the local players among
-	them; their places as Halo ranks them */
-	count = select_players_to_display(0, NONE, entries, postgame ? 12 : 6);
-	for (k = 0; k < count && k < N64_TABLE_PLAYERS; k++)
+	/* Halo's rows: the best 6, the local players among them, and after the
+	game every player (Halo's best 12); their places as Halo ranks them */
+	count = select_players_to_display(0, NONE, entries, postgame ? rows : MIN(rows, 6));
+	for (k = 0; k < count; k++)
 	{
 		long index = entries[k].values[0];
 		struct player_datum *player = player_get(index);
@@ -1919,7 +1927,7 @@ static void n64_table_build(
 			if (!postgame_statistic_get_rating(index, c, 0))
 				row->best |= 1 << (c == 1 ? N64_TABLE_SCORE : c + 1);
 	}
-	table->count = (int)MIN(count, N64_TABLE_PLAYERS);
+	table->count = (int)count;
 }
 
 void n64_game_engine_score_table(
@@ -1943,7 +1951,8 @@ void n64_game_engine_score_table(
 		return;
 	if (!n64_table_globals.table)
 	{
-		n64_table_globals.table = (struct n64_table *)malloc(sizeof(struct n64_table));
+		n64_table_globals.rows = MIN(player_data->actual_count, N64_TABLE_PLAYERS);
+		n64_table_globals.table = (struct n64_table *)malloc(n64_table_bytes(n64_table_globals.rows));
 		if (n64_table_globals.table)
 			n64_table_globals.table->generation = 0;
 	}
@@ -1955,7 +1964,7 @@ void n64_game_engine_score_table(
 	if (table == &stack_table || n64_table_globals.kind != (postgame ? 2 : 1) ||
 		table->signature != n64_table_signature())
 	{
-		n64_table_build(table, postgame);
+		n64_table_build(table, table == &stack_table ? N64_TABLE_PLAYERS : n64_table_globals.rows, postgame);
 		n64_table_globals.kind = postgame ? 2 : 1;
 	}
 	if (postgame)

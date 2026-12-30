@@ -1048,6 +1048,13 @@ void game_dispose_from_old_map(
 	game_engine_dispose_from_old_map();
 	scenario_dispose_from_old_map();
 	game_time_dispose_from_old_map();
+#ifdef HALO_N64
+	{
+		void n64_pill_caches_free(void);
+
+		n64_pill_caches_free();
+	}
+#endif
 	ui_widgets_close_all();
 	ui_widgets_safe_to_load(FALSE);
 	game_globals->active = FALSE;

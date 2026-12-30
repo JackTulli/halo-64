@@ -525,6 +525,8 @@ int n64_render_speed_known(void);
 <map>-low.lvl where there is one); FALSE if there is none */
 /* the game's local players (before its level loads: the model cache's tiers) */
 void n64_render_set_players(int count);
+/* a game of more than 12 players, before a frame's first object */
+void n64_render_many_players(void);
 int n64_render_load_level(const char *map_name, int low);
 /* the level loaded has a sight table: the batches that open air sees, by
 place (tools/n64/level_sight.py) */
@@ -1092,6 +1094,18 @@ enum n64_vehicle_selection
 	N64_VEHICLES_NONE = 4,
 	N64_VEHICLES_COUNT
 };
+
+/* the most bots beside so many players on the controllers: the menu's limit
+and the game's */
+#define N64_MAXIMUM_BOTS 15
+#define N64_GAME_PLAYERS 16 /* Halo's */
+
+static inline int n64_most_bots(int players)
+{
+	int most = N64_GAME_PLAYERS - (players > 1 ? players : 1);
+
+	return most < N64_MAXIMUM_BOTS ? most : N64_MAXIMUM_BOTS;
+}
 
 struct n64_menu_choice
 {

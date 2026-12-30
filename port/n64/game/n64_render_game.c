@@ -624,6 +624,8 @@ static void gather_frame_objects(
 	frame_object_count = 0;
 	frame_objects_frame = render.frame_index;
 	frame_objects_stale = 0;
+	if (player_data->actual_count > 12)
+		n64_render_many_players();
 	/* (OFF: one test, no flare looked up) */
 	int shield_flare = n64_render_shield_flare() != N64_SHIELD_FLARE_OFF;
 	object_iterator_new(&iterator, _object_mask_all, FLAG(_object_header_visible_bit));

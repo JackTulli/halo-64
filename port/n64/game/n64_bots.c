@@ -85,7 +85,7 @@ Firefight use too, and what lasts from game to game.
 
 /* ---------- constants */
 
-#define MAXIMUM_BOTS 15
+#define MAXIMUM_BOTS N64_MAXIMUM_BOTS
 #define MAXIMUM_BOT_GATES N64_BOT_GATES
 /* the most pathfinding surfaces one gate takes out (more: no gate, all
 given back); the search owner while the look tests one
@@ -933,7 +933,7 @@ static void bots_create_players(
 		/* (in a team game the team's colour, as the menu gives the players) */
 		network_player.primary_color_index = bots.teams ? (team ? 3 : 2) :
 			ghost_profile == N64_GHOST_CHAOTIC ? 6 : ghost_profile == N64_GHOST_KODE ? 12 : bot_colors[i];
-		/* (a machine holds four players: the bots on machines 1 to 3) */
+		/* (a machine holds four players: the bots on machines 1 to 4) */
 		network_player.machine_index = (char)(1 + i / 4);
 		network_player.controller_index = (char)(i % 4);
 		network_player.team_index = (char)team;

@@ -145,12 +145,20 @@ int main(void)
 				for (i = 0; i < scenario_data.vehicles.count; i++)
 					object_new_from_scenario((struct scenario_object_datum *)rows[i], &scenario_data.vehicle_palette);
 				object_globals->initial_placement = FALSE;
-				for (i = 1; i <= 12; i++)
+				int larger = 0;
+				for (i = 1; i <= 16; i++)
 				{
-					n64_choice.player_count = i < 4 ? i : 4, n64_choice.bots = i - n64_choice.player_count;
-					if (n64_game_object_memory_size(320 * 1024, 256 * 1024) > 256 * 1024) break;
+					/* (each player and bot counts, with one player on a controller and with up to four) */
+					int players = 0;
+					long size;
+					n64_choice.player_count = i & 1 ? i < 4 ? i : 4 : 1, n64_choice.bots = i - n64_choice.player_count;
+					size = n64_game_object_memory_size(320 * 1024, 256 * 1024);
+					sscanf(strstr(last_line, " items, ") ? strstr(last_line, " items, ") + 8 : "", "%d", &players);
+					if (players != i) printf("%d players and bots, counted: %s\n", i, last_line), exit(2);
+					if (size > 256 * 1024 && !larger) larger = i;
+					if (larger ? size != 320 * 1024 : size != 256 * 1024) printf("%d players and bots: %ld KB after the larger from %d\n", i, size / 1024, larger), exit(2);
 				}
-				printf("%s %d %d made %d counted %d larger from %d: %s\n", n64_map.name, k, set, vehicles_made, counted, i, last_line);
+				printf("%s %d %d made %d counted %d larger from %d: %s\n", n64_map.name, k, set, vehicles_made, counted, larger, last_line);
 			}
 	}
 	return 0;
@@ -175,6 +183,7 @@ def program(expansion=True):
     types = (ROOT / 'source/game/game_engine.h').read_text(encoding='latin-1')
     parts = ['#define HALO_N64\n', '#define HALO_N64_PC_EXPANSION\n' if expansion else '', PRELUDE, content,
              re.search(r'^enum n64_vehicle_selection\n\{.*?^\};\n', menu, re.M | re.S).group(),
+             re.search(r'^#define N64_MAXIMUM_BOTS .*?^\}\n', menu, re.M | re.S).group(),
              re.search(r'^enum game_engine_type\n\{.*?^\};\n', types, re.M | re.S).group(),
              function(game, 'long n64_game_vehicle_override('), function(engine, 'long game_engine_remap_vehicle('),
              function(engine, 'long game_engine_remap_object_definition(')]
@@ -238,6 +247,19 @@ class ObjectMemoryTests(unittest.TestCase):
             # (the random maps ask every question: with and without vehicles, in each game type but Oddball at its default)
             made = {tuple(line.split()[1:3]) for line in lines if ' made 0 ' not in line}
             self.assertEqual(made, {(str(kind), str(setting)) for kind in range(1, 6) for setting in (0, 1, 2, 3, 5)} - {('3', '0'), ('3', '1'), ('3', '5')})
+
+    def test_counts_every_player_and_bot(self):
+        # (16 are Halo's most; every map has the larger memory with more than 12, some of the random ones not before)
+        def first(code):
+            return {int(re.search(r' larger from (\d+): ', line)[1]) for line in run_c(code, self.maps)}
+        self.assertEqual(max(first(self.code)), 13)
+        self.assertGreater(len(first(self.code)), 3)
+        many = 'players > N64_OBJECT_MEMORY_MANY_PLAYERS || '
+        right = 'PIN(n64_choice.bots, 0, n64_most_bots(n64_choice.player_count))'
+        self.assertEqual((self.code.count(many), self.code.count(right)), (1, 1))
+        self.assertNotEqual(max(first(self.code.replace(many, ''))), 13)
+        with self.assertRaisesRegex(AssertionError, 'players and bots, counted'):
+            run_c(self.code.replace(right, 'PIN(n64_choice.bots, 0, 8)'), self.maps)
 
     def test_faults_are_found(self):
         for right, wrong in (

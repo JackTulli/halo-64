@@ -717,7 +717,12 @@ static real table_content(
 glyph and lowest packed), with 3 px of padding, then 1; while the game ends,
 then without the headings, then without the title too; after it, a team
 game, the teams grouped, then their totals on one line with A CONTINUE, then
-that without the headings; free for all, then without the headings. Then
+that without the headings; free for all, then without the headings; with
+more than 12 rows up to 2 px closer in each (the tallest glyph and the
+lowest rarely meet); after the game, not grouped, the window's own margin at
+the screen's edges is room too then: for the closest rows so far, with more
+than 12 for rows 3 px closer, and at last for those without the padding: so
+the headings stay with every HUD inset. Then
 across, for those rows: the most columns at the widest spacing that fit
 (while the game ends, then without the headings); then the text squeezed,
 not below 0.7; at last the name column cut to the room. Two texts on a line
@@ -737,7 +742,7 @@ static void table_layout(
 	rectangle2d w = render.camera.window_bounds, v = render.camera.viewport_bounds;
 	real hx = n64_render_layout_scale_x() * 2.f * n64_render_hud_squeeze();
 	int vu = n64_render_layout_scale_y() > 0.75f ? 2 : 1;
-	int inset = n64_hud_inset() * 2, asc, desc, cap, set_count, s, sp, step, i, lines, fit = 0, mode, modes, extra, pass;
+	int inset = n64_hud_inset() * 2, asc, desc, cap, set_count, s, sp, step, i, lines, fit = 0, mode, modes, extra, low, pass;
 	int squeezable;
 	int has_title = title && title[0];
 	real ux0, ux1, uy0, uy1, avail_w, avail_h, total = 0.f, content = 0.f, cx, x, gap = 0.f;
@@ -778,10 +783,17 @@ static void table_layout(
 			l->grouped = t->teams && mode == 0;
 			l->team_line = t->teams && mode >= 1;
 		}
-		for (pass = 0; pass < 2 && !fit; pass++)
+		for (pass = 0; pass < (t->postgame && !l->grouped ? 4 : 2) && !fit; pass++)
 		{
-			l->padv = (short)((pass ? 1 : 3) * vu);
-			for (extra = 3; extra >= 0 && !fit; extra--)
+			if (pass == 2)
+			{
+				uy0 = v.y0 <= 0 ? inset : uy0;
+				uy1 = v.y1 >= 480 ? 480 - inset : uy1;
+				avail_h = hud_y(uy1) - hud_y(uy0);
+			}
+			l->padv = (short)((pass == 0 ? 3 : pass < 3 ? 1 : 0) * vu);
+			low = t->count <= 12 ? 0 : pass < 2 ? -2 : -3;
+			for (extra = pass < 2 ? 3 : pass == 2 && low < 0 ? -2 : low; extra >= low && !fit; extra--)
 			{
 				l->pitch = (short)(cap + desc + extra);
 				lines = l->title + l->team_line + l->headings + t->count + (l->grouped ? 2 : 0);

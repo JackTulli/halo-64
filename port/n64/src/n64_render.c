@@ -628,11 +628,18 @@ nothing nearer for it. */
 #define MATRICES_PER_FRAME 640
 #define MATRICES_SHORT_HEAP 512
 #define SHORT_HEAP (768 * 1024)
+/* The same with more than 12 players and more than one view (4 players and 12
+bots wanted 1,046 on Rat Race, 806 on Prisoner; one view with 15 bots 604):
+blocks of this size for the map (n64_render_many_players), where the heap has
+MATRICES_MANY_SPARE beside them with the level loaded: most models are still
+to come. The usual blocks, up to 120 KB, lie idle meanwhile */
+#define MATRICES_MANY 1152
+#define MATRICES_MANY_SPARE (1024 * 1024)
 /* room in this frame's node matrices for count more, within a share of
 them (1: all): render_object, the stand-ins and the flare's shell all
 ask here and then take them (matrices_take); the room is
-renderer.matrix_room, which a short heap makes MATRICES_SHORT_HEAP, or the
-hills' for an object past the game's range */
+renderer.matrix_room (MATRICES_PER_FRAME, MATRICES_SHORT_HEAP on a short heap
+or MATRICES_MANY), or the hills' for an object past the game's range */
 #define MATRICES_FIT(count, share) (object_past_range ? horizon_matrices_fit(count, share) : \
 	renderer.matrix_count + (count) <= renderer.matrix_room / (share))
 #define FRAMES_IN_FLIGHT 3
@@ -884,6 +891,10 @@ static struct
 	color_t clear_color;
 	T3DMat4FP *matrices[FRAMES_IN_FLIGHT];
 	int matrix_count, matrix_room;
+	/* (in a game of more than 12 players the usual blocks and their room,
+	n64_render_many_players; whether that game asked) */
+	T3DMat4FP *matrices_usual[FRAMES_IN_FLIGHT];
+	int matrix_room_usual, matrices_many_asked;
 	/* between n64_render_frame_begin and n64_render_frame_end */
 	int frame_open;
 	/* the game's local players (n64_render_set_players) */
@@ -5421,12 +5432,62 @@ static __attribute__((cold)) void load_models(const char *map_name)
 	debugf("n64: %d models, %ld KB of tables\n", models.header->model_count, (long)header.vertices_offset / 1024);
 }
 
+static void forget_converted_matrices(void);
+static void forget_queued_draws(void);
+
+/* a game of more than 12 players, before a frame's first object: with more
+than one view bigger blocks of frame matrices, asked for once a level. The
+usual ones stay where they are: the RSP may still read them, and the next map
+has them again */
+__attribute__((cold)) void n64_render_many_players(void)
+{
+	T3DMat4FP *many[FRAMES_IN_FLIGHT];
+
+	if (renderer.matrices_many_asked || renderer.matrix_count || renderer.players < 2)
+		return;
+	renderer.matrices_many_asked = 1;
+	if (n64_heap_free() < sizeof(T3DMat4FP) * MATRICES_MANY * FRAMES_IN_FLIGHT + MATRICES_MANY_SPARE)
+		return;
+	for (int i = 0; i < FRAMES_IN_FLIGHT; i++)
+	{
+		many[i] = malloc_uncached(sizeof(T3DMat4FP) * MATRICES_MANY);
+		if (!many[i])
+		{
+			while (i-- > 0)
+				free_uncached(many[i]);
+			return;
+		}
+	}
+	memcpy(renderer.matrices_usual, renderer.matrices, sizeof(renderer.matrices));
+	memcpy(renderer.matrices, many, sizeof(renderer.matrices));
+	renderer.matrix_room_usual = renderer.matrix_room;
+	renderer.matrix_room = MATRICES_MANY;
+	debugf("n64: frame matrices: room for %d a frame, %lu KB free\n", MATRICES_MANY, n64_heap_free() / 1024);
+}
+
+/* the usual blocks again, between frames: with the level */
+static void matrices_many_free(void)
+{
+	renderer.matrices_many_asked = 0;
+	if (renderer.matrix_room != MATRICES_MANY)
+		return;
+	forget_queued_draws();
+	rspq_wait();
+	for (int i = 0; i < FRAMES_IN_FLIGHT; i++)
+		free_uncached(renderer.matrices[i]);
+	memcpy(renderer.matrices, renderer.matrices_usual, sizeof(renderer.matrices));
+	renderer.matrix_room = renderer.matrix_room_usual;
+	renderer.matrix_count = 0;
+	forget_converted_matrices();
+}
+
 #if MIST_ON_FEET
 static void mist_feet_free(void);
 #endif
 
 __attribute__((cold)) void n64_render_unload_level(void)
 {
+	matrices_many_free();
 	standin_unload();
 	space_sky_unload();
 	space.pending[0] = 0;
@@ -6195,12 +6256,10 @@ static void build_level_groups(void)
 	debugf("n64: level batches in %d groups\n", group_count);
 }
 
-static void forget_converted_matrices(void);
-static void forget_queued_draws(void);
-
 /* the game's local players, before its level loads (load_model's tiers) */
 void n64_render_set_players(int count)
 {
+	matrices_many_free();
 	/* (the free heap counted as with 640 a frame, whatever room the frames
 	have now: so the matrices' own size cannot change the request; other
 	changes in the free heap still can) */

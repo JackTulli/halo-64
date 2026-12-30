@@ -241,8 +241,9 @@ static void n64_game_start(
 	else
 	{
 		n64_firefight_stop();
-		/* (up to 8, whatever the players: each biped ~2.7 ms of a tick) */
-		n64_bots_begin(PIN(n64_choice.bots, 0, 8), n64_choice.bot_skill,
+		/* (as many as the menu offers: from 9 on, slow, each biped ~2.7 ms
+		of a tick) */
+		n64_bots_begin(PIN(n64_choice.bots, 0, n64_most_bots(n64_choice.player_count)), n64_choice.bot_skill,
 			n64_menu_game_teams(n64_choice.game_type));
 	}
 	player_spawn_count = (short)n64_choice.player_count;
@@ -300,7 +301,7 @@ void n64_game_setup(
 	n64_choice.player_count = n64_debug_text("debug_players", name, sizeof(name)) ? PIN(atoi(name), 1, 4) :
 		N64_TEST_PLAYER_COUNT;
 	/* (port.json flags "debug_bots=<n>", "debug_bot_skill=<0-3>") */
-	n64_choice.bots = n64_debug_text("debug_bots", name, sizeof(name)) ? PIN(atoi(name), 0, 15) : 0;
+	n64_choice.bots = n64_debug_text("debug_bots", name, sizeof(name)) ? PIN(atoi(name), 0, N64_MAXIMUM_BOTS) : 0;
 	n64_choice.bot_skill = n64_debug_text("debug_bot_skill", name, sizeof(name)) ? PIN(atoi(name), 0, 3) : 1;
 	/* (port.json flag "debug_game_type=<n>": the menu's game type) */
 	if (n64_debug_text("debug_game_type", name, sizeof(name)))
@@ -1820,6 +1821,11 @@ and 257 with 2 and 6.) */
 #define N64_OBJECT_MEMORY_ITEM 980
 #define N64_OBJECT_MEMORY_DEVICE 700
 #define N64_OBJECT_MEMORY_PLAYER (10 * 1024)
+/* With more players and bots than this a match takes `most`, whatever the count
+says. The bodies and weapons that a player sees stay, and they come in bursts:
+on Rat Race, with 4 players and 12 bots, the smaller memory was full (2.5 KB
+free) after three minutes, and a player's new body came late */
+#define N64_OBJECT_MEMORY_MANY_PLAYERS 12
 
 /* Whether a row of the map's vehicles makes a vehicle as the match starts: the
 questions of object_new_from_scenario and object_new (objects.c), asked of the
@@ -1855,7 +1861,7 @@ long n64_game_object_memory_size(
 	long least)
 {
 	struct scenario *scenario = global_scenario_get();
-	int const players = n64_choice.player_count + PIN(n64_choice.bots, 0, 8);
+	int const players = n64_choice.player_count + PIN(n64_choice.bots, 0, n64_most_bots(n64_choice.player_count));
 	long vehicles = 0, need, size, i;
 	char line[160];
 
@@ -1874,7 +1880,7 @@ long n64_game_object_memory_size(
 #ifdef HALO_N64_CUSTOM_MAPS
 	size = most;
 #else
-	size = !game_engine_running() || n64_choice.firefight || need > least ? most : least;
+	size = !game_engine_running() || n64_choice.firefight || players > N64_OBJECT_MEMORY_MANY_PLAYERS || need > least ? most : least;
 #endif
 	snprintf(line, sizeof(line), "n64: %ld KB of object memory (about %ld KB for %ld scenery, %ld vehicles, %ld items, %d players and bots)",
 		size / 1024, need / 1024, (long)(scenario->scenery.count + scenario->sound_scenery.count), vehicles,

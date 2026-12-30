@@ -33,7 +33,7 @@ it (n64_hud_game.c).
 #ifndef N64_SCORE_TABLE_H
 #define N64_SCORE_TABLE_H
 
-#define N64_TABLE_PLAYERS 12
+#define N64_TABLE_PLAYERS 16
 /* the views' layouts: the 4 players' views, and the one view after the game */
 #define N64_TABLE_VIEWS 5
 
@@ -81,8 +81,9 @@ struct n64_table
 	/* the teams, the winner first: name and total */
 	char team_name[2][12], team_score[2][12];
 	signed char team_index[2];
-	struct n64_table_row rows[N64_TABLE_PLAYERS];
 	struct n64_table_layout layouts[N64_TABLE_VIEWS];
+	/* (the last: on the heap only as many as the game has players) */
+	struct n64_table_row rows[N64_TABLE_PLAYERS];
 };
 
 /* the view's table, after its HUD (n64_render_game.c): the current view's

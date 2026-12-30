@@ -121,6 +121,10 @@ symbols in this file:
 #include "structures/cluster_partitions.h"
 #endif
 #include "units/bipeds.h"
+#ifdef HALO_N64
+#include "game/players.h"
+#include "../../port/n64/src/n64.h"
+#endif
 
 #undef REAL_MATH_EXTERNAL_POINT_FROM_LINE3D
 
@@ -1896,6 +1900,8 @@ long game_time_get(void);
 enum
 {
 	N64_PILL_CACHES = 12, /* four players and eight bots */
+	N64_PILL_CACHES_MORE = 4, /* and on the heap, in a game with more */
+	N64_PILL_CACHES_SPARE = 48 * 1024, /* the heap's bytes free, or the 12 do */
 	N64_PILL_CACHE_VERTICES = 48,
 	N64_PILL_CACHE_EDGES = 96,
 	N64_PILL_CACHE_SURFACES = 64,
@@ -1932,29 +1938,57 @@ struct n64_pill_cache
 };
 
 static struct n64_pill_cache n64_pill_caches[N64_PILL_CACHES];
+static struct n64_pill_cache *n64_pill_caches_more; /* NULL: none */
+static boolean n64_pill_caches_more_asked; /* (once a map) */
 static boolean n64_pill_caches_off;
 /* the last pill's features came from its list */
 static boolean n64_pill_listed;
 
-void n64_pill_caches_reset(
-	void)
+static void n64_pill_caches_empty(
+	struct n64_pill_cache *caches,
+	short count)
 {
 	short cache_index;
 
-	for (cache_index = 0; cache_index < N64_PILL_CACHES; cache_index++)
+	for (cache_index = 0; cache_index < count; cache_index++)
 	{
-		n64_pill_caches[cache_index].object_index = NONE;
-		n64_pill_caches[cache_index].last_used = LONG_MIN / 2;
-		n64_pill_caches[cache_index].retry_time = LONG_MIN / 2;
-		n64_pill_caches[cache_index].bsp = NULL;
-		n64_pill_caches[cache_index].margin = N64_PILL_CACHE_MARGIN;
+		caches[cache_index].object_index = NONE;
+		caches[cache_index].last_used = LONG_MIN / 2;
+		caches[cache_index].retry_time = LONG_MIN / 2;
+		caches[cache_index].bsp = NULL;
+		caches[cache_index].radius = 0.f;
+		caches[cache_index].margin = N64_PILL_CACHE_MARGIN;
 	}
+
+	return;
+}
+
+/* (game.c: with the map) */
+void n64_pill_caches_free(
+	void)
+{
+	if (n64_pill_caches_more)
+		free(n64_pill_caches_more);
+	n64_pill_caches_more = NULL;
+	n64_pill_caches_more_asked = FALSE;
+
+	return;
+}
+
+void n64_pill_caches_reset(
+	void)
+{
+	n64_pill_caches_free();
+	n64_pill_caches_empty(n64_pill_caches, N64_PILL_CACHES);
 	n64_pill_caches_off = n64_debug_flag("debug_no_pill_cache") != 0;
 
 	return;
 }
 
-/* the biped's list, or another not used this tick or the last one */
+/* the biped's list, or another not used this tick or the last one. With 16
+bipeds and 12 lists one question in ten found none and searched the level. So
+a game with more than 12 players takes four more lists, where the heap has
+room, when a biped first finds none of its own */
 static struct n64_pill_cache *n64_pill_cache_get(
 	long object_index,
 	long time)
@@ -1969,9 +2003,31 @@ static struct n64_pill_cache *n64_pill_cache_get(
 			return &n64_pill_caches[cache_index];
 		}
 	}
-	for (cache_index = 0; cache_index < N64_PILL_CACHES; cache_index++)
+	if (!n64_pill_caches_more_asked && player_data->actual_count > N64_PILL_CACHES)
 	{
-		struct n64_pill_cache *cache = &n64_pill_caches[cache_index];
+		unsigned long size = N64_PILL_CACHES_MORE * sizeof(struct n64_pill_cache);
+
+		n64_pill_caches_more_asked = TRUE;
+		if (n64_heap_has(size) && n64_heap_free() >= size + N64_PILL_CACHES_SPARE)
+			n64_pill_caches_more = (struct n64_pill_cache *)malloc(size);
+		if (n64_pill_caches_more)
+			n64_pill_caches_empty(n64_pill_caches_more, N64_PILL_CACHES_MORE);
+	}
+	if (n64_pill_caches_more)
+	{
+		for (cache_index = 0; cache_index < N64_PILL_CACHES_MORE; cache_index++)
+		{
+			if (n64_pill_caches_more[cache_index].object_index == object_index)
+			{
+				return &n64_pill_caches_more[cache_index];
+			}
+		}
+	}
+	for (cache_index = 0; cache_index < N64_PILL_CACHES + (n64_pill_caches_more ? N64_PILL_CACHES_MORE : 0);
+		cache_index++)
+	{
+		struct n64_pill_cache *cache = cache_index < N64_PILL_CACHES ? &n64_pill_caches[cache_index] :
+			&n64_pill_caches_more[cache_index - N64_PILL_CACHES];
 
 		/* (a time ahead of now is from before the game time went back) */
 		if ((cache->last_used < time - 1 || cache->last_used > time) &&
