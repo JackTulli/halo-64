@@ -1,16 +1,18 @@
 /*
 N64_WEAPON_DETAILS_STUB.C
 
-The displays that Halo draws on some weapons apart from their models -- of the
-assault, sniper and plasma rifles, the plasma pistol and the flamethrower --
-are a module, rom:/weapons.dso (n64_weapon_details.c). Here, the program's
-part: what the game has to draw in a view, and the module, loaded when a view
-first shows such a weapon in its player's hands, only into room the heap has
-besides the model cache's margin. When no view drew a display for a while, all
+The details that Halo draws on some weapons apart from their models -- the
+displays of the assault, sniper and plasma rifles, of the plasma pistol and the
+flamethrower, the glow of a charged one and of a thrown plasma grenade -- are a
+module, rom:/weapons.dso (n64_weapon_details.c). Here, the program's part: what
+the game has to draw in a view, and the module, loaded when a view first shows
+such a weapon in its player's hands, or a glow, only into room the heap has
+besides the model cache's margin. When no view drew a detail for a while, all
 of it is given back; and at once when anything else needs memory (a model that
 finds no room: first of all, n64_render.c model_give_way; the rest: with HUD
 STYLE ORIGINAL's text face, n64_hud_give_back_spare). While it is out nothing
-is drawn; the next display asks for it again, after a while (DETAILS_AWAY).
+is drawn but a plasma grenade's dot; the next detail asks for it again, after a
+while (DETAILS_AWAY).
 */
 
 #include <libdragon.h>
@@ -26,12 +28,12 @@ is drawn; the next display asks for it again, after a while (DETAILS_AWAY).
 /* (as the projectiles', n64_particles.c) */
 #define DETAILS_HEAP_FREE (96 * 1024)
 /* what it keeps of the heap, at most: its resident part, a display's data */
-#define DETAILS_ROOM (17 * 1024)
-/* the frames without a display after which the module is given back, and those
+#define DETAILS_ROOM (23 * 1024)
+/* the frames without a detail after which the module is given back, and those
 after a give-back or a refusal before it is asked for again */
 #define DETAILS_IDLE 300
 #define DETAILS_HOLD 120
-/* the milliseconds that a display stays away at least once a player saw it go:
+/* the milliseconds that a detail stays away at least once a player saw it go:
 twice as long with every time in a map, to 80 s, so that none comes and goes */
 #define DETAILS_AWAY 10000
 #define DETAILS_AWAY_TIMES 3
@@ -42,7 +44,7 @@ struct n64_weapon_display n64_weapon_display = {.model = -1};
 
 static const struct n64_weapon_details_entries *entry;
 static void *module;
-/* the last frame with a display in it, the last that drew one */
+/* the last frame with a detail in it, the last that drew one */
 static unsigned long drawn, shown, hold, back;
 static int gone, owed;
 /* the HUD's spare does not lie at the heap's end */
@@ -54,6 +56,9 @@ static int reads;
 /* the last models that n64_weapon_has_display was asked about (their index
 and 1), and whether they may have a display in this map */
 static struct { unsigned short model, display; } known[8];
+/* the view's glows, asked for as its objects are drawn */
+static struct n64_weapon_glow glows[N64_WEAPON_GLOWS];
+static int glow_count, star_count;
 
 SMALL int n64_weapon_details_give_back(void)
 {
@@ -125,9 +130,25 @@ SMALL int n64_weapon_has_display(int model, const char *name)
 	return known[k].display;
 }
 
+/* (one that is given back with the next view draws nothing more) */
+int n64_weapon_details_in(void)
+{
+	return module && !owed;
+}
+
+SMALL int n64_weapon_glow(const struct n64_weapon_glow *glow)
+{
+	if (glow_count == N64_WEAPON_GLOWS || (glow->color && star_count == N64_GRENADE_STARS))
+		return 0;
+	star_count += glow->color != 0;
+	glows[glow_count++] = *glow;
+	return n64_weapon_details_in();
+}
+
 SMALL void n64_weapon_details_draw(const struct n64_particle_view *view, unsigned long frame)
 {
-	int display = view->first_person && n64_weapon_display.model >= 0, made;
+	int display = view->first_person && n64_weapon_display.model >= 0;
+	int wanted = display || glow_count, made;
 	void *address;
 
 	if (owed)
@@ -135,9 +156,9 @@ SMALL void n64_weapon_details_draw(const struct n64_particle_view *view, unsigne
 	if (reading != frame)
 		reads = 1;
 	reading = frame;
-	if (display)
+	if (wanted)
 		drawn = frame;
-	if (!module && display && frame >= hold && (!gone || (long)(get_ticks_ms() - back) >= 0))
+	if (!module && wanted && frame >= hold && (!gone || (long)(get_ticks_ms() - back) >= 0))
 	{
 		reads = 0;
 		spare_out_of_the_way();
@@ -146,17 +167,23 @@ SMALL void n64_weapon_details_draw(const struct n64_particle_view *view, unsigne
 		hold = frame + DETAILS_HOLD;
 		shown = frame - DETAILS_DRAWN;
 	}
-	if (module && display)
+	if (module && wanted)
 	{
-		made = entry->display(view, &reads);
-		if (made > 0)
+		if (glow_count && entry->glows(view, glows, glow_count))
 			shown = frame;
-		/* (none in this map: not asked for again) */
-		else if (!made)
-			known[n64_weapon_display.model & 7].display = 0;
+		if (display)
+		{
+			made = entry->display(view, &reads);
+			if (made > 0)
+				shown = frame;
+			/* (none in this map: not asked for again) */
+			else if (!made)
+				known[n64_weapon_display.model & 7].display = 0;
+		}
 	}
 	else if (module && frame - drawn > DETAILS_IDLE)
 		n64_weapon_details_give_back();
 	if (view->first_person)
 		n64_weapon_display.model = -1;
+	glow_count = star_count = 0;
 }

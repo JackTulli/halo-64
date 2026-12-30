@@ -2098,6 +2098,12 @@ static void effect_generate_particles(
 	its own player's first-person view it does: n64_screen_cheat.c) */
 	boolean hidden = n64_screen_cheat_entry &&
 		n64_screen_cheat_entry->effect_hidden(effect->object_index, effect->owner_object_index);
+	/* (a thrown plasma grenade's: its star is drawn in their place. Their
+	random numbers are drawn all the same, so that whatever draws the next ones
+	gets those it got without the star: a dead player's camera is placed by
+	them, and a bot that no view shows is posed less often, so they reach the
+	game's state) */
+	boolean starred = n64_grenade_starred(effect->object_index);
 
 	if (effect->event_duration > 0.0f)
 		event_fraction = effect->event_time / effect->event_duration;
@@ -2360,7 +2366,8 @@ static void effect_generate_particles(
 
 					spawn.color |= (unsigned long)PIN(value, 0.f, 255.f) << (24 - 8 * c);
 				}
-				n64_particle_spawn(&spawn);
+				if (!starred || first_person)
+					n64_particle_spawn(&spawn);
 			}
 
 			instance = effect_location_get_next_instance(effect, &location_datum_index, camera_mode);

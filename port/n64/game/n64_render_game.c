@@ -32,7 +32,10 @@ renderer's (port/n64/src/n64_render.c).
 #include "units/units.h"
 #include "models/model_definitions.h"
 #include "items/weapon_definitions.h"
+#include "items/projectiles.h"
+#include "items/projectile_definitions.h"
 #include "tag_files/tag_groups.h"
+#include "cache/cache_files.h"
 #include "scenario/scenario.h"
 #include "game/game_globals.h"
 #include "scenario/scenario_definitions.h"
@@ -324,6 +327,15 @@ static struct
 	unsigned long color;
 } n64_dot_colors[N64_DOT_COLORS];
 
+/* the light of a charged plasma pistol in this map (charge_glow), or NONE */
+static long n64_charge_light = NONE;
+/* this map's plasma grenades (projectiles), and the colours of their stars
+(find_grenades) */
+#define MAXIMUM_GRENADES 4
+static struct { long definition_index; unsigned long color; } n64_grenades[MAXIMUM_GRENADES];
+static short n64_grenade_count;
+static __attribute__((noinline)) void find_grenades(void);
+
 void render_initialize_for_new_map(
 	void)
 {
@@ -357,6 +369,8 @@ void render_initialize_for_new_map(
 	n64_loading_step(0.67f);
 	n64_particles_load(n64_loaded_map_name());
 	n64_debug_starting_weapon();
+	n64_charge_light = tag_loaded('ligh', "weapons\\plasma rifle\\overcharge");
+	find_grenades();
 	n64_loading_step(N64_LOAD_SETUP_PROGRESS);
 	return;
 }
@@ -466,7 +480,10 @@ static struct __attribute__((aligned(16))) frame_object
 	where a view would have shown it) */
 	short hidden;
 	/* (it has widgets: a flag's cloth, widgets.c) */
-	short widgets;
+	signed char widgets;
+	/* a weapon's attachment that glows with its charge (charge_glow), a plasma
+	grenade's star (0), or NONE */
+	signed char glow;
 	/* drawn moved: its vehicle's motion this frame (n64_vehicle_smooth.c;
 	0: none) and its rule -- kept here, beside the n64_object, in room the
 	struct had spare */
@@ -477,6 +494,13 @@ static short frame_object_count;
 /* the frame's objects (a bit each) that are projectiles whose model had no
 room in the view drawn last: their dots (n64_projectile_dot_next) */
 static unsigned long frame_object_dots[MAXIMUM_FRAME_OBJECTS / 32];
+/* those of them that a star stands for, if its module is still in when they are
+drawn (grenade_star) */
+static unsigned long frame_object_lit[MAXIMUM_FRAME_OBJECTS / 32];
+/* this frame's plasma grenades, as bits too: a view's first look
+(n64_render_sift) goes by the models, and a grenade's star shows where its
+model is too far to be drawn */
+static unsigned long frame_object_stars[MAXIMUM_FRAME_OBJECTS / 32];
 static long frame_objects_frame = -1;
 /* (the frame's objects to gather again for its later views: the projectiles'
 module was given back while the frame's objects were drawn, so the models it
@@ -615,6 +639,105 @@ void n64_render_body_feet(
 	}
 }
 
+/* this map's plasma grenades, found with it. Known by what makes them --
+the fuse runs when it lies still, and it has a light and no contrail (a frag
+grenade's fuse runs from its first bounce) -- so a custom map's are found too,
+and drawn in their light's colour (its upper bound, 72 bytes into the tag, alpha
+first): blue where a map's is */
+static __attribute__((noinline)) void find_grenades(
+	void)
+{
+	struct tag_iterator iterator;
+	long index;
+
+	n64_grenade_count = 0;
+	tag_iterator_new(&iterator, PROJECTILE_DEFINITION_TAG);
+	while (n64_grenade_count < MAXIMUM_GRENADES && (index = tag_iterator_next(&iterator)) != NONE)
+	{
+		struct projectile_definition const *definition = projectile_definition_get(index);
+		struct tag_block const *attachments = &definition->object.attachments;
+		unsigned long color = 0;
+		short i;
+
+		/* (2: when at rest) */
+		for (i = 0; definition->projectile.detonation_timer_starts == 2 && i < attachments->count; i++)
+		{
+			struct tag_reference const *type = &TAG_BLOCK_GET_ELEMENT(attachments, i, struct object_attachment_definition)->type;
+
+			if (type->group_tag == 'cont')
+			{
+				color = 0;
+				break;
+			}
+			if (type->group_tag == 'ligh' && type->index != NONE)
+			{
+				real const *bound = (real const *)((char const *)tag_get('ligh', type->index) + 76);
+
+				color = n64_projectile_rgb(bound[0], bound[1], bound[2]);
+			}
+		}
+		if (color)
+		{
+			n64_grenades[n64_grenade_count].definition_index = index;
+			n64_grenades[n64_grenade_count++].color = color;
+		}
+	}
+}
+
+/* the colour of a plasma grenade's star; 0: the projectile is none */
+static unsigned long grenade_color(
+	long definition_index)
+{
+	short i;
+
+	for (i = 0; i < n64_grenade_count; i++)
+		if (n64_grenades[i].definition_index == definition_index)
+			return n64_grenades[i].color;
+	return 0;
+}
+
+/* the attachment of a weapon that glows with its charge -- the plasma pistol's
+overcharge, a light in Halo, whose flare n64_weapon_details.c draws -- while it
+charges, else NONE: *charge, the weapon's function it grows with */
+static short charge_glow(
+	struct object_datum const *weapon,
+	real *charge)
+{
+	struct object_definition const *definition;
+	short i;
+
+	if (n64_charge_light == NONE)
+		return NONE;
+	definition = object_definition_get(weapon->definition_index);
+	for (i = 0; i < definition->object.attachments.count; i++)
+	{
+		struct object_attachment_definition const *attachment = TAG_BLOCK_GET_ELEMENT(
+			&definition->object.attachments, i, struct object_attachment_definition);
+		short function = attachment->primary_scale_function_reference - 1;
+
+		if (attachment->type.index == n64_charge_light && function >= 0 && function < NUMBER_OF_OUTGOING_OBJECT_FUNCTIONS &&
+			(*charge = weapon->object.outgoing_function_values[function]) > 0.f)
+			return i;
+	}
+	return NONE;
+}
+
+/* the glow of a weapon or a projectile (frame_object.glow), the frame's next
+object. (The glows' functions stand by themselves: what is drawn each frame
+stays on its place in the instruction cache, port/n64/order) */
+static __attribute__((noinline)) signed char object_glow(
+	struct object_datum const *object)
+{
+	real charge;
+
+	if (object->object.type == _object_type_weapon)
+		return (signed char)charge_glow(object, &charge);
+	if (!grenade_color(object->definition_index))
+		return NONE;
+	frame_object_stars[frame_object_count >> 5] |= 1UL << (frame_object_count & 31);
+	return 0;
+}
+
 static void gather_frame_objects(
 	void)
 {
@@ -626,6 +749,7 @@ static void gather_frame_objects(
 	frame_objects_stale = 0;
 	if (player_data->actual_count > 12)
 		n64_render_many_players();
+	csmemset(frame_object_stars, 0, sizeof(frame_object_stars));
 	/* (OFF: one test, no flare looked up) */
 	int shield_flare = n64_render_shield_flare() != N64_SHIELD_FLARE_OFF;
 	object_iterator_new(&iterator, _object_mask_all, FLAG(_object_header_visible_bit));
@@ -657,6 +781,7 @@ static void gather_frame_objects(
 			iterator.index : object_get_ultimate_parent(iterator.index);
 		entry->cluster = object->object.location.cluster_index;
 		entry->widgets = object->object.first_widget_index != NONE;
+		entry->glow = TEST_FLAG(_object_mask_weapon | _object_mask_projectile, object->object.type) ? object_glow(object) : NONE;
 		n64->model_tag_index = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(definition->object.model.index);
 		entry->hidden = n64_screen_cheat && n64_screen_cheat_hidden_object(object);
 		/* (a hidden body whose shield was hit is gathered whole: every view
@@ -889,10 +1014,116 @@ static unsigned long n64_projectile_dot_color(
 
 	if (n64_dot_colors[slot].definition == definition_index)
 		return n64_dot_colors[slot].color;
-	color = n64_projectile_dot_color_find(definition_index);
+	/* (a plasma grenade's is its star's, which it stands in for) */
+	color = grenade_color(definition_index);
+	color = color ? color | N64_DOT_LARGE : n64_projectile_dot_color_find(definition_index);
 	n64_dot_colors[slot].definition = definition_index;
 	n64_dot_colors[slot].color = color;
 	return color;
+}
+
+__attribute__((noinline)) int n64_grenade_starred(
+	long object_index)
+{
+	struct object_datum const *object = object_index != NONE && n64_weapon_details_in() ?
+		object_try_and_get(object_index) : NULL;
+
+	return object && object->object.type == _object_type_projectile && grenade_color(object->definition_index);
+}
+
+/* (projectiles.c's _projectile_collided_once_bit, which is private there; a test
+compares them) */
+#define PROJECTILE_COLLIDED_ONCE_BIT 2
+
+/* a thrown plasma grenade's star in the view, where the grenade is drawn; while
+its module is out, a dot. Its fuse is Halo's detonation timer, from 0 to 1 in the two
+seconds after it came to rest or stuck to someone: the glow grows in the first
+quarter second and is turned anew each tick. Nothing of the game is changed */
+static void grenade_star(
+	struct frame_object const *entry)
+{
+	struct projectile_datum const *grenade = projectile_get(entry->object_index);
+	struct n64_weapon_glow star = {{entry->n64.center[0], entry->n64.center[1], entry->n64.center[2]}};
+	long parent = grenade->object.parent_object_index;
+	short i = (short)(entry - frame_objects);
+
+	star.color = grenade_color(grenade->definition_index);
+	if (grenade->projectile.detonation_timer > 0.f)
+	{
+		star.grown = PIN(grenade->projectile.detonation_timer /
+			(0.25f * TICKS_PER_SECOND * grenade->projectile.detonation_timer_delta), 0.f, 1.f);
+		/* (a part of a turn: the golden ratio's, so that no two ticks near
+		each other look alike) */
+		star.turn = (unsigned short)(game_time_get() * 40503 + DATUM_INDEX_TO_ABSOLUTE_INDEX(entry->object_index) * 9973);
+	}
+	/* (from its first touch of a floor, over which it rolls some ticks before
+	the fuse: projectiles.c's _projectile_collided_once_bit. On a body it is
+	not brought forward: it would shine through) */
+	star.lies = (grenade->projectile.detonation_timer > 0.f || TEST_FLAG(grenade->projectile.flags, PROJECTILE_COLLIDED_ONCE_BIT)) &&
+		(parent == NONE || object_get(parent)->object.type != _object_type_biped);
+	if (entry->motion)
+		n64_vehicle_smooth_point(entry->object_index, star.at);
+	/* (the star is there, or this dot: not the one of a model without room.
+	Which of the two shows when the dots are drawn: an object after this one may
+	need the memory that the star's module holds) */
+	n64_render_lowest_refused();
+	frame_object_dots[i >> 5] |= 1UL << (i & 31);
+	if (n64_weapon_glow(&star))
+		frame_object_lit[i >> 5] |= 1UL << (i & 31);
+}
+
+/* a charging weapon's glow in the view, at the marker its light hangs on: on
+the weapon in the world, or on the first-person one; motion, group: what the
+weapon is drawn moved by (n64_render_set_motion), or NULL */
+static __attribute__((noinline)) void weapon_glow(
+	long weapon_index,
+	short (*get_marker)(long, char const *, struct object_marker *, short),
+	struct n64_motion const *motion,
+	int group)
+{
+	struct object_datum *weapon = object_get(weapon_index);
+	struct object_marker marker;
+	real charge;
+	short attachment = charge_glow(weapon, &charge);
+
+	if (attachment != NONE && get_marker(weapon_index, TAG_BLOCK_GET_ELEMENT(
+		&object_definition_get(weapon->definition_index)->object.attachments, attachment,
+		struct object_attachment_definition)->marker_name, &marker, 1) > 0)
+	{
+		struct n64_weapon_glow glow = {{0}, charge};
+
+		if (motion)
+			n64_motion_point(motion, group, marker.matrix.position.n, marker.matrix.position.n);
+		memcpy(glow.at, marker.matrix.position.n, sizeof(glow.at));
+		n64_weapon_glow(&glow);
+	}
+}
+
+/* the frame's objects that may be in the view (n64_render_sift), and the
+grenades with a star whatever that says of their models (frame_object_stars) */
+static __attribute__((noinline)) void sift_objects(
+	unsigned long *kept)
+{
+	short i;
+
+	n64_render_sift(frame_objects[0].n64.center, sizeof(frame_objects[0]), frame_object_count, kept);
+	if (n64_grenade_count)
+		for (i = 0; i < (frame_object_count + 31) / 32; i++)
+			kept[i] |= frame_object_stars[i];
+}
+
+/* an object's glow in the view: a weapon's where the weapon was drawn; a
+grenade's star, which reaches past its model, also where that is too far to be
+drawn */
+static __attribute__((noinline)) void object_glow_for_view(
+	struct frame_object const *entry,
+	int drawn)
+{
+	if (entry->n64.lowest)
+		grenade_star(entry);
+	else if (drawn)
+		weapon_glow(entry->object_index, object_get_marker_by_name,
+			n64_vehicle_smooth_motion(entry->motion), entry->motion_group);
 }
 
 static void render_objects_for_view(
@@ -920,17 +1151,18 @@ static void render_objects_for_view(
 	if (frame_objects_frame != render.frame_index || frame_objects_stale)
 		gather_frame_objects();
 	for (i = 0; i < MAXIMUM_FRAME_OBJECTS / 32; i++)
-		frame_object_dots[i] = 0;
+		frame_object_dots[i] = frame_object_lit[i] = 0;
 	view_widget_object_count = 0;
 	/* (SCREEN CHEAT asks for its hidden bodies from the clusters alone) */
 	if (n64_screen_cheat)
 		csmemset(kept, 0xFF, sizeof(kept));
 	else
-		n64_render_sift(frame_objects[0].n64.center, sizeof(frame_objects[0]), frame_object_count, kept);
+		sift_objects(kept);
 	for (i = 0; i < frame_object_count; i++)
 	{
 		struct frame_object const *entry = &frame_objects[i];
 		short cluster;
+		int drawn;
 
 		if (!(kept[i >> 5] & (1UL << (i & 31))))
 		{
@@ -968,7 +1200,10 @@ static void render_objects_for_view(
 		}
 		if (entry->n64.flare)
 			n64_render_set_flare_color(shield_flare_color(entry->object_index));
-		if (draw_frame_object(entry, FALSE))
+		drawn = draw_frame_object(entry, FALSE);
+		if (entry->glow >= 0)
+			object_glow_for_view(entry, drawn);
+		if (drawn)
 		{
 			/* (one past the game's own range, before far hills, is drawn and no
 			more: the game goes on as without) */
@@ -1015,8 +1250,9 @@ static void render_widgets_for_view(
 }
 
 /* the view's dots, for n64_particles.c (n64.h): every projectile of this
-frame's objects whose model had no room in the view drawn last (32 objects
-a word: a word with none is passed at once) */
+frame's objects whose model had no room in the view drawn last, every plasma
+grenade while its star's module is out (32 objects a word: a word with none
+is passed at once) */
 int n64_projectile_dot_next(
 	int *cursor,
 	float position[3],
@@ -1031,11 +1267,13 @@ int n64_projectile_dot_next(
 
 		if (!frame_object_dots[i >> 5])
 			*cursor = (i | 31) + 1;
-		else if (frame_object_dots[i >> 5] & (1UL << (i & 31)))
+		else if (frame_object_dots[i >> 5] & ~(n64_weapon_details_in() ? frame_object_lit[i >> 5] : 0) & (1UL << (i & 31)))
 		{
 			position[0] = entry->n64.center[0];
 			position[1] = entry->n64.center[1];
 			position[2] = entry->n64.center[2];
+			if (entry->motion)
+				n64_vehicle_smooth_point(entry->object_index, position);
 			*color = n64_projectile_dot_color(object_get(entry->object_index)->definition_index);
 			return 1;
 		}
@@ -1069,7 +1307,7 @@ static boolean first_person_arms(
 
 /* the display on a player's own weapon just drawn, drawn after it
 (n64_weapon_details.c) as its shaders read the weapon's function values in
-Halo. (A function of its own: what is drawn each frame stays on its place in
+Halo, and its glow. (A function of its own: what is drawn each frame stays on its place in
 the instruction cache, port/n64/order) */
 static __attribute__((noinline)) void first_person_display(
 	struct n64_object const *n64,
@@ -1084,6 +1322,8 @@ static __attribute__((noinline)) void first_person_display(
 
 	/* (not in the view, or its model had no room) */
 	n64_render_first_person_model = -1;
+	if (weapon_index != NONE)
+		weapon_glow(weapon_index, first_person_weapon_get_marker_by_name, first_person_motion, N64_MOTION_RIDER);
 	if (!drawn || weapon_index == NONE || !n64_weapon_has_display(n64->model_tag_index, tag_get_name(model_index)))
 		return;
 	n64_weapon_display.model = n64->model_tag_index;

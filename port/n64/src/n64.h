@@ -899,6 +899,27 @@ extern struct n64_weapon_display
 } n64_weapon_display;
 /* whether a first-person model, by its name, may have one */
 int n64_weapon_has_display(int model, const char *name);
+/* a glow in the view that is drawn, at a place of the world: a charging
+weapon's, or a thrown plasma grenade's */
+struct n64_weapon_glow
+{
+	float at[3];
+	/* the weapon's charge, 0 to 1; the grenade's: 0 in flight, and on its fuse
+	(lying, or stuck to someone) how far its glow has grown, to 1 */
+	float grown;
+	/* the grenade's colour (0xRRGGBB); 0: a weapon's */
+	unsigned long color;
+	/* the grenade's: another number with each tick on its fuse (0 to 65535);
+	whether it lies on something that would cut its glow off */
+	unsigned short turn;
+	unsigned char lies;
+};
+/* 1: taken (a view holds N64_WEAPON_GLOWS) and the module that draws it is in */
+int n64_weapon_glow(const struct n64_weapon_glow *glow);
+int n64_weapon_details_in(void);
+/* whether an object is a grenade whose star the module draws, in place of its
+effects' particles (n64_render_game.c) */
+int n64_grenade_starred(long object_index);
 /* a view's, after its particles, the world's or the first-person ones */
 void n64_weapon_details_draw(const struct n64_particle_view *view, unsigned long frame);
 /* the module given back: before other memory is looked for (1 if it was in);
@@ -1039,7 +1060,9 @@ unsigned long n64_projectile_rgb(float red, float green, float blue);
 /* the view's dots, drawn in its world pass whatever the module and the
 setting: the next projectile from *cursor (0 first) whose model had no room
 in the view (n64_render_game.c, n64_render_lowest_refused), its place and
-its colour; 0: none left */
+its colour (N64_DOT_LARGE: a plasma grenade's, that stands in for its star:
+larger); 0: none left */
+#define N64_DOT_LARGE (1UL << 24)
 int n64_projectile_dot_next(int *cursor, float position[3], unsigned long *color);
 /* whether the last object drawn was a projectile's whose model had no room
 (n64_render.c; cleared by asking) */

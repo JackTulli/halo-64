@@ -1,5 +1,6 @@
-"""The displays on the first-person weapons (tools/n64/displays.py) and the
-glass they lie on (tools/n64/models.py lit_grey)"""
+"""The displays on the first-person weapons (tools/n64/displays.py), the glass
+they lie on (tools/n64/models.py lit_grey) and the glows (port/n64/src/
+n64_weapon_details.c)"""
 
 import itertools
 import math
@@ -685,7 +686,8 @@ class StubTests(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 struct n64_particle_view { int first_person; };
-""" + shown[shown.index("extern struct n64_weapon_display\n"):shown.index("} n64_weapon_display;\n")] + """} n64_weapon_display;
+""" + shown[shown.index("struct n64_weapon_glow\n"):shown.index("/* 1: taken (a view holds N64_WEAPON_GLOWS)")] + shown[
+            shown.index("extern struct n64_weapon_display\n"):shown.index("} n64_weapon_display;\n")] + """} n64_weapon_display;
 static unsigned long now, room = 1 << 20;
 static unsigned long spare, end = 1 << 20, there;
 static int recording, loads, frees, made = 1, whole;
@@ -708,8 +710,9 @@ static void *n64_module_load_end(const char *path, const char *name, unsigned lo
 """ + "".join(line + "\n" for line in header.splitlines()) + "".join(
             line + "\n" for line in source.splitlines() if not line.startswith("#include")) + """
 static int fake_display(const struct n64_particle_view *view, int *reads) { return made; }
+static int fake_glows(const struct n64_particle_view *view, const struct n64_weapon_glow *glows, int count) { return 1; }
 static void fake_end(int wait) { }
-static const struct n64_weapon_details_entries fake = {fake_display, fake_end};
+static const struct n64_weapon_details_entries fake = {fake_display, fake_glows, fake_end};
 static void *load(void **address)
 {
 	*address = (void *)&fake;
@@ -727,9 +730,11 @@ int main(void)
 		struct n64_particle_view world = {0}, own = {1};
 
 		/* so many frames with a display's weapon in the hands (h), with
-		another (o) */
-		for (; (what == 'h' || what == 'o') && value; value--, frame++, now += 33)
+		another (o), and a grenade's star besides (s) */
+		for (; (what == 'h' || what == 'o' || what == 's') && value; value--, frame++, now += 33)
 		{
+			if (what == 's')
+				printf("%d ", n64_weapon_glow(&(struct n64_weapon_glow){.color = 1}));
 			n64_weapon_details_draw(&world, frame);
 			if (what == 'h' && n64_weapon_has_display(7, "weapons\\\\plasma rifle\\\\fp\\\\fp"))
 				n64_weapon_display.model = 7;
@@ -738,11 +743,21 @@ int main(void)
 		if (what == 'r') room = value;
 		if (what == 'u') spare = there = value;
 		if (what == 'n') end = value;
+		/* a view's grenades (a), its charging weapons (w): how many it takes */
+		if (what == 'a' || what == 'w')
+		{
+			int before = glow_count;
+
+			while (value--)
+				n64_weapon_glow(&(struct n64_weapon_glow){.color = what == 'a'});
+			printf("%d ", glow_count - before);
+		}
 		if (what == 't') there = value;
 		if (what == 'b') printf("%lu %lu ", n64_weapon_details_bytes(), spare);
 		if (what == 'c') recording = value;
 		if (what == 'm') made = value;
 		if (what == 'e') n64_weapon_details_release();
+		if (what == 'i') printf("in %d ", n64_weapon_details_in());
 		if (what == 'g') printf("gave %d ", n64_weapon_details_give_back());
 		printf("%d %d\\n", loads, frees);
 	}
@@ -810,6 +825,18 @@ int main(void)
     def test_in_a_recording_with_the_next_view(self):
         self.assertEqual(self.run_stub("h 5 c 1 g 0 c 0 h 1 h 200"),
                          ["1 0", "1 0", "gave 0 1 0", "1 0", "1 1", "1 1"])
+        # (owed, it stands for no grenade's dot any more: 0 for the star too)
+        self.assertEqual(self.run_stub("h 5 i 0 c 1 g 0 i 0 a 1 c 0 s 1 i 0")[1::3], ["in 1 1 0", "in 0 1 0", "0 1 1"])
+
+    def test_a_glow_brings_the_module_too(self):
+        """a dot stands in for it while the module is out (0); the memory goes
+        300 frames after the last"""
+        self.assertEqual(self.run_stub("s 3 o 300 o 1 s 2"), ["0 1 1 1 0", "1 0", "1 1", "0 1 2 1"])
+
+    def test_sixteen_players_and_their_grenades(self):
+        """however many grenades a view has, each player's weapon keeps its glow"""
+        self.assertEqual([line.split()[0] for line in self.run_stub("a 40 w 16 o 1 w 16 a 40 o 1 a 3")],
+                         ["12", "16", "1", "16", "12", "1", "3"])
 
     def test_a_weapon_without_one_in_this_map(self):
         """not asked for again, so its memory goes; the next map asks anew"""
@@ -965,6 +992,163 @@ class GiveWayTests(unittest.TestCase):
         source = (ROOT / "source/interface/first_person_weapons.c").read_text(encoding="latin-1")
         tints = re.findall(r"n64_first_person_model_draw\((?!long)([^;]*)\);", source)
         self.assertEqual([tint.split(",")[-1].strip() for tint in tints].count("NULL"), 1, tints)
+
+
+class GlowTests(unittest.TestCase):
+    def setUp(self):
+        self.source = source = (ROOT / "port/n64/src/n64_weapon_details.c").read_text()
+        # (its texels each way, how far it reaches, what is taken off)
+        self.pictures = []
+        for name, width, part, taken in (("whole", 24, 1, 0.035), ("cut", 40, 0.76, 0.08), ("middle", 32, 11 / 24, 0.3)):
+            table = source.split("%s_star[%d * %d]" % (name, width, width))[1].split("};")[0]
+            star = [int(v, 16) for v in re.findall(r"0x(\w{2})\b", table)]
+            self.assertEqual(len(star), width * width)
+            self.pictures.append((star, width, part, taken))
+
+    def test_the_star(self):
+        """the program's pictures are what their comment says"""
+        for star, width, part, taken in self.pictures:
+            self.assertEqual(max(star), 255)
+            for at, texel in enumerate(star):
+                x, y = (at % width + 0.5) * 2 / width - 1, (at // width + 0.5) * 2 / width - 1
+                out = math.hypot(x, y)
+                # (nothing at the rim: no line where the picture ends)
+                if out > 0.985:
+                    self.assertEqual(texel, 0, (width, at % width, at // width))
+                    continue
+                r = math.hypot(x * part - 0.013, y * part + 0.028)
+                round_part = 0.49 * math.exp(-(r / 0.4) ** 4.5) + 0.45 * math.exp(-(r / 0.6) ** 2)
+                fade = min((0.985 - out) / 0.185, 1)
+                # (the rays only add to it, its rounded foot takes up to 0.08)
+                self.assertGreaterEqual(texel / 255 + 0.09, (round_part - taken) / (1 - taken) * fade * fade * (3 - 2 * fade),
+                                        (width, at % width, at // width))
+
+    def test_how_it_is_drawn(self):
+        """one byte a texel, each picture at its own width, the colour made
+        from the strength"""
+        self.assertIn("#define STAR_COLOR RDPQ_COMBINER1((TEX0, ENV, TEX0, PRIM), (TEX0, 0, PRIM, 0))\n", self.source)
+        self.assertRegex(self.source, r"\[STAR_LIGHT\] = \{STAR_COLOR, .*MODE_BLENDED\},")
+        self.assertEqual(re.findall(r"surface_make_linear\(\(void \*\)forms\[form\]\.picture, (\w+), ", self.source), ["FMT_I8"])
+        rows = self.source.split("forms[] =\n{")[1].split("};")[0]
+        rows = [(float(part) / float(whole or 1), int(width), picture) for part, whole, width, picture in
+                re.findall(r"\{([\d.]+)f(?: / ([\d.]+)f)?, (\d+), (\w+)\}", rows)]
+        self.assertEqual(rows, [(1, 24, "whole_star"), (0.76, 40, "cut_star"), (11 / 24, 32, "middle_star")])
+
+    def test_a_grenades_middle_is_larger(self):
+        """where only the middle is drawn: as much light as with its outer
+        part, over dark ground"""
+        self.assertIn("#define MIDDLE_LARGER 1.15f\n", self.source)
+        self.assertRegex(self.source, r"if \(form == MIDDLE_ALONE\)\s+across \*= MIDDLE_LARGER;")
+
+    def test_no_dark_ring(self):
+        """the pistol's colour at each strength, as the RDP counts: over a
+        bright ground one below the pale green would be a dark ring"""
+        found = re.search(r"less\[k\] = pale\[k\] \+ 255 - full - \(pale\[k\] > 192 \? \(pale\[k\] - 192\) \* (\d+) : "
+                          r"!glow->color\);", self.source)
+        less = [pale - ((pale - 192) * int(found[1]) if pale > 192 else 1) for pale in (0x59, 0xFF, 0x55)]
+        for prim, env in zip((0x59, 0xFF, 0x55), less):
+            sums = [((s - env) * s + (prim << 8) + 128) >> 8 for s in range(256)]
+            self.assertGreaterEqual(min(sums), prim - 17)
+            if prim < 0xFF:
+                # (white only where the star is strong: no larger than Halo's)
+                self.assertLess(sums[224], 220)
+            # (the RDP takes 256 to 383 for 255, and more for 0)
+            self.assertLessEqual(max(sums), 383)
+            self.assertGreaterEqual(sums[255], 254)
+
+    def test_a_grenades_first_touch(self):
+        """the renderer's number for the flag is the projectiles' own"""
+        own = (ROOT / "source/items/projectiles.c").read_text()
+        ours = (ROOT / "port/n64/game/n64_render_game.c").read_text()
+        self.assertEqual(re.search(r"_projectile_collided_once_bit = (\d+)", own)[1],
+            re.search(r"#define PROJECTILE_COLLIDED_ONCE_BIT (\d+)", ours)[1])
+
+    def test_a_grenades_light_does_not_flicker(self):
+        """what changes with each tick turns the star, and nothing else"""
+        self.assertEqual([line.strip() for line in self.source.splitlines() if "->turn" in line],
+                         ["fm_sincosf(glow->turn * (6.2831853f / 65536.f), &s, &c);"])
+
+    def test_a_turned_star_has_no_edge(self):
+        """a plasma grenade's star is turned with each tick, so any way out of
+        its middle may meet the edge of what is drawn: there each picture
+        holds no more than a step of the picture's 31"""
+        for star, width, part, taken in self.pictures:
+            for degree in range(360):
+                x = width / 2 - 0.5 + width / 2 * math.cos(math.radians(degree))
+                y = width / 2 - 0.5 + width / 2 * math.sin(math.radians(degree))
+                left, top = min(max(int(x), 0), width - 2), min(max(int(y), 0), width - 2)
+                s, t = min(max(x - left, 0), 1), min(max(y - top, 0), 1)
+                found = sum(star[(top + j) * width + left + i] * (s if i else 1 - s) * (t if j else 1 - t)
+                            for i in (0, 1) for j in (0, 1))
+                self.assertLessEqual(found, 255 / 31, (width, degree))
+
+
+class GrenadeStarTests(unittest.TestCase):
+    def test_a_view_keeps_it(self):
+        """a small grenade far away is left out by a view's first look, its
+        star is not"""
+        source = (ROOT / "port/n64/game/n64_render_game.c").read_text()
+        self.assertRegex(source, r"else\s+sift_objects\(kept\);")
+        self.assertRegex(source, r"n64_render_sift\(.*\);\s+if \(n64_grenade_count\)\s+for \(.*\)\s+"
+                         r"kept\[i\] \|= frame_object_stars\[i\];")
+
+    def test_its_dot_where_the_module_goes_in_the_same_view(self):
+        """asked for, a star has its dot all the same: an object drawn after
+        the grenade may take the module's memory"""
+        source = (ROOT / "port/n64/game/n64_render_game.c").read_text()
+        self.assertRegex(source, r"\tframe_object_dots\[i >> 5\] \|= 1UL << \(i & 31\);\s+if \(n64_weapon_glow\(&star\)\)\s+"
+                         r"frame_object_lit\[i >> 5\] \|= 1UL << \(i & 31\);")
+        self.assertIn("frame_object_dots[i] = frame_object_lit[i] = 0;", source)
+        start = source.index("int n64_projectile_dot_next(\n")
+        program = """
+#include <stdio.h>
+struct frame_object { long object_index; int motion; struct { float center[3]; } n64; };
+struct object { long definition_index; };
+static struct { int frame_index; } render;
+static struct frame_object frame_objects[96];
+static int frame_objects_frame, frame_object_count = 96, in;
+static unsigned long frame_object_dots[3] = {1UL << 3 | 1UL << 4, 0, 1UL << 31}, frame_object_lit[3] = {1UL << 4, 0, 1UL << 31};
+static int n64_weapon_details_in(void) { return in; }
+static void n64_vehicle_smooth_point(long index, float *at) { }
+static struct object *object_get(long index) { static struct object object; return &object; }
+static unsigned long n64_projectile_dot_color(long definition) { return 7; }
+""" + source[start:source.index("\n}\n", start) + 3] + """
+int main(void)
+{
+	for (in = 0; in < 2; in++)
+	{
+		int cursor = 0;
+		float at[3];
+		unsigned long color;
+
+		while (n64_projectile_dot_next(&cursor, at, &color))
+			printf("%d ", cursor - 1);
+		printf("\\n");
+	}
+	return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "dots"
+            path.with_suffix(".c").write_text(program)
+            subprocess.run([CC, "-std=gnu11", "-O1", "-w", "-o", str(path), str(path.with_suffix(".c"))], check=True)
+            out = subprocess.run([str(path)], check=True, capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual([line.split() for line in out], [["3", "4", "95"], ["3"]])
+
+    def test_its_particles_random_numbers_are_drawn(self):
+        # (whatever draws the next ones -- a dead player's camera, by which a
+        # bot is seen or not, posed often or not -- must get those it got
+        # without the star, or the game goes another way: the loop that draws
+        # them runs to its end, and only its last step asks for the star)
+        body = (ROOT / "source/effects/effects.c").read_text(encoding="latin-1")
+        body = body[body.index("static void effect_generate_particles(\n\tstruct effect_datum *effect)\n{"):]
+        body = body[:body.index("\n}\n")]
+        self.assertEqual([line.strip() for line in body.splitlines() if "starred" in line],
+                         ["boolean starred = n64_grenade_starred(effect->object_index);",
+                          "if (!starred || first_person)"])
+        last = body.index("if (!starred || first_person)")
+        self.assertRegex(body[last:], r"\Aif \(.*\)\s+n64_particle_spawn\(&spawn\);\s+}")
+        self.assertLess(body.rindex("get_global_local_random_seed_address()"), last)
 
 
 class GlassTests(unittest.TestCase):

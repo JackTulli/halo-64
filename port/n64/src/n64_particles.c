@@ -2341,9 +2341,10 @@ static void draw_sniper_ribbons(const struct n64_particle_view *view)
 
 /* this view's dots: a square of 2-4 pixels for each projectile whose model
 had no room in it (a grenade in flight, a rocket where memory is short), in
-its own colour, faded in the fog and depth-tested, whatever the module (it
-is given back where memory is short) and the setting (OFF too: the model's
-rule is not the setting's); then (the module's) its segments */
+its own colour, faded in the fog and depth-tested -- one of 3-6 for a plasma
+grenade while its star's module is out -- whatever the module (it is given
+back where memory is short) and the setting (OFF too: the model's rule is not
+the setting's); then (the module's) its segments */
 static void draw_projectiles(const struct n64_particle_view *view)
 {
 	float position[3], depth_a = 0.f, depth_b = 0.f, fog_per = 0.f;
@@ -2364,6 +2365,8 @@ static void draw_projectiles(const struct n64_particle_view *view)
 		x = view->center_x + (d[0] * view->right[0] + d[1] * view->right[1] + d[2] * view->right[2]) * view->x_scale * s;
 		y = view->center_y - (d[0] * view->up[0] + d[1] * view->up[1] + d[2] * view->up[2]) * s;
 		half = n64_min_f(n64_max_f(0.1f * s, 1.f), 2.f);
+		if (color & N64_DOT_LARGE)
+			half *= 1.5f;
 		if (!isfinite(x + y) || x + half < view->x0 || x - half >= view->x1 || y + half < view->y0 || y - half >= view->y1)
 			continue;
 		/* (the view's constants, at its first dot: tiny3d's depth as a - b / z
