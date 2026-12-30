@@ -416,17 +416,17 @@ static void burns_reset(void)
 }
 
 /* The fire of the PC version's flamethrower: each of its flames in flight (a
-projectile; Halo's own particle system is not drawn here) is one picture, drawn
-straight from where the flame is. A shot is two flames, a shot every 2.5 ticks,
-and a flame flies for 1.3 seconds: some thirty in the air for one player's gun.
+projectile; Halo's own particle system is not drawn here) is a picture where the
+flame is, with a trail (place_trails). A shot is two flames, a shot every 2.5
+ticks, and a flame flies for 1.3 seconds: some thirty in the air for one gun.
 As particles behind each flame they asked for three times the budget that all
-effects share: most were refused, the fire had gaps at the nozzle, and the
+effects share: most were refused, the fire broke off at the nozzle, and the
 other effects lost their share. (The Xbox maps' flame: n64_flame_trail.)
 Here: a list of the flames. A flame enters on its first tick (n64_flame) and
-its place is read from the game once a frame; gone, it fades out where it was
-(left, in 64ths of a second as its age) and gives its place to the list's
-last. With the list full a new flame takes the place of the one farthest gone.
-No heap */
+its place is read from the game once a frame; gone, it fades out where it ended
+(n64_flame_stops; left, in 64ths of a second as its age) and gives its place to
+the list's last. With the list full a new flame takes the place of the one
+farthest gone. No heap */
 #define FLAMES 160
 #define FLAME_FADE 10
 /* the 64ths that a flame grows, its radii in world units, and the 64ths until
@@ -435,14 +435,29 @@ it has cooled from yellow to orange */
 #define FLAME_SMALL 0.06f
 #define FLAME_LARGE 0.2f
 #define FLAME_COOLS 51
-/* the most pictures in a view: one, two, three or four players */
+/* the most flames in a view: one, two, three or four players; and the most
+pictures of them there, with those of their trails (place_trails): 112 a frame */
 #define FLAMES_DRAWN 40
+#define FLAME_PICTURES 80
 static const uint8_t flames_drawn[4] = {FLAMES_DRAWN, 28, 18, 18};
+static const uint8_t flame_pictures[4] = {FLAME_PICTURES, 56, 36, 28};
+/* a trail's length in ticks (at most), its pictures' distance in radii (what
+shows of a flame is about half its picture), and what the longest one's end has
+lost of the flame's size and of its strength */
+#define FLAME_TRAIL 6
+#define TRAIL_STEP 0.75f
+#define TRAIL_THINS 0.45f
+#define TRAIL_FADES 0.7f
+#define TRAIL_NEAR 2.f
 static struct flame
 {
 	float position[3];
-	int32_t projectile;
-	uint8_t age, left, in_the_air;
+	int32_t projectile, shooter;
+	uint8_t age, left, in_the_air; /* (2: it sticks to a body, since the last frame) */
+	/* the tick it entered, and how many ticks later its shooter's next shot did
+	(0: none yet, or more than FLAME_TRAIL, or no shooter) */
+	uint8_t tick, next;
+	int8_t way[3]; /* its velocity, 512ths of a unit a tick */
 } flames[FLAMES];
 static int flames_live;
 static uint8_t flames_clock; /* 64ths of a second: their swelling */
@@ -942,10 +957,18 @@ void n64_flame_trail(const float *position, const float *velocity)
 }
 
 /* a flame's first tick (projectile_update) */
-void n64_flame(long projectile_index, const float *position)
+void n64_flame(long projectile_index, const float *position, long shooter, long tick)
 {
 	struct flame *f = &flames[flames_live];
 
+	/* (the shot before it has its next one; those of nobody are not one stream) */
+	for (int i = 0; i < flames_live && shooter != -1; i++)
+	{
+		int later = (uint8_t)(tick - flames[i].tick);
+
+		if (flames[i].shooter == (int32_t)shooter && !flames[i].next && later <= FLAME_TRAIL)
+			flames[i].next = later;
+	}
 	if (flames_live < FLAMES)
 		flames_live++;
 	else
@@ -968,11 +991,40 @@ void n64_flame(long projectile_index, const float *position)
 	f->age = 0;
 	f->left = FLAME_FADE;
 	f->in_the_air = 1;
+	f->shooter = (int32_t)shooter;
+	f->tick = (uint8_t)tick;
+	f->next = 0;
+	memset(f->way, 0, sizeof(f->way));
+}
+
+/* a flame's way, and its age from the ticks it has flown. (Not from the frame's
+time: a slow frame has several ticks, and a flame may be born in the last. Its
+trail goes by the age, and must not reach behind the nozzle) */
+static void flame_flies(struct flame *f, const float *velocity, float ticks)
+{
+	for (int k = 0; k < 3; k++)
+		f->way[k] = (int8_t)n64_min_f(n64_max_f(velocity[k] * 512.f, -127.f), 127.f);
+	if (f->age < 255)
+		f->age = (uint8_t)n64_min_f(ticks * (64.f / 30.f), 255.f);
+}
+
+void n64_flame_stops(long projectile_index, const float *position, const float *velocity, long tick, float part, int stuck)
+{
+	for (int i = 0; i < flames_live; i++)
+		if (flames[i].projectile == (int32_t)projectile_index && flames[i].in_the_air == 1)
+		{
+			flames[i].in_the_air += !!stuck;
+			memcpy(flames[i].position, position, sizeof(flames[i].position));
+			flame_flies(&flames[i], velocity, (uint8_t)(tick - flames[i].tick) + part);
+			return;
+		}
 }
 
 /* (each frame, after its ticks) */
 static void flames_update(float dt)
 {
+	extern long game_time_get(void);
+	uint8_t now = (uint8_t)game_time_get();
 	int step = (int)(n64_min_f(dt, 1.f) * 64.f + 0.5f);
 
 	flames_clock += step;
@@ -980,23 +1032,29 @@ static void flames_update(float dt)
 	{
 		struct flame *f = &flames[i];
 		float velocity[3];
+		int gone = step;
 
-		if (f->in_the_air && n64_flame_place(f->projectile, f->position, velocity))
+		if (f->in_the_air == 1 && n64_flame_place(f->projectile, f->position, velocity))
 		{
+			float back;
+
+			flame_flies(f, velocity, (uint8_t)(now - f->tick));
 			/* (the second of a shot's two, by its number, is drawn half the way
 			back to the next shot's: so the stream has no beads) */
-			float back = f->projectile & 0x10000 ? n64_min_f(f->age * (30.f / 64.f), 1.25f) : 0.f;
-
+			back = f->projectile & 0x10000 ? n64_min_f(f->age * (30.f / 64.f), 1.25f) : 0.f;
 			for (int k = 0; k < 3; k++)
 				f->position[k] -= velocity[k] * back;
-			f->age = f->age + step < 255 ? f->age + step : 255;
 			i++;
 			continue;
 		}
+		/* (from its end on, that may be in the frame's last tick; an old one, whose
+		age has stopped counting, from the next frame on) */
+		if (f->in_the_air)
+			gone = f->age == 255 ? 0 : n64_max_f(n64_min_f((uint8_t)(now - f->tick) * (64.f / 30.f) - f->age, step), 0.f);
 		f->in_the_air = 0;
-		if (f->left > step)
+		if (f->left > gone)
 		{
-			f->left -= step;
+			f->left -= gone;
 			i++;
 		}
 		else if (i < --flames_live)
@@ -1101,6 +1159,13 @@ struct drawn
 	uint8_t flags;
 };
 
+/* a flame in the view: from the eye, its picture's size and strength */
+struct placed_flame
+{
+	struct flame const *flame;
+	float at[3], radius, alpha;
+};
+
 /* a particle's or a flame's rectangle, its centre (x, y, z) in the camera's
 space, and its depth; 0 where it is not in the view (too near, in the fog, too
 small, past the edges) */
@@ -1142,6 +1207,77 @@ static inline int place_drawn(struct drawn *d, const struct n64_particle_view *v
 	return 1;
 }
 
+/* The flames' trails, after their own pictures in drawn: more pictures back
+along each flame's way, as far as the next one behind it, or FLAME_TRAIL ticks,
+but not behind the nozzle; smaller and fainter towards the end. Their distance
+goes by the flame's size in the view: none where the pictures meet anyway (a
+stream seen along its way, or wide far from the nozzle). With more of them than
+the view has places all trails are shorter. A trail grows from nothing, and its
+last picture comes and goes by its strength: nothing jumps */
+static int place_trails(struct drawn *drawn, const struct placed_flame *placed, int count, int most,
+	const struct n64_particle_view *view, float m22, float m32, float largest)
+{
+	struct { float way[3], length, old, part; } trails[FLAMES_DRAWN];
+	int flames_count = count;
+	float wanted = 0.f, share;
+
+	for (int i = 0; i < flames_count; i++)
+	{
+		struct flame const *f = placed[i].flame;
+		float const *at = placed[i].at;
+		float ticks = n64_min_f(f->next ? f->next : FLAME_TRAIL, f->age * (30.f / 64.f)), x, y, z, wx = 0.f, wy = 0.f, wz = 0.f, scale, radius;
+
+		/* (a shot is two flames, the second drawn half a shot behind) */
+		if (f->projectile & 0x10000)
+			ticks -= 1.25f;
+		trails[i].length = trails[i].part = 0.f;
+		if (ticks <= 0.f)
+			continue;
+		x = y = z = 0.f;
+		for (int k = 0; k < 3; k++)
+		{
+			float way = trails[i].way[k] = f->way[k] * (-1.f / 512.f) * ticks;
+
+			x += at[k] * view->right[k], y += at[k] * view->up[k], z += at[k] * view->forward[k];
+			wx += way * view->right[k], wy += way * view->up[k], wz += way * view->forward[k];
+		}
+		/* (in the view's pixels, the trail's end no nearer than its least) */
+		scale = view->pixels_per_unit / (z * n64_max_f(z + wz, view->z_least));
+		wx = (wx * z - x * wz) * view->x_scale * scale;
+		wy = (wy * z - y * wz) * scale;
+		/* (near the eye, where a flame's picture is at its largest, shorter and
+		then none: many pixels, and nothing more to see) */
+		radius = placed[i].radius * view->pixels_per_unit / z;
+		trails[i].part = n64_max_f(n64_min_f(TRAIL_NEAR - radius / largest, 1.f), 0.f);
+		trails[i].length = sqrtf(wx * wx + wy * wy) / n64_min_f(radius, largest) * trails[i].part;
+		trails[i].old = ticks * (1.f / FLAME_TRAIL);
+		wanted += n64_max_f(trails[i].length - 0.5f, 0.f) * (1.2f / TRAIL_STEP);
+	}
+	share = wanted > most - count ? (most - count) / wanted : 1.f;
+	for (int i = 0; i < flames_count; i++)
+	{
+		float length = trails[i].length * share, part = trails[i].part * share, radius = 1.f, from = 0.f;
+
+		/* (all in the flame's radii) */
+		while (count < most && (from += TRAIL_STEP * radius) < length - 0.5f)
+		{
+			float along = from / length, strength = n64_min_f((length - 0.5f - from) * 2.f, 1.f), old = along * part * trails[i].old;
+			float dx = placed[i].at[0] + trails[i].way[0] * along * part, dy = placed[i].at[1] + trails[i].way[1] * along * part,
+				dz = placed[i].at[2] + trails[i].way[2] * along * part;
+
+			radius = 1.f - TRAIL_THINS * old;
+			if (!place_drawn(&drawn[count], view, dx * view->right[0] + dy * view->right[1] + dz * view->right[2],
+				dx * view->up[0] + dy * view->up[1] + dz * view->up[2],
+				dx * view->forward[0] + dy * view->forward[1] + dz * view->forward[2], placed[i].radius * radius, m22, m32, largest))
+				continue;
+			drawn[count].color = (drawn[i].color & 0xFFFFFF00) | (uint32_t)(placed[i].alpha * strength * (1.f - TRAIL_FADES * old));
+			drawn[count].cell = flame_cell;
+			drawn[count++].flags = N64_PARTICLE_FLAME;
+		}
+	}
+	return count;
+}
+
 /* the flames' pictures in this view, into drawn; how many. Up to the view's
 most: the young ones first (the streams from the nozzles; the nearest, where
 they are more than that), then of the older ones the same each frame, by their
@@ -1149,7 +1285,8 @@ numbers */
 static int place_flames(struct drawn *drawn, const struct n64_particle_view *view, float m22, float m32,
 	float largest)
 {
-	int count = 0, most = flames_drawn[projectile_views > 4 ? 3 : projectile_views - 1];
+	static struct placed_flame placed[FLAMES_DRAWN];
+	int count = 0, views = projectile_views > 4 ? 3 : projectile_views - 1, most = flames_drawn[views];
 
 	for (int pass = -1; pass < 4 && count < most; pass++)
 	{
@@ -1199,9 +1336,10 @@ static int place_flames(struct drawn *drawn, const struct n64_particle_view *vie
 			d.cell = flame_cell;
 			d.flags = N64_PARTICLE_FLAME;
 			drawn[at] = d;
+			placed[at] = (struct placed_flame){f, {dx, dy, dz}, radius, alpha};
 		}
 	}
-	return count;
+	return place_trails(drawn, placed, count, flame_pictures[views], view, m22, m32, largest);
 }
 
 static int compare_drawn(const void *a, const void *b)
@@ -1745,7 +1883,7 @@ static void draw_particles(const struct n64_particle_view *view)
 {
 	int popped = 0;
 
-	static struct drawn drawn[MAXIMUM_PARTICLES + (N64_PC_FLAMES ? FLAMES_DRAWN : 0) + FLAME_ENDS];
+	static struct drawn drawn[MAXIMUM_PARTICLES + (N64_PC_FLAMES ? FLAME_PICTURES : 0) + FLAME_ENDS];
 	int count = 0;
 	float m22, m32, largest;
 

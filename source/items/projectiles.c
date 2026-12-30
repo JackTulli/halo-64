@@ -684,6 +684,10 @@ boolean projectile_new(
 
 	projectile = projectile_runtime_get(projectile_index);
 	definition = projectile_definition_get(projectile->definition_index);
+#ifdef HALO_N64
+	/* (a flame's number comes again after 32,768 objects: this one is new) */
+	if (N64_PC_FLAMES) n64_flame_of[projectile_index & (N64_FLAME_OBJECTS - 1)] = 0;
+#endif
 
 	SET_FLAG(projectile->object.flags, _object_dynamic_lighting_recompute_bit, TRUE);
 	projectile->projectile.flags = FLAG(_projectile_tracer_bit);
@@ -863,7 +867,8 @@ static __attribute__((noinline)) void n64_flame_tick(
 		n64_flame_trail((const float *)&projectile->object.position,
 			(const float *)&projectile->object.translational_velocity);
 	else if (n64_flame_of[projectile_index & (N64_FLAME_OBJECTS - 1)] != (unsigned short)(projectile_index >> 16))
-		n64_flame(projectile_index, (const float *)&projectile->object.position);
+		n64_flame(projectile_index, (const float *)&projectile->object.position,
+			projectile->object.owner_object_index, game_time_get());
 	/* (it sticks to somebody: they burn until it goes out) */
 	if (projectile->object.parent_object_index != NONE)
 		n64_unit_burns(projectile->object.parent_object_index, FALSE);
@@ -884,6 +889,8 @@ boolean projectile_update(
 	/* (its look, n64_projectile_moved: not the sniper round's or the
 	flamethrower's, which have their own) */
 	boolean n64_look;
+	/* (the PC version's flame, or an Xbox map's in a program that can have both) */
+	boolean n64_fire = FALSE;
 	extern void n64_sniper_ribbon(const float *, const float *);
 #endif
 
@@ -898,6 +905,7 @@ boolean projectile_update(
 		if (kind == 2)
 		{
 			n64_look = FALSE;
+			n64_fire = N64_PC_FLAMES;
 			n64_flame_tick(projectile_index, projectile, definition);
 		}
 	}
@@ -1180,6 +1188,12 @@ boolean projectile_update(
 				&new_position,
 				&new_velocity,
 				time_remaining);
+#ifdef HALO_N64
+			/* (the handler has taken its velocity and, stuck to a body, its place in the
+			world: average_velocity is this tick's from before the strike) */
+			if (n64_fire) n64_flame_stops(projectile_index, (const float *)&collision.point, (const float *)&average_velocity,
+				game_time_get(), 1.0f - time_remaining, projectile->object.parent_object_index != NONE);
+#endif
 			collision_count++;
 			ai_handle_spatial_effect(
 				projectile_index,
@@ -1347,6 +1361,12 @@ boolean projectile_update(
 		/* the detonated projectile is deleted below */
 
 	case _projectile_action_disappear:
+#ifdef HALO_N64
+		/* (its time is up in the air: what it struck this tick came above) */
+		if (n64_fire && collision_count == 0 && projectile->object.parent_object_index == NONE)
+			n64_flame_stops(projectile_index, (const float *)&projectile->object.position,
+				(const float *)&projectile->object.translational_velocity, game_time_get(), 1.0f - time_remaining, FALSE);
+#endif
 		object_delete(projectile_index);
 		break;
 	}
