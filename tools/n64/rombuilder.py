@@ -66,9 +66,11 @@ CARTRIDGES = {
     # (Halo 64 Online: the multiplayer cartridge's files, its own program)
     "online": {"rom": "halo-online.z64", "elf": "online"},
 }
-# what a conversion costs, roughly (the progress bar's shares)
-WEIGHTS = {"map": 10, "campaign map": 60, "ce map": 20, "pc maps": 40, "compress": 1, "ui": 6, "music": 4, "sounds": 2, "pack": 2,
-           "rom": 1, "online kit": 3}
+# what a conversion costs, roughly (the progress bar's shares). The disc's copy
+# is quick beside a map: the window reckons the time left from the shares done
+# once they are a twentieth (rombuilder_gui.py clock_text), so it stays below
+WEIGHTS = {"disc": 2, "map": 10, "campaign map": 60, "ce map": 20, "pc maps": 40, "compress": 1, "ui": 6, "music": 4,
+           "sounds": 2, "pack": 2, "rom": 1, "online kit": 3}
 # Halo 64 Online's folder for a PC with a SummerCart64, beside the ROMs
 ONLINE_FOLDER = "Halo64Online"
 # the most Custom Edition maps a cartridge takes (n64_menu.c CUSTOM_MAP_LIMIT)
@@ -637,7 +639,7 @@ class RomBuilder:
         if "online" in self.cartridges:
             self.total += WEIGHTS["online kit"]
         if self.source.disc:
-            self.total += 10
+            self.total += WEIGHTS["disc"]
         self.log(f"{self.source.describe()}; {self.jobs} conversion(s) at a time; work folder {self.work}")
         if not self.font:
             self.log("(no Halo.ttf font installed: the menu's logo is drawn without its 64)")
@@ -707,7 +709,7 @@ class RomBuilder:
                 # map is read without it)
                 gc.collect()
         if self.source.disc:
-            self.step(10, "Maps copied from the disc")
+            self.step(WEIGHTS["disc"], "Maps copied from the disc")
         return maps
 
     def prepare_pc(self, maps):

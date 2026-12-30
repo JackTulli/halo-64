@@ -20,11 +20,12 @@ SHARED = (("tex", ".sprite", "tex/{map}.list"), ("hud", ".sprite", "hud/{map}.li
 
 
 def remove_other_maps(root, maps):
-    """the files of the tree's maps (maps/<map>.map) that are not among these:
+    """the files of the tree's maps (maps/<map>.map, or of a build that was
+    stopped only fx/<map>.fx, which fx_pool.py counts) that are not among these:
     <map>.* and <map>-<kind>.* in each folder. An earlier build's, or a map the
     ROM Builder leaves out of a cartridge that would be too large; the program
     of the PC maps' cartridge would list them (n64_menu.c cartridge_maps)"""
-    others = {path.stem for path in (root / "maps").glob("*.map")} - set(maps)
+    others = {path.stem for path in (*(root / "maps").glob("*.map"), *(root / "fx").glob("*.fx"))} - set(maps)
     for path in [path for path in root.rglob("*") if path.is_file()] if others else ():
         if path.name.split(".")[0].split("-")[0] in others:
             path.unlink()

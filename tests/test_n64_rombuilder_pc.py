@@ -1,4 +1,5 @@
 """Installer contracts exercised without invoking content converters or ROM tools."""
+import io
 import gc
 import json
 from pathlib import Path
@@ -259,6 +260,18 @@ class BuilderTests(unittest.TestCase):
                          ["Stock11", "Stock10"])
         self.assertLessEqual(max(fractions), 1.0)
         self.assertEqual(list(builder.output.glob("*.tmp")), [])
+
+    def test_what_a_stopped_build_left_of_an_old_map_goes(self):
+        """a build stopped between a map's files: its effects without its map (fx_pool.py takes no such tree)"""
+        from tools.n64 import prune
+        tree = self.root / "tree"
+        for name in ("maps/stock1.map", "fx/stock1.fx", "fx/stock11.fx", "fx/stock11.pop", "levels/stock11-low.lvl",
+                     "fx/other.pic", "ui/map1.sprite"):
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_bytes(b"x")
+        prune.remove_other_maps(tree, ["stock1", "ui"])
+        self.assertEqual({p.relative_to(tree).as_posix() for p in tree.rglob("*") if p.is_file()},
+                         {"maps/stock1.map", "fx/stock1.fx", "fx/other.pic", "ui/map1.sprite"})
 
     def test_a_pc_rom_keeps_the_pc_maps_and_one_xbox_map(self):
         builder = self.builder(["pc_expansion"], pc_source=self.pc, ce_tools=self.tools)
@@ -524,6 +537,30 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(gui.clock_text(0.5, 59), "50%    0:59")
         self.assertEqual(gui.clock_text(0.99, 600), "99%    10:00    about a minute left")
         self.assertEqual(gui.clock_text(1.0, 600), "100%    10:00")
+
+    def test_the_disc_s_copy_starts_no_estimate(self):
+        """the window reckons the time left from the shares done once they are a twentieth. The disc's copy alone must
+        not reach that: the bar then stands still for minutes, and the time left would grow with every second"""
+        image, places = bytearray(), {}
+        for name in (*BASE, "ui", "a30"):
+            data = (self.xbox / f"{name}.map").read_bytes()
+            places[f"maps/{name}.map"] = (len(image) // 2048, len(data))
+            image += data + bytes(-len(data) % 2048)
+        class Disc:
+            files, partition, file = places, 0, io.BytesIO(bytes(image))
+            extract = staticmethod(lambda name, target, *more: shutil.copyfile(self.xbox / Path(name).name, target))
+            close = staticmethod(lambda: None)
+        for selections in (["multiplayer"], ["campaign"], ["pc_expansion"], ["multiplayer", "campaign", "pc_expansion"]):
+            with self.subTest(selections):
+                reports = []
+                builder = self.builder(selections, pc_source=self.pc, ce_tools=self.tools,
+                                       progress=lambda fraction, text: reports.append((fraction, text)))
+                builder.source.disc = Disc
+                builder.run()
+                copied = [fraction for fraction, text in reports if text == "Maps copied from the disc"]
+                self.assertEqual(len(copied), 1)
+                self.assertTrue(0 < copied[0] < 0.05, copied)
+                self.assertEqual(reports[-1][0], 1.0)
 
     def test_real_tk_source_gui_constructs_and_toggles_optional_panel(self):
         import tkinter as tk
