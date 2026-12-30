@@ -138,6 +138,15 @@
     "title": "HALO 64 PC EXPANSION",
     "flags": []
   },
+  "map_packs": {
+    "comment": "one ROM whose maps are files on the flash cart's SD card (port/n64/src/n64_pack.h): the PC maps' cartridge's game and its reader of the card. The ROM Builder makes the ROM and the files from the 13 Xbox maps, and Halo PC's six when it has them. tools/n64_build.py builds only its program (target map-packs)",
+    "defines": ["HALO_N64_PC_EXPANSION", "HALO_N64_MAP_PACKS"],
+    "rom": "halo-sd.z64",
+    "rom_elf_compression": 1,
+    "function_order": "pc-expansion",
+    "title": "HALO 64 SD",
+    "flags": []
+  },
   "ldflags": ["-Wl,--wrap,malloc_uncached", "-Wl,--wrap,malloc_uncached_aligned", "-Wl,--wrap,free_uncached",
     "-Wl,--wrap,console_init", "-Wl,--wrap,rspq_wait", "-Wl,--wrap,printf", "-Wl,--wrap,fprintf", "-Wl,--wrap,vprintf",
     "-Wl,--wrap,vfprintf", "-Wl,--wrap,mallinfo", "-Wl,--wrap,joybus_exec_async",

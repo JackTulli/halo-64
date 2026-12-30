@@ -3,7 +3,8 @@ N64_PACK.H
 
 Map packs: a cartridge's maps in files on the flash cart's SD card
 (tools/n64/map_pack.py makes both from a cartridge's files). The cartridge
-keeps what its maps share and has the file maps/pack.base, its name; each
+keeps what its maps share and has the file maps/pack.base: a line for each
+map with a pack, its folder and its pack's key ("bloodgulch MP17-..."). Each
 map's pack is
 
     HALO64/<map>.h64    the front, 64 KB: the header below, the CRC-32 of
@@ -24,9 +25,13 @@ bad read is told and never played:
   not changed its size or place on the card: every eighth block, others each
   time. One bad block, and all are summed again.
 
+A pack's key is made of what is in it and of what its map takes from the
+cartridge (map_pack.py): a pack stays good with a later cartridge as long as
+nothing of its map has changed, whatever else has.
+
 The code that reads the card is a module, rom:/pack.dso (n64_pack_card.c), in
-memory only at boot and at a game's start. A cartridge without packs has only
-n64_pack.c.
+memory only at boot and at a game's start. All of this is in the program built
+with HALO_N64_MAP_PACKS alone; the other cartridges have nothing of it.
 */
 
 #ifndef N64_PACK_H
@@ -56,7 +61,7 @@ struct n64_pack_header
 	uint32_t image_bytes; /* the room the map's image needs in memory */
 	uint32_t crcs_crc; /* of the blocks' CRC-32s */
 	char folder[32]; /* "bloodgulch" */
-	char base[32]; /* the cartridge it goes with (its file maps/pack.base) */
+	char key[32]; /* the map's in the cartridge's maps/pack.base */
 	/* the blocks with sounds alone, bit block & 7 of byte block / 8 */
 	uint8_t late[N64_PACK_LATE_BYTES];
 	uint8_t unused[296];
@@ -123,6 +128,8 @@ struct n64_pack_entries
 
 /* ---------- the program's side (n64_pack.c) */
 
+/* where a map's key is in the text of maps/pack.base, or NULL */
+const char *n64_pack_key(const char *base, const char *folder);
 /* the packs; NULL on a cartridge that takes none */
 extern struct n64_packs *n64_packs;
 

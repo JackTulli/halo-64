@@ -423,10 +423,11 @@ def main(argv=None):
     tool_sources.append("tools/n64/level_horizon/horizon.c")
 
     def variant(variant_dir, extra_defines, maps, flags, rom, title, campaign, pc_expansion=False, compression=1,
-                program_only=False):
+                program_only=False, order=None):
         """one cartridge: the game compiled with its defines, its files, its
         ROM (program_only: the program alone, stripped and compressed, and its
-        symbols)"""
+        symbols; order: the cartridge whose function order it takes, else its
+        own)"""
         if type(compression) is not int or not 0 <= compression <= 3:
             raise ValueError("rom_elf_compression must be an integer from 0 to 3")
         convert_flags = "--campaign" if campaign else ""
@@ -508,6 +509,9 @@ def main(argv=None):
                 continue
             if source.name == "n64_live_score.c" and (campaign or "HALO_N64_ONLINE" in extra_defines):
                 continue
+            # (the map packs' units: only in the program that takes them)
+            if source.name in ("n64_pack.c", "n64_pack_card.c") and "HALO_N64_MAP_PACKS" not in extra_defines:
+                continue
             add(objects, obj_dir, source, platform_cflags)
         objects += musl_objects
 
@@ -538,7 +542,7 @@ def main(argv=None):
         # (the places of the functions a frame runs, for the instruction cache: port/n64/order/<cartridge>.ld, made by
         # tools/n64/function_order.py; halo64.ld includes it from the cartridge's folder, there empty for a cartridge
         # that has none)
-        order = PORT_DIR / "order" / f"{'multiplayer' if variant_dir == BUILD_DIR else variant_dir.name}.ld"
+        order = PORT_DIR / "order" / f"{order or ('multiplayer' if variant_dir == BUILD_DIR else variant_dir.name)}.ld"
         order_copy = variant_dir / "function_order.ld"
         if order.is_file():
             n.build(posix(order_copy), "copy", posix(order))
@@ -746,6 +750,14 @@ def main(argv=None):
                                 custom.get("title"), False, compression=custom.get("rom_elf_compression", 1),
                                 program_only=True)
         n.build("custom", "phony", program)
+    # the program for maps on an SD card (port.json "map_packs"): not built by default; the ROM Builder makes its ROM and
+    # the maps' files (tools/n64/map_pack.py) from the player's maps
+    packs = port.get("map_packs")
+    if packs:
+        program, _, _ = variant(BUILD_DIR / "map-packs", packs.get("defines", []), [], [], packs.get("rom"),
+                                packs.get("title"), False, compression=packs.get("rom_elf_compression", 1),
+                                program_only=True, order=packs.get("function_order"))
+        n.build("map-packs", "phony", program)
     # the PC maps' cartridge (port.json "pc_expansion"): with --pc-expansion and its maps, or (--programs-only) its
     # program alone, target pc-expansion, for the ROM Builder, which makes its ROMs from the player's maps
     if args.pc_expansion or args.programs_only:

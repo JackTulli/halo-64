@@ -8,7 +8,8 @@ The tree is the one mkdfs would pack (the ROM Builder's), with or without the
 program's modules. Written, for all its maps or those named:
 
     <out>/fs               the tree that stays on the cartridge: without the
-                           packs' files, with maps/pack.base, its name
+                           packs' files, with maps/pack.base, a line for each
+                           pack: its map and its key
     <out>/HALO64/<map>.h64 the packs
 
 A pack holds what no other map uses: the map's own files (named after it),
@@ -17,9 +18,11 @@ and the sounds it alone plays (snd/pack.bank; an offset in the map's table
 with the top bit set is in that file). What two maps share, and all else,
 stays on the cartridge.
 
-The base's name is a hash of the whole tree but the program's modules, and is
-in every pack: the program refuses a pack made from another tree, and packs
-stay good with a new program for the same files.
+A pack's key is a hash of its own files and of all that its map takes from the
+cartridge (the shared files its lists name, the shared sounds and their
+places). The program refuses a pack whose key is not the one in maps/pack.base:
+a pack stays good with every later ROM for which this tool would make the same
+pack, whatever else has changed there.
 
 The program sums a pack's 64 KB blocks at a load, but not those with sounds
 alone (the header's "late" bits): a sound's samples cannot stop the program,
@@ -48,6 +51,9 @@ SOUND_HEAD, SOUND_GUARD = 264, 16
 # the lists a map names shared files in (prune.py): where they are, what the
 # files are called
 LISTS = {"tex": ".sprite", "hud": ".sprite", "mdl": ".bin"}
+# what the maps share and their own files point into, by numbers and not by
+# names: the effects' records (fx_pool.py)
+INDEXED = ("fx/records.bank",)
 
 
 def files_of(root):
@@ -91,7 +97,8 @@ def used_by(root, own):
 
 
 def divide(root, chosen):
-    """(what stays on the cartridge, {map: what goes into its pack})"""
+    """(what stays on the cartridge, {map: what goes into its pack}, {map:
+    the cartridge's files that it takes})"""
     every = files_of(root)
     maps = sorted(Path(f).stem for f in every if re.fullmatch(r"maps/[^/]+\.map", f))
     if not maps or any(m not in maps for m in chosen):
@@ -106,18 +113,31 @@ def divide(root, chosen):
             count[f] = count.get(f, 0) + 1
     alone = {m: {f for f in users[m] if count[f] == 1} for m in chosen}
     packs = {m: own[m] | alone[m] for m in chosen}
-    return set(every).difference(*packs.values()), packs
+    stays = set(every).difference(*packs.values())
+    # (and those that a map's files name places in: INDEXED)
+    return stays, packs, {m: users[m] & stays | stays.intersection(INDEXED) for m in chosen}
 
 
-def tree_name(root):
-    """the name of the tree's files but the program's modules: its maps' form
-    (n64_game.c N64_MAP_FORMAT_KIND) and a hash"""
+def map_form(root):
+    """the form of the tree's maps (n64_game.c N64_MAP_FORMAT_KIND)"""
+    return decode(min((root / "maps").glob("*.map")).read_bytes())[56:60].decode("ascii")
+
+
+def pack_key(form, tree, root, taken, table, sounds, stay):
+    """a pack's name for itself: its files (tree), the cartridge's files that
+    its map takes (taken, of root), the cartridge's sounds that it plays"""
     digest = hashlib.sha256()
-    for f in files_of(root):
-        if not f.endswith(".dso"):
-            digest.update(f.encode() + b"\0" + hashlib.sha256((root / f).read_bytes()).digest())
-    kind = decode(min((root / "maps").glob("*.map")).read_bytes())[56:60].decode("ascii")
-    return f"{kind}-{digest.hexdigest()[:16]}"
+
+    def add(name, data):
+        digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+
+    for f in files_of(tree):
+        add(f, (tree / f).read_bytes())
+    for f in sorted(taken):
+        add("cartridge/" + f, (root / f).read_bytes())
+    for offset in sorted(set(table) & stay):
+        add("cartridge/sound", sounds[offset])
+    return f"{form}-{digest.hexdigest()[:16]}"
 
 
 def sound_tables(root, maps):
@@ -177,7 +197,7 @@ def late_blocks(data):
     return set(range((offset + BLOCK - 1) // BLOCK, (offset + size) // BLOCK))
 
 
-def pack_file(image, folder, base, room):
+def pack_file(image, folder, key, room):
     """a pack: (its bytes, the bytes summed at a first load)"""
     image += bytes(-len(image) % BLOCK)
     blocks, late = len(image) // BLOCK, late_blocks(image)
@@ -187,7 +207,7 @@ def pack_file(image, folder, base, room):
     bits = bytearray(MOST_BLOCKS // 8)
     for i in late:
         bits[i >> 3] |= 1 << (i & 7)
-    names = [n.encode() for n in (folder, base)]
+    names = [n.encode() for n in (folder, key)]
     if any(len(n) > 31 for n in names):
         raise SystemExit(f"{folder}: a name is too long for a pack")
     header = struct.pack(f">8s5I32s32s{len(bits)}s", b"H64PACK1", VERSION, FRONT + len(image), blocks, room,
@@ -198,16 +218,11 @@ def pack_file(image, folder, base, room):
     return front + bytes(FRONT - len(front)) + image, (blocks - len(late)) * BLOCK
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("tree", type=Path)
-    parser.add_argument("out", type=Path)
-    parser.add_argument("maps", nargs="*")
-    parser.add_argument("--mkdfs", type=Path, required=True)
-    args = parser.parse_args()
-    root, out = args.tree, args.out
-    stays, packs = divide(root, args.maps)
-    name = tree_name(root)
+def make_packs(root, out, chosen, mkdfs):
+    """the tree's maps (chosen: these of them) in packs: out/fs, what stays,
+    and out/HALO64"""
+    stays, packs, taken = divide(root, chosen)
+    form = map_form(root)
     every = sorted(p.stem for p in (root / "maps").glob("*.map"))
     kept = [m for m in every if m not in packs]
     tables, sounds = sound_tables(root, every)
@@ -230,11 +245,7 @@ def main():
     (fs / "snd" / "sounds.bank").write_bytes(bank)
     for m in kept:
         write_table(fs / "snd" / f"{m}.ofs", tables[m], places)
-    (fs / "maps").mkdir(exist_ok=True)
-    (fs / "maps" / "pack.base").write_text(name + "\n")
-    base_files = files_of(fs)
-    print(f"base {name}: {len(kept)} maps, {len(base_files)} files, "
-          f"{sum((fs / f).stat().st_size for f in base_files)} bytes, sounds {len(bank)}")
+    keys = {}
     for m, files in packs.items():
         with tempfile.TemporaryDirectory(dir=out) as work:
             tree, dfs = Path(work) / "fs", Path(work) / "pack.dfs"
@@ -245,10 +256,31 @@ def main():
             if own:
                 (tree / SOUND_BANK).write_bytes(own)
             write_table(tree / "snd" / f"{m}.ofs", tables[m], places, own_places)
-            subprocess.run([str(args.mkdfs), str(dfs), str(tree)], check=True, stdout=subprocess.DEVNULL)
-            data, summed = pack_file(dfs.read_bytes(), m, name, image_bytes(root / "maps" / f"{m}.map"))
+            keys[m] = pack_key(form, tree, root, taken[m], tables[m], sounds, stay_sounds)
+            subprocess.run([str(mkdfs), str(dfs), str(tree)], check=True, stdout=subprocess.DEVNULL)
+            data, summed = pack_file(dfs.read_bytes(), m, keys[m], image_bytes(root / "maps" / f"{m}.map"))
         (card / f"{m}.h64").write_bytes(data)
-        print(f"{m}: {len(data)} bytes ({summed} summed at a first load), {len(files) + bool(own)} files, sounds {len(own)}")
+        print(f"{m}: {len(data)} bytes ({summed} summed at a first load), {len(files) + bool(own)} files, "
+              f"sounds {len(own)}, {keys[m]}")
+    (fs / "maps").mkdir(exist_ok=True)
+    text = "".join(f"{m} {keys[m]}\n" for m in sorted(keys))
+    # (n64_pack_card.c reads it into 1 KB)
+    if len(text) > 1023:
+        raise SystemExit("too many maps for packs")
+    (fs / "maps" / "pack.base").write_bytes(text.encode("ascii"))
+    base_files = files_of(fs)
+    print(f"the cartridge: {len(kept)} maps, {len(base_files)} files, "
+          f"{sum((fs / f).stat().st_size for f in base_files)} bytes, sounds {len(bank)}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("tree", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("maps", nargs="*")
+    parser.add_argument("--mkdfs", type=Path, required=True)
+    args = parser.parse_args()
+    make_packs(args.tree, args.out, args.maps, args.mkdfs)
 
 
 if __name__ == "__main__":

@@ -34,7 +34,9 @@ output ends on silence before it and starts again from silence after it
 #include <unistd.h>
 
 #include "n64.h"
+#ifdef HALO_N64_MAP_PACKS
 #include "n64_pack.h"
+#endif
 
 #define SOUND_RATE 22050
 /* SOUND QUALITY CRUNCHY's (n64_sound_set_crunchy) */
@@ -73,9 +75,11 @@ static struct
 	/* the map's sounds: the bank (a file descriptor, or -1), each list
 	file's offset in it */
 	int bank;
+#ifdef HALO_N64_MAP_PACKS
 	/* the loaded map pack's own bank (snd/pack.bank, n64_pack.h), or -1: a
 	file with the top bit in its offset is in that one */
 	int pack_bank;
+#endif
 	unsigned long *offsets;
 	int file_count;
 	/* its voices silent: bit 0 the game paused (n64_sound_pause), bit 1 a
@@ -130,7 +134,10 @@ void n64_sound_initialize(void)
 		for (int i = 0; i < FIRST_VOICE; i++)
 			mixer_ch_set_limits(MUSIC_CHANNEL + i, 16, SOUND_RATE, 0);
 	sound.random = TICKS_READ();
-	sound.bank = sound.pack_bank = -1;
+	sound.bank = -1;
+#ifdef HALO_N64_MAP_PACKS
+	sound.pack_bank = -1;
+#endif
 	sound.ready = 1;
 }
 
@@ -395,8 +402,10 @@ int n64_sound_load_map(const char *map_name)
 		sound.file_count = 0;
 		return 0;
 	}
+#ifdef HALO_N64_MAP_PACKS
 	if (n64_packs)
 		sound.pack_bank = open("rom:/snd/pack.bank", O_RDONLY);
+#endif
 	debugf("n64: %d sounds for %s\n", sound.file_count, map_name);
 	return 1;
 }
@@ -415,11 +424,14 @@ void n64_sound_unload_map(void)
 	free(sound.offsets);
 	sound.offsets = NULL;
 	sound.file_count = 0;
+#ifdef HALO_N64_MAP_PACKS
 	if (sound.pack_bank >= 0)
 		close(sound.pack_bank);
 	sound.pack_bank = -1;
+#endif
 }
 
+#ifdef HALO_N64_MAP_PACKS
 /* a map pack's sound: its head as it was made (n64_pack.h: the pack's sounds
 are not summed at its load, and the player stops the program at a bad head) */
 static int pack_sound_good(unsigned long offset)
@@ -446,6 +458,15 @@ static int pack_sound_good(unsigned long offset)
 	debugf("n64: a sound of the map pack is damaged (at %lu)\n", offset);
 	return 0;
 }
+
+/* the bank that a place in the map's table is in, or -1: the cartridge's, or
+(the top bit) the pack's */
+static int bank_of(unsigned long place)
+{
+	return !(place >> 31) ? sound.bank :
+		sound.pack_bank >= 0 && pack_sound_good(place & 0x7FFFFFFF) ? sound.pack_bank : -1;
+}
+#endif
 
 static int voice_slot(long voice)
 {
@@ -545,12 +566,17 @@ long n64_voice_play(int file, float volume, float pan, float pitch, int priority
 	sound.close_ticks += opened - start;
 	if (!sound.voices[slot].wav)
 	{
-		int in_pack = sound.offsets[file] >> 31, bank = in_pack ? sound.pack_bank : sound.bank;
+#ifdef HALO_N64_MAP_PACKS
+		int bank = bank_of(sound.offsets[file]);
 
-		if (in_pack && (bank < 0 || !pack_sound_good(sound.offsets[file] & 0x7FFFFFFF)))
+		if (bank < 0)
 			return -1;
 		lseek(bank, (off_t)(sound.offsets[file] & 0x7FFFFFFF), SEEK_SET);
 		sound.voices[slot].wav = wav64_loadfd(bank, "sfx",
+#else
+		lseek(sound.bank, (off_t)sound.offsets[file], SEEK_SET);
+		sound.voices[slot].wav = wav64_loadfd(sound.bank, "sfx",
+#endif
 			&(wav64_loadparms_t){ .streaming_mode = WAV64_STREAMING_FULL });
 		if (!sound.voices[slot].wav)
 			return -1;

@@ -15,6 +15,19 @@ pack, and the calls into the module that reads the card, rom:/pack.dso.
 
 struct n64_packs *n64_packs;
 
+const char *n64_pack_key(const char *base, const char *folder)
+{
+	size_t length = strlen(folder);
+
+	for (const char *line = base; line; line = strchr(line, '\n'))
+	{
+		line += *line == '\n';
+		if (!strncmp(line, folder, length) && line[length] == ' ')
+			return line + length + 1;
+	}
+	return NULL;
+}
+
 /* The check's memory lies in the maps' home when a map is loaded from the
 menu: the home has no map then, and no display buffer. The menu's first game
 after power-on has little else (108 KB of heap in a test program). It takes

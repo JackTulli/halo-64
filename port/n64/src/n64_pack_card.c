@@ -51,7 +51,7 @@ extern pi_addr_t rompak_search_ext(const char *ext, size_t *size);
 static struct n64_packs *packs;
 /* the cart's memory behind the ROM, bus addresses, and this ROM's name */
 static uint32_t room, room_end;
-static char base[33];
+static char base[1024]; /* maps/pack.base */
 /* the last load, in microseconds: the card, the check; the longest time
 between two feeds of the sound; feeds that found the audio run dry (a
 click); pieces read again; blocks summed */
@@ -267,6 +267,15 @@ static int summed_at_first(const struct n64_pack_header *header)
 	return blocks;
 }
 
+/* whether a pack is the one that the cartridge's list names for this map */
+static int key_good(const struct n64_pack_header *header, int map)
+{
+	const char *key = n64_pack_key(base, n64_menu_map_folder(map));
+	size_t length = key ? strcspn(key, "\r\n") : 0;
+
+	return length && length < sizeof(header->key) && !strncmp(header->key, key, length) && !header->key[length];
+}
+
 /* what a file with this header and size is (N64_PACK_FOUND...) as a map's
 pack */
 static int header_state(const struct n64_pack_header *header, int map, uint64_t file_bytes)
@@ -277,10 +286,13 @@ static int header_state(const struct n64_pack_header *header, int map, uint64_t 
 		return N64_PACK_OTHER;
 	if (crc_of(header, sizeof(*header) - 4) != header->header_crc)
 		return N64_PACK_BAD;
-	if (strncmp(header->base, base, sizeof(header->base)))
+	/* (another map's pack with this one's file name) */
+	if (strncmp(header->folder, n64_menu_map_folder(map), sizeof(header->folder)))
+		return N64_PACK_BAD;
+	if (!key_good(header, map))
 		return N64_PACK_OTHER;
-	/* (another map's pack with this one's file name; a copy cut short) */
-	if (strncmp(header->folder, n64_menu_map_folder(map), sizeof(header->folder)) || !header->blocks ||
+	/* (a copy cut short) */
+	if (!header->blocks ||
 		header->blocks > N64_PACK_BLOCKS || header->file_bytes != N64_PACK_FRONT + header->blocks * N64_PACK_BLOCK ||
 		header->file_bytes != file_bytes)
 		return N64_PACK_BAD;
@@ -312,7 +324,6 @@ static void start(struct n64_packs *program)
 	if (file)
 	{
 		base[fread(base, 1, sizeof(base) - 1, file)] = 0;
-		base[strcspn(base, "\r\n")] = 0;
 		fclose(file);
 	}
 	/* (the files are the last thing in the ROM: the room is behind them) */

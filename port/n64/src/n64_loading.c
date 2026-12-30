@@ -54,9 +54,14 @@ static void *read_block;
 /* the screen is up: from the menu's end (or the map's read) until the
 round's first frame */
 static int active;
+#ifdef HALO_N64_MAP_PACKS
 /* the part of the progress a map pack's read has before the map's load
 (n64_loading_pack), 0 without one */
 static float pack_part;
+#define WITH_PACK(progress) (pack_part + (1.f - pack_part) * (progress))
+#else
+#define WITH_PACK(progress) (progress)
+#endif
 /* the cartridge has the image: 1, 0, or -1 not yet asked */
 static int image = -1;
 
@@ -117,7 +122,9 @@ static int start(int widescreen)
 		return 0;
 	memset(&state, 0, sizeof(state));
 	state.widescreen = widescreen;
+#ifdef HALO_N64_MAP_PACKS
 	pack_part = 0.f;
+#endif
 	active = 1;
 	return 1;
 }
@@ -129,6 +136,7 @@ int n64_loading_begin(int widescreen)
 	return start(widescreen != 0);
 }
 
+#ifdef HALO_N64_MAP_PACKS
 int n64_loading_pack(float part)
 {
 	/* (in the game's z-buffer, once the menu's last picture is drawn; the
@@ -144,6 +152,7 @@ void n64_loading_pack_step(float progress)
 	if (entry)
 		entry->step(&state, progress * pack_part, STEP_GAP_MS);
 }
+#endif
 
 void n64_loading_map_close(void)
 {
@@ -164,7 +173,7 @@ void n64_loading_read_begin(void)
 	}
 	n64_render_loading_display(read_block, PICTURES_BYTES);
 	if (load((uint8_t *)read_block + PICTURES_BYTES, READ_BLOCK_BYTES - PICTURES_BYTES))
-		entry->step(&state, pack_part, 0);
+		entry->step(&state, WITH_PACK(0.f), 0);
 }
 
 void n64_loading_read_end(void)
@@ -186,7 +195,7 @@ void n64_loading_map_open(void)
 		return;
 	zbuf = n64_render_zbuf_home(&size);
 	if (load(zbuf, size))
-		entry->step(&state, pack_part, 0);
+		entry->step(&state, WITH_PACK(0.f), 0);
 }
 
 int n64_loading_shown(void)
@@ -197,13 +206,13 @@ int n64_loading_shown(void)
 void n64_loading_step(float progress)
 {
 	if (entry)
-		entry->step(&state, pack_part + (1.f - pack_part) * progress, STEP_GAP_MS);
+		entry->step(&state, WITH_PACK(progress), STEP_GAP_MS);
 }
 
 void n64_loading_held_tick(float progress)
 {
 	if (entry)
-		entry->step(&state, pack_part + (1.f - pack_part) * progress, HELD_GAP_MS);
+		entry->step(&state, WITH_PACK(progress), HELD_GAP_MS);
 }
 
 void n64_loading_end(void)

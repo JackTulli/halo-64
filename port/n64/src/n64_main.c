@@ -14,7 +14,9 @@ main (source/shell/shell_xbox.c, compiled as halo_shell_main).
 #include <malloc.h>
 
 #include "n64.h"
+#ifdef HALO_N64_MAP_PACKS
 #include "n64_pack.h"
+#endif
 
 int halo_shell_main(void);
 void n64_profile_start(void);
@@ -1239,9 +1241,11 @@ int main(void)
 	if (n64_debug_flag("debug_dirty_memory"))
 		dirty_memory();
 	poison_freed = n64_debug_flag("debug_poison_free");
+#ifdef HALO_N64_MAP_PACKS
 	/* (before the maps' home is measured, and before anything stays on the
 	heap) */
 	n64_pack_start();
+#endif
 	joypad_init();
 	debugf("halo-n64: %d KB of RAM\n", (int)(get_memory_size() / 1024));
 	/* what the game keeps from its first map on, made now, at the heap's
