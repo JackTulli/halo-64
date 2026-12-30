@@ -2700,7 +2700,10 @@ int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
 			hud.push_gave_up[sprite] = 1;
 		hud.push_need[view] = 0;
 	}
-	if (live_next_take(view))
+	/* (a frame without a world, a game's end, is drawn as it goes: it asks
+	so little of the RSP that libdragon frees the recordings replaced later
+	than new ones come -- with 16 players seven of 47 KB each waited) */
+	if (n64_render_is_blank() || live_next_take(view))
 		hud.live = 1;
 	else if (recording_room(view))
 	{

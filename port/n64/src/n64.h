@@ -548,6 +548,7 @@ render_nonplayer_frame): black; n64_render_view draws no sky, level or
 marks then (the game draws nothing else of the world in such a view).
 Set before the frame begins; the frame's end clears it */
 void n64_render_set_blank(int blank);
+int n64_render_is_blank(void);
 /* before n64_render_view: the next view's w normalisation from this depth
 range (world units, near + far) instead of its planes' (the title's scene,
 n64_menu.c) */

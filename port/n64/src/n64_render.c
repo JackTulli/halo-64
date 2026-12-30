@@ -6737,6 +6737,11 @@ void n64_render_set_blank(int blank)
 	blank_frame = blank != 0;
 }
 
+int n64_render_is_blank(void)
+{
+	return blank_frame;
+}
+
 void n64_render_frame_begin(void)
 {
 	unsigned long before_display = TICKS_READ();
