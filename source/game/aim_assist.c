@@ -680,12 +680,19 @@ long player_aim_projectile(
 
 		{
 			struct aim_assist_target target;
+#ifdef HALO_N64
+			boolean hidden= FALSE;
+#endif
 
 			if (aim_assist(&parameters, &camera_position, &camera_direction, player->unit_index, player->team_index, &target)
 #ifdef HALO_N64
-				/* (SCREEN CHEAT: no shot bent toward a body no one sees, and no
-				target for a homing round -- n64_screen_cheat_stub.c) */
-				&& !(n64_screen_cheat && n64_screen_cheat_hidden_unit(target.object_index))
+				/* (SCREEN CHEAT, a body no one sees -- n64_screen_cheat_stub.c:
+				a player's shot bends toward it only from where it turns the
+				reticle red, the full level, as local_player_aim_assist gives it:
+				the bend tells no more than the reticle does. A bot's shot does
+				not bend) */
+				&& (!(hidden= n64_screen_cheat && n64_screen_cheat_hidden_unit(target.object_index)) ||
+					(target.autoaim_level==1.f && player->local_player_index!=NONE))
 #endif
 				)
 			{
@@ -698,6 +705,11 @@ long player_aim_projectile(
 				autoaim_level= target.autoaim_level;
 				target_object_index= target.object_index;
 			}
+#ifdef HALO_N64
+			/* (and never a target for a homing round) */
+			if (hidden)
+				target_object_index= NONE;
+#endif
 		}
 
 		/* Trace from the camera at the aiming unit's distance along the camera direction. */
