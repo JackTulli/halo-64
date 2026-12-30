@@ -379,16 +379,19 @@ void n64_game_cycle_frame(
 
 /* ---------- the menu's games (main.c's main_menu_load, HALO_N64) */
 
-/* A game's end, three steps (n64_score_table.h names the two tables):
-1. the ending table, each view's own (postgame state 1, 7 seconds);
-2. the results table, one view, every player and bot (states 2 and 3)
-   until a player's A or START (taken from its sixth second on), or
-   by itself after 20 seconds (game_engine.c);
-3. the menu's setup screen with the game's choices (n64_menu.c): no
-   results of its own -- the results table showed them.
-Firefight shows neither table: its results (the wave reached, the score,
-each player's Covenant) are the menu's results page, then setup. The
-pause menu's MAIN MENU goes to the menu's title, no table. */
+/* A game's end, three steps (n64_score_table.h names the table and the
+report):
+1. the ending table, each view's own (postgame state 1, 7 seconds; the
+   sound fades from its fifth second, n64_sound_game.c);
+2. the carnage report, one view with no world (states 2 and 3), until a
+   player's A or START (the menu's setup screen with the game's choices:
+   no results of its own -- the report showed them) or B (the menu's
+   title), taken once its prompt is up, 13 seconds after the end
+   (game_engine.c; no time-out, as Halo's);
+3. the menu.
+Firefight shows neither: its results (the wave reached, the score, each
+player's Covenant) are the menu's results page, then setup. The pause
+menu's MAIN MENU goes to the menu's title, no table. */
 /* (Firefight's lines: the wave, the score, then 4 players) */
 #define N64_RESULT_LINES 6
 
@@ -396,8 +399,35 @@ static char n64_result_text[N64_RESULT_LINES][64];
 static char const *n64_result_lines[N64_RESULT_LINES];
 static int n64_result_count;
 
-/* the pause menu's MAIN MENU chosen: no results, the menu's title */
+/* the pause menu's MAIN MENU chosen (or the report's B): no results, the
+menu's title */
 static boolean n64_quit_to_title;
+
+/* the carnage report's presses (n64_pause_input_step, which takes the
+pads' presses each frame): A or START 1, B 2 */
+static int n64_report_pressed;
+
+/* game_engine.c's: the report's presses since the last call (0 none) */
+int n64_game_report_take(
+	void)
+{
+	int pressed = n64_report_pressed;
+
+	n64_report_pressed = 0;
+	return pressed;
+}
+
+/* game_engine.c's: the report's B, to the menu's title (an online game's
+end goes back to ONLINE all the same: n64_game_results) */
+void n64_game_quit_to_title(
+	void)
+{
+#ifdef HALO_N64_ONLINE
+	if (n64_choice.online)
+		return;
+#endif
+	n64_quit_to_title = TRUE;
+}
 
 static void n64_ascii(
 	char *out,
@@ -504,7 +534,7 @@ static int n64_score_rows(
 }
 
 /* the game that just ended, for the menu: Firefight's results page; after
-any other game none (the results table showed the scores: the menu opens
+any other game none (the carnage report showed the scores: the menu opens
 on its setup screen) */
 void n64_game_results(
 	void)
@@ -682,7 +712,7 @@ left out under it: n64_render_set_pause_covered) */
 static void n64_pause_input_step(
 	void)
 {
-	unsigned short pressed = 0, presses[4];
+	unsigned short pressed = 0, presses[4], report = 0;
 	int port;
 
 	n64_input_poll();
@@ -692,11 +722,20 @@ static void n64_pause_input_step(
 		if (n64_pause_player(port) >= 0) pressed |= presses[port];
 		/* (a two-controller player's other START too) */
 		else if (n64_input_partner_of(port) >= 0) pressed |= presses[port] & N64_BUTTON_START;
+		/* (the carnage report: A, B or START from any player's controller, a
+		two-controller player's other one too) */
+		if (n64_pause_player(port) >= 0 || n64_input_partner_of(port) >= 0)
+			report |= presses[port] & (N64_BUTTON_A | N64_BUTTON_B | N64_BUTTON_START);
 	}
 	if (!n64_paused)
 	{
 		/* (a game being played: not its end, the results coming) */
 		boolean playing = game_engine_running() && n64_game_engine_postgame_state() == 0;
+
+		/* (the carnage report's A or START, B: game_engine.c takes them) */
+		if (game_engine_running() && n64_game_engine_postgame_state() >= 2)
+			n64_report_pressed = report & (N64_BUTTON_A | N64_BUTTON_START) ? 1 :
+				report & N64_BUTTON_B ? 2 : n64_report_pressed;
 
 #ifdef HALO_N64_CAMPAIGN
 		playing = playing || n64_campaign_active();

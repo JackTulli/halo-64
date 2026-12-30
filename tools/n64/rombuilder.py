@@ -172,6 +172,12 @@ MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "
 # (and HUD STYLE ORIGINAL's zoomed views')
 MODULES += ("hudzoom.dso",)
 
+# (and the postgame carnage report's)
+MODULES += ("report.dso",)
+
+# a module's other files: they go with it from the online cartridge, whose files are the multiplayer one's
+MODULE_FILES = {"report.dso": "ui/carnage*.sprite"}
+
 
 def module_files(cartridge):
     """the modules built with the cartridge's own program (MODULES), and that
@@ -899,9 +905,10 @@ class RomBuilder:
             if module is None:
                 # (none with this program: none in its tree either, where another
                 # cartridge's was put -- it would find no symbols to link against)
-                if target.is_file():
-                    target.unlink()
-                    changed = True
+                for path in (target, *folder.glob(MODULE_FILES.get(name, name))):
+                    if path.is_file():
+                        path.unlink()
+                        changed = True
                 continue
             changed |= not target.is_file() or target.read_bytes() != module.read_bytes()
             shutil.copy2(module, target)
@@ -975,8 +982,10 @@ class RomBuilder:
         # MiB a cartridge may be, with no room for the maps' ambient sounds
         self.run_parallel([(f"Compressing {name} ({label})", "compress_map", [str(fsdir / "maps" / f"{name}.map")],
                             WEIGHTS["compress"]) for name in names])
+        # (the carnage report's header: the cartridges with multiplayer games)
+        carnage = [] if cartridge == "campaign" else ["--carnage"]
         self.run_worker(f"Converting the menu ({label})", "ui", [str(maps / "ui.map"), "--filesystem", str(fsdir),
-                                                                 "--emblem", str(screen_cheat_emblem())])
+                                                                 "--emblem", str(screen_cheat_emblem()), *carnage])
         if cartridge == "pc_expansion":
             self.run_worker("Adding the PC map thumbnails", "pc_thumbnails",
                             ["--bitmap", str(self.pc_bitmap), "--output", str(fsdir / "ui")])

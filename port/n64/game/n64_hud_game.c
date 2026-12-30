@@ -927,18 +927,23 @@ void rasterizer_draw_unicode_string(
 
 /* ---------- the scores' table at a game's end (n64_score_table.h) */
 
-/* the menu's colours (the pause screen's, n64_hud.c), opaque: nothing of
-the view's HUD under the table shows through. The panel, the text, the
-headings, the view's own row, the teams' text and rows */
+/* (the game's end only: compiled for size, as the pause screens) */
+#define END_CODE __attribute__((cold))
+
+/* the menu's colours (the pause screen's, n64_hud.c): the panel, the text,
+the headings, the view's own row, the teams' text. The view's own row: its
+band, and its text brighter, as Halo's own row (+0.4 to each of its
+colour's parts, game_engine_rasterize_in_game_score): white, or in a team
+game its team's colour brightened */
 #define TABLE_PANEL 0xFF001028u
 #define TABLE_TEXT 0xFF8CC0FFu
 #define TABLE_BRIGHT 0xFFFFFFFFu
 #define TABLE_DIM 0xFF42648Eu
 #define TABLE_BAND 0xFF0C274Cu
 static const unsigned long table_team_text[2] = { 0xFFD03838u, 0xFF3C6CE0u };
-static const unsigned long table_team_band[2] = { 0xFF4E1F2Eu, 0xFF16326Du };
+static const unsigned long table_team_own[2] = { 0xFFFF9E9Eu, 0xFFA2D2FFu };
 
-static unsigned long table_fade(
+static END_CODE unsigned long table_fade(
 	unsigned long argb,
 	real alpha)
 {
@@ -947,7 +952,7 @@ static unsigned long table_fade(
 	return ((unsigned long)a << 24) | (argb & 0xFFFFFFu);
 }
 
-static real table_width(
+static END_CODE real table_width(
 	const struct n64_table_layout *l,
 	const char *text)
 {
@@ -956,7 +961,7 @@ static real table_width(
 
 /* a cell's text from x, or ending at x (right); y the row's top; cut to
 limit pixels (0: none) */
-static void table_text(
+static END_CODE void table_text(
 	const struct n64_table_layout *l,
 	real alpha,
 	real x,
@@ -984,7 +989,7 @@ static void table_text(
 	n64_hud_text_squeezed((int)x, y + l->toff, table_fade(color, alpha), text, l->squeeze);
 }
 
-static void table_fill(
+static END_CODE void table_fill(
 	real alpha,
 	real x0,
 	int y0,
@@ -995,47 +1000,12 @@ static void table_fill(
 	n64_hud_fill(x0, (float)y0, x1, (float)y1, table_fade(color, alpha));
 }
 
-/* the notice: the A button as the pause menu draws it (n64_hud_button),
-then CONTINUE (the menus' one word for it), in the row from y, x its left
-(or with right, its right); its width (with draw 0, only that). Without the
-HUD font, the text alone */
-static real table_prompt(
-	const struct n64_table_layout *l,
-	real alpha,
-	real x,
-	int y,
-	int right,
-	int draw)
-{
-	int ascent, descent, top, baseline;
-	real word = table_width(l, " CONTINUE"), button;
-
-	/* (the text's baseline in its row, as table_layout places it) */
-	n64_hud_text_metrics(&ascent, &descent, &top);
-	baseline = y + (l->pitch - (top + descent) + 1) / 2 + top;
-	button = n64_hud_button(0.f, baseline, y, y + l->pitch, "A", alpha, 0);
-	if (button <= 0.f)
-	{
-		if (draw)
-			table_text(l, alpha, x, y, right, TABLE_TEXT, "A CONTINUE", 0.f);
-		return table_width(l, "A CONTINUE");
-	}
-	if (right)
-		x -= button + word;
-	if (draw)
-	{
-		n64_hud_button(x, baseline, y, y + l->pitch, "A", alpha, 1);
-		table_text(l, alpha, x + button, y, 0, TABLE_TEXT, " CONTINUE", 0.f);
-	}
-	return button + word;
-}
-
 /* the columns' widths (the widest text of each); the table's width */
-static real table_measure(
+static END_CODE real table_measure(
 	const struct n64_table *t,
 	struct n64_table_layout *l)
 {
-	real total = l->bar > 0.f ? l->bar + l->gap * 0.5f : 0.f;
+	real total = 0.f;
 	int i, k;
 
 	for (i = 0; l->columns[i] >= 0; i++)
@@ -1045,26 +1015,12 @@ static real table_measure(
 		l->width[c] = l->headings ? table_width(l, t->headings[c]) : 0.f;
 		for (k = 0; k < t->count; k++)
 			l->width[c] = MAX(l->width[c], table_width(l, t->rows[k].cell[c]));
-		if (l->grouped && c == N64_TABLE_SCORE)
-			for (k = 0; k < 2; k++)
-				l->width[c] = MAX(l->width[c], table_width(l, t->team_score[k]));
 		total += l->width[c] + (i ? l->gap : 0.f);
-	}
-	/* (a team's name spans the place and name columns) */
-	for (k = 0; l->grouped && k < 2; k++)
-	{
-		real over = table_width(l, t->team_name[k]) - (l->width[N64_TABLE_PLACE] + l->gap + l->width[N64_TABLE_NAME]);
-
-		if (over > 0.f)
-		{
-			l->width[N64_TABLE_NAME] += over;
-			total += over;
-		}
 	}
 	return total;
 }
 
-static void table_columns(
+static END_CODE void table_columns(
 	struct n64_table_layout *l,
 	const signed char *columns)
 {
@@ -1075,59 +1031,45 @@ static void table_columns(
 	l->columns[i] = -1;
 }
 
-/* the widest line: the columns, the title, the teams' line with A CONTINUE */
-static real table_content(
-	const struct n64_table *t,
-	struct n64_table_layout *l,
-	const char *title,
-	real *total)
+/* the text's offset in a row of the layout's pitch: the tallest glyph's top
+to the lowest's bottom centred in it, a spare line below (asc: the font's
+ascent, cap: its tallest glyph above the baseline, desc: its lowest
+below) */
+static END_CODE short table_text_offset(
+	const struct n64_table_layout *l,
+	int asc,
+	int cap,
+	int desc)
 {
-	real content, space = table_width(l, " ");
-
-	*total = table_measure(t, l);
-	content = *total;
-	if (l->title)
-		content = MAX(content, table_width(l, title));
-	if (l->team_line)
-		content = MAX(content, table_width(l, t->team_name[0]) + table_width(l, t->team_score[0]) +
-			table_width(l, t->team_name[1]) + table_width(l, t->team_score[1]) + table_prompt(l, 0.f, 0.f, 0, 0, 0) +
-			l->gap * 2.f + 2.f * MAX(l->gap * 0.5f, space));
-	return content;
+	return (short)((l->pitch - (cap + desc)) / 2 - (asc - cap));
 }
 
-/* the view's layout. Down first: rows 3 to 0 px apart (the font's tallest
-glyph and lowest packed), with 3 px of padding, then 1; while the game ends,
-then without the headings, then without the title too; after it, a team
-game, the teams grouped, then their totals on one line with A CONTINUE, then
-that without the headings; free for all, then without the headings; with
-more than 12 rows up to 2 px closer in each (the tallest glyph and the
-lowest rarely meet); after the game, not grouped, the window's own margin at
-the screen's edges is room too then: for the closest rows so far, with more
-than 12 for rows 3 px closer, and at last for those without the padding: so
-the headings stay with every HUD inset. Then
-across, for those rows: the most columns at the widest spacing that fit
-(while the game ends, then without the headings); then the text squeezed,
-not below 0.7; at last the name column cut to the room. Two texts on a line
-are never closer than a space. The panel is as wide as its widest line */
-static void table_layout(
+/* the view's layout while the game ends. Down first: rows 3 to 0 px apart
+(the font's tallest glyph and lowest packed), with 3 px of padding, then 1
+(the headings' rule a line, a clear line under it); packed rows 2 lines
+more (a clear line over and under the own row's band: the band rule);
+then without the headings, then without the title too. Then across, for
+those rows: the columns at the widest spacing that fits (then without the
+headings, which also free a line); then the text squeezed, not below 0.7;
+at last the name column cut to the room. Two texts on a line are never
+closer than a space. The panel is as wide as its widest line.
+table_end: where the report's prompt begins under it (0: no prompt) */
+static short table_end;
+
+static END_CODE void table_layout(
 	const struct n64_table *t,
 	struct n64_table_layout *l,
 	const char *title)
 {
 	static const signed char in_game[] = { N64_TABLE_PLACE, N64_TABLE_NAME, N64_TABLE_SCORE, -1 };
-	static const signed char all[] = { N64_TABLE_PLACE, N64_TABLE_NAME, N64_TABLE_SCORE, N64_TABLE_KILLS,
-		N64_TABLE_ASSISTS, N64_TABLE_DEATHS, -1 };
-	static const signed char no_assists[] = { N64_TABLE_PLACE, N64_TABLE_NAME, N64_TABLE_SCORE, N64_TABLE_KILLS,
-		N64_TABLE_DEATHS, -1 };
 	static const real spacings[3][2] = { { 6.f, 8.f }, { 4.f, 5.f }, { 2.f, 3.f } };
-	const signed char *sets[2];
 	rectangle2d w = render.camera.window_bounds, v = render.camera.viewport_bounds;
 	real hx = n64_render_layout_scale_x() * 2.f * n64_render_hud_squeeze();
 	int vu = n64_render_layout_scale_y() > 0.75f ? 2 : 1;
-	int inset = n64_hud_inset() * 2, asc, desc, cap, set_count, s, sp, step, i, lines, fit = 0, mode, modes, extra, low, pass;
+	int inset = n64_hud_inset() * 2, asc, desc, cap, sp, step, i, lines, fit = 0, mode, extra, pass;
 	int squeezable;
 	int has_title = title && title[0];
-	real ux0, ux1, uy0, uy1, avail_w, avail_h, total = 0.f, content = 0.f, cx, x, gap = 0.f;
+	real ux0, ux1, uy0, uy1, top, bottom, avail_w, avail_h, total = 0.f, content = 0.f, cx, x, gap = 0.f;
 
 	n64_hud_text(0, 0, 0, "");
 	/* (the font's tallest glyph above the baseline, its lowest below; without
@@ -1141,85 +1083,67 @@ static void table_layout(
 	uy1 = w.y1 - (v.y1 >= 480 ? inset : 4);
 	/* (a pixel less: the panel's edges on whole pixels stay inside) */
 	avail_w = hud_x(ux1) - hud_x(ux0) - 1.f;
-	avail_h = hud_y(uy1) - hud_y(uy0);
+	top = hud_y(uy0);
+	bottom = table_end ? (real)table_end : hud_y(uy1);
+	avail_h = bottom - top;
 	cx = (hud_x(ux0) + hud_x(ux1)) * 0.5f;
 
 	/* down */
 	l->squeeze = 1.f;
 	l->headings = 1;
 	l->title = has_title;
-	l->grouped = t->postgame && t->teams;
-	l->team_line = 0;
 	l->rule = (short)vu;
-	modes = t->postgame ? (t->teams ? 3 : 2) : 3;
-	for (mode = 0; mode < modes && !fit; mode++)
+	for (mode = 0; mode < 3 && !fit; mode++)
 	{
-		if (!t->postgame)
+		l->headings = mode == 0;
+		l->title = mode == 2 ? 0 : has_title;
+		for (pass = 0; pass < 2 && !fit; pass++)
 		{
-			l->headings = mode == 0;
-			l->title = mode == 2 ? 0 : has_title;
-		}
-		else
-		{
-			l->headings = mode < modes - 1;
-			l->grouped = t->teams && mode == 0;
-			l->team_line = t->teams && mode >= 1;
-		}
-		for (pass = 0; pass < (t->postgame && !l->grouped ? 4 : 2) && !fit; pass++)
-		{
-			if (pass == 2)
-			{
-				uy0 = v.y0 <= 0 ? inset : uy0;
-				uy1 = v.y1 >= 480 ? 480 - inset : uy1;
-				avail_h = hud_y(uy1) - hud_y(uy0);
-			}
-			l->padv = (short)((pass == 0 ? 3 : pass < 3 ? 1 : 0) * vu);
-			low = t->count <= 12 ? 0 : pass < 2 ? -2 : -3;
-			for (extra = pass < 2 ? 3 : pass == 2 && low < 0 ? -2 : low; extra >= low && !fit; extra--)
+			l->padv = (short)((pass ? 1 : 3) * vu);
+			for (extra = 3; extra >= 0 && !fit; extra--)
 			{
 				l->pitch = (short)(cap + desc + extra);
-				lines = l->title + l->team_line + l->headings + t->count + (l->grouped ? 2 : 0);
-				/* (A CONTINUE: under the table; or on the teams' line) */
-				l->prompt_line = t->postgame && !l->team_line;
-				l->height = (short)(lines * l->pitch + (l->headings ? l->rule : 0) + 2 * l->padv);
-				fit = l->height + (l->prompt_line ? l->pitch + l->padv : 0) <= avail_h;
+				lines = l->title + l->headings + t->count;
+				l->height = (short)(lines * l->pitch + (l->headings ? 2 * l->rule : 0) + 2 * l->padv + (extra ? 0 : 2));
+				fit = l->height <= avail_h;
 			}
 		}
 	}
+	/* (all of a full game's rows, as the report's stand-in has them: as
+	close as the room needs) */
+	if (!fit)
+	{
+		l->pitch = (short)((avail_h - 2.f * l->padv - 2.f) / t->count);
+		l->height = (short)(t->count * l->pitch + 2 * l->padv + 2);
+	}
 
-	/* across (after the game without the headings, no assists: four numbers
-	without their headings read worse than three) */
-	sets[0] = !t->postgame ? in_game : l->headings ? all : no_assists;
-	sets[1] = t->postgame ? no_assists : in_game;
-	set_count = t->postgame && l->headings ? 2 : 1;
-	l->bar = l->grouped ? 3.f * hx : 0.f;
+	/* across */
+	table_columns(l, in_game);
 	fit = 0;
 	for (step = 0; step < 2 && !fit; step++)
 	{
-		for (s = 0; s < set_count && !fit; s++)
+		for (sp = 0; sp < 3 && !fit; sp++)
 		{
-			for (sp = 0; sp < 3 && !fit; sp++)
-			{
-				table_columns(l, sets[s]);
-				l->pad = spacings[sp][0] * hx;
-				gap = spacings[sp][1] * hx;
-				l->gap = MAX(gap, table_width(l, " "));
-				content = table_content(t, l, title, &total);
-				fit = content + 2.f * l->pad <= avail_w;
-			}
+			l->pad = spacings[sp][0] * hx;
+			gap = spacings[sp][1] * hx;
+			l->gap = MAX(gap, table_width(l, " "));
+			total = table_measure(t, l);
+			content = l->title ? MAX(total, table_width(l, title)) : total;
+			fit = content + 2.f * l->pad <= avail_w;
 		}
-		/* (while the game ends, the headings give way; they also free a line) */
-		if (fit || t->postgame || !l->headings)
+		/* (the headings give way; they also free a line) */
+		if (fit || !l->headings)
 			break;
 		l->headings = 0;
-		l->height = (short)(l->height - l->pitch - l->rule);
+		l->height = (short)(l->height - l->pitch - 2 * l->rule);
 	}
 	for (i = 0; i < 4 && !fit && squeezable; i++)
 	{
-		/* (the last set and spacing, the text squeezed; a space squeezes too) */
+		/* (the last spacing, the text squeezed; a space squeezes too) */
 		l->squeeze = MAX(0.7f, l->squeeze * (avail_w - 2.f * l->pad) / content);
 		l->gap = MAX(gap, table_width(l, " "));
-		content = table_content(t, l, title, &total);
+		total = table_measure(t, l);
+		content = l->title ? MAX(total, table_width(l, title)) : total;
 		fit = content + 2.f * l->pad <= avail_w || l->squeeze <= 0.7f;
 	}
 	/* (still wider at the squeeze's limit: the name column, and the title,
@@ -1235,15 +1159,12 @@ static void table_layout(
 		}
 		content = avail_w - 2.f * l->pad;
 	}
-	/* (the text centred in its row: the tallest glyph's top to the lowest's
-	bottom inside it, at every pitch) */
-	l->toff = (short)((l->pitch - (cap + desc) + 1) / 2 - (asc - cap));
-	l->y0 = (short)((hud_y(uy0) + hud_y(uy1) - (real)(l->height + (l->prompt_line ? l->pitch + l->padv : 0))) * 0.5f);
-	if (l->y0 < (short)hud_y(uy0))
-		l->y0 = (short)hud_y(uy0);
+	l->toff = table_text_offset(l, asc, cap, desc);
+	l->extra = (short)(l->pitch - (cap + desc));
+	l->y0 = (short)MAX(top, (top + bottom - (real)l->height) * 0.5f);
 	l->x0 = cx - content * 0.5f - l->pad;
 	l->x1 = cx + content * 0.5f + l->pad;
-	x = cx - total * 0.5f + (l->bar > 0.f ? l->bar + l->gap * 0.5f : 0.f);
+	x = cx - total * 0.5f;
 	for (i = 0; l->columns[i] >= 0; i++)
 	{
 		l->x[(int)l->columns[i]] = x;
@@ -1251,63 +1172,56 @@ static void table_layout(
 	}
 }
 
-void n64_hud_score_table(
+/* (the layout's key: the table and the view as they are now) */
+static END_CODE int table_key(
 	struct n64_table *t,
-	const char *title,
-	long view_player_index,
-	float alpha,
-	float prompt_alpha)
+	struct n64_table_layout *l,
+	long title_width)
 {
-	struct n64_table_layout *l;
 	rectangle2d w = render.camera.window_bounds;
-	int view = render.local_player_index >= 0 && render.local_player_index < N64_TABLE_VIEWS - 1 ?
-		render.local_player_index : N64_TABLE_VIEWS - 1;
-	int has_title = title && title[0], i, k, y, team;
 	long key[8];
-	real cx;
 
-	/* the view's layout, measured once for the table and view as they are */
 	key[0] = t->generation;
 	key[1] = ((long)n64_render_screen_width() << 16) | n64_render_screen_height();
 	key[2] = ((long)w.x0 << 16) | (w.y0 & 0xFFFF);
 	key[3] = ((long)w.x1 << 16) | (w.y1 & 0xFFFF);
 	key[4] = (long)(n64_render_hud_squeeze() * 1000.f);
 	key[5] = n64_hud_inset();
-	key[6] = has_title ? (long)n64_hud_text_width(title) : -1;
+	key[6] = title_width;
 	key[7] = (long)(n64_render_layout_scale_x() * 1000.f);
+	if (!memcmp(l->key, key, sizeof(key)))
+		return 0;
+	memcpy(l->key, key, sizeof(key));
+	return 1;
+}
+
+END_CODE void n64_hud_score_table(
+	struct n64_table *t,
+	const char *title,
+	long view_player_index,
+	float alpha)
+{
+	struct n64_table_layout *l;
+	int view = render.local_player_index >= 0 && render.local_player_index < N64_TABLE_VIEWS - 1 ?
+		render.local_player_index : 0;
+	int has_title = title && title[0], i, k, y;
+	real cx;
+
+	/* the view's layout, measured once for the table and view as they are */
 	l = &t->layouts[view];
-	if (memcmp(l->key, key, sizeof(key)))
-	{
-		memcpy(l->key, key, sizeof(key));
+	if (table_key(t, l, has_title ? (long)n64_hud_text_width(title) : -1))
 		table_layout(t, l, title);
-	}
 	cx = (l->x0 + l->x1) * 0.5f;
 
-	/* (the panel and its bands opaque while the table shows; its text fades in
-	with Halo's alpha) */
-	table_fill(1.f, l->x0, l->y0, l->x1, l->y0 + l->height, TABLE_PANEL);
+	/* (the panel, its band and rule fade in with the text, Halo's alpha: no
+	frame shows the panel without its text) */
+	table_fill(alpha, l->x0, l->y0, l->x1, l->y0 + l->height, TABLE_PANEL);
 	y = l->y0 + l->padv;
 	if (l->title)
 	{
 		real limit = l->x1 - l->x0 - 2.f * l->pad;
 
 		table_text(l, alpha, cx - MIN(table_width(l, title), limit) * 0.5f, y, 0, TABLE_BRIGHT, title, limit);
-		y += l->pitch;
-	}
-	if (l->team_line)
-	{
-		/* (the teams' totals on one line, A CONTINUE at its end) */
-		real x = l->x0 + l->pad;
-
-		for (k = 0; k < 2; k++)
-		{
-			table_text(l, alpha, x, y, 0, table_team_text[t->team_index[k] & 1], t->team_name[k], 0.f);
-			x += table_width(l, t->team_name[k]) + MAX(l->gap * 0.5f, table_width(l, " "));
-			table_text(l, alpha, x, y, 0, table_team_text[t->team_index[k] & 1], t->team_score[k], 0.f);
-			x += table_width(l, t->team_score[k]) + l->gap;
-		}
-		if (prompt_alpha > 0.f)
-			table_prompt(l, prompt_alpha, l->x1 - l->pad, y, 1, 1);
 		y += l->pitch;
 	}
 	if (l->headings)
@@ -1319,61 +1233,108 @@ void n64_hud_score_table(
 			table_text(l, alpha, c >= N64_TABLE_SCORE ? l->x[c] + l->width[c] : l->x[c], y, c >= N64_TABLE_SCORE,
 				TABLE_DIM, t->headings[c], c == N64_TABLE_NAME ? l->width[c] : 0.f);
 		}
-		/* (the rule under the headings' row, clear of its descenders) */
+		/* (the rule under the headings' row, clear of its descenders, and a
+		clear line under it: the first row's band never touches it) */
 		y += l->pitch;
-		table_fill(1.f, l->x0 + l->pad, y, l->x1 - l->pad, y + l->rule, TABLE_DIM);
-		y += l->rule;
+		table_fill(alpha, l->x0 + l->pad, y, l->x1 - l->pad, y + l->rule, TABLE_DIM);
+		y += 2 * l->rule;
 	}
-	for (team = 0; team < (l->grouped ? 2 : 1); team++)
+	for (k = 0; k < t->count; k++)
 	{
-		int team_index = l->grouped ? t->team_index[team] : -1;
+		const struct n64_table_row *r = &t->rows[k];
+		/* (the view's own player: its band, its text brighter. The band
+		rule: a clear line between the band and the rows over and under it
+		-- packed rows (extra 0) move a line apart from it; with 1 spare
+		line, the band leaves out its last line, the text's spare one) */
+		int own = r->player_index == view_player_index, clear = own && l->extra <= 0;
+		unsigned long color = r->team >= 0 ? (own ? table_team_own : table_team_text)[r->team & 1] :
+			own ? TABLE_BRIGHT : TABLE_TEXT;
 
-		if (l->grouped)
+		y += clear;
+		if (own)
+			table_fill(alpha, l->x0, y, l->x1, y + l->pitch - (l->extra == 1), TABLE_BAND);
+		for (i = 0; l->columns[i] >= 0; i++)
 		{
-			table_fill(1.f, l->x0, y, l->x1, y + l->pitch, table_team_band[team_index & 1]);
-			table_text(l, alpha, l->x[N64_TABLE_PLACE], y, 0, TABLE_BRIGHT, t->team_name[team],
-				l->width[N64_TABLE_PLACE] + l->gap + l->width[N64_TABLE_NAME]);
-			table_text(l, alpha, l->x[N64_TABLE_SCORE] + l->width[N64_TABLE_SCORE], y, 1, TABLE_BRIGHT,
-				t->team_score[team], 0.f);
-			y += l->pitch;
-		}
-		for (k = 0; k < t->count; k++)
-		{
-			const struct n64_table_row *r = &t->rows[k];
-			/* (the view's own player; after the game, the players on this N64) */
-			int own = t->postgame ? r->local : r->player_index == view_player_index;
-			unsigned long color = r->team >= 0 && !l->grouped ? table_team_text[r->team & 1] :
-				own ? TABLE_BRIGHT : TABLE_TEXT;
+			int c = l->columns[i];
 
-			if (l->grouped && r->team != team_index)
-				continue;
-			if (own)
-				table_fill(1.f, l->x0, y, l->x1, y + l->pitch, TABLE_BAND);
-			if (l->grouped)
-				table_fill(1.f, l->x0 + l->pad, y + 1, l->x0 + l->pad + l->bar, y + l->pitch - 1,
-					table_team_text[team_index & 1]);
-			for (i = 0; l->columns[i] >= 0; i++)
-			{
-				int c = l->columns[i];
-
-				table_text(l, alpha, c >= N64_TABLE_SCORE ? l->x[c] + l->width[c] : l->x[c], y, c >= N64_TABLE_SCORE,
-					t->postgame && ((r->best >> c) & 1) ? TABLE_BRIGHT : color, r->cell[c],
-					c == N64_TABLE_NAME ? l->width[c] : 0.f);
-			}
-			y += l->pitch;
+			table_text(l, alpha, c >= N64_TABLE_SCORE ? l->x[c] + l->width[c] : l->x[c], y, c >= N64_TABLE_SCORE,
+				color, r->cell[c], c == N64_TABLE_NAME ? l->width[c] : 0.f);
 		}
+		y += l->pitch + clear;
 	}
-	if (l->prompt_line && prompt_alpha > 0.f)
+}
+
+/* ---------- the carnage report (n64_score_table.h): its module,
+rom:/report.dso (n64_report.c), with room for the font and the header picture
+that it loads as it draws (n64_hud.c, 48 KB free for each). Loaded before the
+report's first view records its HUD, for the renderer's models give way to it
+and the RSP is waited for; what the last views' HUD held of spare memory is
+given back first: the report has no such HUD. A model is not dropped while a
+frame in flight draws it, so it is tried in the report's first REPORT_TRIES
+frames, the screen black meanwhile; without it (no file, no room) the ending
+table shows, with the prompt's words. Given back with the map */
+#define REPORT_ROOM (64 * 1024)
+#define REPORT_TRIES 8
+static void *report_module;
+static const struct n64_report_entries *report_entries;
+static int report_tries;
+
+END_CODE void n64_hud_carnage_prepare(
+	void)
+{
+	unsigned long before;
+	void *address = NULL;
+	char line[96];
+
+	if (report_module || report_tries >= REPORT_TRIES)
+		return;
+	if (!report_tries++)
 	{
-		/* (on a panel of its own: readable over a bright sky; its room is kept
-		while it is hidden, so the table does not move) */
-		real width;
-
-		y = l->y0 + l->height + l->padv;
-		width = table_prompt(l, prompt_alpha, 0.f, y, 0, 0);
-		table_fill(prompt_alpha, cx - width * 0.5f - l->pad, y - 1, cx + width * 0.5f + l->pad, y + l->pitch, TABLE_PANEL);
-		table_prompt(l, prompt_alpha, cx - width * 0.5f, y, 0, 1);
+		/* (the players' views, still recorded, go too) */
+		n64_hud_release_spare();
+		n64_hud_forget_recordings();
 	}
+	before = n64_heap_free();
+	/* (at last without the font's and the picture's room) */
+	report_module = n64_module_load(N64_REPORT_MODULE, N64_REPORT_ENTRIES, report_tries < REPORT_TRIES ? REPORT_ROOM : 0,
+		&address);
+	report_entries = report_module ? address : NULL;
+	if (report_module || report_tries >= REPORT_TRIES)
+	{
+		snprintf(line, sizeof(line), "n64: report module %s at try %d, heap %lu B free before, %lu after",
+			report_module ? "loaded" : "not loaded", report_tries, before, n64_heap_free());
+		n64_log(line);
+	}
+}
+
+END_CODE void n64_hud_carnage_report(
+	struct n64_table *t,
+	float prompt_alpha)
+{
+	if (report_entries)
+		report_entries->draw(t, prompt_alpha);
+	else if (report_tries >= REPORT_TRIES)
+	{
+		static const char words[] = "B QUIT    A NEW GAME";
+
+		table_end = (short)hud_y(480.f - MAX(n64_hud_inset() * 2, 32)) - n64_hud_text_height();
+		n64_hud_score_table(t, NULL, NONE, 1.f);
+		n64_hud_text_squeezed((int)((n64_render_screen_width() - n64_hud_text_width(words)) * 0.5f), table_end,
+			table_fade(TABLE_TEXT, prompt_alpha), words, 1.f);
+		table_end = 0;
+	}
+}
+
+END_CODE void n64_hud_carnage_release(
+	void)
+{
+	/* (the header picture first: its release waits for the RDP) */
+	n64_hud_report_header_release();
+	if (report_module)
+		n64_module_free(report_module);
+	report_module = NULL;
+	report_entries = NULL;
+	report_tries = 0;
 }
 
 void rasterizer_text_set_shadow_color(pixel32 shadow_color) { (void)shadow_color; return; }

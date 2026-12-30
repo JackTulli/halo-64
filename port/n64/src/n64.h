@@ -543,6 +543,11 @@ int n64_render_load_level(const char *map_name, int low);
 place (tools/n64/level_sight.py) */
 int n64_render_level_has_sight(void);
 void n64_render_frame_begin(void);
+/* the next frame shows no world (a game's end after its views, Halo's
+render_nonplayer_frame): black; n64_render_view draws no sky, level or
+marks then (the game draws nothing else of the world in such a view).
+Set before the frame begins; the frame's end clears it */
+void n64_render_set_blank(int blank);
 /* before n64_render_view: the next view's w normalisation from this depth
 range (world units, near + far) instead of its planes' (the title's scene,
 n64_menu.c) */
@@ -1039,6 +1044,10 @@ int n64_font_ascent(const struct n64_font *font);
 int n64_font_cap_height(const struct n64_font *font);
 int n64_text_width(const struct n64_font *font, const char *text);
 void n64_font_extents(const struct n64_font *font, int *top, int *bottom);
+/* where a text's first glyph's ink starts, in pixels right of the cursor
+(its first column at least a quarter covered, less its origin; 0 without
+one) */
+int n64_font_ink_left(const struct n64_font *font, const char *text);
 /* text with its baseline at y; color 0xAARRGGBB */
 void n64_text_draw(const struct n64_font *font, int x, int y, unsigned long color, const char *text);
 /* text squeezed across (x_scale, the anamorphic picture's 3/4), filtered */
@@ -1421,6 +1430,10 @@ void n64_hud_text(int x, int y, unsigned long color, const char *text);
 float n64_hud_text_width(const char *text);
 int n64_hud_text_height(void);
 int n64_hud_text_metrics(int *ascent, int *descent, int *top);
+/* where a text's first glyph's ink starts, in pixels right of where it is
+drawn from (squeezed with the HUD, as n64_hud_text_width; 0 without the HUD
+font) */
+float n64_hud_text_ink(const char *text);
 float n64_hud_text_squeezed(int x, int y, unsigned long color, const char *text, float scale);
 /* the controller's button named label (A, B or START) as the pause screens
 draw it (n64_icons.c n64_icon_round: A a blue round button, B a green
@@ -1431,6 +1444,21 @@ alpha (0 to 1) fades it. Its width on the screen; with draw 0, only that (0 with
 HUD font: no button) */
 float n64_hud_button(float x, int y, int top, int bottom, const char *label, float alpha, int draw);
 void n64_hud_fill(float x0, float y0, float x1, float y1, unsigned long argb);
+/* a rectangle shaded down from top's colour to bottom's (0xRRGGBB),
+opaque and dithered */
+void n64_hud_gradient(float x0, float y0, float x1, float y1, unsigned long top, unsigned long bottom);
+/* the carnage report's header picture (kind 0: 320x240's, 1: 640x240's, 2:
+480 lines'), Halo's, from x, y, scaled across by scale_x (its rows 1:1):
+loaded when first drawn (n64_hud.c: where the heap has room), freed with
+the map (release). 0: not drawn (no picture, no room) */
+int n64_hud_report_header_draw(int kind, float x, float y, float scale_x);
+/* the report's text in the pause screens' font while on (at 640x240 the
+240-line font, loaded when first wanted where the heap has room, freed with
+the header; else the HUD's; on 2, more than 12 players: a lower one at
+320x240 too), the HUD's after it (off). Its own squeeze
+across (3/4: the anamorphic picture's, built in; else 1) */
+float n64_hud_report_font(int on);
+void n64_hud_report_header_release(void);
 int n64_hud_ensure_sprite(int number);
 int n64_hud_ensure_sprite_at(int number, float s, float t);
 int n64_hud_sprite_redrawn(int number);

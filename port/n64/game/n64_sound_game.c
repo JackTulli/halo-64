@@ -212,9 +212,40 @@ static struct
 	short next_salt;
 	long frame;
 	long logged;
+	/* Halo's sound classes' gains (sound_class_set_gain) as far as the
+	game's end needs them: the ambient classes' (1) and every other
+	class's (0), each now, its target and its change a second; set: one
+	of them moved from 1 since the map began */
+	real class_gain[2], class_target[2], class_rate[2];
+	boolean class_gains_set;
 } n64_sounds;
 
+/* (Halo's classes ambient_nature, ambient_machinery, ambient_computers:
+sound_classes.c) */
+#define FIRST_AMBIENT_CLASS 33
+#define LAST_AMBIENT_CLASS 35
+
 /* ---------- private code */
+
+/* a sound's class's gain now (1 but at a game's end) */
+static real class_gain(struct n64_sound_definition const *definition)
+{
+	return n64_sounds.class_gain[definition->sound_class >= FIRST_AMBIENT_CLASS &&
+		definition->sound_class <= LAST_AMBIENT_CLASS];
+}
+
+static void class_gains_reset(void)
+{
+	short k;
+
+	for (k = 0; k < 2; k++)
+	{
+		n64_sounds.class_gain[k] = 1.f;
+		n64_sounds.class_target[k] = 1.f;
+		n64_sounds.class_rate[k] = 0.f;
+	}
+	n64_sounds.class_gains_set = FALSE;
+}
 
 static real sound_random(void)
 {
@@ -585,7 +616,7 @@ static long sound_start(
 	if (looping_index != NONE)
 		priority += PRIORITY_LOOPING;
 
-	sound->voice = n64_voice_play(permutation->file, gain * audible * MASTER_GAIN, pan,
+	sound->voice = n64_voice_play(permutation->file, gain * audible * MASTER_GAIN * class_gain(definition), pan,
 		pitch * range->playback_rate, priority, loop);
 	if (sound->voice < 0)
 		return NONE;
@@ -650,7 +681,13 @@ static void update_playing(void)
 			continue;
 		}
 		if (!sound->spatialized)
+		{
+			/* (unspatialized: its gain changes only with its class's, at a
+			game's end) */
+			if (n64_sounds.class_gains_set && (definition = sound_get(sound->definition_index)) != NULL)
+				n64_voice_set(sound->voice, sound->gain * MASTER_GAIN * class_gain(definition), 0.f, sound->pitch);
 			continue;
+		}
 		definition = sound_get(sound->definition_index);
 		if (!definition)
 		{
@@ -675,7 +712,7 @@ static void update_playing(void)
 			sound->object_index = NONE;
 		}
 		audible = hear(&position, definition->minimum_distance, definition->maximum_distance, &pan);
-		n64_voice_set(sound->voice, sound->gain * audible * MASTER_GAIN, pan, sound->pitch);
+		n64_voice_set(sound->voice, sound->gain * audible * MASTER_GAIN * class_gain(definition), pan, sound->pitch);
 	}
 }
 
@@ -795,6 +832,18 @@ static void update_looping(short index)
 		}
 		else if (sound && looping->track_starting[track])
 		{
+			/* (its start sound plays on as it began; at a game's end, with its
+			class's gain) */
+			struct n64_sound_definition *start;
+
+			if (n64_sounds.class_gains_set && (start = sound_get(sound->definition_index)) != NULL)
+			{
+				real pan = 0.f, audible_gain = at ? hear(&position, start->minimum_distance, start->maximum_distance,
+					&pan) : 1.f;
+
+				n64_voice_set(sound->voice, sound->gain * audible_gain * MASTER_GAIN * class_gain(start), pan,
+					sound->pitch);
+			}
 			continue;
 		}
 		if (!sound)
@@ -832,7 +881,7 @@ static void update_looping(short index)
 				MODIFIER(sound_definition->one_gain_modifier), scale);
 			if (at)
 				audible_gain = hear(&position, sound_definition->minimum_distance, sound_definition->maximum_distance, &pan);
-			n64_voice_set(sound->voice, gain * audible_gain * MASTER_GAIN, pan, pitch);
+			n64_voice_set(sound->voice, gain * audible_gain * MASTER_GAIN * class_gain(sound_definition), pan, pitch);
 		}
 	}
 	looping->active = TRUE;
@@ -885,6 +934,7 @@ void game_sound_initialize(void)
 		n64_sounds.looping[i].definition_index = NONE;
 	n64_sounds.background_definition_index = NONE;
 	n64_sounds.background_looping_index = NONE;
+	class_gains_reset();
 }
 
 void game_sound_initialize_for_new_map(void)
@@ -905,6 +955,61 @@ void game_sound_dispose_from_old_map(void)
 	n64_sounds.loaded = FALSE;
 	n64_sounds.background_definition_index = NONE;
 	n64_sounds.background_looping_index = NONE;
+}
+
+/* Halo's sound_class_set_gain (sound_classes.c): the classes whose names
+hold name ("": every class) to gain, over interpolation_ticks (30 a
+second). On the multiplayer cartridges its one caller is the game's end
+(game_engine.c: every class to 0, then ambient_nature, ambient_machinery
+and ambient_computers to 0.2, over a second), and the classes are told
+apart as far as that needs: an ambient class's name sets the ambient
+classes' gain; another name is left alone, as before. Not on the
+campaign cartridge, whose scripts could call it: there, nothing, as
+before. Back to 1 with the next map */
+void sound_class_set_gain(char const *name, real gain, short interpolation_ticks)
+{
+#ifndef HALO_N64_CAMPAIGN
+	short k, first, last;
+
+	if (!name)
+		return;
+	if (!name[0])
+		first = 0, last = 1;
+	else if (!strcmp(name, "ambient_nature") || !strcmp(name, "ambient_machinery") ||
+		!strcmp(name, "ambient_computers"))
+		first = last = 1;
+	else
+		return;
+	gain = PIN(gain, 0.f, 1.f);
+	for (k = first; k <= last; k++)
+	{
+		real change = fabsf(gain - n64_sounds.class_gain[k]);
+
+		n64_sounds.class_target[k] = gain;
+		n64_sounds.class_rate[k] = interpolation_ticks > 0 ? change * 30.f / interpolation_ticks : 0.f;
+		if (interpolation_ticks <= 0)
+			n64_sounds.class_gain[k] = gain;
+	}
+	n64_sounds.class_gains_set = TRUE;
+#else
+	(void)name;
+	(void)gain;
+	(void)interpolation_ticks;
+#endif
+}
+
+/* the classes' gains toward their targets, dt seconds on */
+static void class_gains_step(real dt)
+{
+	short k;
+
+	for (k = 0; k < 2; k++)
+	{
+		real now = n64_sounds.class_gain[k], target = n64_sounds.class_target[k];
+		real step = n64_sounds.class_rate[k] * dt;
+
+		n64_sounds.class_gain[k] = now < target ? MIN(now + step, target) : MAX(now - step, target);
+	}
 }
 
 void sound_stop_all(void)
@@ -1077,9 +1182,10 @@ void game_sound_update(real dt)
 {
 	short i;
 
-	(void)dt;
 	if (!n64_sounds.loaded)
 		return;
+	if (n64_sounds.class_gains_set && dt > 0.f)
+		class_gains_step(dt);
 	update_listeners();
 	update_background();
 	for (i = 0; i < MAXIMUM_LOOPING_SOUNDS; i++)

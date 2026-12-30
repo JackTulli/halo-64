@@ -57,6 +57,9 @@ renderer's (port/n64/src/n64_render.c).
 /* HUD STYLE 64's game side (n64_hud64_game.c) */
 extern void n64_hud64_game_begin(int active);
 extern void n64_hud64_game_end(int x0, int y0, int x1, int y1);
+/* game_engine.c's: 0 while a game is played, 1 to 3 at its end; n64_firefight.c's */
+extern long n64_game_engine_postgame_state(void);
+extern int n64_firefight_active(void);
 
 
 typedef char verify_render_globals_used_size[
@@ -1297,6 +1300,8 @@ void n64_render_hud_markers(
 /* ---------- frames */
 
 static boolean frame_begun;
+/* the frame is the carnage report's (render_frame): no world */
+static boolean report_frame;
 
 /* The near plane lies 1/16 of a unit before the eye, its corners up to 1.7
 times that (two views' wide picture): what stands nearer than this may be cut
@@ -1526,6 +1531,11 @@ void render_frame(
 	{
 		short views = 0;
 		short bounds[4][4];
+		/* the game's end after its views (postgame states 2 and 3, the
+		carnage report; not Firefight's end, which has none): one window with
+		no player, in which Halo draws no world (render.c
+		render_nonplayer_frame): the frame black, only the report on it */
+		report_frame = n64_game_engine_postgame_state() >= 2 && !n64_firefight_active();
 
 		for (window_index = 0; window_index < window_count; window_index++)
 		{
@@ -1533,6 +1543,8 @@ void render_frame(
 
 			if (windows[window_index].console_window)
 				continue;
+			if (windows[window_index].local_player_index != NONE)
+				report_frame = FALSE;
 			if (views < 4)
 			{
 				bounds[views][0] = r->x0;
@@ -1546,6 +1558,8 @@ void render_frame(
 		n64_hud_set_view_count(views);
 		n64_render_set_view_count(views);
 		n64_render_set_view_bounds(&bounds[0][0], views <= 4 ? views : 0);
+		report_frame = report_frame && views > 0;
+		n64_render_set_blank(report_frame);
 	}
 	render_frame_begin();
 	for (window_index = 0; window_index < window_count; window_index++)
@@ -1730,6 +1744,16 @@ void render_frame(
 		}
 		n64_render_view(&view);
 		n64_render_view_cull_eye(cull_eye);
+		if (report_frame)
+		{
+			/* (no world, no first person, and a view without a player has no
+			HUD of the game's, in either HUD STYLE: the report alone) */
+			n64_hud_carnage_prepare();
+			if (n64_hud_begin(window_index, view.x0, view.y0, view.x1, view.y1))
+				n64_game_engine_score_table();
+			n64_hud_end();
+			continue;
+		}
 		render_objects_for_view(window->local_player_index, window_index == 0 && n64_debug_flag("debug_chase"));
 #ifdef HALO_N64_ONLINE
 		/* (an online game: everything the Link's game has but the player's

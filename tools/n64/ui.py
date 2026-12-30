@@ -18,7 +18,12 @@ project-original art, tools/n64/screen_cheat_emblem.py).
 The two fonts Halo's HUD uses are drawn as pixels of the HUD's display too
 (fonts/hud-<name>-<face>, export_hud_faces).
 
-    python3 -m tools.n64.ui <ui.map> --filesystem <file tree> [--emblem <png>]
+With --carnage (the cartridges with multiplayer games), the carnage report's
+header (port/n64/src/n64_hud.c n64_hud_report_header_draw): the top of
+Halo's report background (ui\\shell\\bitmaps\\postgame_carnage_report) over
+black, as the report draws no world under it, for each display.
+
+    python3 -m tools.n64.ui <ui.map> --filesystem <file tree> [--emblem <png>] [--carnage]
 """
 
 import argparse
@@ -387,6 +392,43 @@ def export_pictures(xmap, defs, out):
                            capture_output=True)
             png.unlink()
             written.append(png.stem)
+    return written
+
+
+# the carnage report's header: Halo's report background (its top-left
+# 640x480 is the screen) from line 16 to 69 and from x 36 to 587 -- the
+# header's words, their glow and the panel's lit top edge (n64_hud.c draws
+# it at 36, 16); a CI4 picture for each display: 480 lines (as it is),
+# 640x240 (half as high), 320x240 (half as high and wide), each pixel the
+# mean of those it covers, 16 colours, no dither
+CARNAGE_BITMAP = "ui\\shell\\bitmaps\\postgame_carnage_report"
+CARNAGE_BOX = (36, 16, 588, 70)
+CARNAGE_SIZES = {"carnage480": (552, 54), "carnage640": (552, 27), "carnage320": (276, 27)}
+
+
+def export_carnage(xmap, defs, out):
+    """the carnage report's header pictures (ui/carnage<480|640|320>.sprite);
+    none without the bitmap (the report then writes the header's words)"""
+    tags = [t for t in xmap.tags if t.group_name == "bitm" and t.name == CARNAGE_BITMAP]
+    images = bitmap_images(xmap, tags[0], defs) if tags else []
+    if not images:
+        print("ui: no carnage report bitmap: the report writes its header in the HUD's font")
+        return []
+    out.mkdir(parents=True, exist_ok=True)
+    img = decode(xmap, images[0], max(images[0].width, images[0].height)).convert("RGBA")
+    screen = Image.new("RGBA", img.size, (0, 0, 0, 255))
+    screen.alpha_composite(img)
+    header = screen.convert("RGB").crop(CARNAGE_BOX)
+    written = []
+    for name, size in CARNAGE_SIZES.items():
+        picture = header if size == header.size else header.resize(size, Image.BOX)
+        picture = picture.quantize(colors=16, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+        png = out / f"{name}.png"
+        picture.save(png)
+        toolpaths.run([MKSPRITE, "--format", "CI4", "--compress", "1", "-o", str(out), str(png)], check=True,
+                      capture_output=True)
+        png.unlink()
+        written.append(name)
     return written
 
 
@@ -1237,6 +1279,7 @@ def main():
     parser.add_argument("map", type=Path)
     parser.add_argument("--filesystem", type=Path, required=True)
     parser.add_argument("--emblem", type=Path, help="SCREEN CHEAT's picture (assets/gametype/screen-cheat.png)")
+    parser.add_argument("--carnage", action="store_true", help="the carnage report's header (multiplayer cartridges)")
     args = parser.parse_args()
     xmap = XboxMap(args.map)
     defs = TagDefinitions()
@@ -1249,6 +1292,12 @@ def main():
     if args.emblem:
         export_emblem(args.emblem, args.filesystem / "ui")
         pictures.append(EMBLEM_PICTURE)
+    if args.carnage:
+        pictures += export_carnage(xmap, defs, args.filesystem / "ui")
+    else:
+        # (a used folder's go)
+        for picture in (args.filesystem / "ui").glob("carnage*.sprite"):
+            picture.unlink()
     cameras, ring, points = export_scene(xmap, defs, args.filesystem / "ui")
     models = UIModels(xmap, Repacker(xmap, None).defs, "ui", args.filesystem)
     models.title_region(ring, points)

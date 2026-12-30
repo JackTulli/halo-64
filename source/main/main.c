@@ -1131,6 +1131,7 @@ void main_menu_load(
 	extern void n64_game_results(void);
 	extern void n64_game_menu(void);
 	extern void n64_game_free_map(void);
+	extern void n64_game_engine_report_dispose(void);
 	extern unsigned long n64_ticks(void);
 	struct game_options options;
 	boolean in_progress = game_in_progress();
@@ -1139,6 +1140,9 @@ void main_menu_load(
 	if (in_progress)
 	{
 		n64_game_results();
+		/* (the game's end's table and the report's header picture: freed
+		with the map, not kept through the menu) */
+		n64_game_engine_report_dispose();
 		game_dispose_from_old_map();
 		/* the old map unloaded and its memory given back before the menu
 		(its 640x480 display needs it); the next game reads its map again */

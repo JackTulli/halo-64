@@ -324,6 +324,11 @@ def main(argv=None):
     module_sources["port/n64/src/n64_hud_zoom.c"] = "hudzoom"
     module_exports["hudzoom"] = "n64_hud_zoom_entries"
 
+    # (and the postgame carnage report's, rom:/report.dso, loaded as a game's
+    # report shows: port/n64/game/n64_hud_game.c)
+    module_sources["port/n64/game/n64_report.c"] = "report"
+    module_exports["report"] = "n64_report_entries"
+
     def module_flags(cflags):
         flags = [f for f in cflags.split(" ") if f not in ("-flto", "-ffat-lto-objects") and not re.fullmatch(r"-G\d+", f)]
         # (the module compiled for size, -Os: its image is memory a map gives HUD STYLE 64 while it plays; its few
@@ -367,7 +372,7 @@ def main(argv=None):
            command="cd $root && export N64_INST=$n64inst INVADER_DEFINITIONS=$definitions && $python -m tools.n64.convert $in -o $map --filesystem $fsdir $convert_flags && $python -m tools.n64.compress_map $map --backup $map_backup",
            pool="convert",
            description="N64 MAP $out")
-    n.rule("convert_ui", command="cd $root && export N64_INST=$n64inst INVADER_DEFINITIONS=$definitions && $python -m tools.n64.ui $in --filesystem $fsdir --emblem assets/gametype/screen-cheat.png",
+    n.rule("convert_ui", command="cd $root && export N64_INST=$n64inst INVADER_DEFINITIONS=$definitions && $python -m tools.n64.ui $in --filesystem $fsdir --emblem assets/gametype/screen-cheat.png $ui_flags",
            pool="convert",
            description="N64 MENU $out")
     n.rule("loading_image", command=LOADING_IMAGE_RULE,
@@ -443,6 +448,9 @@ def main(argv=None):
                 continue
             # (SCREEN CHEAT's module: not on the campaign cartridge, which has no game types)
             if source.name == "n64_screen_cheat.c" and campaign:
+                continue
+            # (the carnage report's module: not on the campaign and online cartridges, where no game comes to it)
+            if source.name == "n64_report.c" and (campaign or "HALO_N64_ONLINE" in extra_defines):
                 continue
             extra_flags = " -std=gnu99" if source.name in {"n64_golden.c", "n64_modifiers.c", "n64_render_game.c"} else ""
             if source.name in {"n64_golden.c", "n64_modifiers.c"}:
@@ -606,9 +614,10 @@ def main(argv=None):
         fs_files.append(posix(bank))
         # the menu (port/n64/src/n64_menu.c): ui.map's scene, fonts and pictures
         ui_scene = fsdir / "ui" / "scene.bin"
+        # (the carnage report's header: the cartridges that have its module)
         n.build([posix(ui_scene), posix(fsdir / "levels" / "ui.mdl"), posix(fsdir / "fonts" / "small.glyphs")], "convert_ui",
                 "build/xbox/disc/maps/ui.map", implicit=tool_sources + converter_tools + ["assets/gametype/screen-cheat.png"],
-                variables={"fsdir": q(fsdir)})
+                variables={"fsdir": q(fsdir), "ui_flags": "" if campaign or "HALO_N64_ONLINE" in extra_defines else "--carnage"})
         fs_files.append(posix(ui_scene))
         if pc_expansion:
             pictures = [posix(fsdir / "ui" / f"map{i}.sprite") for i in range(13, 19)]
