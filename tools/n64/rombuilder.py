@@ -1122,31 +1122,40 @@ class RomBuilder:
         if cartridge == "multiplayer":
             self.multiplayer_dfs = dfs
             self.multiplayer_fs = packed_fs
-        rom = self.make_rom(rom_cartridge or cartridge, dfs, "online" if rom_cartridge == "online" else label)
         if cartridge == "sd_maps":
-            self.write_sd_folder(variant / "sd" / SD_FOLDER)
-        return rom
+            return self.make_sd_rom(variant / "sd" / SD_FOLDER, dfs, label)
+        return self.make_rom(rom_cartridge or cartridge, dfs, "online" if rom_cartridge == "online" else label)
 
-    def write_sd_folder(self, made):
-        """the maps' files beside their ROM. A map's file of an earlier build
-        that this one has not goes: the ROM would not take it"""
+    def make_sd_rom(self, made, dfs, label):
+        """the ROM and beside it the maps' files. They get their names when
+        all of them and the ROM are there: after a build that failed or was
+        cancelled the earlier ROM still has its own files. A map's file of an
+        earlier build that this one has not goes: the ROM would not take it"""
         from .pc_input import PC_MAPS
         folder = self.output / SD_FOLDER
         folder.mkdir(exist_ok=True)
         files = sorted(made.glob("*.h64"))
+        copies = {f: folder / f"{f.name}.new" for f in files}
+        try:
+            for f, copy in copies.items():
+                self.check_cancel()
+                shutil.copyfile(f, copy)
+                if not filecmp.cmp(f, copy, shallow=False):
+                    raise self.cut_short(copy, f.name)
+            rom = self.make_rom("sd_maps", dfs, label)
+            for f, copy in copies.items():
+                os.replace(copy, folder / f.name)
+        finally:
+            for copy in copies.values():
+                copy.unlink(missing_ok=True)
         for name in {*self.config["maps"], *PC_MAPS} - {f.stem for f in files}:
             (folder / f"{name}.h64").unlink(missing_ok=True)
-        for f in files:
-            self.check_cancel()
-            target = folder / f.name
-            shutil.copyfile(f, target)
-            if not filecmp.cmp(f, target, shallow=False):
-                raise self.cut_short(target, target.name)
         size = sum(f.stat().st_size for f in files)
         self.log(f"{folder}: {len(files)} maps, {size / (1 << 20):.1f} MB")
         self.notes.append(f"Copy {CARTRIDGES['sd_maps']['rom']} and the folder {SD_FOLDER} to the SD card together; {SD_FOLDER} "
                           "goes to the top of the card, not into another folder. Copy both again after each new build. It "
                           "was tried on a SummerCart64 only")
+        return rom
 
     def add_loading_image(self, fsdir):
         """the loading screen's image (rom:/ui/loading.bin), from the game's

@@ -236,15 +236,44 @@ class BuilderTests(unittest.TestCase):
         alone = calls(["multiplayer", "campaign", "pc_expansion"])
         self.assertEqual(alone, calls(["multiplayer", "campaign", "pc_expansion", "sd_maps"]))
 
-    def test_a_map_file_cut_short_is_an_error(self):
+    def test_a_failed_build_leaves_the_earlier_rom_and_its_files(self):
+        """a file cut short, a ROM that cannot be made, a cancel between: the ROM and the folder are those of the
+        build before, with nothing beside them"""
+        self.builder(["sd_maps"]).run()
+        out = self.root / "out"
+        def there():
+            return {p.name: p.read_bytes() for p in (out / "halo-sd.z64", *(out / "HALO64").iterdir())}
+        (out / "halo-sd.z64").write_bytes(b"the ROM of the build before")
+        for f in (out / "HALO64").iterdir():
+            f.write_bytes(b"a file of the build before: " + f.name.encode())
+        before = there()
         copy = shutil.copyfile
         def cut(source, target, **how):
             copy(source, target, **how)
-            if Path(target).suffix == ".h64" and Path(target).stem == PC_MAPS[0]:
+            if Path(source).name == f"{PC_MAPS[0]}.h64":
                 Path(target).write_bytes(Path(target).read_bytes()[:100])
+        def build():
+            return self.builder(["sd_maps"], pc_source=self.pc, ce_tools=self.tools)
         with patch.object(rb.shutil, "copyfile", side_effect=cut):
             with self.assertRaisesRegex(rb.BuildError, f"{PC_MAPS[0]}.h64 is not complete"):
-                self.builder(["sd_maps"], pc_source=self.pc, ce_tools=self.tools).run()
+                build().run()
+        self.assertEqual(there(), before)
+        with patch.object(rb, "rom_holds", return_value=False):
+            with self.assertRaisesRegex(rb.BuildError, "halo-sd.z64 is not complete"):
+                build().run()
+        self.assertEqual(there(), before)
+        b = build()
+        def cancelled(source, target, **how):
+            copy(source, target, **how)
+            if Path(source).suffix == ".h64":
+                b.cancel.set()
+        with patch.object(rb.shutil, "copyfile", side_effect=cancelled):
+            with self.assertRaises(rb.Cancelled):
+                b.run()
+        self.assertEqual(there(), before)
+        build().run()
+        self.assertEqual(len(there()), 20)
+        self.assertFalse(set(there().values()) & set(before.values()))
 
     def test_combined_selection_keeps_main_and_campaign_pc_free(self):
         builder = self.builder(["multiplayer", "campaign", "pc_expansion"], pc_source=self.pc, ce_tools=self.tools)
