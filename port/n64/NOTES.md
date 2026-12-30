@@ -280,7 +280,7 @@ running notebook. Paths are relative to `source/`.
 - Debugging: port.json flag "debug_weapon=<weapon tag>" makes it the
   spawn weapon (n64_files.c n64_debug_text reads name=value settings).
 
-## The displays on the weapons (December 2026)
+## The displays and glows on the weapons (December 2026)
 
 - The assault rifle's rounds and compass and the sniper rifle's trace and
   dial are parts of Halo's models whose shaders pick a bitmap's frame from
@@ -326,16 +326,44 @@ running notebook. Paths are relative to `source/`.
   Halo's numeric shaders hold their counts.
   The bars are drawn 14 of tiny3d's depth steps before the gun, for the glass
   is not quite flat in the N64's model.
+- A charged plasma pistol's glow is a lens flare of a light attached to
+  the weapon in Halo, which the N64 has no lights for: a star drawn at the
+  light's marker, as large as Halo's, on the player's own weapon without
+  the part that is weaker than a tenth, and where a view has more pixels
+  than one of 320x240 its middle alone (the white, a narrow green rim). Its
+  pictures are of one byte a texel, the strength s; the RDP's combiner makes
+  the colour for each pixel, (s - ENV) s + PRIM, so that the white has a
+  smooth edge though it climbs within a few pixels. (One picture for all, of
+  24x24 texels, how white and how strong, had teeth there: a texel was 10 to
+  20 pixels of the own weapon's, and the RDP filters three texels.)
+- A thrown plasma grenade is, in Halo, a light with a lens flare and a few
+  clouds on its way; on its fuse, the two seconds that it lies still or sticks
+  to someone, 80 clouds, 60 flashes and 60 bolts, added up. Here the same star
+  stands for all of it, in the light's colour: 0.2 units on its way, on the
+  fuse grown to 0.35 in a quarter second (the clouds' size) and turned with
+  each tick; its light stays the same, so that it does not flicker. It is drawn
+  where the grenade is drawn (a smoothed vehicle's), tested against the depth,
+  its lower corners up to 0.4 units nearer from the grenade's first touch of a
+  floor, which would cut it in half. Unzoomed, at most 26 pixels of a view of
+  240 rows from its middle, 18 once the view shows three and 15 once it shows
+  five. Where only its middle is drawn (a view with more pixels, a raised
+  scope) that is 1.15 times as large, which over dark ground gives as much
+  light in all as with its outer part. Its effects' own particles are left out
+  while it is drawn. Found by what makes one -- a projectile whose fuse runs
+  when it lies still, with a light and no contrail -- so custom maps' are found
+  too, blue where a map's light is. A player it sticks to does not see it in
+  the first-person view.
 - They are a module, rom:/weapons.dso (src/n64_weapon_details.c), loaded when
-  a view first shows such a weapon in its player's hands, only if 96 KB stay
-  free besides, and given back 300 frames after the last one was shown. It is
-  given back at once when other memory is short
+  a view first shows such a weapon in its player's hands, or a glow, only if
+  96 KB stay free besides, and given back 300 frames after the last one was
+  shown. It is given back at once when other memory is short
   (src/n64_weapon_details_stub.c), before any model is refused or pushed out
   for want of room, a projectile's and one past the game's range included --
   with the next view if the HUD asks for it in a recording: the RSP cannot be
-  waited for in one. While it is out nothing is drawn: the glass of the rifle
-  is then empty. To a model it gives way first and alone; to all else with HUD
-  STYLE ORIGINAL's text face, scope and split screen reticles
+  waited for in one. While it is out nothing is drawn (the glass of the rifle
+  is then empty) but a dot of 3 to 6 pixels for a plasma grenade, in its
+  light's colour. To a model it gives way first and alone; to all else with
+  HUD STYLE ORIGINAL's text face, scope and split screen reticles
   (n64_hud_give_back_spare; its bytes count with theirs as free,
   n64_hud_spare_bytes). To the module those three are free in their turn:
   where its room is there, 96 KB besides, or at the heap's end, only with
@@ -383,8 +411,9 @@ running notebook. Paths are relative to `source/`.
   matrix a node, a fan sends each corner once, digits on whole pixels are
   texture rectangles, and the sniper's layers of one combiner are drawn
   together.
-- Halo adds a display's light to the glass. The RDP's blender wraps past white,
-  so the colours are blended by their own strength.
+- Halo adds a display's light to the glass, and the flare's to the picture. The
+  RDP's blender wraps past white, so the colours are blended by their own
+  strength.
 - The glass under the rifle's display is lit by itself in Halo. Its
   texture is stretched and tinted by the texels it uses with that light
   (models.py lit_grey): the tint of the whole bitmap left it grey. The
