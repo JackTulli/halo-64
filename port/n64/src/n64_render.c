@@ -7871,7 +7871,7 @@ between them, only of tiny3d's depth offset -- and alone (set_material)
 when it copies none. Only a level that has such materials gets the table */
 static void link_nearer_materials(void)
 {
-	int count = level.header->material_count, any = 0;
+	int count = level.header->material_count, any = 0, hosts = 0;
 
 	level.nearer = NULL;
 	level.nearer_boxes = NULL;
@@ -7879,7 +7879,10 @@ static void link_nearer_materials(void)
 	level.nearer_cache = NULL;
 	level.nearer_trees = NULL;
 	for (int m = 0; m < count; m++)
+	{
 		any |= level.materials[m].flags & MATERIAL_NEARER_LAYERS;
+		hosts |= (level.materials[m].flags & (MATERIAL_DECAL_HOST | MATERIAL_TRANSPARENT)) == MATERIAL_DECAL_HOST;
+	}
 	if (!any)
 		return;
 	/* the batches drawn nearer, for the marks and the objects near them
@@ -7959,7 +7962,9 @@ static void link_nearer_materials(void)
 	{
 		struct level_material *copy = &level.materials[m];
 
-		if (!(copy->flags & MATERIAL_NEARER_LAYERS))
+		/* (a blended picture on a wall that is drawn first is drawn after it, as a
+		decal is, and not with the material it copies: order_level_materials) */
+		if (!(copy->flags & MATERIAL_NEARER_LAYERS) || (hosts && (copy->flags & MATERIAL_TRANSPARENT)))
 			continue;
 		for (int b = 0; b < count; b++)
 		{
