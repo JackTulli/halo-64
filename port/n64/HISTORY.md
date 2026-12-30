@@ -5,6 +5,48 @@ The running log of the N64 port's state, newest first, as it was kept in
 building and playing). Each entry says what changed and why; the
 technical detail (functions, files, measurements) is here.
 
+30 December: version 0.9.0, one hundred and four pull requests by jz-k,
+#93 to #197 (details, tests and measurements in each pull request's
+description).
+
+- The maps' look: Blood Gulch's far hills, the whole valley in view with one
+  or two players (#189); the skies of Boarding Action, Derelict, Wizard, Hang
+  'Em High and Battle Creek (#96, #105); walls and floors as bright as Halo's
+  (#177), Battle Creek's bases in their own light colour (#140); the ground
+  mist of Chill Out (#163) and Gephyrophobia (#175); the right team symbols
+  (#142); sliding textures for teleporters, shields and falls (#97), animated
+  lights and Infinity's beams (#132, #135); the Covenant shields' colours and
+  their return after 7 seconds (#139), and at a distance (#94).
+- Weapons and vehicles: first-person models with fewer holes (#128), steady
+  while the view turns slowly (#125), magazines whole in the reload (#181);
+  the Xbox maps' flamethrower hurts (#180), has its HUD (#182) and its bearer
+  walks (#193); the PC maps' flame ends as its tag says (#195); vehicles and
+  bodies drawn between their steps (#98, #166); finer depth in a scope (#183).
+- Menus and HUD: names on the game setup page (#114), Halo's loading screen
+  (#119), the pause menus (#107, #117), one word set, named groups and MOTION
+  TRACKER (#116), the N64 controller's buttons in their colours (#109, #110);
+  the title's sky, ring, camera and music (#103, #104, #111, #112, #115); the
+  PC and Custom Edition HUDs' meters whole (#144).
+- Input and bots: a press between two frames counts (#179), a short press of
+  the action button stays short in a slow game (#123); bots that stand still
+  far less (#129) and jump again (#122).
+- Memory: equal tables stored once (#159), smaller collision data (#133), a
+  smaller stack and program (#100, #101, #102, #147, #148), object memory by
+  the match (#187).
+- Speed: the sight tables, what the level itself hides is not drawn (#173,
+  their tables #194, the package #190); a fixed order of the functions a frame
+  runs (#136, `port/n64/order/`); z-buffer and picture in separate banks
+  (#145); collision, physics, object searches, poses and drawing with the same
+  results for less work (#124, #130, #150, #151, #152, #155, #158, #162, #168
+  to #172, #174, #176, #178). Full games on six maps with one player and five
+  bots, on an N64-compatible machine at the N64's clock speed: a frame's mean
+  74.8 ms with 0.8.0, 57.3 with 0.9.0; the 99th percentile 145.5 and 113.6.
+- Custom Edition: start places (#153), maps without objectives (#156, #157),
+  object memory (#154), the converter's own memory (#191).
+- Releases: nightly builds and draft releases made by GitHub (#186), as
+  `port/n64/docs/RELEASING.md` describes; the ROM Builder stops when a full
+  disk cuts a ROM short (#197).
+
 7 December: version 0.8.0, forty pull requests by jz-k, #53 to #92
 (details, tests and measurements in each pull request's description).
 
