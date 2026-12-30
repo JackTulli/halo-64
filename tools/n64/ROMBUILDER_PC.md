@@ -1,47 +1,43 @@
-# Optional Halo PC expansion in ROM Builder
+# The PC Expansion cartridge in the ROM Builder
 
-Run the existing window from the repository root with Python 3.11 or newer:
+What players need and get is in the [README](../../README.md) ("The PC maps
+cartridge"). This page is for work on the builder.
 
-```powershell
-python -m tools.n64.rombuilder_main
-```
+## The inputs
 
-The normal Xbox source and Multiplayer/Campaign selections are unchanged. Tick **PC expansion (optional)** to reveal its PC source controls. This creates `halo-pc-expansion.z64` separately from `halo-n64.z64` and `halo-campaign.z64`. Ticking **Custom Edition maps** shows them too: given the PC data, the Custom Edition cartridge takes from it the shared textures that no Xbox map has (from `bitmaps.map`, `ui.map` and the six expansion maps). Select your installed retail Halo PC `Maps` folder, its parent game folder, or an ISO9660 disc containing loose map files. PC Custom Edition caches and Xbox caches are rejected in the PC field. PC inputs are never read for a vanilla-only build.
+The PC data is an installed retail Halo PC's `MAPS` folder, its parent game folder, or an ISO9660 disc that has the map files loose. Its maps are of version 7; Custom Edition's and the Xbox's maps are refused in the PC field. The retail disc itself has the maps in an installer's archives, which the builder does not open: install the game first. The builder never runs anything from the media that was chosen. An ISO is read without mounting it, by its ISO9660 primary names.
 
-A packed CAB/MSI installer disc cannot be used directly: install your own copy with its normal installer separately, then select its installed `Maps` folder. ROM Builder never runs autorun, MSI, setup executables or scripts from selected media. A loose-map ISO is read without mounting it. Only ISO9660 primary names are supported; unsupported layouts give an installed-folder fallback.
+Needed are Danger Canyon, Death Island, Gephyrophobia, Ice Fields, Infinity, Timberland and `ui.map` (the menu's pictures of them). `bitmaps.map` and `sounds.map` are taken along when they are there. The Xbox maps are the ones the cartridge has (`port.json`, `pc_expansion.maps`), `ui`, `a30` (Firefight's Covenant) and `bloodgulch` (four HUD images). Ticking **Custom Edition maps** shows the PC field too: the Custom Edition cartridge takes from the PC data the shared textures that no Xbox map has.
 
-The six required expansion maps are Danger Canyon, Death Island, Gephyrophobia, Ice Fields, Infinity and Timberland, plus `ui.map` for their original thumbnails. Keep `bitmaps.map` and `sounds.map` beside them if supplied by your installation; these shared resource caches are staged too. The original Xbox data is still required for the base thirteen maps, menu, audio and Firefight source.
+PC inputs are not read for a build without either cartridge. All inputs are read-only.
 
-For a source run, point **Local PC conversion tools** at an explicitly prepared trusted folder containing `invader-extract.exe`, `invader-convert.exe`, `invader-refactor.exe`, `invader-bludgeon.exe`, `invader-edit.exe`, `invader-sound.exe`, `invader-build.exe`, `ffmpeg.exe`, and any DLLs those builds need. No tools are downloaded. Set `N64_TOOLS` to the native libdragon tool directory and `INVADER_DEFINITIONS` to the chosen Invader `src/tag/hek/definition` directory. Its matching `include/invader/hek/fourcc.hpp` and 1024-byte `src/bitmap/p8/p8_palette` must be present in the same source tree. The native libdragon tools folder must also include `mkasset` for the PC expansion. These are developer prerequisites; a complete packaged release supplies them.
+## The maps that fit
 
-Fresh ABI-compatible programs must exist at `build/n64/halo.elf.stripped` and `.sym`, `build/n64/campaign/halo.elf.stripped` and `.sym`, and, for PC expansion, `build/n64/pc-expansion/halo.elf.stripped` and `.sym`. Old programs/maps cannot substitute for the new H64M v2 MP17/CP17 format. Each installer run derives fresh cache files in its own work area. The PC program must include the admitted N64F v3 shared-effect-bank reader; a pre-pooling PC program is incompatible with the final packed filesystem.
+A ROM is at most 64 MiB, and all nineteen maps do not fit. `port.json` names twelve: the six PC maps and six of the Xbox's. If their ROM still passes 64 MiB (another edition of the game, a newer converter), the builder leaves out the last Xbox map of that list, packs again and says so when it is done; the PC maps and one Xbox map always stay. The program lists the maps its cartridge has (`n64_menu.c`, `cartridge_maps`), so one program does for any choice.
 
-CLI examples:
+## The tools
 
-```powershell
-# Original default: Xbox multiplayer and campaign only.
-python -m tools.n64.rombuilder "D:\OwnedHaloXbox\maps" -o "D:\HaloROMs"
-
-# Separate PC expansion only, using both owned source editions.
-python -m tools.n64.rombuilder "D:\OwnedHaloXbox\maps" -o "D:\HaloROMs" --pc-expansion --pc-source "D:\OwnedHaloPC\Maps" --pc-tools "D:\TrustedHaloConversionTools"
-```
-
-The PC path is validated as retail version 7, copied and hashed, normalized with Invader and FFmpeg into six Xbox-version-5 converter intermediates, and explicitly passed to the PC expansion converters. The original thirteen Xbox inputs stay separate; no sibling folder enables PC imports automatically. Original PC UI thumbnails are extracted explicitly. All nineteen PC expansion maps then pass through libdragon `mkasset` at LZ4 level 1 with a 64 KiB window; the helper verifies the complete decoded map is byte-identical before replacing the generated map. After raw filesystem pruning, the reviewed FX helper derives a separate packed filesystem that shares only exact effect-record bytes. Raw source files stay unchanged, and no pruning or edits occur after pooling. The PC DFS uses that final packed tree; default multiplayer and campaign keep their existing installer asset flow. All final ROMs are checked against the 64 MiB cartridge maximum before publication; a failed or oversized build preserves the previous ROM and removes its own temporary output. PC and Xbox inputs are read-only. Temporary input/tag/audio/filesystem data is removed after completion or failure; converter logs remain in the work directory. Successful PC input, normalization and exact FX pooling manifests persist under `work/receipts/<run>/` with input/output/tool hashes.
-
-To build the native Windows tools from a trusted libdragon source tree on a MinGW-w64 cross-build host:
+One folder has the tools of the PC maps and of Custom Edition's: `invader-extract`, `-convert`, `-refactor`, `-bludgeon`, `-edit`, `-sound`, `-build`, and `ogg2wav` or, in its place, `ffmpeg`, each with or without `.exe` (`tools/n64/invader_tools.py`). `tools/n64/invader_lite/build.sh` builds them for Windows, Linux and macOS. A package has them in its payload (`ce-tools`); from the repository the folder is `--ce-tools`, the window's **Local conversion tools**, or `N64_CE_TOOLS`. Nothing is downloaded. `N64_TOOLS` is the folder of libdragon's tools with `mkasset`, and `INVADER_DEFINITIONS` Invader's `src/tag/hek/definition`.
 
 ```sh
-tools/n64/build_windows_tools.sh /path/to/libdragon build/windows-tools
+python3 -m tools.n64.rombuilder <Xbox maps> -o <folder> --pc-expansion --pc-source <Halo PC>/MAPS --ce-tools <the tools>
 ```
 
-It builds six tools, `mkasset.exe` among them: every cartridge's maps are compressed now, so every package needs it in `--tools`. (The old `--pc-expansion` flag is still taken and changes nothing.)
+The program is `ninja -f build/n64/build.ninja pc-expansion` after `tools/n64_build.py --programs-only`: it needs no Halo data.
 
-To package a release using installed PyInstaller, Pillow, tkinterdnd2 and sv-ttk:
+## What the builder does
+
+1. The PC maps are checked, copied and hashed. `pc_prepare.py` makes them Xbox maps with Invader's tools (its Ogg Vorbis sounds with `ogg2wav`), in the build's own work folder.
+2. Each map is converted (`convert.py --pc-expansion --pc-maps`) and compressed (`compress_map.py`, which checks that the map decoded again is the same).
+3. What the maps share is packed, files that no map uses are removed (`prune.py`), and equal effect records are kept once (`fx_pool.py`, in a new folder; the source tree stays as it is).
+4. The ROM's size is checked before it takes the place of an older one. A build that fails leaves the older ROM and removes its own temporary file.
+
+The work folder's inputs, tags and sounds are removed at the end, also after a failure. The logs stay there, and `receipts/<run>/` has the hashes of the PC inputs, the tools and the outputs.
+
+## The package
 
 ```powershell
-python tools/n64/package_rombuilder.py --tools "D:\TrustedWindowsLibdragonTools" --elf build/n64 --invader "D:\InvaderSource" --out dist --pc-expansion-elf build/n64/pc-expansion --pc-tools "D:\TrustedHaloConversionTools" --pc-tool-notices "D:\MatchingToolLicences"
+python tools/n64/package_rombuilder.py --tools <libdragon's tools for Windows> --elf build/n64 --invader <Invader's source> --out dist --custom-elf build/n64/custom --pc-expansion-elf build/n64/pc-expansion --ce-tools <invader-lite for Windows>
 ```
 
-Omit the three PC packaging options together for a vanilla package. Keep Invader/FFmpeg licence and applicable source-offer information with the matching tool builds. Packaging includes program code, supplied tools, definitions and project-original paint art. It never bundles retail Halo maps, extracted tags, original PC UI pixels or a prebuilt Halo ROM. Copying a tool's DLLs is limited to the explicit supplied PC tools directory; dependency completeness still needs a clean-machine smoke test.
-
-Source checks cover malformed/hostile input files, fresh same-size replacement, normalization command ordering and failures, explicit 13/19-map/campaign workers, optional GUI state and package composition. Native content conversion, a clean-machine executable test, rendered GUI review and hardware boot/play remain release gates.
+`--ce-tools` goes with `--custom-elf`, `--pc-expansion-elf` or both. Without the program or the tools the window's box is greyed out. The release's scripts (`tools/release`) pass all three. No Halo maps, tags, pictures or ROMs go into a package.

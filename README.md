@@ -130,6 +130,9 @@ Maps their authors protected against being taken apart can't be converted,
 and the builder says so. Big maps fill the cartridge quickly: the builder
 stops if the ROM would pass 64 MB.
 
+**The PC maps.** Tick **PC Expansion** and choose your installed Halo PC's
+`MAPS` folder: "The PC maps cartridge" below.
+
 How it is made: `tools/n64/rombuilder.py` runs the same conversions as the
 ninja build below with each cartridge's prebuilt program (the build's
 `halo.elf.stripped` and `halo.elf.sym`), `tools/n64/xiso.py` reads the disc
@@ -139,13 +142,15 @@ n64tool and ed64romconfig, and this repository's `horizon` (it simplifies a
 level for the distance), for Windows (MinGW-w64, in WSL or on Linux) and
 `tools/n64/package_rombuilder.py`, run with a Windows Python that has
 `pillow tkinterdnd2 sv-ttk pyinstaller`, packages it all with PyInstaller.
-The Custom Edition cartridge's program is `ninja -f build/n64/build.ninja
-custom` (not built by default) and its Windows tools come from
-`tools/n64/invader_lite/build.sh <Invader's source> <build folder> windows`
-(packaged with `--custom-elf build/n64/custom --ce-tools <their folder>`).
-From the repository the builder makes it too: `python3 -m
+The Custom Edition and PC Expansion cartridges' programs are `ninja -f
+build/n64/build.ninja custom pc-expansion` (not built by default; the second
+after `tools/n64_build.py --programs-only`) and the Windows tools of both
+come from `tools/n64/invader_lite/build.sh <Invader's source> <build folder>
+windows` (packaged with `--custom-elf build/n64/custom --pc-expansion-elf
+build/n64/pc-expansion --ce-tools <the tools' folder>`).
+From the repository the builder makes them too: `python3 -m
 tools.n64.rombuilder <Xbox maps> -o <folder> --custom-edition <maps or
-zips> --ce-tools <invader-lite's Linux build, with ogg2wav or ffmpeg>`.
+zips> --ce-tools <invader-lite's build, with ogg2wav or ffmpeg>`.
 On Linux the builder runs from the repository too:
 `python3 -m tools.n64.rombuilder <disc image or maps folder> -o <folder>`.
 
@@ -154,7 +159,8 @@ On Linux the builder runs from the repository too:
 The same builder runs from this repository on a Mac or a Linux PC, with the
 release's prebuilt game programs: the same game code as the Windows
 builder's. It needs no N64 toolchain: it builds the few tools it runs from
-their sources (libdragon's, and invader-lite for Custom Edition maps),
+their sources (libdragon's, and invader-lite for the PC maps and Custom
+Edition maps),
 without fused multiply-add, so that arm64 (Apple silicon) and x86-64
 machines make the same ROMs from the same disc (on the systems tested).
 
@@ -162,7 +168,7 @@ machines make the same ROMs from the same disc (on the systems tested).
 |---|---|
 | macOS | the command line developer tools (`xcode-select --install`: git, make, a C and C++ compiler) and Python 3.12 or later with Pillow (the `python3` that comes with macOS is too old; Homebrew's refuses `pip install`, so use a venv: `python3 -m venv ~/halo-64-venv && ~/halo-64-venv/bin/pip install pillow`, then run the command below with `~/halo-64-venv/bin/python3`) |
 | Linux | Python 3.12 or later (Ubuntu 24.04's): `sudo apt install build-essential git python3-pil` |
-| Linux, Custom Edition maps | also `sudo apt install cmake ninja-build zlib1g-dev libsamplerate0-dev` |
+| PC maps or Custom Edition maps | macOS: also `~/halo-64-venv/bin/pip install cmake ninja`; Linux: also `sudo apt install cmake ninja-build zlib1g-dev libsamplerate0-dev` |
 
 Download `Halo64RomBuilder.zip` from the release (or keep the folder your
 browser unpacked it to) and check out the same release's tag. The builder
@@ -178,10 +184,9 @@ python3 -m tools.n64.rombuilder_unix --release ~/Downloads/Halo64RomBuilder.zip 
 ```
 
 It writes `halo-n64.z64` and `halo-campaign.z64` (`--multiplayer` or
-`--campaign` for one of them). `--custom-edition <maps or zips>` makes
-`halo-custom-edition.z64`; on Linux only for now, as
-`tools/n64/invader_lite/build.sh` builds invader-lite for Linux and
-Windows. The first steps fetch libdragon and Invader at the commits named
+`--campaign` for one of them). `--pc-expansion --pc-source <Halo PC's MAPS
+folder>` makes `halo-pc-expansion.z64` and `--custom-edition <maps or zips>`
+`halo-custom-edition.z64`. The first steps fetch libdragon and Invader at the commits named
 in `tools/n64/rombuilder_unix.py` and build their tools (a minute or two;
 invader-lite a few more), one compiler for each CPU at a time and at most
 two for invader-lite (`JOBS=1` in front of the command builds with one).
@@ -280,62 +285,28 @@ WSL gets half the PC's memory by default; the map conversion wants ~8 GB
 
 ### The PC maps cartridge (optional)
 
-A third cartridge, `halo-pc-expansion.z64`, has the 13 Xbox maps plus the
-six maps that came with Halo PC: Danger Canyon, Death Island, Gephyrophobia,
-Ice Fields, Infinity and Timberland. It is newer and less tested than the
-other two. The released ROM Builder can't make it yet (its **PC expansion**
-box is greyed out: the conversion tools it needs aren't in the package), so
-for now it is built from the sources, in two steps.
+`halo-pc-expansion.z64` has the six maps that came with Halo PC (Danger
+Canyon, Death Island, Gephyrophobia, Ice Fields, Infinity and Timberland)
+and six of the Xbox's: Blood Gulch, Hang 'Em High, Battle Creek, Damnation,
+Prisoner and Sidewinder. All nineteen don't fit in a cartridge's 64 MB. It
+is newer and less tested than the other two.
 
-What you need besides the build above (which must work first: the Xbox
-maps are still needed):
+What you need:
 
-- the six maps and `ui.map` from **retail Halo PC** (any patch; the
-  `MAPS` folder of an installed game; keep `bitmaps.map` and `sounds.map`
-  beside them). Custom Edition maps don't work here: Halo PC's maps are
-  first turned back into the Xbox's format, and only retail PC maps can be;
-- on Windows, Python 3.11 or newer and one folder with Windows builds of
-  Invader's programs (`invader-extract.exe`, `invader-convert.exe`,
-  `invader-refactor.exe`, `invader-bludgeon.exe`, `invader-edit.exe`,
-  `invader-sound.exe`, `invader-build.exe`) and FFmpeg's `ffmpeg.exe`, with
-  any DLLs they need.
+- your Xbox disc image or its `maps` folder, as for the other cartridges;
+- the `MAPS` folder of an installed **retail Halo PC** (any patch), with the
+  six maps, `ui.map`, `bitmaps.map` and `sounds.map`. The game's disc has
+  them packed in its installer, so install the game first. Custom Edition's
+  maps don't work here.
 
-**1. Turn the PC maps into Xbox maps (Windows, PowerShell).** Copy the PC
-`MAPS` folder somewhere of its own (for example `C:\halo-pc\maps`), then
-run this from the repository's folder (in WSL's file system the repository
-is `\\wsl.localhost\Ubuntu\home\<you>\halo-64`):
+In the ROM Builder, tick **PC Expansion** and choose that folder. On macOS
+and Linux, add `--pc-expansion --pc-source <MAPS folder>` to the command.
+The builder first makes the PC maps Xbox maps (PREPARE_TIME), then the
+cartridge. If your maps' ROM would still pass 64 MB, it leaves out the last
+of the Xbox maps and says which.
 
-```powershell
-python -m tools.n64.pc_prepare C:\halo-pc\maps --work C:\halo-pc\work --tools C:\halo-pc\tools --xbox-maps build\xbox\disc\maps
-```
-
-`--xbox-maps` is the folder of the Xbox maps you copied for the build above:
-four of the HUD's images come from its `bloodgulch.map`, because Halo PC's are
-drawn at twice the size. Without the option the script looks in that same
-folder, and it stops if the map is not there. The script takes a while (every
-sound is converted) and writes a new folder
-`C:\halo-pc\work\pc-prepare-<random>\` with `maps\` (the six maps in the
-Xbox's format) and `ui-tags\ui\shell\bitmaps\mp_map_grafix.bitmap` (the
-menu's pictures of them); `C:\halo-pc\work\result.json` names both. Your
-own files are only read. A folder that an older version of the script wrote
-does not work any more: the build says so, and this step makes a new one.
-
-**2. Build the cartridge (WSL).** Point the build at those two (C: is
-`/mnt/c` in WSL):
-
-```sh
-cd ~/halo-64
-W=/mnt/c/halo-pc/work/pc-prepare-<random>
-python3 tools/n64_build.py --pc-expansion --pc-maps $W/maps \
-  --pc-ui-bitmap $W/ui-tags/ui/shell/bitmaps/mp_map_grafix.bitmap
-ninja -f build/n64/build.ninja pc-expansion   # build/n64/halo-pc-expansion.z64
-```
-
-`ninja -f build/n64/build.ninja` alone still builds the other cartridges.
-Copying the six PC maps into the repository does nothing on its own: the
-build reads only the folder named by `--pc-maps`. More on what the PC
-cartridge adds is in
-[`port/n64/PC_EXPANSION_INTEGRATION.md`](port/n64/PC_EXPANSION_INTEGRATION.md).
+More on what this cartridge adds, and how to build it with the N64
+toolchain: [`port/n64/PC_EXPANSION_INTEGRATION.md`](port/n64/PC_EXPANSION_INTEGRATION.md).
 
 ### The online cartridge (optional)
 
