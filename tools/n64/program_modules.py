@@ -5,7 +5,7 @@ without a module that is not there and shows nothing (no bots, no LIVE SCORE, no
 asks missing() before it takes the files along."""
 
 EVERY = ("hudzoom.dso", "loading.dso", "menupages.dso", "projectiles.dso", "projectiles_full.dso", "titlestars.dso", "weapons.dso")
-GAME_TYPES = (*EVERY, "screencheat.dso")
+GAME_TYPES = (*EVERY, "glass.dso", "screencheat.dso")
 OWN_GAMES = (*GAME_TYPES, "bots.dso", "bots_objectives.dso", "report.dso", "score.dso")
 MODULES = {"multiplayer": OWN_GAMES, "campaign": EVERY, "online": GAME_TYPES, "custom": OWN_GAMES, "pc-expansion": OWN_GAMES,
            "map-packs": (*OWN_GAMES, "pack.dso")}

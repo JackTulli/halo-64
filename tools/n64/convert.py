@@ -941,6 +941,11 @@ def main():
         builder.unlit_chicago = True
         stats = builder.write(args.filesystem / "levels" / f"{xmap.name}.lvl", xmap.bsps[0][0])
         print(f"{xmap.name} level: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+        # its panes of glass (both levels')
+        from . import glass
+        stats = glass.write(builder, xmap.bsps[0][0], args.filesystem / "levels" / f"{xmap.name}.glass", xmap.name)
+        if stats:
+            print(f"{xmap.name} glass: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
         # the lighter level of 3-4 player games: the BSP's own triangles,
         # lit at their corners
         low = LevelBuilder(xmap, repacker.defs, xmap.name, args.filesystem, split_depth=0)

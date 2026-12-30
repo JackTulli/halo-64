@@ -344,6 +344,12 @@ def main(argv=None):
     module_sources["port/n64/src/n64_live_score.c"] = module_sources["port/n64/game/n64_live_score_game.c"] = "score"
     module_exports["score"] = "n64_live_score_entries"
 
+    # (and the panes of glass, rom:/glass.dso, loaded with a level that has
+    # some: port/n64/src/n64_render.c glass_load; the campaign's converter does
+    # not write its levels' glass yet, so that cartridge has no such module)
+    module_sources["port/n64/src/n64_glass.c"] = "glass"
+    module_exports["glass"] = "n64_glass_entries"
+
     def module_flags(cflags):
         flags = [f for f in cflags.split(" ") if f not in ("-flto", "-ffat-lto-objects") and not re.fullmatch(r"-G\d+", f)]
         # (the module compiled for size, -Os: its image is memory a map gives it while it plays; a function that runs
@@ -503,6 +509,9 @@ def main(argv=None):
         for source in sorted((PORT_DIR / "src").glob("n64_*.c")):
             # (SCREEN CHEAT's module and LIVE SCORE's: not where their other halves are not, above)
             if source.name == "n64_screen_cheat_draw.c" and campaign:
+                continue
+            # (the glass's module: the campaign's converter writes no glass yet)
+            if source.name == "n64_glass.c" and campaign:
                 continue
             if source.name == "n64_live_score.c" and (campaign or "HALO_N64_ONLINE" in extra_defines):
                 continue
