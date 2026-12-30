@@ -3052,6 +3052,17 @@ static __attribute__((cold, noinline)) unsigned long hud_detail_models_room(void
 	return room;
 }
 
+/* n64.h: whether bytes more fit beside everything the map shows. What the
+models loaded already take is counted as free: hud_detail_models_room counts
+them too */
+int n64_render_room_beside_models(unsigned long bytes)
+{
+	if (!level.data || display_mode == DISPLAY_MENU || !models.loaded_bytes)
+		return -1;
+	return n64_heap_free() + display_own_blocks() + models.loaded_bytes + models.texture_bytes >=
+		hud_detail_models_room() + bytes;
+}
+
 /* the surfaces of the HUD at 640x240: the display's two buffers (300 KB
 each), then the 3D's 320x240 picture and its z-buffer (150 KB each) */
 static const unsigned long hud_surfaces[4] = {640 * 240 * 2 + 256, 640 * 240 * 2 + 256, 320 * 240 * 2 + 256,
