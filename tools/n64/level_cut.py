@@ -393,6 +393,15 @@ def _snapped(p):
     return tuple(round(c / GRID) * GRID for c in p)
 
 
+def grid_gap(t, wall):
+    """how far a triangle's nearest corner stands out of a wall's plane, both
+    as the writer rounds them (world units)"""
+    a, b, c = (_snapped(v[0]) for v in wall.v)
+    n = _cross(_sub(b, a), _sub(c, a))
+    size = math.sqrt(_dot(n, n))
+    return min(_dot(n, _sub(_snapped(v[0]), a)) for v in t.v) / size if size else 0.0
+
+
 def _on_grid_edge(h, a, b):
     """h strictly inside edge a-b, all three on the grid: where along it, or
     None (exact, in grid steps)"""

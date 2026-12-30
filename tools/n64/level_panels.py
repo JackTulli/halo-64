@@ -11,8 +11,10 @@ and break up.
 Here (draw_nearer) each panel triangle goes into batches of its own under a
 copy of its material marked MATERIAL_NEARER, which the renderer draws a few
 depth steps nearer (n64_render.c draw_level); a panel on a panel one layer
-nearer again. Only the render geometry's materials change: the collision,
-the tags and the map's image are not read or written here.
+nearer again. A blended picture on a wall (Gephyrophobia's strips of light) is
+a panel too, up to PICTURE_LAYERS nearer. Only the render geometry's materials
+change: the collision, the tags and the map's image are not read or written
+here.
 
 The triangles are LevelBuilder.build's surface_info: by BSP surface, a list
 of (material, v0, v1, v2), each vertex (position, normal, (u, v), colour,
@@ -67,6 +69,13 @@ HIDDEN_PIXELS = 3.0
 # (MATERIAL_NEARER_LAYERS' two bits: level.py fix_panels)
 NEARER_STEPS = 2
 LAYERS = 3
+# a blended picture's layers over a wall it lies flat on once both are on the
+# writer's grid, or over natural ground (level.py fix_panels; one that still
+# stands out of its wall: 1)
+PICTURE_LAYERS = 2
+# ... at least this share of it on opaque walls (Gephyrophobia's strips: .85
+# and more)
+PICTURE_COVERED = .5
 # in front of a plane, behind it: by more than this (world units)
 CLEAR = 1.0 / 256
 # the view directions tried (hidden_caps): even over the sphere
@@ -313,12 +322,15 @@ def _edge_along(u, t):
     return False
 
 
-def nearer_layers(panels, triangles, caps=None):
+def nearer_layers(panels, triangles, caps=None, placed=None, lift=None):
     """each panel triangle drawn nearer: its layer, 1 + the layer of a
     nearer panel it lies on (a mark on a panel on a wall: 2); none above
     its cap (caps: triangle -> highest layer; 0: not nearer), and the
-    panels under a capped one lower still, so it stays in front of them"""
+    panels under a capped one lower still, so it stays in front of them.
+    placed: the layers of panels drawn nearer before (draw_nearer);
+    lift(triangle): a panel's layers over what it lies on (None: 1)"""
     chosen = set(triangles)
+    placed = placed or {}
     caps = dict(caps or ())
     # (a panel's cap less one is the cap of the panels it lies on: else a
     # panel drawn nearer than one capped on it covers it; 0 stays 0, the two
@@ -342,8 +354,9 @@ def nearer_layers(panels, triangles, caps=None):
                 # (a side face: its panel's, or its own cap)
                 layers[t] = min(layer(panels.sides[t]), caps.get(t, 4))
             else:
-                layers[t] = min(1 + max((layer(u) for u, gap, area in panels.walls.get(t, ()) if u in chosen),
-                                        default=0), caps.get(t, 4))
+                under = max((layer(u) if u in chosen else placed.get(u, 0)
+                             for u, gap, area in panels.walls.get(t, ())), default=0)
+                layers[t] = min(under + (lift(t) if lift else 1), caps.get(t, 4))
         return layers[t]
     for t in triangles:
         layer(t)
@@ -594,15 +607,16 @@ def _clip_line(poly, a, b, c):
     return out if len(out) >= 3 else []
 
 
-def hidden_caps(panels, layers, occludes, two_sided, possible=None):
+def hidden_caps(panels, layers, occludes, two_sided, possible=None, placed=None):
     """the panel triangles that must be drawn fewer layers nearer: a
     surface in front of a part of the panel it hides, within the steps
     the panel is drawn nearer by, from SEEN_FROM units away -> {triangle:
     highest layer}. occludes(material): the material hides what is behind
     it (opaque or cut out); two_sided(material): both its faces drawn;
     possible(eyes): a view can be from one of a polygon of eyes in a game
-    (None: anywhere)"""
+    (None: anywhere); placed: the layers of panels drawn nearer before"""
     step = SEEN_FROM * SEEN_FROM / 2048.0
+    placed = placed or {}
     cell = 2.0
     grid = {}
     for t in panels.triangles:
@@ -632,7 +646,7 @@ def hidden_caps(panels, layers, occludes, two_sided, possible=None):
                         if id(s) in seen:
                             continue
                         seen.add(id(s))
-                        under = min(layers.get(s, 0), LAYERS)
+                        under = min(layers.get(s, placed.get(s, 0)), LAYERS)
                         if s is p or s is root or id(s) in own or under >= caps.get(p, layer) or \
                                 any(s.lo[i] > hi[i] or s.hi[i] < lo[i] for i in range(3)):
                             continue
@@ -708,18 +722,22 @@ def same_layers(panels, base, group, caps):
 
 
 def draw_nearer(surface_info, panels, triangles, can_be_nearer, nearer_material, occludes=None, two_sided=None,
-                possible=None):
+                possible=None, placed=None, lift=None):
     """the panel triangles given drawn nearer (in place): their material's
     copy for their layer (nearer_layers; an assembly with a triangle that
     hidden_caps caps, when occludes is given, moved down as one:
     same_layers; batches of their own). possible(eyes): a view can be
-    from one of them in a game (hidden_caps; None: from anywhere). Returns ({layer:
-    triangle count}, the triangles moved down, those of them no longer
-    nearer)"""
+    from one of them in a game (hidden_caps; None: from anywhere). placed:
+    {triangle: layer} of the panels that a call before drew nearer -- these
+    lie on them, and leave them as they are --; its own are added.
+    lift(triangle): the layers over what a panel lies on (None: 1). Returns
+    ({layer: triangle count}, the triangles moved down, those of them no
+    longer nearer)"""
     chosen = [t for t in triangles if can_be_nearer(t.material) and
               (t not in panels.sides or can_be_nearer(panels.sides[t].material))]
     # (as drawn: at most LAYERS, so that two drawn on one layer move as one)
-    base = {t: min(layer, LAYERS) for t, layer in nearer_layers(panels, chosen).items()}
+    placed = {} if placed is None else placed
+    base = {t: min(layer, LAYERS) for t, layer in nearer_layers(panels, chosen, None, placed, lift).items()}
     layers = base
     if occludes is not None:
         group = assemblies(panels, base)
@@ -727,7 +745,7 @@ def draw_nearer(surface_info, panels, triangles, can_be_nearer, nearer_material,
         # (an assembly moved down may let others beside it in reach again:
         # worked out until it holds; each round moves one further down)
         while True:
-            more = hidden_caps(panels, layers, occludes, two_sided or (lambda material: False), possible)
+            more = hidden_caps(panels, layers, occludes, two_sided or (lambda material: False), possible, placed)
             more = {t: c for t, c in more.items() if t in group and c < layers.get(t, 0)}
             if not more:
                 break
@@ -742,4 +760,5 @@ def draw_nearer(surface_info, panels, triangles, can_be_nearer, nearer_material,
         info = surface_info[t.s][t.k]
         surface_info[t.s][t.k] = (nearer_material(t.material, layer),) + info[1:]
         counts[layer] = counts.get(layer, 0) + 1
+        placed[t] = layer
     return counts, capped, [t for t in chosen if layers.get(t, 0) < 1]

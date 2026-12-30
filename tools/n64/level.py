@@ -2680,9 +2680,10 @@ class LevelBuilder:
         """the level's panels and their side faces (level_panels.py) in batches of their own,
         drawn nearer, and the walls cut out under those left as before when CUT_UNDER_PANELS (level_cut.py);
         returns counts"""
-        from .level_cut import CUT_UNDER_PANELS
+        from .level_cut import CUT_UNDER_PANELS, GRID, grid_gap
         from .level_eyes import PossibleEyes
-        from .level_panels import CUSTOM_EDITION_PANELS, MATERIAL_NEARER, MATERIAL_NEARER_LAYERS, Panels, draw_nearer
+        from .level_panels import (CUSTOM_EDITION_PANELS, MATERIAL_NEARER, MATERIAL_NEARER_LAYERS, PICTURE_COVERED,
+                                   PICTURE_LAYERS, Panels, draw_nearer)
         # (not a streamed campaign level: its triangles are simplified after
         # this, decimate_triangles; not a Custom Edition map's unless
         # CUSTOM_EDITION_PANELS)
@@ -2704,11 +2705,19 @@ class LevelBuilder:
 
         def can_be_nearer(material):
             # (opaque or cut out: what is blended -- water, glass, light --
-            # is left as it is: nearer, it would cover what it meets)
+            # is left as it is: nearer, it would cover what it meets; but
+            # see picture)
             flags = self.materials[material][1]
             return not flags & (MATERIAL_TILED | MATERIAL_DETAIL | MATERIAL_OVERLAY | MATERIAL_NEARER_LAYERS |
                                 MATERIAL_TRANSPARENT | MATERIAL_WATER | MATERIAL_BLEND | MATERIAL_GLOW) and \
                 material not in self.overlay_of and self.material_terrain[material] is None
+
+        def picture(material):
+            # (a blended picture and nothing more: Gephyrophobia's strips of
+            # light, Death Island's shallow water. On its wall it is a panel,
+            # and flickers as one)
+            return self.materials[material][1] == MATERIAL_TRANSPARENT and self.materials[material][0] >= 0
+
         def occludes(material):
             # (what is drawn without depth -- blended, a pit's mist -- hides
             # nothing)
@@ -2719,18 +2728,58 @@ class LevelBuilder:
             return bool(self.materials[material][1] & MATERIAL_TWO_SIDED)
         # (checked only from where a view can be in a game: level_eyes.py)
         possible = PossibleEyes(self.map, self.defs, bsp_tag)
+        placed = {}
         counts, capped, dropped = draw_nearer(surface_info, panels, list(panels.walls) + list(panels.sides),
-                                              can_be_nearer, nearer_material, occludes, two_sided, possible)
+                                              can_be_nearer, nearer_material, occludes, two_sided, possible, placed)
+        # then the blended pictures, which hide nothing and so move no opaque
+        # panel. Gephyrophobia's lie 1/128 to 1/32 unit out, and in the emulator
+        # (ares) a vertex's depth was up to two steps off its place, the wall's
+        # and the strip's each its own way: two layers for those that the
+        # writer's grid puts flat on their wall, one for those that still stand
+        # out of it, whose gap does the rest -- a layer more would only show
+        # them through more of what is in front of them. Only what lies
+        # on an opaque wall: a blended one writes no depth to flicker with
+        # (Death Island's shallow water: sheets over the sea's floor, and over
+        # each other)
+        on_opaque = [t for t, walls in panels.walls.items() if picture(t.material) and
+                     sum(area for u, gap, area in walls if occludes(u.material)) >= PICTURE_COVERED * t.area]
+        # The opaque materials are drawn first, then the pictures, then what is
+        # cut out, as the other materials beside permanent decals are
+        # (level_decals.py): a grating in front of a picture covers it from any
+        # distance -- those over Gephyrophobia's strips are 1/25 to 1/10 unit
+        # out. (All of them, not the walls alone: a picture writes no depth, and
+        # past its wall's edge the ground far behind it would be drawn over it.)
+        # Not on natural ground, whose detail is drawn over it after the opaque
+        # materials: a picture there (Death Island's water) comes after that,
+        # with the rest of its material
+        walls = {u.material for t in on_opaque for u, gap, area in panels.walls[t] if occludes(u.material)}
+        natural = any(self.materials[m][1] & (MATERIAL_TILED | MATERIAL_DETAIL) or m in self.overlay_of or
+                      self.material_terrain[m] is not None for m in walls)
+        if walls and not natural:
+            self.draw_first(walls | {m for m, (_, flags) in enumerate(self.materials)
+                                     if occludes(m) and not flags & MATERIAL_ALPHA_TEST})
+
+        def covers(material):
+            return occludes(material) and (natural or bool(self.materials[material][1] & MATERIAL_DECAL_HOST))
+
+        def lift(t):
+            # (Death Island's water, sheets as wide as the shore, is seen from
+            # so far that no gap helps)
+            out = min(grid_gap(t, u) for u, gap, area in panels.walls[t] if occludes(u.material))
+            return PICTURE_LAYERS if natural or out < GRID / 2 else 1
+        pictures, _, held = draw_nearer(surface_info, panels, on_opaque, picture, nearer_material,
+                                        covers, two_sided, possible, placed, lift)
         stats = {"panel triangles": len(panels.walls), "side triangles": len(panels.sides),
                  "nearer": sum(counts.values()),
                  "nearer layer 2+": sum(v for k, v in counts.items() if k > 1),
-                 "capped": len(capped), "not nearer": len(dropped), "eyes": possible.stats}
+                 "capped": len(capped), "not nearer": len(dropped), "pictures nearer": sum(pictures.values()),
+                 "pictures not nearer": len(held), "eyes": possible.stats}
         if CUT_UNDER_PANELS:
             stats.update(self.cut_under_panels(surface_info, clusters, panels, dropped))
         return stats
 
     def draw_first(self, materials):
-        """these materials drawn before the decals that lie on them, the other
+        """these materials drawn before the decals and pictures on them, the other
         opaque ones after those (n64_render.c order_level_materials); a material
         and its nearer copies alike: the renderer links a copy to the material
         of its texture and flags but the layers. Returns how many"""
