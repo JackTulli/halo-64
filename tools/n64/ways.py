@@ -5,13 +5,18 @@ so a floor that is reached by a jump, a drop, a teleporter or a ladder alone
 is a floor of its own there: no search finds a way to it. This finds the
 floors and the links between them from the level's collision, tests each
 jump with the game's own numbers (a body run off the edge, step by step),
-and keeps the links that the shortest ways between the floors use.
+and keeps the links that the shortest ways between the floors use. A few
+places are the other way round: the path data joins them to the rest, but a
+standing body hardly ever gets out of them, and a crouched one does
+(CROUCH_WAYS). They become floors of their own, with a link out.
 
 The file (big-endian; empty for a map where no link matters), read by
 port/n64/game/n64_bots.c:
     4s   "WAYS"
     u32  the level's surfaces (a check that map and file belong together)
     u8   floors, u8 links, u16 1 where they are of use in Slayer too (SLAYER_GROUND), else 0
+         (Slayer then loads the crouched links alone: they come last, and
+         their floors are numbered after all others)
     links, 32 bytes each: 3f where it starts, 3f where it ends (feet, on the
          ground), u16 the surface of the place to line up at, u8 floor it starts on, u8
          floor it ends on, u8 kind, u8 its cost (units of walking), u8 a
@@ -31,7 +36,7 @@ from .collision import CollisionBSP
 
 WALKABLE = 0x40
 CLIMBABLE = 0x04
-KIND_DROP, KIND_JUMP, KIND_TELEPORTER, KIND_LADDER = range(4)
+KIND_DROP, KIND_JUMP, KIND_TELEPORTER, KIND_LADDER, KIND_CROUCH = range(5)
 MAXIMUM_FLOORS = 62
 MAXIMUM_LINKS = 96
 # (a floor smaller than this, with nothing on it, does not matter)
@@ -60,6 +65,21 @@ HIGHEST_STEP_OFF = 5.2
 JUMP_COST, DROP_COST, TELEPORTER_COST = 4.0, 1.0, 2.0
 
 TELEPORTER_SOURCE, TELEPORTER_TARGET = 6, 7
+
+# (a crouched body's height)
+CROUCHED = 0.5
+# the places that a body can fall into and leaves only crouched, by map: where
+# it stands in one and where it comes out. Infinity: beside the ramps at each
+# base, between a ramp and a pillar 0.13 apart. One jump does not reach the
+# ramp there (0 of 180 in the game); under the ramp's end 0.53 is free
+CROUCH_WAYS = {
+    "infinity": (
+        ((-0.80, 23.12, 14.09), (0.45, 23.12, 14.09)),
+        ((-2.78, 23.12, 14.09), (-4.03, 23.12, 14.09)),
+        ((1.47, -140.03, 15.97), (2.72, -140.03, 15.97)),
+        ((-0.31, -140.03, 15.97), (-1.56, -140.03, 15.97)),
+    ),
+}
 
 
 class Level:
@@ -439,8 +459,37 @@ def thin(found):
     return out
 
 
+def crouch_ways(level, name):
+    """(the surfaces, the start, the end) of each place in the map's list
+    that is there in this level: the ground on the way out, up to the last of
+    it that is too low to stand on (none that goes on past it: there a body
+    stands)"""
+    out = []
+    for start, end in CROUCH_WAYS.get(name, ()):
+        length = math.dist(start, end)
+        ground, low = [], 0
+        for k in range(int(length / 0.02) + 1):
+            x, y, z = (a + (b - a) * k * 0.02 / length for a, b in zip(start, end))
+            g = level.ground(x, y, z + 0.1, 0.2)
+            if not g or not level.walk[g[1]]:
+                break
+            r = level.hit((x, y, g[0] + 0.02), (x, y, g[0] + HEIGHT))
+            free = 0.02 + r[0] * (HEIGHT - 0.02) if r else HEIGHT
+            if free < CROUCHED:
+                break
+            ground.append(g[1])
+            if free < HEIGHT:
+                low = len(ground)
+        else:
+            surfaces = set(ground[:low]).difference(ground[low:])
+            if ground[0] in surfaces and level.floor[ground[-1]] == level.floor[ground[0]]:
+                out.append((surfaces, start, end))
+    return out
+
+
 def cost_of(link):
-    extra = {KIND_DROP: DROP_COST, KIND_JUMP: JUMP_COST, KIND_TELEPORTER: TELEPORTER_COST, KIND_LADDER: JUMP_COST}[link[2]]
+    extra = {KIND_DROP: DROP_COST, KIND_JUMP: JUMP_COST, KIND_TELEPORTER: TELEPORTER_COST, KIND_LADDER: JUMP_COST,
+             KIND_CROUCH: JUMP_COST}[link[2]]
     return extra + (0.0 if link[2] == KIND_TELEPORTER else math.dist(link[3], link[4]))
 
 
@@ -492,7 +541,7 @@ def line_up(level, link):
     way there ends on this floor (a straight walk's test takes a place
     within 0.3 of a rim for the floor under it too)"""
     floor, _, kind, start, end = link[:5]
-    if kind == KIND_TELEPORTER:
+    if kind in (KIND_TELEPORTER, KIND_CROUCH):
         return 0, level.nearest(floor, start)
     if kind == KIND_LADDER:
         i, j = math.cos(link[5]), math.sin(link[5])
@@ -549,6 +598,26 @@ def build(xmap, defs, bsp, pathfinding):
         least *= 2
     if not links:
         return None
+    for surfaces, start, end in crouch_ways(level, xmap.name):
+        # (a new floor: no link leads to it and one link leads out; from that
+        # link's end the costs are those of a walk from there)
+        f, g = len(level.floors), level.floor[level.ground(end[0], end[1], end[2] + 0.3)[1]]
+        froms = [k for k, link in enumerate(links) if link[0] == g]
+        if g not in floors or len(floors) >= MAXIMUM_FLOORS or len(links) >= MAXIMUM_LINKS:
+            continue
+        walk = dict(zip(froms, distances(level, g, end, [links[k][3] for k in froms])))
+        row = {h: 0.0 if h == g else min((d + cost_of(links[k]) + cost[k][h] for k, d in walk.items()), default=math.inf)
+               for h in floors}
+        for other in cost + [row]:
+            other[f] = math.inf
+        cost.append(row)
+        links.append((f, g, KIND_CROUCH, start, end))
+        floors.append(f)
+        level.floors[g] = [s for s in level.floors[g] if s not in surfaces]
+        level.floors.append(sorted(surfaces))
+        level.graphs.pop(g, None)
+        for s in surfaces:
+            level.floor[s] = f
     number = {f: k + 1 for k, f in enumerate(floors)}
     ground = [areas.get(f, 0.0) for f in floors]
     slayer = sum(ground) - max(ground) >= SLAYER_GROUND * sum(ground)
