@@ -1067,9 +1067,11 @@ unsigned long n64_projectile_rgb(float red, float green, float blue);
 setting: the next projectile from *cursor (0 first) whose model had no room
 in the view (n64_render_game.c, n64_render_lowest_refused), its place and
 its colour (N64_DOT_LARGE: a plasma grenade's, that stands in for its star:
-larger); 0: none left */
+larger); 0: none left. And as it the next charged plasma shot, which has no
+model: larger too, only while the projectiles' module does not draw it */
 #define N64_DOT_LARGE (1UL << 24)
 int n64_projectile_dot_next(int *cursor, float position[3], unsigned long *color);
+int n64_charged_shot_next(int *cursor, float position[3], unsigned long *color);
 /* whether the last object drawn was a projectile's whose model had no room
 (n64_render.c; cleared by asking) */
 int n64_render_lowest_refused(void);

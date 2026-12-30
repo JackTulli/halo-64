@@ -12,10 +12,9 @@ move of a projectile with a long trail and calls its update and its drawing.
 The contrail tags are not on the cartridge, so their values are here, from the
 stock tags: a rocket's smoke (weapons\rocket launcher\exhaust, alpha blended:
 orange at the motor, then grey, widening from 0.15 to 0.5 world units as it
-fades, gone in 1.4-3.4 s), the charged plasma shot's trail (weapons\plasma
-rifle\plasma charged bolt, added: 0.5 world units wide at the shot, 0.2 after
-0.125 s, gone in 1.1-1.3 s) and a needle's (weapons\needler\needler, added:
-0.04 wide, gone in 0.5-0.65 s). All three fade where they are seen along their
+fades, gone in 1.4-3.4 s) and a needle's (weapons\needler\needler, added:
+0.04 wide, gone in 0.5-0.65 s); the charged plasma shot's is the projectiles'
+module's, drawn at every setting. Both fade where they are seen along their
 length (the tags' "fade when perpendicular", which Halo takes at each point):
 a shooter's own trail is seen broadside near the gun and end-on at the shot, so
 its near part shows and it is not drawn as a blob at the shot. A projectile's
@@ -59,7 +58,7 @@ struct projectile_piece
 	float start[3], end[3];
 	/* seconds since the piece began */
 	float age;
-	/* the projectile's absolute object index + 1, its style (1-3; 0: none) */
+	/* the projectile's absolute object index + 1, its style (1-2; 0: none) */
 	uint16_t key;
 	uint8_t style, spare;
 };
@@ -75,23 +74,20 @@ static struct
 seconds, the half width (world units) and 0xRRGGBBAA, linear between */
 struct piece_key { float t, half; uint32_t rgba; };
 struct piece_style { float span, life; int keys; struct piece_key key[4]; };
-static const struct piece_style piece_styles[3] =
+static const struct piece_style piece_styles[2] =
 {
 	/* rocket smoke: orange (251, 188, 30), then grey (209, 209, 216) at
 	0.63 (state 1's 0.75, its bitmap's 0.89 at most), (128, 128, 142) at 0.19,
 	gone at 2.4 s */
 	{ 0.25f, 2.4f, 4, { { 0.f, 0.075f, 0xFBBC1EE6 }, { 0.08f, 0.1f, 0xD1D1D8A0 }, { 1.2f, 0.16f, 0x80808E30 },
 		{ 2.4f, 0.25f, 0x68686C00 } } },
-	/* the charged shot's: its glow's green lifted a quarter (added in
-	Halo), whole, 0.85 at 0.125 s, gone at 1.2 s */
-	{ 0.1f, 1.2f, 3, { { 0.f, 0.25f, 0x8BFE7AFF }, { 0.125f, 0.1f, 0x8BFE7AD9 }, { 1.2f, 0.025f, 0x8BFE7A00 } } },
 	/* a needle's: its bitmap's dim magenta (124, 2, 137) lifted halfway
 	(added in Halo, at most 0.33 bright), faint, gone at 0.575 s */
 	{ 0.15f, 0.575f, 2, { { 0.f, 0.02f, 0xBE81C45A }, { 0.575f, 0.004f, 0xBE81C400 } } },
 };
 
 /* a definition's style, by its tag's name, found once a load (1 a rocket's
-smoke, 2 the charged plasma shot's, 3 a needle's, the multiplayer one too;
+smoke, 2 a needle's, the multiplayer one too;
 0 none): the definition's absolute index + 1 in bits 2-31, the style in 0-1,
 16 places by the index */
 static unsigned long styles[16];
@@ -106,8 +102,7 @@ static int style_of(long definition_index)
 		char const *name = tag_get_name(definition_index);
 
 		*at = (index + 1) << 2 | (!name ? 0 : !strcmp(name, "weapons\\rocket launcher\\rocket") ? 1 :
-			!strcmp(name, "weapons\\plasma rifle\\charged bolt") ? 2 :
-			!strcmp(name, "weapons\\needler\\needle") || !strcmp(name, "weapons\\needler\\mp_needle") ? 3 : 0);
+			!strcmp(name, "weapons\\needler\\needle") || !strcmp(name, "weapons\\needler\\mp_needle") ? 2 : 0);
 	}
 	return (int)(*at & 3);
 }

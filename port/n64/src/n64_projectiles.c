@@ -13,13 +13,14 @@ contrail (the tracer) and a light volume (the glowing head of a plasma bolt,
 a needle, a rocket's exhaust). The N64 makes neither, so nothing showed
 where fire went. Each tick's move of a projectile with such a look comes
 here (the entry segment): one segment a projectile a frame, the moves of the
-frame's ticks joined, drawn in the world pass with the RDP's rectangles (no
-triangles: fill rectangles for the trails, soft textured ones for the
-glows): a tracer's trail, its move since the last frame as Halo's tracer
-contrail (PROJECTILE_TRACER_FRAMES), thin; a HEAVY (and FULL) bolt
-trail kept for 0.125 s (bolt_life) and fading as it ages; a light volume's
-glow, in the frame after the tick that made it, wide and its length behind
-the projectile. Visual only: no game state, no random numbers.
+frame's ticks joined, drawn in the world pass with the RDP's rectangles (fill
+rectangles for the trails, soft textured ones for the glows; triangles only
+for the charged plasma shot's contrail): a tracer's trail, its move since the
+last frame as Halo's tracer contrail (PROJECTILE_TRACER_FRAMES), thin; a
+HEAVY (and FULL) bolt trail kept for 0.125 s (bolt_life) and fading as it
+ages; a light volume's glow, in the frame after the tick that made it, wide
+and its length behind the projectile. Visual only: no game state, no random
+numbers.
 */
 
 #include <libdragon.h>
@@ -52,10 +53,10 @@ PROJECTILE_BOLT_FRAMES */
 #define PROJECTILE_BOLT_FRAMES 4
 #define PROJECTILE_BOLT_SECONDS 0.125f
 /* The ring's order: segments are made at block->next, one after another,
-with frames 0, and every frame ages them all alike (at most 15; an unused
-segment is 15). So from the newest (next - 1) to the oldest, frames never
-falls: past a segment older than a life, every one is; past one at 15,
-every one is 15. The draw and the ageing stop there, and a trail's search
+with frames 0, and every frame ages them all alike (at most PROJECTILE_OLD,
+an unused segment's). So from the newest (next - 1) to the oldest, frames never
+falls: past a segment older than a life, every one is; past one at
+PROJECTILE_OLD, every one is. The draw and the ageing stop there, and a trail's search
 for its older moves stops past the frame it looks for. */
 #define PROJECTILE_LIFE_MOST (PROJECTILE_BOLT_FRAMES > PROJECTILE_TRACER_FRAMES ? \
 	PROJECTILE_BOLT_FRAMES : PROJECTILE_TRACER_FRAMES)
@@ -86,10 +87,13 @@ struct projectile_segment
 	/* the glow's radius, 1/256 world units */
 	uint8_t radius;
 	/* frames since the tick that made it (a glow drawn at 1, a trail's
-	piece from 1 to its life; at most 15), and the glow's opacity, the light
-	volume's far alpha in 1/20 (at most 14; 15: solid, alpha 1) */
-	uint8_t frames : 4, opacity : 4;
+	piece from 1 to its life; at most PROJECTILE_OLD), whether it is a charged
+	plasma shot's, and the glow's opacity, the light volume's far alpha in 1/20
+	(at most 14; 15: solid, alpha 1) */
+	uint8_t frames : 3, charged : 1, opacity : 4;
 };
+/* (never drawn) */
+#define PROJECTILE_OLD 7
 
 /* the segments: the module's own memory, given back with it */
 static struct projectile_block
@@ -108,8 +112,120 @@ int n64_projectiles_map_mode;
 typedef char projectile_segment_size_check[sizeof(struct projectile_segment) == 32 ? 1 : -1];
 /* (a trail's older moves are marked in 64 bits, one a segment) */
 typedef char projectile_segments_check[PROJECTILE_SEGMENTS <= 64 ? 1 : -1];
-/* the segments new, after the module's load (an unused segment is 15
-frames old: never drawn) */
+typedef char projectile_old_check[PROJECTILE_LIFE_MOST < PROJECTILE_OLD ? 1 : -1];
+/* ---------- the charged plasma shot's trail
+
+Halo's contrail (weapons\plasma rifle\plasma charged bolt), which it adds to
+the picture: 0.5 world units wide at the shot, 0.2 after 0.125 s, 0.05 when it
+is gone, 1.1 to 1.3 s; its light falls with the square of what is left of that
+time, and where it is seen along its length it fades. It tells a charged shot
+from a bolt to all who do not stand behind it. Here one ribbon a shot, from the
+places the shot was at: one kept each 0.3 s (it turns toward its target). */
+#define CHARGED_TRAILS 8
+#define CHARGED_KNOTS 5
+#define CHARGED_SPAN 0.3f
+#define CHARGED_HEAD 0.125f
+#define CHARGED_LIFE 1.05f
+/* (a shot in flight moves in each tick: one that did not for so long is gone) */
+#define CHARGED_GONE 0.25f
+
+static struct charged_trail
+{
+	/* the places kept, the newest first, and the seconds since */
+	float knot[CHARGED_KNOTS][3], age[CHARGED_KNOTS];
+	/* the shot's place, and the seconds since it moved (gone: they grow) */
+	float head[3], since;
+	/* the projectile's (as a segment's); the places kept (0: no trail) */
+	uint16_t key;
+	uint8_t count;
+} charged[CHARGED_TRAILS];
+/* (the picture runs along the trails: three a second) */
+static float charged_clock;
+
+void n64_projectiles_charged_moved(const float *from, const float *to, int key)
+{
+	struct charged_trail *trail = NULL, *take = NULL;
+
+	for (int i = 0; i < CHARGED_TRAILS && !trail; i++)
+	{
+		struct charged_trail *at = &charged[i];
+
+		if (at->count && at->key == (uint16_t)key && !memcmp(from, at->head, sizeof(at->head)))
+			trail = at;
+		/* (a free one, else the one whose shot is gone longest) */
+		else if ((!at->count || at->since > CHARGED_GONE) &&
+			(!take || (take->count && (!at->count || at->since > take->since))))
+			take = at;
+	}
+	if (!trail)
+	{
+		/* (all of them follow shots in flight: it has none until one is free) */
+		if (!take)
+			return;
+		trail = take;
+		trail->count = 0;
+		trail->since = 0.f;
+		trail->key = (uint16_t)key;
+		memcpy(trail->head, from, sizeof(trail->head));
+	}
+	if (!trail->count || trail->age[0] >= CHARGED_SPAN)
+	{
+		int keep = trail->count < CHARGED_KNOTS ? trail->count : CHARGED_KNOTS - 1;
+
+		memmove(trail->knot[1], trail->knot[0], keep * sizeof(trail->knot[0]));
+		memmove(&trail->age[1], &trail->age[0], keep * sizeof(trail->age[0]));
+		memcpy(trail->knot[0], trail->head, sizeof(trail->head));
+		trail->age[0] = trail->since;
+		trail->count = (uint8_t)(keep + 1);
+	}
+	memcpy(trail->head, to, sizeof(trail->head));
+	trail->since = 0.f;
+}
+
+/* a frame of dt seconds */
+static void charged_update(float dt)
+{
+	charged_clock += dt * 3.f;
+	charged_clock -= (float)(int)charged_clock;
+	for (int i = 0; i < CHARGED_TRAILS; i++)
+	{
+		struct charged_trail *trail = &charged[i];
+
+		trail->since += dt;
+		for (int k = 0; k < trail->count; k++)
+			trail->age[k] += dt;
+		if (trail->since >= CHARGED_LIFE)
+			trail->count = 0;
+	}
+}
+
+/* where the shot was age seconds ago, in the view's frame (right, up,
+forward), and that age: the trail's end where it is not so long */
+HOT static void charged_place(const struct n64_particle_view *view, const struct charged_trail *trail, float age, float out[4])
+{
+	const float *a = trail->head, *b = a;
+	float t = 0.f, d[3];
+
+	out[3] = trail->since;
+	for (int k = 0; k < trail->count && out[3] < age; k++)
+	{
+		float gap = trail->age[k] - out[3];
+
+		a = b;
+		b = trail->knot[k];
+		t = gap > age - out[3] ? (age - out[3]) / gap : 1.f;
+		/* (exactly: a sum a little under it would go on to the next piece) */
+		out[3] = t < 1.f ? age : trail->age[k];
+	}
+	for (int c = 0; c < 3; c++)
+		d[c] = a[c] + (b[c] - a[c]) * t - view->eye[c];
+	out[0] = d[0] * view->right[0] + d[1] * view->right[1] + d[2] * view->right[2];
+	out[1] = d[0] * view->up[0] + d[1] * view->up[1] + d[2] * view->up[2];
+	out[2] = d[0] * view->forward[0] + d[1] * view->forward[1] + d[2] * view->forward[2];
+}
+
+/* the segments new, after the module's load (an unused segment is
+PROJECTILE_OLD: never drawn) */
 static void begin(int mode, float frame_time)
 {
 	/* (FULL: its long trails are the FULL part's, rom:/projectiles_full.dso,
@@ -121,6 +237,7 @@ static void begin(int mode, float frame_time)
 	n64_projectiles_looks_clear();
 	memset(block.segments, 0xFF, sizeof(block.segments));
 	memset(block.slot, 0, sizeof(block.slot));
+	memset(charged, 0, sizeof(charged));
 	block.next = 0;
 	/* (the life nearest 0.125 s in frames) */
 	for (bolt_life = 1; bolt_life < PROJECTILE_BOLT_FRAMES && PROJECTILE_BOLT_SECONDS / frame_time > bolt_life + 0.5f;)
@@ -131,8 +248,21 @@ static void begin(int mode, float frame_time)
 apart, objects' indices 64 apart, share a slot) */
 #define PROJECTILE_PROBES 4
 
+/* whether a move of the key's from from goes on from the segment: made in this
+frame, and ended there */
+static int joins(const struct projectile_segment *segment, const float *from, int key)
+{
+	float gap = 0.f;
+
+	if (segment->frames || segment->key != (uint16_t)key)
+		return 0;
+	for (int k = 0; k < 3; k++)
+		gap += (from[k] - segment->end[k]) * (from[k] - segment->end[k]);
+	return gap <= 0.0001f;
+}
+
 static struct projectile_segment *record(const float *from, const float *to, unsigned long color, int radius, int opacity,
-	int key)
+	int key, int charged)
 {
 	struct projectile_block *block_ = &block;
 	struct projectile_segment *segment = NULL;
@@ -150,25 +280,32 @@ static struct projectile_segment *record(const float *from, const float *to, uns
 
 		index = block_->slot[slot] - 1;
 		at = &block_->segments[index < 0 ? 0 : index];
-		if (index >= 0 && !at->frames && at->key == (uint16_t)key)
+		if (index >= 0 && joins(at, from, key))
 		{
-			float gap = 0.f;
-
-			for (int k = 0; k < 3; k++)
-				gap += (from[k] - at->end[k]) * (from[k] - at->end[k]);
-			if (gap <= 0.0001f)
-			{
-				segment = at;
-				break;
-			}
+			segment = at;
+			break;
 		}
 		/* (a slot to take: free, or its segment from an earlier frame) */
 		if (free_slot < 0 && (index < 0 || at->frames))
 			free_slot = slot;
 	}
+	/* (more projectiles than slots: a charged shot's is looked for one by one,
+	else the shot would be two balls) */
+	for (int j = 0; charged && !segment && j < PROJECTILE_SEGMENTS; j++)
+		if (block_->segments[j].charged && joins(&block_->segments[j], from, key))
+			segment = &block_->segments[j];
 	if (!segment)
 	{
 		index = block_->next;
+		/* (more than the ring's segments in a frame take the oldest's place:
+		not a charged shot's of this frame, nothing else shows it. Where all 64
+		are such ones, more than 16 players can have in the air: none) */
+		for (int j = 0; block_->segments[index].charged && !block_->segments[index].frames; j++)
+		{
+			if (j == PROJECTILE_SEGMENTS)
+				return NULL;
+			index = (index + 1) % PROJECTILE_SEGMENTS;
+		}
 		block_->next = (uint8_t)((index + 1) % PROJECTILE_SEGMENTS);
 		block_->slot[free_slot >= 0 ? free_slot : key & (PROJECTILE_SLOTS - 1)] = (uint8_t)(index + 1);
 		segment = &block_->segments[index];
@@ -178,14 +315,16 @@ static struct projectile_segment *record(const float *from, const float *to, uns
 	}
 	memcpy(segment->end, to, sizeof(segment->end));
 	segment->color = (uint32_t)color;
+	segment->charged = (uint8_t)charged;
 	segment->radius = (uint8_t)radius;
 	segment->opacity = (uint8_t)(opacity < 0 ? 0 : opacity > 15 ? 15 : opacity);
 	return segment;
 }
 
-void n64_projectiles_segment_record(const float *from, const float *to, unsigned long color, int radius, int opacity, int key)
+void n64_projectiles_segment_record(const float *from, const float *to, unsigned long color, int radius, int opacity, int key,
+	int charged)
 {
-	record(from, to, color, radius, opacity, key);
+	record(from, to, color, radius, opacity, key, charged);
 }
 
 /* the glows that stand for a model this frame (n64_projectiles_hides_model),
@@ -249,26 +388,28 @@ int n64_projectiles_segment_fresh(int key)
 }
 
 /* a frame of dt seconds: the trails' life from the smoothed frame time, the
-segments a frame older */
-static void update(float dt, float frame_time)
+segments a frame older, if it had a tick (else what the last tick moved would
+be gone before the next one moves it) */
+static void update(float dt, float frame_time, int ticked)
 {
 	if (!(isfinite(dt) && dt > 0.f))
 		return;
 	if (n64_projectiles_full_entry)
 		n64_projectiles_full_entry->update(dt);
+	charged_update(dt);
 	float frames = PROJECTILE_BOLT_SECONDS / frame_time;
 
 	if (frames > bolt_life + 0.75f && bolt_life < PROJECTILE_BOLT_FRAMES)
 		bolt_life++;
 	else if (frames < bolt_life - 0.75f && bolt_life > 1)
 		bolt_life--;
-	/* (newest first, to the first at 15: the ring's order, below) */
-	for (int k = 1; k <= PROJECTILE_SEGMENTS; k++)
+	/* (newest first, to the first at PROJECTILE_OLD: the ring's order, below) */
+	for (int k = 1; ticked && k <= PROJECTILE_SEGMENTS; k++)
 	{
 		struct projectile_segment *segment =
 			&block.segments[(block.next + PROJECTILE_SEGMENTS - k) % PROJECTILE_SEGMENTS];
 
-		if (segment->frames == 15)
+		if (segment->frames == PROJECTILE_OLD)
 			break;
 		segment->frames++;
 	}
@@ -710,6 +851,190 @@ HOT static int trail(const struct n64_particle_view *view, const float start[3],
 	return 1;
 }
 
+/* the charged shots' trails in a view (*mode 4: this mode, once one is
+drawn): triangles, hidden by what stands before them. The picture's texel is
+how far the colour goes from green to nearly white, and how much of it is laid
+on: a white core over a green edge (Halo adds it to the picture, the RDP's add
+wraps around) */
+static __attribute__((noinline)) void charged_begin(int *mode)
+{
+	surface_t picture = surface_make_linear((void *)n64_projectiles_charged_texels, FMT_IA8, 32, 8);
+
+	rdpq_sync_pipe();
+	rdpq_mode_begin();
+	rdpq_set_mode_standard();
+	rdpq_mode_combiner(RDPQ_COMBINER1((ENV, PRIM, TEX0, PRIM), (TEX0, 0, SHADE, 0)));
+	rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+	rdpq_mode_zbuf(true, false);
+	rdpq_mode_persp(true);
+	rdpq_mode_filter(FILTER_BILINEAR);
+	rdpq_mode_end();
+	rdpq_tex_upload(TILE0, &picture, &(rdpq_texparms_t){ .s = { .repeats = REPEAT_INFINITE }, .t = { .repeats = 2, .mirror = true } });
+	rdpq_set_prim_color(RGBA32(0x2E, 0xFF, 0x2E, 0xFF));
+	rdpq_set_env_color(RGBA32(0xFF, 0xFF, 0xF0, 0xFF));
+	*mode = 4;
+}
+
+/* a trail's point on the screen: its middle, half its width, its depth, its
+strength, and the picture's place along it */
+struct charged_point { float x, y, half, z, alpha, s; };
+
+/* the point p (the view's frame and its age) of a piece that runs along d */
+HOT static void charged_look(const struct n64_particle_view *view, const float p[4], const float d[4], float d2,
+	struct charged_point *out)
+{
+	float per_z = 1.f / p[2], late = (p[3] - CHARGED_HEAD) * (1.f / 1.1f), width, alpha;
+	float along = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
+
+	if (late < 0.f)
+	{
+		width = 0.2f - 2.64f * late;
+		alpha = 0.85f - 1.32f * late;
+	}
+	else
+	{
+		width = 0.2f - 0.15f * late;
+		alpha = 0.85f * (1.f - late) * (1.f - late);
+	}
+	/* (seen across: the sine of its angle to the sight there) */
+	alpha *= sqrtf(n64_max_f(1.f - along * along / (d2 * (p[0] * p[0] + p[1] * p[1] + p[2] * p[2])), 0.f));
+	/* (nearer than 2.5 world units it goes, to nothing at 1: in its shooter's
+	view it would lie over the weapon) */
+	out->alpha = n64_max_f(alpha * projectile_fog(p[2]) * n64_min_f((p[2] - 1.f) * (1.f / 1.5f), 1.f), 0.f);
+	out->x = view->center_x + p[0] * view->pixels_per_unit * view->x_scale * per_z;
+	out->y = view->center_y - p[1] * view->pixels_per_unit * per_z;
+	out->half = n64_max_f(width * 0.5f * view->pixels_per_unit * per_z, 0.8f);
+	out->z = projectile_depth(per_z);
+	/* (a picture each 0.1 s) */
+	out->s = (p[3] * 10.f + charged_clock) * 32.f;
+}
+
+/* points as one strip of triangles. As rdpq_triangle sends them; but each
+triangle shares two corners with the one before it, and the RSP keeps the last
+three it was given (32 bytes each): only the third is sent */
+HOT static void charged_strip(const struct n64_particle_view *view, const struct charged_point *points, int count,
+	int *mode)
+{
+	float seen = 0.f;
+	int n = 0;
+
+	for (int k = 0; k < count; k++)
+		seen = n64_max_f(seen, points[k].alpha);
+	if (count < 2 || seen < 1.f / 32.f)
+		return;
+	if (*mode != 4)
+		charged_begin(mode);
+	for (int k = 0; k < count; k++)
+	{
+		const struct charged_point *p = &points[k], *a = k ? p - 1 : p, *b = k + 1 < count ? p + 1 : p;
+		float nx = a->y - b->y, ny = b->x - a->x, far = sqrtf(nx * nx + ny * ny), half = far > 0.01f ? p->half / far : 0.f;
+		/* (a thin one: the picture's middle rows alone, its line) */
+		float rows = p->half >= 5.f ? 8.f : n64_max_f(p->half * 1.6f, 2.56f);
+		/* (the texture's weight there: not one over the distance, but how
+		many pixels a row of the picture has. Where the ribbon narrows its
+		two triangles would else each stretch the rows their own way, and
+		its white line would leave the middle) */
+		float weight = p->half * (1.f / 16.f) / rows;
+
+		for (int side = 0; side < 2; side++, n++, half = -half, rows = -rows)
+		{
+			float x = p->x - nx * half;
+			int y = (int)((p->y - ny * half) * 4.f);
+
+			if (view->chunky)
+				x = view->x0 + (x - view->x0) * view->chunky_scale;
+			rspq_write(RDPQ_OVL_ID, RDPQ_CMD_TRIANGLE_DATA, n % 3 * 32, (uint32_t)(int)(x * 4.f) << 16 | (y & 0xFFFF),
+				(uint32_t)(int)(p->z * 0x7FFF) << 16, 0xFFFFFF00 | (uint32_t)(int)(p->alpha * 255.f),
+				(uint32_t)(int)(p->s * 32.f) << 16 | (uint32_t)(int)((8.f - rows) * 32.f), (int)(65536.f / weight),
+				(int)(weight * 65536.f));
+			/* (44 words of the RDP: edges, shade, texture, depth) */
+			if (n > 1)
+				rdpq_write(22, RDPQ_OVL_ID, RDPQ_CMD_TRIANGLE, 0xC000 | RDPQ_CMD_TRI_SHADE_TEX_ZBUF << 8 | TILE0);
+		}
+	}
+}
+
+HOT static void charged_draw(const struct n64_particle_view *view, int *mode)
+{
+	/* (the ages where a ribbon's pieces meet) */
+	static const float ages[4] = { 0.f, CHARGED_HEAD, 0.5f, CHARGED_LIFE };
+	/* (what the view sees of a unit's distance, to all four sides, and 64
+	pixels more: half the widest ribbon) */
+	float py = 1.f / view->pixels_per_unit, px = py / view->x_scale;
+	float sides[4] = { (view->x1 - view->center_x + 64.f) * px, (view->center_x - view->x0 + 64.f) * px,
+		(view->center_y - view->y0 + 64.f) * py, (view->y1 - view->center_y + 64.f) * py };
+	float near = n64_max_f(view->z_near * 1.05f, 1.f);
+
+	for (int i = 0; i < CHARGED_TRAILS; i++)
+	{
+		struct charged_point points[4];
+		float ends[2][4];
+		int count = 0;
+
+		if (!charged[i].count)
+			continue;
+		charged_place(view, &charged[i], 0.f, ends[1]);
+		for (int k = 1; k < 4; k++)
+		{
+			float d[4], d2 = 0.f, from = 0.f, to = 1.f;
+			/* (its two ends take turns: the last piece's end is its start) */
+			const float *a = ends[k & 1];
+			float *b = ends[~k & 1];
+
+			charged_place(view, &charged[i], ages[k], b);
+			for (int c = 0; c < 4; c++)
+				d[c] = b[c] - a[c];
+			for (int c = 0; c < 3; c++)
+				d2 += d[c] * d[c];
+			if (d2 < 1e-6f)
+				from = 1.f;
+			/* the part of the piece that the view may see */
+			for (int s = 0; s < 5 && from < to; s++)
+			{
+				float at = s == 4 ? a[2] - near : a[2] * sides[s] - (s & 1 ? -a[s >> 1] : a[s >> 1]);
+				float by = s == 4 ? d[2] : d[2] * sides[s] - (s & 1 ? -d[s >> 1] : d[s >> 1]);
+
+				if (at < 0.f && at + by <= 0.f)
+					from = 1.f, to = 0.f;
+				else if (at < 0.f)
+					from = n64_max_f(from, -at / by);
+				else if (at + by < 0.f)
+					to = n64_min_f(to, -at / by);
+			}
+			if (from >= to)
+			{
+				charged_strip(view, points, count, mode);
+				count = 0;
+				continue;
+			}
+			for (int e = count && from == 0.f; e < 2; e++)
+			{
+				float p[4];
+
+				if (!e)
+				{
+					charged_strip(view, points, count, mode);
+					count = 0;
+				}
+				for (int c = 0; c < 4; c++)
+					p[c] = a[c] + d[c] * (e ? to : from);
+				charged_look(view, p, d, d2, &points[count++]);
+			}
+		}
+		charged_strip(view, points, count, mode);
+	}
+	if (*mode == 4)
+	{
+		/* (rdpq was not told that the strips use the mode, the tile and the
+		texture memory) */
+		rdpq_sync_pipe();
+		rdpq_sync_tile();
+		rdpq_sync_load();
+		rdpq_set_env_color(RGBA32(255, 255, 255, 255));
+		projectile_prim_set = 0;
+	}
+}
+
 /* a glow: Halo's light volume (mgs2), sprites along the volume's length behind
 the projectile, small at its tail, at its far radius at the head, added to
 the picture: a soft streak with a bright head. Here a row of soft round
@@ -729,13 +1054,18 @@ where it is bright, kept for a rocket's (faint in Halo); a solid volume
 (alpha 1: the charged shot, the fuel rod) whole, at least 100 pixels a
 world unit of its radius (Halo's lens flares and wide contrails make them
 read big), at most 22 pixels. In its shooter's own view a solid
-glow is drawn as a see-through one while it would pass 9 pixels (the charged
-shot, to about 10 world units in one view), and past that solid at its own
+glow (the fuel rod's) is drawn as a see-through one while it would pass 9
+pixels, and past that solid at its own
 size, without the floor: it never hides the target at the crosshair, and
-only its opacity changes where it turns solid */
+only its opacity changes where it turns solid. The charged shot's is solid at its
+own size in its shooter's view too, as in Halo: else it looks like a bolt; round
+it Halo's lens flare (radius 0.5 world units, brightness 0.5), so faint
+that the target shows through it */
 #define PROJECTILE_GLOW_ACROSS 2.8f
 #define PROJECTILE_GLOW_SEE 9.f
 #define PROJECTILE_GLOW_SOLID 22.f
+#define CHARGED_FLARE 0.5f
+#define CHARGED_FLARE_MOST 30.f
 
 HOT static void glow(const struct n64_particle_view *view, struct projectile_segment const *segment,
 	const struct projectile_glow *g)
@@ -743,7 +1073,7 @@ HOT static void glow(const struct n64_particle_view *view, struct projectile_seg
 	uint32_t parts = segment->color >> 24, rgb = segment->color & 0xFFFFFF;
 	/* (bright: a light attached, or a model that is only a glow, a
 	needle's) */
-	int lit = parts >> 7, bright = lit | ((parts >> 5) & 1);
+	int shot = segment->charged, lit = parts >> 7, bright = lit | shot | ((parts >> 5) & 1);
 
 	/* (a stuck needle's glow left out of the first-person view of the player
 	it is stuck in, as its model is) */
@@ -752,16 +1082,17 @@ HOT static void glow(const struct n64_particle_view *view, struct projectile_seg
 		return;
 	float radius = segment->radius * (1.f / 256.f), full = radius * PROJECTILE_GLOW_ACROSS * g->scale;
 	int own = (segment->key >> 13) == view->local_player + 1;
-	int solid = segment->opacity == 15 && !(full > PROJECTILE_GLOW_SEE && own);
+	int solid = shot || (segment->opacity == 15 && !(full > PROJECTILE_GLOW_SEE && own));
 	/* (a solid volume at least 100 pixels a world unit of its radius: Halo
-	draws the charged shot's and the fuel rod's lens flares, 0.5 and 1 world
-	unit wide, and a wide contrail, so they read big at a distance too) */
-	/* (at least 6 pixels for a bright one, 3 for a faint one: a bolt across
+	draws the charged shot's and the fuel rod's lens flares, of radius 0.5
+	and 1 world unit, and a wide contrail, so they read big at a distance too) */
+	/* (at least 8 pixels for the charged shot, so that it stays the larger
+	one far away too, 6 for a bright one, 3 for a faint one: a bolt across
 	the view at 20 world units is a 2-3 pixel streak in Halo, bright where
 	its 20 sprites add up, with a long contrail, and a needle at 20 to 30 a
 	round glow of 4 to 6 pixels; the soft texture shows about two thirds of
 	its size, so a far or incoming bolt or needle still reads) */
-	float size = n64_min_f(n64_max_f(solid && !own ? n64_max_f(full, radius * 100.f) : full, bright ? 6.f : 3.f),
+	float size = n64_min_f(n64_max_f(solid && !own ? n64_max_f(full, radius * 100.f) : full, shot ? 8.f : bright ? 6.f : 3.f),
 		solid ? PROJECTILE_GLOW_SOLID : PROJECTILE_GLOW_SEE);
 	float alpha = g->alpha * (solid ? 1.f : segment->opacity == 15 ? 0.9f :
 		n64_min_f(segment->opacity * (bright ? 0.9f / 7.f : 1.f / 20.f), 1.f));
@@ -778,6 +1109,9 @@ HOT static void glow(const struct n64_particle_view *view, struct projectile_seg
 	uint32_t lifted = bright ? ((rgb >> 1) & 0x7F7F7F) + ((rgb >> 2) & 0x3F3F3F) + 0x404040 :
 		((rgb >> 1) & 0x7F7F7F) + 0x808080;
 
+	if (shot)
+		projectile_square(view, g->head[0], g->head[1], n64_min_f(n64_max_f(CHARGED_FLARE * g->scale, PROJECTILE_GLOW_SEE),
+			CHARGED_FLARE_MOST), lifted, g->alpha * 0.25f);
 	row(view, segment, g->head, ((parts >> 2) & 7) * (1.f / 8.f), 24.f, 3, size, lifted, alpha);
 	/* (a light middle where it is bright: white where it has a light --
 	Halo's sprites add up to white at the head, and white is brighter than
@@ -786,7 +1120,7 @@ HOT static void glow(const struct n64_particle_view *view, struct projectile_seg
 	whiter and still pink, as Halo's added sprites and model; else a small
 	light one over the model) */
 	if (bright)
-		projectile_square(view, g->head[0], g->head[1], n64_max_f(size * 0.2f, 1.f),
+		projectile_square(view, g->head[0], g->head[1], n64_max_f(size * (shot ? 0.36f : 0.2f), 1.f),
 			lit ? 0xFFFFFF : ((lifted >> 1) & 0x7F7F7F) + 0x808080, g->alpha);
 	else
 		projectile_square(view, g->head[0], g->head[1], n64_max_f(size * 0.25f, 1.25f), lifted, g->alpha * 0.6f);
@@ -799,7 +1133,7 @@ HOT static void draw(const struct n64_particle_view *view, int views, int *mode)
 	int limit = (n64_projectiles_map_mode >= 2 ? 32 : 16) / views, drawn = 0;
 	int budget = PROJECTILE_BAR_BUDGET / views, glow_count = 0;
 	/* the view's glows, drawn after its trails (one mode change a view) */
-	struct projectile_glow glows[32 + PROJECTILE_MODEL_GLOWS];
+	struct projectile_glow glows[PROJECTILE_SEGMENTS + PROJECTILE_MODEL_GLOWS];
 	int others = 0;
 
 	/* (the glows standing for models counted anew: the frame's objects are
@@ -826,9 +1160,10 @@ HOT static void draw(const struct n64_particle_view *view, int views, int *mode)
 		uint32_t parts = segment->color >> 24;
 		int frames = segment->frames;
 
-		/* (past the view's limit only a glow that stands for a model -- a
-		needle's, whose model is left out while its glow is drawn) */
-		if (drawn >= limit && !(parts & 0x40))
+		/* (past the view's limit only a glow that nothing else stands for: a
+		needle's, whose model is left out while its glow is drawn, and the
+		charged shot's, which has none) */
+		if (drawn >= limit && !(parts & 0x40) && !segment->charged)
 			continue;
 
 		/* (a glow alone is drawn in the frame after its tick) */
@@ -893,19 +1228,20 @@ HOT static void draw(const struct n64_particle_view *view, int views, int *mode)
 		}
 		/* the glow, in the frame after its tick: found here, drawn after
 		the view's trails (glow) */
-		if ((parts & 2) && frames == 1 && ((parts & 0x40) || others < 32) && glow_count < 32 + PROJECTILE_MODEL_GLOWS &&
+		if ((parts & 2) && frames == 1 && ((parts & 0x40) || segment->charged || others < 32) &&
 			projectile_place(view, segment->end, &glows[glow_count]))
 		{
 			glows[glow_count++].at = (uint8_t)at;
-			others += !(parts & 0x40);
+			others += !(parts & 0x40) && !segment->charged;
 			shown = 1;
 		}
-		drawn += shown && !(parts & 0x40);
+		drawn += shown && !(parts & 0x40) && !segment->charged;
 	}
 	/* (the frame's still glows, each standing for a model: at 64 + its place) */
-	for (int s = 0; s < still_count && glow_count < 32 + PROJECTILE_MODEL_GLOWS; s++)
+	for (int s = 0; s < still_count; s++)
 		if (projectile_place(view, stills[s].at, &glows[glow_count]))
 			glows[glow_count++].at = (uint8_t)(PROJECTILE_SEGMENTS + s);
+	charged_draw(view, mode);
 	/* (FULL's long trails, the FULL part's: its mode, then this module's
 	colour set again) */
 	if (n64_projectiles_full_entry)
@@ -934,6 +1270,7 @@ HOT static void draw(const struct n64_particle_view *view, int views, int *mode)
 			still.key = stills[at].key;
 			still.radius = stills[at].radius;
 			still.opacity = stills[at].opacity;
+			still.charged = 0;
 			still.frames = 1;
 			glow(view, &still, &glows[g]);
 		}

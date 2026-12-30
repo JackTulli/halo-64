@@ -41,6 +41,8 @@ of the module. Visual only.
 
 #define N64_LOOK_STREAK 1
 #define N64_LOOK_GLOW 2
+/* the charged plasma shot: a flare and a trail of its own besides */
+#define N64_LOOK_CHARGED 4
 /* (the look's colour: its model only a glow, drawn by the glow, not by the
 model, and the glow bright) */
 #define N64_LOOK_GLOW_MODEL (1UL << 29)
@@ -69,6 +71,9 @@ static void look_find(
 	look->parts = 0;
 	look->radius = 0;
 	look->color = 0xFFE348;
+	/* (its flare and contrail tags are not on the cartridge) */
+	if (definition_index == n64_charged_shot)
+		look->parts |= N64_LOOK_CHARGED;
 	for (i = 0; i < definition->object.attachments.count; i++)
 	{
 		unsigned long group = TAG_BLOCK_GET_ELEMENT(&definition->object.attachments, i,
@@ -215,9 +220,10 @@ void n64_projectiles_moved(
 	unsigned long parts;
 
 	/* (LIGHT: a bolt's glow alone; HEAVY and FULL: its trail too, on its
-	tracer rounds) */
+	tracer rounds; the charged shot has a trail of its own at each) */
 	parts = look->parts & N64_LOOK_GLOW;
-	if ((look->parts & N64_LOOK_STREAK) && tracer && (n64_projectiles_map_mode >= 2 || !parts))
+	if ((look->parts & (N64_LOOK_STREAK | N64_LOOK_CHARGED)) == N64_LOOK_STREAK && tracer &&
+		(n64_projectiles_map_mode >= 2 || !parts))
 		parts |= N64_LOOK_STREAK;
 	if (parts)
 	{
@@ -225,7 +231,8 @@ void n64_projectiles_moved(
 		view it is drawn as a see-through one near the view) */
 		int owner = 0;
 
-		if ((look->parts >> 4) == 15 && (parts & N64_LOOK_GLOW) && owner_player_index != NONE)
+		if (((look->parts >> 4) == 15 || (look->parts & N64_LOOK_CHARGED)) && (parts & N64_LOOK_GLOW) &&
+			owner_player_index != NONE)
 		{
 			struct player_datum *player = player_try_and_get(owner_player_index);
 
@@ -234,8 +241,10 @@ void n64_projectiles_moved(
 		}
 		/* (a moving needle's glow stands for its model only where
 		hides_model marks it, at most 16 a frame: the module's bit 30) */
+		if (look->parts & N64_LOOK_CHARGED)
+			n64_projectiles_charged_moved(from, to, (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(projectile_index) + 1);
 		n64_projectiles_segment_record(from, to, look->color | parts << 24, look->radius, look->parts >> 4,
-			(int)DATUM_INDEX_TO_ABSOLUTE_INDEX(projectile_index) + 1 + (owner << 13));
+			(int)DATUM_INDEX_TO_ABSOLUTE_INDEX(projectile_index) + 1 + (owner << 13), !!(look->parts & N64_LOOK_CHARGED));
 		/* (FULL: its long trail too) */
 		if (n64_projectiles_full_entry)
 			n64_projectiles_full_entry->record(from, to, (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(projectile_index) + 1,
