@@ -169,6 +169,9 @@ def elf_files(cartridge):
 MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "screencheat.dso", "menupages.dso",
            "titlestars.dso", "loading.dso")
 
+# (and HUD STYLE ORIGINAL's zoomed views')
+MODULES += ("hudzoom.dso",)
+
 
 def module_files(cartridge):
     """the modules built with the cartridge's own program (MODULES), and that

@@ -406,7 +406,8 @@ static boolean n64_hud_weapon_action_response(struct player_datum *player)
 		if (!fallback || !fallback[0]) fallback = "WEAPON";
 		while (i < (short)sizeof(name) - 1 && fallback[i])
 		{
-			name[i] = fallback[i] == '_' ? ' ' : fallback[i];
+			/* (a map's own tag name may hold any byte: as above) */
+			name[i] = fallback[i] == '_' ? ' ' : fallback[i] >= 32 && fallback[i] < 127 ? fallback[i] : '?';
 			i++;
 		}
 	}

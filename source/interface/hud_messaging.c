@@ -522,51 +522,11 @@ extern int n64_hud64_game_collect_button(int action);
 #endif
 
 #ifdef HALO_N64
-/* Reuse the original authored B-button icon, including its clip, tint,
-   offsets and split-screen scale. N64 B is the action button in every
-   current preset (xdk_input.c maps it to logical Xbox X). */
-extern int n64_hud_ensure_sprite(int number);
-short n64_hud_original_action_icon(short x, short baseline, pixel32 color, short *bottom)
-{
-	rectangle2d bounds = {0}, cursor = {0};
-	struct icon_hud_element_definition const *icon;
-	struct bitmap_data const *bitmap = NULL;
-	real_rectangle2d const *clip = NULL;
-	long frame_index = 0;
-	if (!hud_globals || hud_globals->messaging.button_icons.count <= _icon_b_button)
-		return x;
-	icon = TAG_BLOCK_GET_ELEMENT(&hud_globals->messaging.button_icons,
-		_icon_b_button, struct icon_hud_element_definition);
-	/* Never replace missing art with a fabricated button. The caller retains
-	   its existing text fallback if the original bitmap cannot be drawn. */
-	if (TEST_FLAG(icon->flags, _hud_icon_use_text_bit))
-		return x;
-	/* Confirm the original atlas is actually resident before the stock
-	   renderer advances the cursor. Its later quad reuses the same cache;
-	   low-memory or missing-file failures keep the existing B text. */
-	if (icon->frame_rate)
-		frame_index = game_time_get() / icon->frame_rate;
-	hud_retrieve_bitmap_and_bounding_rect(hud_globals->messaging.messaging_icons.index,
-		icon->sequence_index, frame_index, &bitmap, &clip);
-	if (!bitmap || bitmap->pixels_offset <= 0 ||
-		!n64_hud_ensure_sprite((int)(bitmap->pixels_offset - 1)))
-		return x;
-	/* Stock bitmap points are local to this view; the N64 backend adds
-	   viewport origin when translating its vertices. */
-	cursor.x0 = x - render.camera.viewport_bounds.x0;
-	cursor.y1 = baseline - render.camera.viewport_bounds.y0;
-	bounds = cursor;
-	render_state_bitmap(&bounds, &cursor, color, icon);
-	if (bottom)
-	{
-		real scale = local_player_count() > 1 ? 0.75f : 1.f;
-		/* Bottom-left bitmap bounds end at zero: its actual bottom is
-		   the stock short-truncated point before the backend HUD scale. */
-		*bottom = (short)(cursor.y1 - icon->offset.y * scale) +
-			render.camera.viewport_bounds.y0;
-	}
-	return cursor.x0 + render.camera.viewport_bounds.x0;
-}
+/* the N64's buttons, sticks and state lines (port/n64/game/n64_hud_game.c) */
+extern short n64_hud_game_message_button(rectangle2d const *bounds, rectangle2d *cursor, short icon,
+	wchar_t const **words);
+extern void n64_hud_game_state_text(rectangle2d const *bounds, wchar_t const *string);
+extern pixel32 n64_hud_game_text_color(pixel32 color);
 #endif
 
 /* ---------- public code */
@@ -582,6 +542,11 @@ static void render_state_text(
 #ifdef HALO_N64
 	if (n64_hud64_game_collect_string(text))
 		return;
+	if (custom && game_engine_running())
+	{
+		n64_hud_game_state_text(bounds, text);
+		return;
+	}
 #endif
 	draw_string_set_indents(cursor_bounds->x0 - bounds->x0, 0);
 	draw_unicode_string_compute_bounds(bounds, text, &text_bounds, cursor_bounds);
@@ -611,6 +576,7 @@ static void render_state_bitmap(
 
 		if (pen != SHORT_MIN)
 			cursor_bounds->x0 = pen;
+		color = n64_hud_game_text_color(color);
 	}
 #endif
 	long bitmap_group_index = hud_globals->messaging.messaging_icons.index;
@@ -632,6 +598,18 @@ static void render_state_bitmap(
 		(struct bitmap_data *)bitmap, FALSE, TRUE))
 	{
 		scale = local_player_count() > 1 ? 0.75f : 1.0f;
+#ifdef HALO_N64
+		{
+			/* (beside the text made for the display an icon drawn again for
+			it has its own size, a texel a pixel: smaller, the letter in the
+			button is not one) */
+			extern struct n64_font const *n64_hud_text_face(void);
+			extern int n64_hud_sprite_redrawn(int number);
+
+			if (n64_hud_text_face() && n64_hud_sprite_redrawn((int)(bitmap->pixels_offset - 1)))
+				scale = 1.0f;
+		}
+#endif
 		point.x = (short)(icon->offset.x * scale + cursor_bounds->x0);
 		point.y = (short)(cursor_bounds->y1 - icon->offset.y * scale);
 		hud_draw_bitmap_direct(
@@ -1433,7 +1411,17 @@ void hud_messaging_update(
 		boolean state_active;
 		short message_index;
 #ifdef HALO_N64
+		extern boolean n64_hud_game_message_prompt(short x, short y, pixel32 color, boolean taken);
+		extern boolean n64_hud_game_message_fits(short y1);
+		extern short n64_hud_game_message_line(boolean begin);
+		extern short n64_hud_game_name_gap(void);
+		extern short n64_hud_text_pen_wrapped(void);
+		extern int n64_hud_text_see_through;
 		short n64_wrapped = 0;
+		boolean n64_prompt;
+
+		/* (the lines' letters let the picture through, as Halo's do) */
+		n64_hud_text_see_through = 1;
 #endif
 
 		hud_calculate_point(
@@ -1450,6 +1438,9 @@ void hud_messaging_update(
 		{
 			line_height = font->leading_height + font->ascending_height;
 			line_top -= split_screen_hud_message_offset;
+#ifdef HALO_N64
+			line_top += n64_hud_game_name_gap();
+#endif
 		}
 		else
 		{
@@ -1468,6 +1459,12 @@ void hud_messaging_update(
 			(datum->state_message.state_message || datum->state_message.message_buffer[0]);
 
 #ifdef HALO_N64
+		/* (HUD STYLE ORIGINAL's pickup prompt is a state message:
+		port/n64/game/n64_hud_game.c) */
+		n64_prompt = n64_hud_game_message_prompt(screen_point.x, line_top,
+			real_argb_color_to_pixel32(&hud_msg_def->state_color), objective_active || help_active || state_active);
+		if (n64_prompt)
+			n64_wrapped = n64_hud_text_pen_wrapped();
 		/* (HUD STYLE 64: the state message's words and buttons taken) */
 		n64_hud64_game_collect(2, 1.0f); /* the state message */
 #endif
@@ -1752,9 +1749,23 @@ void hud_messaging_update(
 							{
 								struct icon_hud_element_definition const *icon;
 
+#ifdef HALO_N64
+								wchar_t const *words = NULL;
+
+								icon_index = n64_hud_game_message_button(
+									&line_bounds,
+									&line_cursor,
+									icon_index,
+									&words);
+								if (words)
+									render_state_text(&line_bounds, &line_cursor, words, FALSE);
+								if (icon_index == NONE)
+									break;
+#else
 								icon_index = remap_sticks_for_local_player(
 									icon_index,
 									local_player_index);
+#endif
 								icon = TAG_BLOCK_GET_ELEMENT(
 									&hud_globals->messaging.button_icons,
 									icon_index,
@@ -1843,11 +1854,7 @@ void hud_messaging_update(
 			}
 
 #ifdef HALO_N64
-			{
-				extern short n64_hud_text_pen_wrapped(void);
-
-				n64_wrapped = n64_hud_text_pen_wrapped();
-			}
+			n64_wrapped = n64_hud_text_pen_wrapped();
 #endif
 			draw_string_set_indents(0, 0);
 			line_height = first_line_height;
@@ -1857,14 +1864,22 @@ void hud_messaging_update(
 		n64_hud64_game_collect(0, 0.0f);
 #endif
 
+#ifdef HALO_N64
+		if (!objective_active && !help_active &&
+			(datum->state_message.valid || datum->leave_first_line_blank || n64_prompt))
+#else
 		if (!objective_active && !help_active &&
 			(datum->state_message.valid || datum->leave_first_line_blank))
+#endif
 		{
 			if (split_screen)
 			{
 				line_top = (short)(
 					screen_point.y - split_screen_hud_message_offset +
 					hud_msg_def->spacing * line_height);
+#ifdef HALO_N64
+				line_top += n64_hud_game_name_gap();
+#endif
 			}
 			else
 			{
@@ -1896,6 +1911,12 @@ void hud_messaging_update(
 
 			if (!message->valid)
 				break;
+#ifdef HALO_N64
+			/* (the oldest messages not over the motion sensor: a large HUD
+			INSET in a half view) */
+			if (!n64_hud_game_message_fits(line_top + line_height))
+				break;
+#endif
 			now = game_time_get();
 			text_color = hud_msg_def->text_color;
 			elapsed = now - message->time;
@@ -1927,6 +1948,7 @@ void hud_messaging_update(
 #ifdef HALO_N64
 			/* (HUD STYLE 64: the line taken, with its fade) */
 			n64_hud64_game_collect(1, text_color.alpha); /* a message line */
+			n64_hud_game_message_line(TRUE);
 #endif
 
 			if (message->item_definition_index != NONE)
@@ -1981,12 +2003,30 @@ void hud_messaging_update(
 			}
 #ifdef HALO_N64
 			n64_hud64_game_collect(0, 0.0f);
+			/* (the messages under it lower by the lines it was broken into) */
+			line_top += n64_hud_game_message_line(FALSE);
 #endif
 			message->valid = (real)(now - message->time) <
 				(hud_msg_def->fade_time + hud_msg_def->up_time) * TICKS_PER_SECOND;
 			if (!message->valid)
 				message->time = NONE;
 		}
+#ifdef HALO_N64
+		/* (the messages that had no line run out all the same: else an item
+		picked up later is added to one that is long past) */
+		for (; message_index < NUMBEROF(datum->messages); message_index++)
+		{
+			struct hud_message_definition *message = &datum->messages[message_index];
+
+			if (message->valid && (real)(game_time_get() - message->time) >=
+				(hud_msg_def->fade_time + hud_msg_def->up_time) * TICKS_PER_SECOND)
+			{
+				message->valid = FALSE;
+				message->time = NONE;
+			}
+		}
+		n64_hud_text_see_through = 0;
+#endif
 	}
 
 	return;

@@ -15,6 +15,9 @@ With --emblem, a game type picture of the port's own is added beside Halo's:
 SCREEN CHEAT's (ui/gametype6.sprite, from assets/gametype/screen-cheat.png:
 project-original art, tools/n64/screen_cheat_emblem.py).
 
+The two fonts Halo's HUD uses are drawn as pixels of the HUD's display too
+(fonts/hud-<name>-<face>, export_hud_faces).
+
     python3 -m tools.n64.ui <ui.map> --filesystem <file tree> [--emblem <png>]
 """
 
@@ -34,6 +37,7 @@ from .models import MODEL_SCALE, ModelConverter, strip_triangles, transform_poin
 from .repack import Repacker
 from .tagdefs import TagDefinitions
 from .xboxmap import XboxMap
+from .hud_raster import edged, full_letter, hand_letter, letter, line_rows
 
 FONTS = {"ui\\large_ui": "large", "ui\\small_ui": "small", "ui\\interstate": "interstate"}
 SKY = "sky\\sky_ui\\sky_ui"
@@ -199,24 +203,7 @@ def export_font(xmap, defs, tag, out):
     """the font's glyphs (Halo's own 8-bit coverage) in one I8 atlas, and
     their places: 'H64F', ascent, descent, glyph count, then per glyph its
     character, atlas x and y, width, height, origin x and y, advance"""
-    f = {fl.name: o for o, fl in defs.fields("Font")}
-    cf = {fl.name: o for o, fl in defs.fields("FontCharacter")}
-    csize = defs.size("FontCharacter")
-    a = tag.address
-    ascent, descent = struct.unpack("<hh", xmap.read(a + f["ascending height"], 4))
-    count, pointer = struct.unpack("<iI", xmap.read(a + f["characters"], 8))
-    psize, _, _, ppointer, _ = struct.unpack("<iIIII", xmap.read(a + f["pixels"], 20))
-    pixels = xmap.read(ppointer, psize)
-    glyphs = []
-    for i in range(count):
-        raw = xmap.read(pointer + i * csize, csize)
-        code, advance, width, height, ox, oy = struct.unpack_from("<hhhhhh", raw, 0)
-        offset = struct.unpack_from("<I", raw, cf["pixels offset"])[0]
-        if code < 32 or code > 126:
-            continue
-        width, height = max(width, 0), max(height, 0)
-        data = pixels[offset:offset + width * height] if width and height else b""
-        glyphs.append((code, advance, width, height, ox, oy, data))
+    ascent, descent, glyphs = font_glyphs(xmap, defs, tag)
     # shelves 128 texels wide
     atlas_width = 128
     x = y = shelf = 0
@@ -229,10 +216,8 @@ def export_font(xmap, defs, tag, out):
         places.append((x, y))
         x += width + 1
         shelf = max(shelf, height)
-    atlas_height = 1
-    while atlas_height < y + shelf + 1:
-        atlas_height *= 2
-    atlas = Image.new("L", (atlas_width, atlas_height), 0)
+    # (no taller than its glyphs: the HUD keeps the small one in memory)
+    atlas = Image.new("L", (atlas_width, y + shelf + 1), 0)
     for (code, advance, width, height, ox, oy, data), (px, py) in zip(glyphs, places):
         if width and height and len(data) == width * height:
             atlas.paste(Image.frombytes("L", (width, height), data), (px, py))
@@ -302,6 +287,82 @@ def logo_64(logo):
     for layer in (glow, fill, rim):
         canvas = Image.alpha_composite(canvas, layer)
     return canvas
+
+
+def font_glyphs(xmap, defs, tag):
+    """the font tag's ascent, descent and glyphs: (character, advance, width,
+    height, origin x and y, Halo's own 8-bit coverage)"""
+    f = {fl.name: o for o, fl in defs.fields("Font")}
+    cf = {fl.name: o for o, fl in defs.fields("FontCharacter")}
+    csize = defs.size("FontCharacter")
+    a = tag.address
+    ascent, descent = struct.unpack("<hh", xmap.read(a + f["ascending height"], 4))
+    count, pointer = struct.unpack("<iI", xmap.read(a + f["characters"], 8))
+    psize, _, _, ppointer, _ = struct.unpack("<iIIII", xmap.read(a + f["pixels"], 20))
+    pixels = xmap.read(ppointer, psize)
+    glyphs = []
+    for i in range(count):
+        raw = xmap.read(pointer + i * csize, csize)
+        code, advance, width, height, ox, oy = struct.unpack_from("<hhhhhh", raw, 0)
+        offset = struct.unpack_from("<I", raw, cf["pixels offset"])[0]
+        if code < 32 or code > 126:
+            continue
+        width, height = max(width, 0), max(height, 0)
+        data = pixels[offset:offset + width * height] if width and height else b""
+        glyphs.append((code, advance, width, height, ox, oy, data))
+    return ascent, descent, glyphs
+
+
+HUD_FONTS = ("ui\\large_ui", "ui\\small_ui")
+# the HUD's faces of Halo's two HUD fonts (n64_hud.c HUD STYLE ORIGINAL), at
+# the N64's own pixels: 320 or 640 across at 240 lines, 640 at 480 ("480"),
+# and three quarters of the width in WIDESCREEN ("-ws")
+HUD_FACES = {f"{face}{'-ws' if squeezed else ''}": (across * (0.75 if squeezed else 1.0), lines)
+             for face, across, lines in ((320, 0.5, 240), (640, 1.0, 240), (480, 1.0, 480))
+             for squeezed in (False, True)}
+
+
+def export_hud_faces(xmap, defs, tag, out):
+    """fonts/hud-<large or small>-<face>.sprite and .glyphs: the font's
+    glyphs as pixels (hud_raster.py letter, full_letter) with their dark edge (edged), in
+    export_font's format but an IA4 atlas"""
+    ascent, descent, glyphs = font_glyphs(xmap, defs, tag)
+    for face, (across, lines) in HUD_FACES.items():
+        name = f"hud-{FONTS[tag.name]}-{face}"
+        table, letters = b"", []
+        for code, *glyph in glyphs:
+            if lines == 480:
+                rows, left, above, advance = full_letter(glyph, across)
+            else:
+                rows, left, above, advance = hand_letter(FONTS[tag.name], chr(code), glyph[0], across) or \
+                    letter(ascent, descent, glyph, across)
+            if code == 32 and (across == 0.375 or lines == 480 and advance < 4):
+                # (two pixels, three at 480 lines, are no gap between words
+                # whose letters have edges)
+                advance += 1
+            letters.append((code, edged(rows), 1 - left, above + 1, advance))
+        # (the letters first, which most texts have alone: 64 rows are in the
+        # texture memory at once; the tall ones first in the fewest rows)
+        letters.sort(key=lambda glyph: (not chr(glyph[0]).isalpha(), -len(glyph[1]), glyph[0]))
+        x = y = shelf = 0
+        atlas = Image.new("LA", (128, 256), 0)
+        for code, rows, left, above, advance in letters:
+            w, h = len(rows[0]) if rows else 0, len(rows)
+            if x + w > 128:
+                x, y, shelf = 0, y + shelf, 0
+            table += struct.pack(">HHHBBbbBB", code, x, y, w, h, left if rows else 0, above if rows else 0, advance, 0)
+            for v, row in enumerate(rows):
+                for u, (ink, solid) in enumerate(row):
+                    atlas.putpixel((x + u, y + v), (ink * 255 // 7, 255 * solid))
+            x, shelf = x + w, max(shelf, h)
+        atlas = atlas.crop((0, 0, 128, y + shelf))
+        png = out / f"{name}.png"
+        atlas.save(png)
+        toolpaths.run([MKSPRITE, "--format", "IA4", "--compress", "1", "-o", str(out), str(png)], check=True,
+                      capture_output=True)
+        png.unlink()
+        up, down = (ascent, descent) if lines == 480 else line_rows(ascent, descent)
+        (out / f"{name}.glyphs").write_bytes(b"H64F" + struct.pack(">hhH", up, down, len(glyphs)) + table)
 
 
 def export_pictures(xmap, defs, out):
@@ -1181,6 +1242,9 @@ def main():
     defs = TagDefinitions()
     fonts = [export_font(xmap, defs, t, args.filesystem / "fonts") for t in xmap.tags
              if t.group_name == "font" and t.name in FONTS]
+    for t in xmap.tags:
+        if t.group_name == "font" and t.name in HUD_FONTS:
+            export_hud_faces(xmap, defs, t, args.filesystem / "fonts")
     pictures = export_pictures(xmap, defs, args.filesystem / "ui")
     if args.emblem:
         export_emblem(args.emblem, args.filesystem / "ui")

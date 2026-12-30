@@ -3630,6 +3630,13 @@ void game_engine_rasterize_message(
 
 	bounds.y1 = (short)((5 * bounds.y0 + bounds.y1) / 6 + 9);
 	bounds.y0 = bounds.y1 - 15;
+#ifdef HALO_N64
+	{
+		extern short n64_hud_game_name_gap(void);
+
+		offset_rectangle2d(&bounds, 0, -n64_hud_game_name_gap());
+	}
+#endif
 
 	draw_string_set_draw_mode(font_index, NONE, 2, 8, &color);
 	draw_string_set_color(&color);

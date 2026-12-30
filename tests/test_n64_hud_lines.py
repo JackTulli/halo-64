@@ -102,8 +102,19 @@ class KeepLinesTests(unittest.TestCase):
         self.assertFalse(half_scale_only([]))
         self.assertFalse(half_scale_only(None))
 
+    def test_prepare_takes_lines_only_when_asked(self):
+        src = image(16, 16, [(5, y) for y in range(2, 14)])
+        # (an averaged image needs nothing of the exporter)
+        def made(**lines):
+            return HudExporter.prepare(None, src, False, **lines).tobytes()
+
+        self.assertEqual(made(), made(lines=False))
+        self.assertNotEqual(made(), made(lines=True))
+
     def test_only_a_map_authors_image_keeps_its_lines(self):
-        stock, author = SimpleNamespace(format=XBOX_HUD_FORMATS[0]), SimpleNamespace(format="dxt3")
+        # (the stock HUD's formats: Halo's own images, drawn again by hud_raster.py)
+        stock, author = SimpleNamespace(format=XBOX_HUD_FORMATS[0]), SimpleNamespace(format="dxt1")
+        self.assertNotIn(author.format, XBOX_HUD_FORMATS)
         art = image(16, 16, [(5, y) for y in range(2, 14)])
         custom, other = (HudExporter(None, None, "a", "/none", custom=c) for c in (True, False))
         self.assertTrue(custom.keeps_lines(author, art, None))
@@ -111,14 +122,23 @@ class KeepLinesTests(unittest.TestCase):
         self.assertFalse(custom.keeps_lines(author, art, [(0.5, 0.5)]))
         self.assertFalse(custom.keeps_lines(stock, art, None))
         self.assertFalse(other.keeps_lines(author, art, None))
-        # (Halo's own image in such a format: the sniper's angle ticks, which no element gives a scale, Halo PC's art)
+        # (Halo's own image in such a format: the sniper's angle ticks, Halo PC's art)
         with mock.patch("tools.n64.hud.HALO_IMAGES", frozenset((f"{zlib.crc32(art.tobytes()):08x}",))):
             self.assertFalse(custom.keeps_lines(author, art, None))
 
-    def test_prepare_takes_lines_only_when_asked(self):
+    def test_an_image_drawn_again_is_never_boosted(self):
+        # (Halo's own image: hud_raster.py's drawing, the same with and without the rule; its packed crops too)
         src = image(16, 16, [(5, y) for y in range(2, 14)])
-        self.assertEqual(HudExporter.prepare(src, False).tobytes(), HudExporter.prepare(src, False, lines=False).tobytes())
-        self.assertNotEqual(HudExporter.prepare(src, False).tobytes(), HudExporter.prepare(src, False, lines=True).tobytes())
+        exporter = HudExporter(None, None, "a", "/none", custom=True)
+        for full_width in (False, True):
+            for squeezed in (False, True):
+                drawn = [exporter.prepare(src, False, full_width, squeezed=squeezed, art=("shape", ()), lines=lines)
+                         for lines in (False, True)]
+                self.assertEqual(drawn[0].tobytes(), drawn[1].tobytes())
+        # (an author's: a packed crop is cut from the sprite the whole image has)
+        exporter.lines.add(3)
+        self.assertEqual(exporter.draw(3, src, False).tobytes(), exporter.prepare(src, False, lines=True).tobytes())
+        self.assertNotEqual(exporter.draw(3, src, False).tobytes(), exporter.draw(4, src, False).tobytes())
 
 
 if __name__ == "__main__":

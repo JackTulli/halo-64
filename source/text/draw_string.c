@@ -414,6 +414,12 @@ short draw_string_initial_indent(void)
 {
 	return font_drawing_globals.initial_indent;
 }
+
+/* where the text lies in its bounds (the same drawer) */
+short draw_string_justification(void)
+{
+	return font_drawing_globals.current_justification;
+}
 #endif
 
 void draw_string_set_indents(

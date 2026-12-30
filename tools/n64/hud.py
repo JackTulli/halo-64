@@ -17,19 +17,39 @@ rom:/hud/<hash>.sprite, named in number order by rom:/hud/<map>.list (the
 full-width ones by rom:/hud/<map>-wide.list, in the same order, after a line
 "#<bytes>": the memory they all load into, for the game's room check).
 
+Two panels' glyphs are set by hand at 320 across and stand a pixel or two
+from where Halo's units put them (hud_panels.py): the half-size lists begin
+with their places.
+
+WIDESCREEN squeezes the picture to three quarters of its width, the HUD with
+it (n64_render_hud_squeeze): both sets again at three quarters across,
+<map>-ws.list and <map>-ws-wide.list, so that a texel is a pixel there too.
+The game reads the sets of the display's shape alone.
+
+HUD STYLE 64 still shows some of Halo's images (the motion sensor among
+them), and is laid out for the averaged ones: with that style the game reads
+<map>-64.list and <map>-64-wide.list, every image averaged (halve).
+
+Halo's own images are drawn again at the pixels they are shown at, not
+averaged (redrawn, hud_raster.py): lines stay whole, holes open, rounds and
+health cells even and apart. An image is still averaged where a map's author
+made it (not one of HALO_IMAGES), or where a HUD tag draws it at half
+its size (art made at twice the size: the game takes one texel of two).
+Such an image has the one sprite for both pictures ("+" after its name in the
+lists): squeezed as it is drawn, no texel is a pixel of it.
 Each image of more than 256x256 texels -- Halo PC's 512x512 unit meters,
 ammo meters and ammo glyphs, mostly empty, where a map has them
 (pc_prepare.py takes the Xbox's in their place) -- also gets a sprite for
-each of its
-bitmap's sprite rectangles, cropped from its own sprites (the same texels,
-one texel of margin): numbered after the images, named at the end of both
-lists, and placed by rom:/hud/<map>.subs, a line "<image> <sprite> <s0>
-<t0> <s1> <t1>" each (the half-size set's texels). The HUD draws a quad
-inside such a rectangle from that sprite (n64_hud.c): a weapon's bullet row
-needs a few KB, not its image's 128 (pack). On the Custom Edition and PC
-Expansion cartridges (pack_meters) so does each meter image of 256x256
-texels: the Xbox HUD's unit and ammunition meters, which every map of those
-cartridges has, take 32 KB each at half size for a few strips. On a map with such images the HUD's
+each of its bitmap's sprite rectangles, cropped from its own sprites (the
+same texels, one texel of margin): numbered after the images, named at the
+end of the lists, and placed by rom:/hud/<map>.subs (<map>-ws.subs), a line
+"<image> <sprite> <s0> <t0> <s1> <t1>" each (the half-size set's texels). The
+HUD draws a quad inside such a rectangle from that sprite (n64_hud.c): a
+weapon's bullet row needs a few KB, not its image's 128 (pack). On the Custom
+Edition and PC Expansion cartridges (pack_meters) so does each meter image of
+256x256 texels: the Xbox HUD's unit and ammunition meters, which every map of
+those cartridges has, take 32 KB each at half size for a few strips. On a map
+with such images the HUD's
 digits image and the motion sensor's images, drawn on every frame, each get
 one more: the digits
 cropped to their glyphs' rectangles, the motion sensor's (drawn whole, no
@@ -37,17 +57,18 @@ rectangles) to what is not clear, where that is at most half the image (a
 line's seventh field, 1: the sprite the image is drawn from).
 
 On the Custom Edition cartridge a map author's own image (in a format the
-Xbox HUD's are not: its DXT and 32-bit images; not one of Halo's own in such
-a format, HALO_IMAGES) keeps its thin lines (keep_lines): a stroke of one or
-two texels stays a pixel wide and opaque where halving it would have left it
-half transparent, under the half the game's meters and the eye need. Not an
-image every HUD element draws at half scale (art at twice the size): the
-game takes one texel of two of its sprite, and the strokes it shows are wide
-enough already.
+Xbox HUD's are not: its DXT and 32-bit images) keeps its thin lines
+(keep_lines): a stroke of one or two texels stays a pixel wide and opaque
+where halving it would have left it half transparent, under the half the
+game's meters and the eye need. Not an image every HUD element draws at
+half scale (art at twice the size): the game takes one texel of two of
+its sprite, and the strokes it shows are wide enough already.
 """
 
 import bisect
+import hashlib
 import math
+import os
 import re
 import struct
 from struct import unpack as struct_unpack
@@ -58,9 +79,9 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageFilter
 
-from . import toolpaths
+from . import hud_panels, hud_raster, toolpaths
 from .bitmaps import bitmap_images, decode
-from .level import MKSPRITE, share_file, write_list
+from .level import MKSPRITE, share_file
 from .walk import Walker
 
 HUD_GROUPS = ("unhi", "wphi", "grhi", "hudg", "hud#")
@@ -86,6 +107,17 @@ def crop_box(left, top, right, bottom, width, height):
     s1 = min(math.ceil(width / 2), math.ceil(right / 2) + 1)
     t1 = min(math.ceil(height / 2), math.ceil(bottom / 2) + 1)
     return (s0, t0, s1, t1), (s0, t0, min(width // 2, s1), min(height // 2, t1))
+
+
+def squeezed_box(box, width):
+    """crop_box's box and crop in a WIDESCREEN sprite, three quarters as wide:
+    the box widened to every fourth of the half-size image's texels, whole
+    ones of the sprite's"""
+    s0, t0, s1, t1 = box
+    s0, s1 = s0 & ~3, min(math.ceil(width / 2), (s1 + 3) & ~3)
+    return (s0, t0, s1, t1), (s0 * 3 // 4, t0, math.ceil(s1 * 3 / 4), t1)
+
+
 # full-screen images the first milestone leaves out (the postgame report,
 # the scope masks)
 SKIPPED_NAMES = ("postgame_carnage_report", "scope_mask")
@@ -129,6 +161,8 @@ def meter_channels(img, source_format):
 # image in any other (the Custom Edition's DXT and A8R8G8B8 crosshairs) is
 # one additive_alpha may change
 XBOX_HUD_FORMATS = ("a8", "y8", "ay8", "a8y8")
+# the sniper's angle ticks (redrawn)
+ANGLE_TICKS = ("\\angle_ticks", "\\angle_ticks2")
 # the crosshair types that are reticles (aim, zoom overlay); the others are
 # warnings and indicators (no ammo, reload, ...), left as they are
 RETICLE_CROSSHAIR_TYPES = (0, 1)
@@ -175,13 +209,16 @@ def sprite_bytes(path):
     return fields[1] + fields[2]
 
 
-def halve(img, premultiplied, full_width=False):
-    """an image at half size (full_width: half its height alone), each texel
-    its area's mean (Lanczos rang: its undershoot, divided by a small alpha,
-    left dark texels along every thin outline). Premultiplied channels are
-    averaged each on its own; a meter's fill order is weighted by its shape
-    (PIL weights colour by alpha)"""
+def halve(img, premultiplied, full_width=False, squeezed=False):
+    """an image at half size (full_width: half its height alone; squeezed:
+    three quarters of that across, WIDESCREEN's), each texel its area's mean
+    (Lanczos rang: its undershoot, divided by a small alpha, left dark texels
+    along every thin outline). Premultiplied channels are averaged each on
+    its own; a meter's fill order is weighted by its shape (PIL weights
+    colour by alpha)"""
     size = (img.width if full_width else max(1, img.width // 2), max(1, img.height // 2))
+    if squeezed:
+        size = (max(1, round(size[0] * 0.75)), size[1])
     if not premultiplied:
         return img.resize(size, Image.BOX)
     return Image.merge("RGBA", [c.resize(size, Image.BOX) for c in img.split()])
@@ -316,7 +353,7 @@ def marker_intensity(img):
 
 # Halo's own HUD images (the Xbox maps' and Halo PC's), as decode and
 # meter_channels give them: the CRC-32 of the RGBA texels. On a Custom Edition
-# map every other image is its author's
+# map only these are drawn again, never its author's
 HALO_IMAGES = frozenset("""
     011fb794 03fa6945 0803389d 110de456 128fcfb2 1485c2de 17446e88 19cc4011 1d3f34f4 227cfe37 23894da5 272fd84e
     281ce30d 2d875357 2ed2b116 2f29a51d 31913991 343017b0 34a2af90 3527509b 35bd2c2c 38fb467a 3d4c3a02 3d62fb8c
@@ -335,8 +372,14 @@ def halo_image(img):
     return f"{zlib.crc32(img.convert('RGBA').tobytes()):08x}" in HALO_IMAGES
 
 
+# the sets of sprites: a list's name after the map's; full width; WIDESCREEN's;
+# with the images drawn again (HUD STYLE ORIGINAL's), or all averaged
+SETS = (("", False, False, True), ("-wide", True, False, True), ("-ws", False, True, True),
+        ("-ws-wide", True, True, True), ("-64", False, False, False), ("-64-wide", True, False, False))
+
+
 class HudExporter:
-    def __init__(self, xmap, defs, map_name, out_dir, pack_meters=False, custom=False):
+    def __init__(self, xmap, defs, map_name, out_dir, pack_meters=False, custom=False, cache=None):
         self.map = xmap
         self.defs = defs
         self.map_name = map_name
@@ -351,8 +394,29 @@ class HudExporter:
         # the Xbox address of an image's bitmap data -> sprite number
         self.sprite_of = {}
         self.count = 0
-        self.names = []
-        self.wide_names = []
+        # each set's sprites' names, and the memory a set all loads into
+        # without the packed sprites
+        self.names = {name: [] for name, _, _, _ in SETS}
+        self.bytes = {}
+        # the sprite numbers of the images drawn again, their packed sprites
+        # too: how (redrawn)
+        self.art = {}
+        # the numbers of the meters' sprites drawn again, packed ones too:
+        # marked "*" in the lists (n64_hud.c meter_blended)
+        self.meters = set()
+        # the image of the rounds' meters, and an image of empty slots (its
+        # tag's index, its number) -> how it is cut from those (find_slots):
+        # marked "-" or "=" in the lists, drawn from the meter's own corner
+        self.slots = {}
+        # the panels' glyphs set by hand, and where their parts stand
+        # (hud_panels.find)
+        self.glyphs, self.parts = {}, {}
+        # the folder of the images drawn again, shared by the maps (their
+        # HUDs are the same art, some seconds of work each); None: none
+        self.cache = Path(cache) if cache else None
+        # the space between the counter's digits where they are set by hand
+        # (hud_raster.DIGIT_PITCH)
+        self.digits_set = False
         # (number, image, meter, rectangles in its texels) of each image
         # pack may crop
         self.large = []
@@ -371,9 +435,9 @@ class HudExporter:
         # (with custom: a bitmap tag's index -> each HUD field that names it,
         # its path and address)
         uses = {}
-        # (with custom: each struct a HUD tag holds -- (address, size, struct
-        # name) -- and a bitmap tag's index -> each field that names it, its
-        # address and name: the scales the HUD draws the bitmap at)
+        # (each struct a HUD tag holds -- (address, size, struct name) -- and
+        # a bitmap tag's index -> each field that names it, its address and
+        # name: the scales the HUD draws the bitmap at)
         structs, named = [], {}
 
         def on_struct(tag, address, name, path):
@@ -386,12 +450,17 @@ class HudExporter:
                     bitmaps.append(t)
                 if self.custom:
                     uses.setdefault(t.index, []).append((path, address))
-                    named.setdefault(t.index, []).append((address, f.name))
+                named.setdefault(t.index, []).append((address, f.name))
 
         for tag in self.map.tags:
             if tag.group_name in HUD_GROUPS:
-                walker.walk(tag, on_struct=on_struct if self.custom else None, on_dependency=on_dependency)
-        scales = self.drawn_scales(structs, named) if self.custom else {}
+                walker.walk(tag, on_struct=on_struct, on_dependency=on_dependency)
+        scales = self.drawn_scales(structs, named)
+        self.find_slots(bitmaps, scales)
+        self.glyphs, self.parts, unknown = hud_panels.find(self, bitmaps, scales)
+        if unknown:
+            print(f"warning: {self.map_name}: the HUD's {' and '.join(unknown)} panel is not Halo's: its glyph and "
+                  f"count stay as the map has them", file=sys.stderr)
         additive = self.additive_crosshairs(uses) if self.custom else set()
         # (the teammates' markers' bitmap, hud.c hud_n64_draw_players: the
         # globals' multiplayer HUD bitmap, which no HUD tag reaches; converted
@@ -429,7 +498,12 @@ class HudExporter:
                 if "meter" in tag.name:
                     img = meter_channels(img, image.format)
                 number = self.count
-                if self.keeps_lines(image, img, scales.get(tag.index)):
+                art = self.redrawn(tag, i, img, scales.get(tag.index, ()))
+                if art:
+                    self.art[number] = art
+                    if "meter" in tag.name:
+                        self.meters.add(number)
+                elif self.keeps_lines(image, img, scales.get(tag.index)):
                     self.lines.add(number)
                 # (not where the sprite, half-size or full-width, is RGBA16
                 # as before or would be after: its 1-bit alpha would drop
@@ -447,21 +521,19 @@ class HudExporter:
                 elif "damage_arrows" in tag.name:
                     arrows.append((number, img, False, self.rectangles(tag, i, img)))
                 self.numbers_of.setdefault(tag.index, {})[i] = (number, img, "meter" in tag.name, tag)
-                self.write(img, out / f"{number}.png", "meter" in tag.name, additive=number in self.additive,
+                self.write(img, out, "meter" in tag.name, additive=number in self.additive, art=art,
                            lines=number in self.lines)
-                self.names.append(share_file(out / f"{number}.sprite", self.out_dir / "hud", ".sprite"))
-                self.write(img, out / f"{number}w.png", "meter" in tag.name, full_width=True,
-                           additive=number in self.additive, lines=number in self.lines)
-                self.wide_names.append(share_file(out / f"{number}w.sprite", self.out_dir / "hud", ".sprite"))
                 self.sprite_of[pointer + i * size] = number
                 self.count += 1
         if self.large or meters:
             self.large.extend(arrows + meters)
         self.find_whole()
         hud_dir = self.out_dir / "hud"
-        self.wide_bytes = sum(sprite_bytes(hud_dir / f"{name}.sprite") for name in self.wide_names)
+        self.bytes = {name: sum(sprite_bytes(hud_dir / f"{n}.sprite") for n in names)
+                      for name, names in self.names.items()}
         self.write_lists()
-        (hud_dir / f"{self.map_name}.subs").unlink(missing_ok=True)
+        for name in ("", "-ws"):
+            (hud_dir / f"{self.map_name}{name}.subs").unlink(missing_ok=True)
         images = self.count
         self.pack()
         if markers is not None:
@@ -469,7 +541,7 @@ class HudExporter:
         return images
 
     def append_markers(self, tag, out, bf, size):
-        """the teammates' markers' images as the last sprites of both lists,
+        """the teammates' markers' images as the last sprites of the lists,
         after the packed ones (the lists written again); the images made.
         The full-width list's #<bytes> does not count them: they load only in
         team games, under their own reserve (n64_hud.c), and each map keeps
@@ -487,10 +559,9 @@ class HudExporter:
             except ValueError:
                 continue
             number = self.count
-            self.write(img, out / f"{number}.png", False, marker=True)
-            self.names.append(share_file(out / f"{number}.sprite", self.out_dir / "hud", ".sprite"))
-            self.write(img, out / f"{number}w.png", False, full_width=True, marker=True)
-            self.wide_names.append(share_file(out / f"{number}w.sprite", self.out_dir / "hud", ".sprite"))
+            if not self.custom or halo_image(img):
+                self.art[number] = ("shape", ())
+            self.write(img, out, False, marker=True, art=self.art.get(number))
             self.sprite_of[pointer + i * size] = number
             self.count += 1
             made += 1
@@ -498,14 +569,150 @@ class HudExporter:
             self.write_lists()
         return made
 
+    def multiplayer_hud_bitmap(self):
+        """the globals' interface bitmaps' multiplayer HUD bitmap (the
+        teammates' markers, interface_get_tag_index's
+        _interface_bitmap_multiplayer_hud), or None"""
+        gf = {fl.name: o for o, fl in self.defs.fields("Globals")}
+        bf = {fl.name: o for o, fl in self.defs.fields("GlobalsInterfaceBitmaps")}
+        for tag in self.map.tags:
+            if tag.group_name != "matg":
+                continue
+            count, pointer = struct.unpack("<iI", self.map.read(tag.address + gf["interface bitmaps"], 8))
+            if count < 1:
+                return None
+            datum = struct_unpack("<I", self.map.read(pointer + bf["multiplayer hud bitmap"] + 12, 4))[0]
+            target = self.map.tag(datum) if datum != 0xFFFFFFFF else None
+            return target if target is not None and target.group_name == "bitm" else None
+        return None
+
+    def write_lists(self):
+        hud_dir = self.out_dir / "hud"
+        for name, full_width, squeezed, again in SETS:
+            # (the full-width set's memory as without the packed sprites: the
+            # set is chosen as before. The half-size set's first line, "#":
+            # where the counter's digits are set by hand Halo's units from
+            # one to the next, n64_hud_digit_pitch, else 0. A list without it
+            # is of averaged images alone, as all were before these sets)
+            first = f"#{self.bytes.get(name, 0)}\n" if full_width else \
+                f"#{hud_raster.DIGIT_PITCH[squeezed] if self.digits_set else 0}\n" if again else ""
+            if again and not full_width:
+                # (before the "#" line: the last of them is the pitch to a
+                # program without n64_hud_place)
+                first = hud_panels.lines(self.parts, 0.375 if squeezed else 0.5,
+                                         lambda image: self.numbers_of[image[0]][image[1]][0]) + first
+            marks = ("+" if not again else "*" if k in self.meters else self.art[k][1] if self.art.get(k, " ")[0] == "slots" else
+                     "" if k in self.art else "+" for k in range(self.count))
+            (hud_dir / f"{self.map_name}{name}.list").write_text(
+                first + "".join(f"{n}{mark}\n" for n, mark in zip(self.names[name], marks)), newline="\n")
+
+    def redrawn(self, tag, index, img, scales):
+        """how an image is drawn again at its sprites' own pixels
+        (hud_raster.py), (kind, its sprite rectangles), or None: averaged. A
+        map author's image (the Custom Edition's: not one of HALO_IMAGES) is
+        averaged, and one a HUD tag draws at half its size, where the game
+        takes one texel of two, and the sniper's angle ticks: lines of one
+        texel in colour, whose sprites (RGBA16, one bit of alpha) hold every
+        averaged line whole and opaque, the arrows at the horizon closed"""
+        if (tag.index, index) in self.glyphs:
+            return ("glyph", *self.glyphs[tag.index, index])
+        if self.custom and not halo_image(img) or any(min(scale) < 0.75 for scale in scales) or \
+                tag.name.endswith(ANGLE_TICKS):
+            return None
+        if (tag.index, index) in self.slots:
+            return ("slots", *self.slots[tag.index, index])
+        boxes = hud_raster.whole(self.rectangles(tag, index, img), *img.size)
+        if "meter" in tag.name:
+            return "meter", boxes
+        if tag.name.endswith("hud_counter_numbers"):
+            self.digits_set = self.digits_set or hud_raster.digits_known(boxes)
+            return "digits", boxes
+        if tag.name.endswith("hud_reticle_warnings") and hud_raster.warnings_known(boxes):
+            return "words", boxes
+        if tag.name.endswith("hud_ammo_outlines") and img.height == 8 and index == 1:
+            return "bar", ()
+        return "shape", tuple(boxes) if len(boxes) > 1 else ()
+
     def keeps_lines(self, image, img, scales):
-        """whether an image (its texels: img) keeps its thin lines in its
-        sprite (keep_lines): a map author's -- in a format the Xbox HUD's are
-        not, and not one of Halo's own, which the Xbox and Halo PC have in
-        such formats too (halo_image) -- but for one the HUD draws only at
-        half scale"""
+        """whether an averaged image (its texels: img) keeps its thin lines
+        (keep_lines): a map author's -- in a format the Xbox HUD's are not,
+        and not one of Halo's own, which the Xbox and Halo PC have in such
+        formats too (halo_image) -- but for one the HUD draws only at half
+        scale"""
         return self.custom and image.format not in XBOX_HUD_FORMATS and not half_scale_only(scales) and \
             not halo_image(img)
+
+    def find_slots(self, bitmaps, scales):
+        """the rounds' empty slots (hud_ammo_alphas): the shapes of the
+        rounds' meters (a rectangle of hud_ammo_meters each, a texel of
+        margin round it), which a weapon's HUD draws under its meter, that a
+        unit further left ("-"; the pistol's a unit higher too, "="): cut from
+        the drawn meter they lie under the rounds pixel for pixel"""
+        by_name = {t.name: t for t in bitmaps}
+        hf = {fl.name: (o, fl) for o, fl in self.defs.fields("WeaponHUDInterface")}
+
+        def elements(tag, block, field):
+            offset, entry = hf[block]
+            names = {fl.name: o for o, fl in self.defs.fields(entry.struct)}
+            count, pointer = struct.unpack("<iI", self.map.read(tag.address + offset, 8))
+            for k in range(max(0, min(count, 64))):
+                at = pointer + k * self.defs.size(entry.struct)
+                place = struct.unpack("<hh", self.map.read(at + names["anchor offset"], 4))
+                yield (struct_unpack("<I", self.map.read(at + names[field] + 12, 4))[0], place,
+                       struct_unpack("<h", self.map.read(at + names["sequence index"], 2))[0])
+
+        def texels(image):
+            """an image, or None (a map's data cut short: not a match)"""
+            try:
+                return decode(self.map, image, max(image.width, image.height))
+            except ValueError:
+                return None
+
+        for name, tag in by_name.items():
+            source = by_name.get(name[:-len("alphas")] + "meters") if name.endswith("hud_ammo_alphas") else None
+            if source is None or any(min(s) < 0.75 for t in (tag, source) for s in scales.get(t.index, ())):
+                continue
+            images = bitmap_images(self.map, source, self.defs)
+            if len(images) != 1 or images[0].format not in XBOX_HUD_FORMATS:
+                continue
+            meter = texels(images[0])
+            if meter is None:
+                continue
+            meter = meter_channels(meter, images[0].format).convert("RGBA")
+            if self.custom and not halo_image(meter):
+                continue
+            # (each wider and higher than its margin)
+            boxes = tuple(box for box in hud_raster.whole(self.rectangles(source, 0, meter), *meter.size)
+                          if min(box[2] - box[0], box[3] - box[1]) > 2)
+            # (a slot image's sequence -> where its meters' corners are)
+            marks = {}
+            for hud in self.map.tags:
+                if hud.group_name != "wphi":
+                    continue
+                meters = [at for datum, at, _ in elements(hud, "meter elements", "meter bitmap")
+                          if self.map.tag(datum) is source]
+                for datum, at, sequence in elements(hud, "static elements", "interface bitmap"):
+                    if self.map.tag(datum) is tag:
+                        marks.setdefault(sequence, set()).update(
+                            {(1, 0): "-", (1, 1): "="}.get((at[0] - x, at[1] - y)) for x, y in meters or [at])
+            for k, image in enumerate(bitmap_images(self.map, tag, self.defs)):
+                if marks.get(k) not in ({"-"}, {"="}) or image.format not in XBOX_HUD_FORMATS:
+                    continue
+                shape = texels(image)
+                if shape is None:
+                    continue
+                shape = shape.convert("RGBA").getchannel("A")
+                solid = shape.point([255 * (v > shape.getextrema()[1] // 2) for v in range(256)])
+                for box in boxes:
+                    left, top, right, bottom = box
+                    part = meter.getchannel("A").crop((left + 1, top + 1, right - 1, bottom - 1))
+                    part = part.point([255 * (v > part.getextrema()[1] // 2) for v in range(256)])
+                    here = Image.new("L", shape.size)
+                    here.paste(part, (0, 0))
+                    wrong = ImageChops.difference(solid, here).histogram()[255]
+                    if solid.getbbox() and wrong * 50 < solid.histogram()[255]:
+                        self.slots[tag.index, k] = *marks[k], meter, boxes, box, shape.getextrema()[1]
+                        break
 
     def drawn_scales(self, structs, named):
         """a bitmap tag's index -> the (width, height) scales (0 is one) the
@@ -543,31 +750,6 @@ class HudExporter:
                     for e in range(max(0, min(count, 256))):
                         out.setdefault(index, []).append(pair(pointer + e * size, inner, ""))
         return out
-
-    def multiplayer_hud_bitmap(self):
-        """the globals' interface bitmaps' multiplayer HUD bitmap (the
-        teammates' markers, interface_get_tag_index's
-        _interface_bitmap_multiplayer_hud), or None"""
-        gf = {fl.name: o for o, fl in self.defs.fields("Globals")}
-        bf = {fl.name: o for o, fl in self.defs.fields("GlobalsInterfaceBitmaps")}
-        for tag in self.map.tags:
-            if tag.group_name != "matg":
-                continue
-            count, pointer = struct.unpack("<iI", self.map.read(tag.address + gf["interface bitmaps"], 8))
-            if count < 1:
-                return None
-            datum = struct_unpack("<I", self.map.read(pointer + bf["multiplayer hud bitmap"] + 12, 4))[0]
-            target = self.map.tag(datum) if datum != 0xFFFFFFFF else None
-            return target if target is not None and target.group_name == "bitm" else None
-        return None
-
-    def write_lists(self):
-        hud_dir = self.out_dir / "hud"
-        write_list(hud_dir / f"{self.map_name}.list", self.names)
-        # (the full-width set's memory as without the packed sprites: the
-        # set is chosen as before)
-        (hud_dir / f"{self.map_name}-wide.list").write_text(
-            f"#{self.wide_bytes}\n" + "".join(f"{n}\n" for n in self.wide_names), newline="\n")
 
     def additive_crosshairs(self, uses):
         """the bitmaps (tag indices) the HUD tags name only as the bitmaps of
@@ -685,80 +867,143 @@ class HudExporter:
         PACKED_TEXELS texels (with pack_meters, of each meter image of
         PACKED_METER_TEXELS too), and, on a map with such images, one for the box
         of each digits' and motion sensor's image where the box is at most half
-        of it (both sets), named after the images in both lists and placed by
-        <map>.subs; the number of sprites made"""
+        of it (every set), named after the images in the lists and placed by
+        <map>.subs and <map>-ws.subs; the number of sprites made"""
         if not self.large:
             return 0
         out = self.out_dir / "hud" / f".{self.map_name}"
-        lines = []
+        # (by set: the lines of <map>.subs and <map>-ws.subs)
+        lines, squeezed_lines = [], []
+
+        def pack_box(number, img, meter, box, crop, whole):
+            """a sprite in each set for one box of an image"""
+            squeezed = squeezed_box(box, img.width) if number in self.art else (box, crop)
+            if number in self.art:
+                self.art[self.count] = self.art[number]
+            if number in self.meters:
+                self.meters.add(self.count)
+            formats = [self.format(self.draw(number, img, meter, again=again), meter) for again in (False, True)]
+            for name, full_width, ws, again in SETS:
+                left, top, right, bottom = squeezed[1] if ws else crop
+                across = 2 if full_width else 1
+                sprite = self.draw(number, img, meter, full_width, ws, again)
+                png = out / f"{self.count}{name}.png"
+                self.save(sprite.crop((across * left, top, across * right, bottom)), png, formats[again])
+                self.names[name].append(share_file(png.with_suffix(".sprite"), self.out_dir / "hud", ".sprite"))
+            for to, place in ((lines, box), (squeezed_lines, squeezed[0])):
+                to.append(" ".join(map(str, (number, self.count, *place, whole))) + "\n")
+            self.count += 1
+
         # (the images whose rectangles or box the limits left unpacked: the
         # game draws those from the whole image)
         unpacked = {}
         for number, img, meter, boxes in self.large:
-            half = self.prepare(img, meter, additive=number in self.additive, lines=number in self.lines)
-            wide = self.prepare(img, meter, full_width=True, additive=number in self.additive,
-                                lines=number in self.lines)
-            fmt = self.format(half, meter)
             for k, box in enumerate(boxes):
                 if self.count >= 256 or len(lines) >= PACKED_SPRITES:  # n64_hud.c MAXIMUM_SPRITES
                     unpacked[number] = unpacked.get(number, 0) + len(boxes) - k
                     break
-                (s0, t0, s1, t1), crop = crop_box(*box, img.width, img.height)
-                sub = self.count
-                self.save(half.crop(crop), out / f"{sub}.png", fmt)
-                self.names.append(share_file(out / f"{sub}.sprite", self.out_dir / "hud", ".sprite"))
-                self.save(wide.crop((2 * crop[0], crop[1], 2 * crop[2], crop[3])), out / f"{sub}w.png", fmt)
-                self.wide_names.append(share_file(out / f"{sub}w.sprite", self.out_dir / "hud", ".sprite"))
-                lines.append(f"{number} {sub} {s0} {t0} {s1} {t1} 0\n")
-                self.count += 1
+                pack_box(number, img, meter, *crop_box(*box, img.width, img.height), 0)
         for number, img, meter, box in self.whole:
-            half = self.prepare(img, meter, lines=number in self.lines)
-            (s0, t0, s1, t1), crop = crop_box(*box, img.width, img.height)
-            if (crop[2] - crop[0]) * (crop[3] - crop[1]) * 2 > half.width * half.height:
+            box, crop = crop_box(*box, img.width, img.height)
+            if (crop[2] - crop[0]) * (crop[3] - crop[1]) * 2 > (img.width // 2) * (img.height // 2):
                 continue
             if self.count >= 256 or len(lines) >= PACKED_SPRITES:
                 unpacked[number] = unpacked.get(number, 0) + 1
                 continue
-            out_png = out / f"{self.count}.png"
-            fmt = self.format(half, meter)
-            self.save(half.crop(crop), out_png, fmt)
-            self.names.append(share_file(out / f"{self.count}.sprite", self.out_dir / "hud", ".sprite"))
-            wide = self.prepare(img, meter, full_width=True, lines=number in self.lines)
-            self.save(wide.crop((2 * crop[0], crop[1], 2 * crop[2], crop[3])), out / f"{self.count}w.png", fmt)
-            self.wide_names.append(share_file(out / f"{self.count}w.sprite", self.out_dir / "hud", ".sprite"))
-            lines.append(f"{number} {self.count} {s0} {t0} {s1} {t1} 1\n")
-            self.count += 1
+            pack_box(number, img, meter, box, crop, 1)
         if unpacked:
             print(f"warning: {self.map_name}: HUD packing stopped at {len(lines)} packed sprites ({self.count} sprites; "
                   f"the limits are {PACKED_SPRITES} packed and 256 in all): {sum(unpacked.values())} rectangle(s) or "
                   f"box(es) of image(s) {', '.join(str(n) for n in sorted(unpacked))} not packed; the game draws "
                   f"them from the whole image", file=sys.stderr)
         self.write_lists()
-        (self.out_dir / "hud" / f"{self.map_name}.subs").write_text("".join(lines), newline="\n")
+        for name, text in (("", lines), ("-ws", squeezed_lines)):
+            (self.out_dir / "hud" / f"{self.map_name}{name}.subs").write_text("".join(text), newline="\n")
         return len(lines)
 
-    def write(self, img, png, meter, full_width=False, additive=False, marker=False, lines=False):
-        img = self.prepare(img, meter, full_width, additive, lines)
-        if marker:
-            # (IA8 only for the green image, which the program tints green;
-            # any other marker image in its own colours, RGBA16)
-            grey = marker_intensity(img)
-            self.save(grey if grey is not img else img, png, "IA8" if grey is not img else "RGBA16")
-            return
-        self.save(img, png, self.format(img, meter))
+    def write(self, img, out, meter, additive=False, marker=False, art=None, lines=False):
+        """an image's sprite in each set (SETS), its number self.count"""
+        for name, full_width, squeezed, again in SETS:
+            sprite = self.prepare(img, meter, full_width, additive, squeezed, art if again else None, lines)
+            fmt = self.format(sprite, meter)
+            if marker:
+                # (IA8 only for the green image, which the program tints green;
+                # any other marker image in its own colours, RGBA16)
+                grey = marker_intensity(sprite)
+                sprite, fmt = grey, "RGBA16" if grey is sprite else "IA8"
+            png = out / f"{self.count}{name}.png"
+            self.save(sprite, png, fmt)
+            self.names[name].append(share_file(png.with_suffix(".sprite"), self.out_dir / "hud", ".sprite"))
 
-    @staticmethod
-    def prepare(img, meter, full_width=False, additive=False, lines=False):
-        """the sprite's image (lines: a map author's image, keep_lines)"""
-        source = img
-        img = halve(img.convert("RGBA"), not meter, full_width)
-        if lines:
-            img = keep_lines(source, img, not meter, full_width)
-        if additive:
-            img = additive_alpha(img)
-        if not meter:
-            img = bleed(unpremultiply(img))
-        return img
+    def draw(self, number, img, meter, full_width=False, squeezed=False, again=True):
+        """a sprite's image as write made it"""
+        return self.prepare(img, meter, full_width, number in self.additive, squeezed,
+                            self.art.get(number) if again else None, number in self.lines)
+
+    def prepare(self, img, meter, full_width=False, additive=False, squeezed=False, art=None, lines=False):
+        """a sprite's image: averaged (halve; WIDESCREEN's the same; lines: a
+        map author's image, keep_lines), or drawn again (art: redrawn), that
+        kept in the cache"""
+        if art is None:
+            made = halve(img.convert("RGBA"), not meter, full_width)
+            if lines:
+                made = keep_lines(img, made, not meter, full_width)
+            if additive:
+                made = additive_alpha(made)
+            return made if meter else bleed(unpremultiply(made))
+        img = img.convert("RGBA")
+        across = (1.0 if full_width else 0.5) * (0.75 if squeezed else 1.0)
+        if art[0] == "slots":
+            _, _, rounds, boxes, (left, top, right, bottom), peak = art
+            drawn = self.prepare(rounds, True, full_width, squeezed=squeezed, art=("meter", boxes))
+            x, y = math.floor(left * across), top // 2
+            part = drawn.getchannel("A").crop((x, y, min(math.floor(right * across), x + round(img.width * across)),
+                                               min(bottom // 2, y + img.height // 2)))
+            made = Image.new("RGBA", (round(img.width * across), img.height // 2), (255, 255, 255, 0))
+            made.paste(Image.merge("RGBA", (*[Image.new("L", part.size, 255)] * 3,
+                                            part.point([v * peak // 255 for v in range(256)]))), (0, 0))
+            return made
+        if art[0] == "glyph":
+            if not full_width:
+                size = round(img.width * across), img.height // 2
+                if art[1] != "times":
+                    return hud_panels.glyph(art[1], across, size)
+                size = round(art[2].width * across), art[2].height // 2
+                return hud_panels.glyph("times", across, size) if squeezed else \
+                    hud_panels.times_apart(self.prepare(art[2], False, art=("shape", ())))
+            art = ("shape", ())
+        kept = None
+        if self.cache:
+            key = repr((hud_raster.VERSION, img.size, across, art)).encode() + img.tobytes()
+            kept = self.cache / f"{hashlib.sha256(key).hexdigest()[:32]}.png"
+            if kept.is_file():
+                with Image.open(kept) as made:
+                    return made.convert("RGBA")
+        kind, boxes = art
+        if kind == "meter":
+            made = hud_raster.meter(img, across, boxes)
+        elif kind == "digits":
+            made = bleed(unpremultiply(hud_raster.digits(img, across, boxes)))
+        else:
+            def draw(img):
+                return bleed(unpremultiply(hud_raster.shape(img, halve(img, True, full_width, squeezed))))
+
+            made = draw(img)
+            if kind == "shape":
+                made = hud_raster.own_texels(img, made, boxes, across, draw)
+            if kind == "words" and not full_width:
+                # (letters of two pixels and a half in WIDESCREEN: averaged)
+                made = bleed(unpremultiply(halve(img, True, False, True))) if squeezed else \
+                    hud_raster.warnings(img, made, boxes)
+            if kind == "bar":
+                made = hud_raster.hollow_bar(img, made, across)
+        if kept:
+            # (several maps' converters share the folder: a file appears whole)
+            self.cache.mkdir(parents=True, exist_ok=True)
+            part = kept.with_suffix(f".{os.getpid()}.png")
+            made.save(part)
+            os.replace(part, kept)
+        return made
 
     @staticmethod
     def format(img, meter):

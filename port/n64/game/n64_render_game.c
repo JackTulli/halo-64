@@ -1474,6 +1474,20 @@ static float scope_near(
 	return view->z_near;
 }
 
+/* HUD STYLE ORIGINAL in WIDESCREEN: Halo's layout is squeezed about the view's
+middle, so that its window is as much wider: Halo's corners reach the
+picture's edges as they do at 4:3 */
+static __attribute__((noinline)) void widen_hud_window(
+	void)
+{
+	real middle = (render.camera.viewport_bounds.x0 + render.camera.viewport_bounds.x1) * 0.5f;
+	real wider = 1.f / n64_render_hud_squeeze();
+
+	render.camera.window_bounds.x0 = (short)(middle + (render.camera.window_bounds.x0 - middle) * wider);
+	render.camera.window_bounds.x1 = (short)(middle + (render.camera.window_bounds.x1 - middle) * wider);
+	return;
+}
+
 void render_frame(
 	struct render_window *windows,
 	short window_count,
@@ -1755,13 +1769,17 @@ void render_frame(
 		n64_render_view_particles();
 		if (!n64_debug_flag("debug_no_hud"))
 		{
+			int style64;
+
+			/* (HUD STYLE ORIGINAL's text face and, zoomed, its scope in memory,
+			or with HUD STYLE 64 asked for both given back) */
+			n64_hud_game_prepare();
 			/* HUD STYLE 64 (n64_hud64.c): its textures in memory first (not
 			while the HUD is recorded); without them the game's own HUD. Before
 			the critical pass below: with the style in, its module has the end
 			of the HUD's meter block (n64_hud_lend_slots), where the pass would
 			otherwise load the critical sprites */
-			int style64 = n64_hud64_prepare(local_player_count());
-
+			style64 = n64_hud64_prepare(local_player_count());
 #if defined(HALO_N64_PC_EXPANSION) || defined(HALO_N64_CUSTOM_MAPS)
 			/* the unit's shield and health meters' sprite asked for before the
 			rest of the HUD, and before the view's HUD recording begins (the
@@ -1797,6 +1815,8 @@ void render_frame(
 				render.camera.window_bounds.y0 += inset * 2;
 				render.camera.window_bounds.x1 -= inset * 2;
 				render.camera.window_bounds.y1 -= inset * 2;
+				if (!style64 && n64_render_hud_squeeze() < 1.f)
+					widen_hud_window();
 				/* (HUD STYLE 64: the parts the design redraws hand their
 				values over, n64_hud64_game.c; the view's 64 HUD after them) */
 				n64_hud64_game_begin(style64);

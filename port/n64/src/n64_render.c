@@ -3272,6 +3272,8 @@ static __attribute__((cold, noinline)) void try_high_detail(void)
 	heap_stats_t heap;
 
 	tried_high_detail = 1;
+	/* (HUD STYLE ORIGINAL's text face and scope out of the count) */
+	n64_hud_release_spare();
 	display_hills = level.horizon != NULL;
 	if (want_hud_detail && !want_high_detail && !hud_detail_may_fit())
 	{
@@ -4360,7 +4362,8 @@ static void view_models_give_way(void)
 	unsigned long free, back;
 	int chosen = -1;
 
-	if (renderer.frame_index < models.give_way_held || !n64_hud_view_model_room(~0UL))
+	/* (HUD STYLE ORIGINAL's text face and scope before a view model) */
+	if (renderer.frame_index < models.give_way_held || !n64_hud_view_model_room(~0UL) || n64_hud_give_back_spare())
 		return;
 	for (int i = 0; i < models.header->model_count; i++)
 	{
@@ -4847,6 +4850,32 @@ static void model_boxes(int index)
 	loaded->boxed = 1;
 }
 
+/* room for a model's texture that found no piece: the projectiles' module
+given back first, n64_particles.c (for an object past the game's range only
+HUD STYLE ORIGINAL's text face and scope), then the teammates' markers'
+sprite, n64_hud.c. Not that for a projectile's model's texture: such a model
+takes spare room only; nor for a texture never loaded, whose bytes are not
+known, nor one larger than the sprite: a texture loaded before, its bytes
+kept, that the sprite's could hold. 1 if something was given back */
+static __attribute__((cold, noinline)) int texture_give_way(int texture, int tries)
+{
+	if (tries == 0 && (loading_far ? n64_hud_give_back_spare() : n64_projectiles_give_back()))
+		return 1;
+	return !loading_lowest && !loading_far && models.texture_size[texture] &&
+		n64_hud_give_back_markers(models.texture_size[texture]);
+}
+
+/* heap for a model of that size: the projectiles' module given back first,
+n64_particles.c, then the teammates' markers' sprite, n64_hud.c. Nothing gives
+way to a projectile's model or to one past the game's range but HUD STYLE
+ORIGINAL's text face and scope, which rank below every model */
+static __attribute__((cold, noinline)) int model_give_way(unsigned long size)
+{
+	if (loading_lowest || loading_far)
+		return n64_hud_give_back_spare();
+	return n64_projectiles_give_back() || n64_hud_give_back_markers(size);
+}
+
 static int load_model(int index, int tier, int gun_first)
 {
 	struct model_record *model = &models.models[index];
@@ -4977,6 +5006,8 @@ static int load_model(int index, int tier, int gun_first)
 
 		if (in_budget && !short_of_heap)
 			break;
+		if (short_of_heap && model_give_way(short_of_room ? needed - n64_heap_free() : size + 40))
+			continue;
 		/* (a projectile's model: only into room that no other model, no
 		margin and PROJECTILE_MODEL_MARGIN besides use, and only while the
 		model cache's byte budget has room -- it drops no model, and nothing
@@ -4991,11 +5022,6 @@ static int load_model(int index, int tier, int gun_first)
 			model_missing(1);
 			return 0;
 		}
-		/* (the projectiles' module given back first, n64_particles.c, then
-		the teammates' markers' sprite, n64_hud.c) */
-		if (short_of_heap && (n64_projectiles_give_back() ||
-			n64_hud_give_back_markers(short_of_room ? needed - n64_heap_free() : size + 40)))
-			continue;
 		int oldest = -1, in_flight = -1;
 
 #ifdef HALO_N64_PC_EXPANSION
@@ -5167,26 +5193,17 @@ static int load_model(int index, int tier, int gun_first)
 		sprite_t *sprite = NULL;
 		int run = models.runs ? models.runs[model->first_batch + b] : RUN_HEAD | 1;
 
-		/* (where it finds no piece, once more after the projectiles' module
-		is given back, n64_particles.c, and once more after the teammates'
-		markers' sprite, n64_hud.c: a call of acquire_texture each; the heap
-		they gave back is not the model's, cost16. Neither for an object past
-		the game's range) */
+		/* (where it finds no piece, once more after each thing given back for
+		it, texture_give_way: a call of acquire_texture each; the heap they
+		gave back is not the model's, cost16) */
 		for (int tries = 0; tries < 3; tries++)
 		{
 			unsigned long before_back;
 
-			if ((sprite = acquire_texture(batch->texture)) || !fresh || loading_far || tries == 2)
+			if ((sprite = acquire_texture(batch->texture)) || !fresh || tries == 2)
 				break;
 			before_back = n64_heap_free();
-			/* (not the teammates' markers' sprite for a projectile's model's
-			texture: such a model takes spare room only; nor for a texture
-			never loaded, whose bytes are not known, nor one larger than the
-			sprite: a texture loaded before, its bytes kept, that the
-			sprite's could hold) */
-			if (!((tries == 0 && n64_projectiles_give_back()) ||
-				(!loading_lowest && models.texture_size[batch->texture] &&
-					n64_hud_give_back_markers(models.texture_size[batch->texture]))))
+			if (!texture_give_way(batch->texture, tries))
 				break;
 			before_back = n64_heap_free() - before_back;
 			heap_before += before_back;
@@ -5482,11 +5499,14 @@ __attribute__((cold)) void n64_render_many_players(void)
 	if (renderer.matrices_many_asked || renderer.matrix_count || renderer.players < 2)
 		return;
 	renderer.matrices_many_asked = 1;
-	if (n64_heap_free() < sizeof(T3DMat4FP) * MATRICES_MANY * FRAMES_IN_FLIGHT + MATRICES_MANY_SPARE)
+	/* (HUD STYLE ORIGINAL's text face and scope are room that is free to them) */
+	if (n64_heap_free() + n64_hud_spare_bytes() < sizeof(T3DMat4FP) * MATRICES_MANY * FRAMES_IN_FLIGHT + MATRICES_MANY_SPARE)
 		return;
 	for (int i = 0; i < FRAMES_IN_FLIGHT; i++)
 	{
 		many[i] = malloc_uncached(sizeof(T3DMat4FP) * MATRICES_MANY);
+		if (!many[i] && n64_hud_give_back_spare())
+			many[i] = malloc_uncached(sizeof(T3DMat4FP) * MATRICES_MANY);
 		if (!many[i])
 		{
 			while (i-- > 0)
@@ -6348,6 +6368,7 @@ __attribute__((cold)) int n64_render_load_level(const char *map_name, int low)
 	long size;
 
 	n64_render_unload_level();
+	n64_hud_release_spare();
 	debugf("n64: loading level %s%s, %lu KB of heap left\n", map_name, low ? " (low)" : "", n64_heap_free() / 1024);
 	if (low)
 	{
@@ -8307,7 +8328,7 @@ static int mark_on_batch(int b, const float centre[3], const float normal[3])
 	{
 		unsigned long bytes = (vertex_bytes + index_bytes + 15) & ~15UL;
 
-		if (!level.rom || !(data = memalign(16, bytes)))
+		if (!level.rom || !(data = n64_hud_spare_memalign(16, bytes)))
 			return 0;
 		data_cache_hit_writeback_invalidate(data, bytes);
 		dma_read(data, level.rom + level.header->vertices_offset + batch->vertex_pair_offset * sizeof(T3DVertPacked), vertex_bytes);
