@@ -1314,8 +1314,11 @@ static struct
 	/* ... and given to the heap: taken back at the game's end */
 	unsigned long given;
 	/* ... and its start, taken for the level's geometry (n64_map_held_take):
-	level bytes at home_size - held - level, before and after the give-back */
+	level bytes at home_size - held - bots - level, before and after the
+	give-back */
 	unsigned long level;
+	/* ... and the bots' module and path memory after it (n64_map_held_bots) */
+	unsigned long bots;
 } n64_map;
 
 /* The maps' images have a home of their own, made at boot (n64_main.c) from
@@ -1367,15 +1370,15 @@ display to borrow (n64_render.c); NULL if there is no home */
 void *n64_map_home_free_part(
 	unsigned long *size)
 {
-	unsigned long used;
+	unsigned long used, kept = n64_map.level + n64_map.bots + n64_map.held;
 
 	*size = 0;
 	if (!n64_map.home)
 		return NULL;
 	used = n64_map.image == n64_map.home ? (n64_map.image_size + 63) & ~63UL : 0;
-	if (used + n64_map.level + n64_map.held >= n64_map.home_size)
+	if (used + kept >= n64_map.home_size)
 		return NULL;
-	*size = n64_map.home_size - n64_map.held - n64_map.level - used;
+	*size = n64_map.home_size - kept - used;
 	return n64_map.home + used;
 }
 
@@ -1408,22 +1411,49 @@ finds them again; the rest is given to the heap as before */
 void *n64_map_held_take(unsigned long size)
 {
 	size = (size + 63) & ~63UL;
-	if (!n64_map.home || n64_map.image != n64_map.home || size > n64_map.level + n64_map.held)
+	if (!n64_map.home || n64_map.image != n64_map.home || size > n64_map.level + (n64_map.bots ? 0 : n64_map.held))
 		return NULL;
 	if (size > n64_map.level)
 	{
 		n64_map.held -= size - n64_map.level;
 		n64_map.level = size;
 	}
-	return n64_map.home + n64_map.home_size - n64_map.held - n64_map.level;
+	return n64_map.home + n64_map.home_size - n64_map.held - n64_map.bots - n64_map.level;
+}
+
+/* the held end for the bots' module and their path search's memory
+(n64_bots_stub.c), after the level's geometry: where that lies there, the
+heap is short, and all that the map's level, models, effects, sounds and HUD
+take came out of it before the bots are asked for -- on Infinity, Capture the
+Flag with 4 players and 8 bots, 49 KB more would have left none, while 774 KB
+were held here until the first frame. *size: the bytes there are; NULL where
+the level is not there, unless last (the heap had no room for the bots: they
+go before a 640 HUD's surfaces, n64_map_held). n64_map_held_bots_keep: size
+bytes of them, the bots' until the next map's image, as the level's are */
+void *n64_map_held_bots(unsigned long *size, int last)
+{
+	*size = n64_map.bots + n64_map.held;
+	if (!n64_map.home || n64_map.image != n64_map.home || !(n64_map.level || last))
+		return NULL;
+	return n64_map.home + n64_map.home_size - n64_map.held - n64_map.bots;
+}
+
+void n64_map_held_bots_keep(unsigned long size)
+{
+	size = (size + 63) & ~63UL;
+	if (size > n64_map.bots)
+	{
+		n64_map.held -= size - n64_map.bots;
+		n64_map.bots = size;
+	}
 }
 
 /* the bytes held that a 640 HUD's surfaces may go in (n64_render.c's
-try_hud_detail): none where the level's geometry lies before them
-(n64_map_held_take) */
+try_hud_detail): none where the level's geometry or the bots' memory lies
+before them (n64_map_held_take, n64_map_held_bots) */
 unsigned long n64_map_held(void)
 {
-	return n64_map.home && n64_map.image == n64_map.home && !n64_map.level ? n64_map.held : 0;
+	return n64_map.home && n64_map.image == n64_map.home && !n64_map.level && !n64_map.bots ? n64_map.held : 0;
 }
 
 /* size of them, a multiple of 64, the display's: the first ones, so that they
@@ -1528,6 +1558,8 @@ static void *n64_map_load(
 	/* (HUD STYLE 64's module, if still loaded, given back before the map's
 	image: it loads again with the map's first 64 HUD, n64_hud64_prepare) */
 	n64_hud64_module_end();
+	/* (the bots' too: it can lie where this image goes, n64_map_held_bots) */
+	n64_bots_module_end();
 	if (n64_map.image)
 	{
 		/* (libc's: the image is memalign's, and in the game's units free is
@@ -1615,7 +1647,7 @@ static void *n64_map_load(
 		n64_fatal("map header changed while reopening stream");
 
 	/* in the home (if it is not lent to the display), else from the heap */
-	n64_map.held = n64_map.level = 0;
+	n64_map.held = n64_map.level = n64_map.bots = 0;
 	if (n64_map.home && n64_map.header.image_size <= n64_map.home_size && !n64_render_home_in_use())
 	{
 		n64_map.image = n64_map.home;
@@ -1741,7 +1773,7 @@ void n64_game_free_map(
 	/* (what was given to the heap taken back into the home, the map's
 	level, models and HUD sprites freed: n64_map_take_back; the menu's
 	display tries again) */
-	n64_map.held = n64_map.level = 0;
+	n64_map.held = n64_map.level = n64_map.bots = 0;
 	n64_map_take_back(0);
 	n64_map.name[0] = 0;
 	n64_memory.tag_cache = NULL;

@@ -6,8 +6,9 @@ for Slayer, rom:/bots_objectives.dso for objectives and SCREEN CHEAT
 (port/n64/game/n64_bots.c, built by tools/n64_build.py): loaded for a game
 with bots once its map is in (n64_bots_create_players, as the path search's
 memory is: after the map, so that it splits none of the memory the map
-wants), given back with the map (n64_game.c: n64_bots_module_end) or at the
-next game's start. A game without bots -- BOTS 0, Firefight -- keeps none of
+wants; where the map leaves the heap short, both in the maps' home,
+held_module), given back with the map (n64_game.c: n64_bots_module_end) or at
+the next game's start. A game without bots -- BOTS 0, Firefight -- keeps none of
 it. The campaign and online cartridges carry no module: their games have no
 bots (a campaign level; online Slayer, n64_game.c).
 
@@ -51,12 +52,17 @@ with the objectives' code (n64_bots_objectives.c) */
 /* (the module's, kept here from game to game) */
 struct n64_bot_gates n64_bot_gates;
 uint32_t n64_bot_ghost_spawn_seed;
+void *n64_bots_path_room;
 
-/* the module while it is loaded, and its entry points; the game's bots */
+/* the module while it is loaded (NULL where it is in the maps' home), and its
+entry points; the game's bots */
 static void *module;
 static const struct n64_bots_entries *entry;
 static short bots_count, bots_skill;
 static boolean bots_teams;
+/* the game was to have bots, and there was no room for them: told once its
+picture is there (n64_bots_actions) */
+static boolean bots_left_out;
 
 /* ---------- the lobby */
 
@@ -187,6 +193,41 @@ void n64_bots_module_end(
 	entry = NULL;
 	n64_module_free(module);
 	module = NULL;
+	n64_bots_path_room = NULL;
+	bots_left_out = FALSE;
+}
+
+/* the module, and room for the path search's memory behind it, in the end of
+the maps' home that the map's image leaves (n64_map_held_bots), which nothing
+else asks for by now: only the link's names come from the heap. NULL where
+that end is not for them (last: it is, whatever the HUD's display wanted), or
+is too small */
+static void *held_module(
+	char const *file,
+	void **address,
+	unsigned long *resident,
+	int last)
+{
+	unsigned long size, path = path_state_long_size();
+	byte *home = n64_map_held_bots(&size, last);
+	void *found;
+
+	if (!home || size < path)
+		return NULL;
+	found = n64_module_load_into(file, N64_BOTS_ENTRIES, 0, address, home, (size - path) & ~63UL, resident);
+	if (found != home)
+	{
+		/* (too large for it: on the heap, as without it, but after the path
+		search's memory) */
+		n64_module_free(found);
+		return NULL;
+	}
+	/* (the home is the map's: nothing for n64_module_free) */
+	n64_module_forget(found);
+	size = (*resident + 63) & ~63UL;
+	n64_bots_path_room = home + size;
+	n64_map_held_bots_keep(size + path);
+	return found;
 }
 
 /* n64_game.c's, as it sets a game up (before its map): the menu's bots */
@@ -229,41 +270,52 @@ void n64_bots_create_players(
 	{
 		unsigned long long start = n64_microseconds();
 		unsigned long resident = 0;
-		void *address, *room;
+		void *address, *room = NULL, *found;
 		int records;
 		char line[96];
 		/* (SCREEN CHEAT's bots have a role too, whatever the game) */
 		const char *file = game_engine_get_variant()->game_engine_index != game_engine_slayer || n64_screen_cheat ?
 			BOTS_OBJECTIVES_MODULE : BOTS_MODULE;
 
-		/* (the path search's memory is one piece of 27 to 32 KB, taken after
-		these: its room is held while the module and the bots' records find
-		theirs, which else can break up the only piece left for it --
-		Infinity's Capture the Flag -- and leave the bots without paths. Where
-		there is none, HUD STYLE ORIGINAL's face and scope go first. By malloc,
-		as the search's: its header and trailer are part of the room) */
-		room = malloc(path_state_long_size());
-		if (!room && n64_hud_give_back_spare())
-			room = malloc(path_state_long_size());
-		module = n64_module_load_into(file, N64_BOTS_ENTRIES, 0, &address, NULL, 0, &resident);
-		if (!module && room)
+		/* (the maps' home first, where the heap is short. Else the heap: the
+		path search's memory is one piece of 27 to 32 KB, taken after these:
+		its room is held while the module and the bots' records find theirs,
+		which else can break up the only piece left for it and leave the bots
+		without paths. Where there is none, HUD STYLE ORIGINAL's face and scope
+		go first. By malloc, as the search's: its header and trailer are part
+		of the room) */
+		found = held_module(file, &address, &resident, FALSE);
+		if (!found)
 		{
-			/* (not both: the bots without paths) */
-			free(room);
-			room = NULL;
-			module = n64_module_load_into(file, N64_BOTS_ENTRIES, 0, &address, NULL, 0, &resident);
+			room = malloc(path_state_long_size());
+			if (!room && n64_hud_give_back_spare())
+				room = malloc(path_state_long_size());
+			if (room)
+				found = module = n64_module_load_into(file, N64_BOTS_ENTRIES, 0, &address, NULL, 0, &resident);
+			if (!found)
+			{
+				/* (not both: the maps' home after all, else the bots without
+				paths) */
+				if (room)
+					free(room);
+				room = NULL;
+				found = held_module(file, &address, &resident, TRUE);
+				if (!found)
+					found = module = n64_module_load_into(file, N64_BOTS_ENTRIES, 0, &address, NULL, 0, &resident);
+			}
 		}
 		/* (no room for it: no bots this game; n64_module.c's line says how
 		much there was) */
-		if (!module)
+		if (!found)
 		{
 			n64_log("n64: the bots' module did not load: no bots");
 			bots_count = 0;
+			bots_left_out = TRUE;
 			return;
 		}
 		entry = (const struct n64_bots_entries *)address;
-		snprintf(line, sizeof(line), "n64: %s loaded, %lu bytes, in %lu us", file, resident,
-			(unsigned long)(n64_microseconds() - start));
+		snprintf(line, sizeof(line), "n64: %s loaded, %lu bytes%s, in %lu us", file, resident,
+			module ? "" : " in the maps' home", (unsigned long)(n64_microseconds() - start));
 		n64_log(line);
 		records = entry->begin(bots_count, bots_skill, bots_teams);
 		if (room)
@@ -279,10 +331,27 @@ void n64_bots_create_players(
 			n64_log("n64: no room for the bots' records: no bots");
 			n64_bots_module_end();
 			bots_count = 0;
+			bots_left_out = TRUE;
 			return;
 		}
 	}
 	entry->create_players();
+}
+
+/* the round's first tick after its first picture, in a game that was to have
+bots and has none: a line of Halo's messages in each view, once */
+static __attribute__((cold, noinline)) void tell_left_out(
+	void)
+{
+	static wchar_t const text[] = L"No bots: not enough memory";
+	short i;
+
+	bots_left_out = FALSE;
+	for (i = 0; i < 4; i++)
+	{
+		if (local_player_get_player_index(i) != NONE)
+			hud_print_message(i, text);
+	}
 }
 
 /* update_client_dequeue's (player_queues_new.c, HALO_N64): a tick's
@@ -292,6 +361,8 @@ void n64_bots_actions(
 {
 	if (entry)
 		entry->actions(actions);
+	else if (bots_left_out)
+		tell_left_out();
 }
 
 /* objects.c's (n64_far_ai_biped): a bot's pose interval; with three or

@@ -62,6 +62,10 @@ struct n64_bot_gates
 };
 extern struct n64_bot_gates n64_bot_gates;
 
+/* the path search's memory in the maps' home, after the module
+(n64_bots_stub.c); NULL: the module takes it from the heap */
+extern void *n64_bots_path_room;
+
 /* the lobby's (n64_bots_stub.c): a bot's Ghost profile in it
 (n64_bot_ghosts.h), and the seed of the bots' camouflage rolls, which runs
 on from game to game */
