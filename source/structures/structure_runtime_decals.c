@@ -141,6 +141,23 @@ void structure_decals_update(
 
 	match_assert("c:\\halo\\SOURCE\\structures\\structure_runtime_decals.c", 0x62, structure_decals_globals);
 	runtime_decals = &structure_bsp->runtime_decals;
+#ifdef HALO_N64
+	{
+		/* the level's permanent decals are in its geometry (the converter
+		lays them as Halo does: tools/n64/level_decals.py), drawn with it
+		at no cost a frame: no marks made for them here, which took the
+		weapons' ring (a few plasma hits overwrote them), faded after 30
+		seconds and lay at a random angle on one face. A level without them
+		(a Custom Edition map's) has its decals made here as before */
+		extern int n64_render_level_decals_baked(void);
+
+		if (n64_render_level_decals_baked())
+		{
+			structure_decals_globals->reconnect_to_structure_bsp = FALSE;
+			return;
+		}
+	}
+#endif
 
 	if (runtime_decals->count && cluster_count > (cluster_index = 0))
 	{

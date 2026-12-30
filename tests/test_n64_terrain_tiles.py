@@ -68,6 +68,10 @@ class Ground(LevelBuilder):
                 surfaces += [[(m, a, b, c)], [(m, a, c, d)]]
         return [(range(len(surfaces)), [0])], surfaces
 
+    def bake_decals(self, surface_info, bsp_tag):
+        """no scenario: no permanent decals"""
+        return {}
+
 
 def read_batches(path):
     """each batch's vertices: [(position in world units, (s, t) in detail texels)]"""

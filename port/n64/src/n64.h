@@ -350,6 +350,8 @@ normal) needs past its own pull when it lies on one of the
 level's nearer panels: they are drawn that much nearer; 0 in a level
 without them, or off them (n64_render.c) */
 int n64_render_level_nearer_steps(const float centre[3], const float normal[3]);
+/* the level has its permanent decals laid in it (tools/n64/level_decals.py) */
+int n64_render_level_decals_baked(void);
 /* SCREEN CHEAT's shadows on a view, after the decals (its module's, while
 it is loaded; else NULL: port/n64/game/n64_screen_cheat_stub.c) */
 extern void (*n64_screen_cheat_shadows)(const struct n64_particle_view *view);
