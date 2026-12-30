@@ -67,7 +67,7 @@ CARTRIDGES = {
     "online": {"rom": "halo-online.z64", "elf": "online"},
 }
 # what a conversion costs, roughly (the progress bar's shares)
-WEIGHTS = {"map": 10, "campaign map": 60, "ce map": 20, "compress": 1, "ui": 6, "music": 4, "sounds": 2, "pack": 2,
+WEIGHTS = {"map": 10, "campaign map": 60, "ce map": 20, "pc maps": 40, "compress": 1, "ui": 6, "music": 4, "sounds": 2, "pack": 2,
            "rom": 1, "online kit": 3}
 # Halo 64 Online's folder for a PC with a SummerCart64, beside the ROMs
 ONLINE_FOLDER = "Halo64Online"
@@ -639,6 +639,8 @@ class RomBuilder:
             maps = self.maps_for(cartridge) if cartridge != "custom" else self.custom_inputs
             if cartridge == "custom":
                 self.total += len(maps) * WEIGHTS["ce map"]
+            if cartridge == "pc_expansion":
+                self.total += WEIGHTS["pc maps"]
             self.total += len(maps) * (WEIGHTS["campaign map" if cartridge == "campaign" else "map"] + WEIGHTS["compress"])
             self.total += WEIGHTS["ui"] + WEIGHTS["music"] + WEIGHTS["sounds"] + WEIGHTS["pack"] + WEIGHTS["rom"]
         if "online" in self.cartridges:
@@ -732,7 +734,7 @@ class RomBuilder:
         finally:
             source.close()
         destination = self.input_stage / "pc-preparation"
-        self.run_worker("Making the PC maps Xbox maps", "pc_prepare",
+        self.run_worker("Making the PC maps Xbox maps (every sound is converted)", "pc_prepare",
                         [str(raw), "--work", str(destination), "--tools", str(self.ce_tools),
                          "--xbox-maps", str(maps)])
         result = json.loads((destination / "result.json").read_text(encoding="utf-8"))
@@ -743,6 +745,7 @@ class RomBuilder:
             if not path.resolve().is_relative_to(destination.resolve()):
                 raise BuildError("PC preparation returned a path outside its work folder")
         shutil.copy2(self.pc_maps.parent / "manifest.json", self.receipts / "pc-normalization.json")
+        self.step(WEIGHTS["pc maps"], "The PC maps are Xbox maps")
 
     def stage_pc_bitmaps(self):
         """the retail Halo PC maps whose tags hold Custom Edition's shared
