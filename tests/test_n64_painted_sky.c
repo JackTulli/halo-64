@@ -11,7 +11,7 @@ piece of four corners, one 16x4 texture */
 static struct
 {
 	struct painted_header header;
-	uint32_t pad[2];
+	uint32_t pad;
 	struct painted_piece piece, second;
 	struct painted_texture texture;
 	struct painted_window windows[12];
@@ -965,9 +965,23 @@ static void test_space_part(void)
 	}
 }
 
+/* a map may leave the sky out with three and four players at the N64's speed */
+static void test_shown(void)
+{
+	make(1);
+	for (int i = 0; i < 2 * 2 * 4; i++)
+	{
+		int slow = i & 1, few = i >> 1 & 1, players = 1 + (i >> 2);
+
+		sky.header.few_players = few;
+		assert(painted_sky_shown(&sky.header, players, slow) == !(few && slow && players > 2));
+	}
+}
+
 int main(void)
 {
-	assert(sizeof(struct painted_header) == 72 && sizeof(struct painted_piece) == 32);
+	test_shown();
+	assert(sizeof(struct painted_header) == 76 && sizeof(struct painted_piece) == 32);
 	assert(sizeof(struct painted_texture) == 16 && sizeof(struct painted_window) == 28);
 	test_check();
 	test_space_part();
