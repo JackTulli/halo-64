@@ -1,7 +1,8 @@
 /*
 N64_BOTS_MODULE.H
 
-The bots' module (rom:/bots.dso: port/n64/game/n64_bots.c) and the program
+The bots' module (rom:/bots.dso, with objectives rom:/bots_objectives.dso:
+port/n64/game/n64_bots.c) and the program
 (port/n64/game/n64_bots_stub.c): the one symbol the module exports,
 n64_bots_entries, its entry points; what the program keeps for the bots
 from game to game; and the program's functions the module calls by name.

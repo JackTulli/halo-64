@@ -32,7 +32,8 @@ to the enemy: the level, vehicles, scenery and machines block it; bipeds,
 teammates included, do not (Halo's sight-blocking objects).
 A cloaked enemy it sees only within 2 units, or for 1 s after it fires.
 
-This code and the bots' state are a module, rom:/bots.dso (tools/n64_build.py),
+This code and the bots' state are a module, rom:/bots.dso (tools/n64_build.py;
+with the objectives' code rom:/bots_objectives.dso, n64_bots_objectives.c),
 which the program loads only for a game with bots, after its map, and gives
 back with the map: n64_bots_stub.c (the program's) passes the game's calls
 on to it and keeps the lobby, the AI's helpers that the campaign and
@@ -84,6 +85,14 @@ Firefight use too, and what lasts from game to game.
 #include "n64_bots_module.h"
 
 /* ---------- constants */
+
+/* (compiled twice: rom:/bots.dso, for Slayer, without the objectives section
+-- the stand-ins at its end give no role -- and rom:/bots_objectives.dso with
+it, n64_bots_objectives.c; the program loads the one its game needs,
+n64_bots_stub.c) */
+#ifndef BOT_OBJECTIVES
+#define BOT_OBJECTIVES 0
+#endif
 
 #define MAXIMUM_BOTS N64_MAXIMUM_BOTS
 #define MAXIMUM_BOT_GATES N64_BOT_GATES
@@ -147,6 +156,12 @@ this long (its thoughts) is left for a while */
 #define OBJECTIVE_SHARE_TICKS 30
 #define OBJECTIVE_PROGRESS_TICKS (3 * TICKS_PER_SECOND)
 #define OBJECTIVE_PAUSE_TICKS (10 * TICKS_PER_SECOND)
+/* links between a map's floors (the links section; ticks): the longest a
+bot lines up for one, the longest one takes, how long one that failed is
+left for others */
+#define LINK_LINE_UP_TICKS 45
+#define LINK_TICKS (2 * TICKS_PER_SECOND + TICKS_PER_SECOND / 2)
+#define LINK_AVOID_TICKS (15 * TICKS_PER_SECOND)
 
 enum
 {
@@ -346,12 +361,23 @@ struct bot
 	long more its ways go round it (plan_path) */
 	real_point3d avoid;
 	short avoid_ticks;
+	/* the link between two floors its way ends at (its number + 1; 0:
+	none), how far it is with it (_bot_link_...), since when, the tick of
+	its last thought about it; the last that failed, and until when it takes
+	others for it (only the last: two that fail are tried in turn) */
+	short link, link_phase;
+	short link_chosen; /* (the one it goes for, over all the ways there) */
+	long link_start, link_last;
+	short link_avoid;
+	byte path_floor; /* (its way's: off that floor, no way any more) */
+	byte link_tries; /* (1: a teleporter did not take it, tried again) */
+	long link_avoid_until;
 };
 
 /* New LOD fields extend the old prefix; read diagnostic stride from DWARF.
 (The vehicles' fields come after the rest: the stride grows, the old offsets
 stay.) */
-typedef char n64_bot_observer_stride[sizeof(struct bot) == 520 ? 1 : -1];
+typedef char n64_bot_observer_stride[sizeof(struct bot) == 540 ? 1 : -1];
 typedef char n64_bot_observer_ghost_offset[offsetof(struct bot, ghost_profile) == 246 ? 1 : -1];
 
 static struct
@@ -376,6 +402,9 @@ static struct
 	boolean search_point, search_backward;
 	/* (and where it began: a way that crosses a gate is no way) */
 	real_point3d search_start;
+	/* (where its bot truly goes, and the link its way ends at: plan_path) */
+	real_point3d search_final;
+	short search_link;
 	long weapon_definitions[NUMBER_OF_BOT_WEAPONS];
 	/* (as many as the game's count, allocated as the module begins:
 	n64_game.c gives at most 8) */
@@ -405,6 +434,43 @@ image (n64_map_load loads a map again only for another): the program's
 
 /* the pathfinder's working state (32,908 bytes, only while there are bots) */
 static struct path_state *bots_path_state;
+
+/* the links between the map's floors (the links section): as in its file,
+rom:/maps/<map>.ways (tools/n64/ways.py), nothing for a map without one */
+struct bot_link
+{
+	real_point3d from, to; /* (on the ground) */
+	word surface; /* (of the place to line up at) */
+	byte from_floor, to_floor;
+	byte kind;
+	byte cost; /* (units of walking it counts for) */
+	byte angle; /* (a ladder's: the way into its wall, 256 a turn) */
+	byte back; /* (how far back from its start to line up, hundredths) */
+};
+typedef char bot_link_size[sizeof(struct bot_link) == 32 ? 1 : -1];
+
+enum
+{
+	_bot_link_drop = 0, /* walked over a rim */
+	_bot_link_jump,
+	_bot_link_teleporter,
+	_bot_link_ladder
+};
+
+enum
+{
+	_bot_link_none = 0, /* on its way there */
+	_bot_link_line_up,
+	_bot_link_go,
+	_bot_link_over /* (in the air; off a ladder's top) */
+};
+
+static struct
+{
+	short count, floors;
+	struct bot_link *links;
+	byte const *costs; /* (by link, then floor: on from its end; 255: no way) */
+} bot_links;
 
 /* the game's objectives, as the bots read them (the objectives section):
 the game type's engine if it has objectives the bots play (else none, as
@@ -727,6 +793,14 @@ static int bots_begin(
 	return bots.active;
 }
 
+static void bots_free_links(
+	void)
+{
+	if (bot_links.links)
+		free(bot_links.links);
+	csmemset(&bot_links, 0, sizeof(bot_links));
+}
+
 static void bots_stop(
 	void)
 {
@@ -744,6 +818,7 @@ static void bots_stop(
 		free(bots.bots);
 		bots.bots = NULL;
 	}
+	bots_free_links();
 }
 
 /* how often a bot's pose is made (objects.c, n64_far_ai_biped), in ticks:
@@ -858,6 +933,8 @@ test given back); a line gives the gates, steps, time and stopping limit */
 #define GATE_LOOK_MICROSECONDS 2000000
 static void bots_find_gates(void);
 static void bot_gate_drop(byte *pathfinding);
+static void bots_load_links(void);
+static short surface_floor(long surface_index);
 static void bots_look_for_gates(
 	void)
 {
@@ -910,6 +987,7 @@ static void bots_create_players(
 		bots_path_state = (struct path_state *)malloc(sizeof(struct path_state));
 	if (!bots.active)
 		return;
+	bots_load_links();
 	bots_look_for_gates();
 	data_iterator_new(&iterator, player_data);
 	while ((player = data_iterator_next(&iterator)) != NULL && human_count < 4)
@@ -1660,6 +1738,24 @@ static void bots_unsmoothed_way(
 	csmemcpy(path->steps, way, path->step_count * sizeof(way[0]));
 }
 
+/* whether Halo's smoothing broke off (path_smoothing.c: a piece blocked with
+no edge to go round ends it there, the goal its next step all the same): the
+way's last piece is not free -- from the pit straight at a ledge over it */
+static boolean bots_way_breaks_off(
+	struct path_result const *path)
+{
+	struct path_step const *steps = path->steps;
+	short last = (short)(path->step_count - 1);
+	struct path_collision_result collision;
+
+	if (!path->steps_finish_path || last < 0)
+		return FALSE;
+	return structure_test_line2d(global_structure_bsp_get(), FALSE,
+		(real_point2d const *)(last ? &steps[last - 1].point : &bots.search_start),
+		last ? steps[last - 1].surface_index : bots_path_state->input.start_surface_index,
+		(real_point2d const *)&steps[last].point, steps[last].surface_index, &collision);
+}
+
 /* the search going on: this tick's part, and once it is over the path to
 its bot (a bot that died or changed bodies since gives it up); the next
 search may begin TICKS_BETWEEN_PATHS after */
@@ -1686,13 +1782,17 @@ static void bots_search_step(
 	if (!complete) return;
 	bots.search_owner = 0;
 	bots.path_cooldown = TICKS_BETWEEN_PATHS;
+	/* (on a link by now: over it first) */
+	if (bot->link_phase != _bot_link_none && bot->path_valid)
+		return;
 	profile_start = bot_profile_start();
 	if (!bots.search_backward)
 		first = bots_cut_way(&cut);
 	built = path_state_build_path(bots_path_state, &bot->path);
 	/* (its smoothing cuts back through the place the bot goes round, goes to
-	and fro between the two ends of a wall, its steps used up, or finds the
-	end of a cut way right here: the way as the search found it) */
+	and fro between the two ends of a wall, its steps used up, breaks off
+	half way, or finds the end of a cut way right here: the way as the
+	search found it) */
 	if (built && !bots.search_backward)
 	{
 		struct path_step const *steps = bot->path.steps;
@@ -1706,7 +1806,7 @@ static void bots_search_step(
 			at = &steps[k].point;
 			leads_away |= horizontal_distance(&bots.search_start, at) > PATH_STEP_REACH;
 		}
-		if (k < bot->path.step_count || !leads_away)
+		if (k < bot->path.step_count || !leads_away || bots_way_breaks_off(&bot->path))
 			bots_unsmoothed_way(&bot->path, first);
 	}
 	if (cut)
@@ -1732,7 +1832,10 @@ static void bots_search_step(
 		bot->path_valid = TRUE;
 		bot->path.step_index = 0;
 		bot->path_age = 0;
-		bot->path_goal = bots.search_goal;
+		bot->path_goal = bots.search_final;
+		bot->path_floor = surface_floor(bots_path_state->input.start_surface_index);
+		bot->link = bots.search_link;
+		bot->link_phase = _bot_link_none;
 	}
 	if (bots.search_backward)
 	{
@@ -1753,7 +1856,7 @@ static void bots_search_step(
 			bot->role_still = 0;
 		}
 	}
-	else if (built && bots.search_point && bot->approach_state == 0 && bot->path.steps_finish_path &&
+	else if (built && bots.search_point && !bots.search_link && bot->approach_state == 0 && bot->path.steps_finish_path &&
 		bot->path.step_count > 0)
 	{
 		/* (a whole way to a point that ends short of it, under it -- its
@@ -1768,6 +1871,505 @@ static void bots_search_step(
 	}
 }
 
+/* the eight ways round a bot (1-8 in bot_free_way's answer) */
+static real const bot_ways[8][2] = { { 1.f, 0.f }, { 0.7071f, 0.7071f }, { 0.f, 1.f }, { -0.7071f, 0.7071f },
+	{ -1.f, 0.f }, { -0.7071f, -0.7071f }, { 0.f, -1.f }, { 0.7071f, -0.7071f } };
+
+/* whether a ray from a point (raised by a height), along a horizontal way
+for a length, is free of the level and of the objects that stop a body
+(the bot's own vehicle left out when it sits in one; a walkable slope of
+the level, rising ground, is no blockage) */
+static boolean bot_way_free(
+	struct bot *bot,
+	real_point3d const *position,
+	real height,
+	real i,
+	real j,
+	real length)
+{
+	struct collision_result collision;
+	real_point3d from = *position;
+	real_vector3d ray;
+	long vehicle = object_get(bot->unit_index)->object.parent_object_index;
+
+	from.z += height;
+	ray.i = length * i;
+	ray.j = length * j;
+	ray.k = 0.f;
+	return !collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit) |
+		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+		FLAG(_collision_test_objects_machines_bit) | FLAG(_collision_test_objects_vehicles_bit),
+		&from, &ray, vehicle != NONE ? vehicle : bot->unit_index, &collision) ||
+		(collision.type == _collision_result_structure && collision.plane.n.k > 0.7f);
+}
+
+#if BOT_OBJECTIVES
+/* whether the ground ends a length (a unit at most) along a horizontal way:
+none from 1.1 above the point (a slope it can walk up) to 1.5 below it: the
+rim of a raised floor */
+static boolean bot_way_rim(
+	real_point3d const *position,
+	real i,
+	real j,
+	real length)
+{
+	struct collision_result collision;
+	real_point3d from;
+	real_vector3d ray;
+
+	from.x = position->x + length * i;
+	from.y = position->y + length * j;
+	from.z = position->z + 1.1f;
+	ray.i = ray.j = 0.f;
+	ray.k = -2.6f;
+	return !collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit) |
+		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
+		FLAG(_collision_test_objects_machines_bit), &from, &ray, NONE, &collision);
+}
+#endif
+
+/* a bot stopped or blocked on its way: of the eight ways round it (rays of
+a length, at a height above its point), the free one nearest its goal's,
+not straight on (it is stopped there); 1-8, or 0 when none is free */
+static short bot_free_way(
+	struct bot *bot,
+	real_point3d const *position,
+	real ti,
+	real tj,
+	real height,
+	real length)
+{
+	real best = -2.f;
+	short k, way = 0;
+
+	for (k = 0; k < 8; k++)
+	{
+		real along = bot_ways[k][0] * ti + bot_ways[k][1] * tj;
+
+		if (along > 0.9f || along <= best || !bot_way_free(bot, position, height, bot_ways[k][0], bot_ways[k][1], length))
+			continue;
+#if BOT_OBJECTIVES
+		/* (on foot, a height given: not over a rim) */
+		if (height > 0.f && bot_way_rim(position, bot_ways[k][0], bot_ways[k][1], 1.f))
+			continue;
+#endif
+		best = along;
+		way = (short)(k + 1);
+	}
+	return way;
+}
+
+/* ---------- links between floors
+
+Halo's path data joins two surfaces only over an edge they share: a floor
+that a jump, a drop, a teleporter or a ladder leads to is apart from the
+rest there, and no search ends on it (Wizard's middle platform, its bases;
+Prisoner's top). The converter finds each map's floors and the links between
+them, tests each jump with the game's own numbers and works out the
+shortest ways over them (tools/n64/ways.py). A way to a goal on another
+floor leads to the first link on it, the link itself is the way's last
+part, and from its end the bot plans anew. The floor of each surface goes
+into the 6 bits of its pathfinding byte that Halo leaves 0: no memory; a map
+without a file, or with none that matter, has none of it, nor has Slayer on
+a map with nearly all its ground on one floor */
+
+#define BOT_FLOOR_MASK 0x3F
+#define BOT_SURFACE_WALKABLE 0x40
+
+char const *n64_loaded_map_name(void);
+
+static void bots_load_links(
+	void)
+{
+	struct structure_bsp *structure = global_structure_bsp_get();
+	struct
+	{
+		char magic[4];
+		unsigned long surfaces;
+		byte floors, count;
+		word slayer; /* (of use in Slayer too) */
+	} header;
+	byte part[256], *pathfinding;
+	char line[96];
+	long file, size, at = 0, n, k;
+	boolean sound;
+
+	bots_free_links();
+	if (!structure)
+		return;
+	snprintf(line, sizeof(line), "rom:/maps/%s.ways", n64_loaded_map_name());
+	if ((file = n64_file_open(line)) < 0)
+		return;
+	if (n64_file_read(file, &header, sizeof(header)) == (long)sizeof(header) && !memcmp(header.magic, "WAYS", 4) &&
+		header.surfaces == (unsigned long)structure->pathfinding_surfaces.count && header.floors <= BOT_FLOOR_MASK &&
+		(BOT_OBJECTIVES || header.slayer))
+	{
+		size = header.count * (sizeof(struct bot_link) + header.floors);
+		bot_links.links = (struct bot_link *)malloc(size);
+		sound = bot_links.links && n64_file_read(file, bot_links.links, size) == size;
+		/* (no link to a surface or a floor the map does not have) */
+		for (k = 0; sound && k < header.count; k++)
+		{
+			struct bot_link const *link = &bot_links.links[k];
+
+			sound = link->surface < header.surfaces && link->kind <= _bot_link_ladder &&
+				link->from_floor && link->from_floor <= header.floors && link->to_floor && link->to_floor <= header.floors;
+		}
+		if (sound)
+		{
+			pathfinding = (byte *)structure->pathfinding_surfaces.address;
+			for (; at < (long)header.surfaces; at += n)
+			{
+				if ((n = n64_file_read(file, part, MIN((long)sizeof(part), (long)header.surfaces - at))) <= 0)
+					break;
+				for (k = 0; k < n; k++)
+				{
+					/* (a surface a gate took out of the data stays out) */
+					if (pathfinding[at + k] & BOT_SURFACE_WALKABLE)
+						pathfinding[at + k] = (byte)((pathfinding[at + k] & ~BOT_FLOOR_MASK) | (part[k] & BOT_FLOOR_MASK));
+				}
+			}
+		}
+		if (at == (long)header.surfaces && at > 0)
+		{
+			bot_links.count = header.count;
+			bot_links.floors = header.floors;
+			bot_links.costs = (byte const *)&bot_links.links[header.count];
+		}
+		else if (bot_links.links)
+		{
+			free(bot_links.links);
+			bot_links.links = NULL;
+		}
+	}
+	n64_file_close(file);
+	snprintf(line, sizeof(line), "n64: the bots' links between floors: %d, %d floors", (int)bot_links.count,
+		(int)bot_links.floors);
+	n64_log(line);
+}
+
+/* the floor a surface is of (0: of none that a link joins) */
+static short surface_floor(
+	long surface_index)
+{
+	if (!bot_links.count || surface_index < 0)
+		return 0;
+	return ((byte const *)global_structure_bsp_get()->pathfinding_surfaces.address)[surface_index] & BOT_FLOOR_MASK;
+}
+
+/* whether a surface is of another floor than the bot's, both known */
+static boolean bot_other_floor(
+	struct bot const *bot,
+	long surface_index)
+{
+	short to = surface_floor(surface_index), from;
+	real_point3d point;
+
+	if (!to)
+		return FALSE;
+	from = surface_floor(biped_find_pathfinding_surface_index(bot->unit_index, &point));
+	return from && from != to;
+}
+
+/* the last link of the shortest way to a floor on from a link's end: the
+one that ends on that floor (the link itself, where it does), or another
+link, given, as soon as the way leads over it */
+static short bot_way_last(
+	short link_index,
+	short other_index,
+	short to)
+{
+	struct bot_link const *links = bot_links.links;
+	short hops, k, next;
+
+	/* (each link on it ends nearer: a limit only for a file that is wrong) */
+	for (hops = 0; hops < 16 && link_index != other_index && links[link_index].to_floor != to; hops++)
+	{
+		real least = 1e9f;
+
+		next = -1;
+		for (k = 0; k < bot_links.count; k++)
+		{
+			byte on = bot_links.costs[k * bot_links.floors + to - 1];
+			real cost;
+
+			if (links[k].from_floor != links[link_index].to_floor || on == 255)
+				continue;
+			cost = distance3d(&links[link_index].to, &links[k].from) + links[k].cost + on;
+			if (cost < least)
+			{
+				least = cost;
+				next = k;
+			}
+		}
+		if (next < 0)
+			break;
+		link_index = next;
+	}
+	return link_index;
+}
+
+/* the first link (its number + 1) of the shortest way from a place to one
+on another floor; 0: the same floor, or no way known */
+static short bot_choose_link(
+	struct bot const *bot,
+	real_point3d const *start,
+	long start_surface,
+	real_point3d const *goal,
+	long goal_surface)
+{
+	short from = surface_floor(start_surface), to = surface_floor(goal_surface), best = 0, k;
+	short avoid = game_time_get() < bot->link_avoid_until ? bot->link_avoid - 1 : -1;
+	real least = 1e9f;
+
+	if (!from || !to || from == to || to > bot_links.floors)
+		return 0;
+	for (k = 0; k < bot_links.count; k++)
+	{
+		struct bot_link const *link = &bot_links.links[k];
+		byte on = bot_links.costs[k * bot_links.floors + to - 1];
+		short last;
+		real cost;
+
+		if (link->from_floor != from || on == 255)
+			continue;
+		cost = distance3d(start, &link->from) + link->cost + on;
+		/* (dearer already, even as the one it goes for: no need to look on) */
+		if (cost >= least + 20.f)
+			continue;
+		/* (and from where the way comes onto the goal's floor to the goal,
+		for a way over more links too: without that part the way back over
+		the link it just came by looks the shorter one, for ever) */
+		last = bot_way_last(k, avoid, to);
+		cost += distance3d(&bot_links.links[last].to, goal);
+		/* (one that failed: a way without it, else -- a jump missed --
+		again; a teleporter still blocked: not until then) */
+		if (avoid >= 0 && last == avoid)
+		{
+			if (bot_links.links[avoid].kind == _bot_link_teleporter)
+				continue;
+			cost += 60.f;
+		}
+		/* (the one it goes for already: its way there may lead away from it
+		at first) */
+		else if (k + 1 == bot->link_chosen)
+			cost -= 20.f;
+		if (cost < least)
+		{
+			least = cost;
+			best = (short)(k + 1);
+		}
+	}
+	return best;
+}
+
+/* the way a link goes (horizontal, unit length) */
+static void bot_link_way(
+	struct bot_link const *link,
+	real *i,
+	real *j)
+{
+	real length;
+
+	if (link->kind == _bot_link_ladder)
+	{
+		real angle = link->angle * (6.2831853f / 256.f);
+
+		*i = cosf(angle);
+		*j = sinf(angle);
+		return;
+	}
+	*i = link->to.x - link->from.x;
+	*j = link->to.y - link->from.y;
+	length = square_root(*i * *i + *j * *j);
+	if (length > 0.01f)
+	{
+		*i /= length;
+		*j /= length;
+	}
+}
+
+/* the place to line up for a link: its path's end */
+static void bot_link_place(
+	struct bot_link const *link,
+	real_point3d *place)
+{
+	real i, j;
+
+	bot_link_way(link, &i, &j);
+	*place = link->from;
+	place->x -= 0.01f * link->back * i;
+	place->y -= 0.01f * link->back * j;
+}
+
+
+/* the way over the link its path ended at (horizontal, unit length): it
+lines up behind its place, runs over it -- a jump is pressed right there,
+bot_link_tick -- and on to its end; FALSE: over it, or it failed (another
+way for a while) or it is too far from it */
+static boolean bot_take_link(
+	struct bot *bot,
+	real_point3d const *position,
+	real_vector2d *direction)
+{
+	struct bot_link const *link = &bot_links.links[bot->link - 1];
+	struct biped_datum const *biped = biped_get(bot->unit_index);
+	real x = position->x - link->from.x, y = position->y - link->from.y, i, j, along, side, length;
+	long now = game_time_get(), limit = LINK_TICKS;
+	real_point3d point, at = link->to;
+	boolean jump = FALSE;
+	short floor;
+
+	if (link->kind == _bot_link_ladder)
+		limit += (long)(fabsf(link->to.z - link->from.z) * 30.f);
+	bot_link_way(link, &i, &j);
+	along = x * i + y * j;
+	side = y * i - x * j;
+	if (bot->link_phase == _bot_link_none)
+	{
+		if (x * x + y * y > 1.7f * 1.7f || fabsf(position->z - link->from.z) > 1.f)
+			return FALSE;
+		bot->link_phase = _bot_link_line_up;
+		bot->link_start = now;
+		bot->link_tries = 0;
+	}
+	else if (now - bot->link_last > 2 * MAXIMUM_THINK_STEP)
+	{
+		/* (a fight since: from the start) */
+		bot->link_phase = _bot_link_line_up;
+		bot->link_start = now;
+		if (x * x + y * y > 1.7f * 1.7f)
+			return FALSE;
+	}
+	bot->link_last = now;
+	/* (on its floor: over) */
+	floor = surface_floor(biped_find_pathfinding_surface_index(bot->unit_index, &point));
+	if (floor == link->to_floor && position->z > link->to.z - 0.3f && position->z < link->to.z + 1.f)
+	{
+		return FALSE;
+	}
+	if (link->kind == _bot_link_teleporter)
+	{
+		/* (one it stands in -- it came out of it -- takes it only once it has
+		stepped off it: off it, and in again, once. Then it waits in it: a
+		body that blocks its other end dies after 3 s of that, players.c) */
+		real from = square_root(x * x + y * y);
+		short way;
+
+		at = link->from;
+		if (bot->link_tries)
+			limit = 4 * TICKS_PER_SECOND;
+		if (bot->link_phase == _bot_link_line_up && (now == bot->link_start ? from > 0.45f : from > 1.1f))
+		{
+			bot->link_phase = _bot_link_go;
+			bot->link_start = now;
+		}
+		else if (bot->link_phase == _bot_link_go && from < 0.45f && !bot->link_tries &&
+			now - bot->link_start > TICKS_PER_SECOND)
+		{
+			bot->link_phase = _bot_link_line_up;
+			bot->link_start = now - 1;
+			bot->link_tries = 1;
+		}
+		/* (0.9: the way straight off it counts too) */
+		if (bot->link_phase == _bot_link_line_up && (way = bot_free_way(bot, position, from > 0.05f ? 0.9f * x / from : 0.9f,
+			from > 0.05f ? 0.9f * y / from : 0.f, 0.5f, 1.2f)) != 0)
+		{
+			at.x = position->x + bot_ways[way - 1][0];
+			at.y = position->y + bot_ways[way - 1][1];
+		}
+	}
+	else if (bot->link_phase == _bot_link_line_up)
+	{
+		/* (a grenade thrown a moment ago leaves its hand first: it goes where
+		the bot faces by then) */
+		boolean ready = fabsf(side) < 0.25f && along < (link->kind == _bot_link_drop ? 0.1f : 0.25f - 0.01f * link->back) &&
+			bot->grenade_timer <= 5 * TICKS_PER_SECOND;
+
+		if (ready || now - bot->link_start > LINK_LINE_UP_TICKS)
+		{
+			bot->link_phase = _bot_link_go;
+			bot->link_start = now;
+		}
+		else
+		{
+			bot_link_place(link, &at);
+		}
+	}
+	if (link->kind == _bot_link_ladder && bot->link_phase == _bot_link_go)
+	{
+		/* (against its wall, looking up: up it to over its end's height;
+		an end that is not over its top but beside it or across its shaft: a
+		jump off it) */
+		boolean beside = (link->to.x - link->from.x) * i + (link->to.y - link->from.y) * j < 0.6f;
+
+		if (position->z > link->to.z + (beside ? 0.2f : -0.1f))
+		{
+			bot->link_phase = _bot_link_over;
+			jump = beside;
+		}
+		else
+		{
+			/* (back to its middle, from a little beside it) */
+			at.x = link->from.x + (along + 0.6f) * i;
+			at.y = link->from.y + (along + 0.6f) * j;
+		}
+	}
+	/* (too long, or down again short of its end) */
+	if ((now - bot->link_start > limit && (bot->link_phase != _bot_link_line_up || link->kind == _bot_link_teleporter)) ||
+		(link->kind == _bot_link_jump && bot->link_phase == _bot_link_over && now - bot->link_start > 8 &&
+		!TEST_FLAG(biped->biped.flags, _biped_airborne_bit) && floor))
+	{
+		bot->link_avoid = bot->link;
+		bot->link_avoid_until = now + LINK_AVOID_TICKS;
+		return FALSE;
+	}
+	bot->unstick_timer = 0;
+	bot->jump_timer = jump;
+	x = at.x - position->x;
+	y = at.y - position->y;
+	length = square_root(x * x + y * y);
+	if (length > 0.01f)
+	{
+		direction->i = x / length;
+		direction->j = y / length;
+	}
+	else
+	{
+		direction->i = i;
+		direction->j = j;
+	}
+	return TRUE;
+}
+
+/* each tick, whatever the bot's thinking rate: the jump of a link, as it
+runs over its place */
+static void bot_link_tick(
+	struct bot *bot,
+	struct player_action *action,
+	long now)
+{
+	struct bot_link const *link;
+	real_point3d position;
+	real i, j, along;
+
+	if (!bot->link || bot->link_phase != _bot_link_go || !bot->path_valid ||
+		(link = &bot_links.links[bot->link - 1])->kind != _bot_link_jump || now - bot->link_last > MAXIMUM_THINK_STEP)
+	{
+		return;
+	}
+	object_get_origin(bot->unit_index, &position);
+	bot_link_way(link, &i, &j);
+	along = (position.x - link->from.x) * i + (position.y - link->from.y) * j;
+	/* (half a tick's way before it; something keeps it just off it: there) */
+	if (along > -0.04f || (along > -0.4f && now - bot->link_start > 20))
+	{
+		action->control_flags |= FLAG(_unit_control_jump_bit);
+		bot->link_phase = _bot_link_over;
+		bot->link_start = now;
+	}
+}
+
 /* a path to the target, if this tick still has one to find: Halo's own
 over the collision BSP's surfaces; partial paths are kept */
 static void plan_path(
@@ -1777,12 +2379,16 @@ static void plan_path(
 	long goal_point_surface)
 {
 	struct path_input input;
-	real_point3d start, goal;
+	real_point3d start, goal, final;
 	long start_surface, goal_surface;
+	short link;
 	boolean search = !bots.paths_this_tick && bots.path_cooldown <= 0 && !bots.search_owner;
 	boolean direct = bot->direct_wait <= 0 && bots.direct_tests_this_tick < DIRECT_TESTS_PER_TICK;
 	boolean backward = FALSE;
 
+	/* (on a link: once it is over) */
+	if (bot->link_phase != _bot_link_none && bot->path_valid)
+		return;
 	/* (its own search still going on: it waits for that) */
 	if (!bots_path_state || (!search && !direct) || bots.search_owner == (short)(bot - bots.bots) + 1)
 		return;
@@ -1796,6 +2402,15 @@ static void plan_path(
 		goal = *goal_point;
 		goal_surface = goal_point_surface;
 	}
+	/* (a goal on another floor: to the first link on the way there) */
+	final = goal;
+	if ((link = bot_choose_link(bot, &start, start_surface, &goal, goal_surface)) != 0)
+	{
+		bot_link_place(&bot_links.links[link - 1], &goal);
+		goal_surface = bot_links.links[link - 1].surface;
+		bot->approach_state = 0;
+	}
+	bot->link_chosen = link;
 	/* (a point above it its search did not reach: a search backward, from
 	the point to the bot -- its last bend is on the way up) */
 	if (target_unit == NONE && bot->approach_state == 1 && search)
@@ -1847,7 +2462,10 @@ static void plan_path(
 		{
 			bot->path_valid = TRUE;
 			bot->path_age = 0;
-			bot->path_goal = goal;
+			bot->path_goal = final;
+			bot->path_floor = surface_floor(start_surface);
+			bot->link = link;
+			bot->link_phase = _bot_link_none;
 			return;
 		}
 		bot->direct_wait = DIRECT_PATH_RETRY_TICKS;
@@ -1890,6 +2508,8 @@ static void plan_path(
 	bots.search_unit = bot->unit_index;
 	bots.search_start = start;
 	bots.search_goal = goal;
+	bots.search_final = backward ? goal : final;
+	bots.search_link = link;
 	bots.search_point = target_unit == NONE;
 	bots.search_backward = backward;
 	bots_search_step();
@@ -1903,7 +2523,16 @@ static boolean follow_path(
 	real_vector2d *direction)
 {
 	struct path_result *path = &bot->path;
+	short floor;
+	real_point3d point_on;
 
+	/* (fallen off its way's floor, or through a teleporter: a new way) */
+	if (bot->path_valid && bot->path_floor && bot->link_phase < _bot_link_go &&
+		(floor = surface_floor(biped_find_pathfinding_surface_index(bot->unit_index, &point_on))) != 0 &&
+		floor != bot->path_floor)
+	{
+		bot->path_valid = FALSE;
+	}
 	while (bot->path_valid && path->step_index < path->step_count)
 	{
 		real_point3d const *point = &path->steps[path->step_index].point;
@@ -1918,7 +2547,12 @@ static boolean follow_path(
 		}
 		path->step_index++;
 	}
+	/* (at the link it leads to: over it) */
+	if (bot->path_valid && bot->link && bot_take_link(bot, position, direction))
+		return TRUE;
 	bot->path_valid = FALSE;
+	bot->link = 0;
+	bot->link_phase = _bot_link_none;
 	return FALSE;
 }
 
@@ -1975,15 +2609,6 @@ enum
 	_bot_goal_hold
 };
 
-/* (the campaign and online cartridges start no game with objectives -- a
-campaign level, online Slayer (n64_game.c) -- so the code is left out of
-them: the stand-ins at the end of this section give no role) */
-#if !defined(HALO_N64_CAMPAIGN) && !defined(HALO_N64_ONLINE)
-#define BOT_OBJECTIVES 1
-#else
-#define BOT_OBJECTIVES 0
-#endif
-
 #if BOT_OBJECTIVES
 /* the bot's unit as its player has it now (a dead bot's: NONE) */
 static long bot_player_unit(
@@ -2009,6 +2634,7 @@ static void bot_goal_ground(
 	struct collision_result collision;
 	real_point3d from = *point;
 	real_vector3d down = { 0.f, 0.f, -3.f };
+	short k, corners = 0, nearest = 0;
 
 	/* (the same point as asked for last, within half a unit) */
 	if (bot->role_surface != NONE && fabsf(bot->role_point.x - point->x) < 0.5f &&
@@ -2033,14 +2659,48 @@ static void bot_goal_ground(
 		bots.search_owner = 0;
 		bots.path_cooldown = TICKS_BETWEEN_PATHS;
 	}
-	if (collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit),
-		&from, &down, NONE, &collision) && collision.type == _collision_result_structure)
+	bot->role_surface = -2; /* (none under it: walked to straight) */
+	/* (a point inside something solid, such as the post in the middle of
+	Wizard's hill: the ground beside it; a hill with none in its middle, such
+	as Boarding Action's over the drop between the ships: inside its corner
+	nearest the bot) */
+	if (bot->role == _bot_role_hill)
 	{
-		bot->role_ground = collision.point;
-		bot->role_surface = collision.surface_index;
+		real_point3d at;
+
+		corners = (short)king_globals.hill_point_count;
+		object_get_origin(bot->unit_index, &at);
+		for (k = 1; k < corners; k++)
+		{
+			if (horizontal_distance(&at, &king_globals.hill_points[k]) < horizontal_distance(&at, &king_globals.hill_points[nearest]))
+				nearest = k;
+		}
 	}
-	else
-		bot->role_surface = -2; /* (none under it: walked to straight) */
+	for (k = 0; k <= 8 + corners && bot->role_surface == -2; k++)
+	{
+		if (k > 8)
+		{
+			real_point3d const *corner = &king_globals.hill_points[(nearest + k - 9) % corners];
+			real length = horizontal_distance(corner, point);
+
+			if (length < 0.75f)
+				continue;
+			from.x = corner->x + (point->x - corner->x) * 0.75f / length;
+			from.y = corner->y + (point->y - corner->y) * 0.75f / length;
+		}
+		else
+		{
+			from.x = point->x + (k ? 0.75f * bot_ways[k - 1][0] : 0.f);
+			from.y = point->y + (k ? 0.75f * bot_ways[k - 1][1] : 0.f);
+		}
+		if (collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) |
+			FLAG(_collision_test_structure_bit), &from, &down, NONE, &collision) &&
+			collision.type == _collision_result_structure)
+		{
+			bot->role_ground = collision.point;
+			bot->role_surface = collision.surface_index;
+		}
+	}
 }
 
 /* the unit carrying an objective (a flag, the ball), or NONE */
@@ -2551,63 +3211,6 @@ static boolean bot_role_walks(
 /* the walk to its role's goal (a point by a path over the level, or the
 unit it goes with), unless a fight within its reach holds it: what it
 does this thought (move, hold, or fight as in Slayer) */
-/* the eight ways round a bot (1-8 in bot_free_way's answer) */
-static real const bot_ways[8][2] = { { 1.f, 0.f }, { 0.7071f, 0.7071f }, { 0.f, 1.f }, { -0.7071f, 0.7071f },
-	{ -1.f, 0.f }, { -0.7071f, -0.7071f }, { 0.f, -1.f }, { 0.7071f, -0.7071f } };
-
-/* whether a ray from a point (raised by a height), along a horizontal way
-for a length, is free of the level and of the objects that stop a body
-(the bot's own vehicle left out when it sits in one; a walkable slope of
-the level, rising ground, is no blockage) */
-static boolean bot_way_free(
-	struct bot *bot,
-	real_point3d const *position,
-	real height,
-	real i,
-	real j,
-	real length)
-{
-	struct collision_result collision;
-	real_point3d from = *position;
-	real_vector3d ray;
-	long vehicle = object_get(bot->unit_index)->object.parent_object_index;
-
-	from.z += height;
-	ray.i = length * i;
-	ray.j = length * j;
-	ray.k = 0.f;
-	return !collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) | FLAG(_collision_test_structure_bit) |
-		FLAG(_collision_test_objects_bit) | FLAG(_collision_test_objects_scenery_bit) |
-		FLAG(_collision_test_objects_machines_bit) | FLAG(_collision_test_objects_vehicles_bit),
-		&from, &ray, vehicle != NONE ? vehicle : bot->unit_index, &collision) ||
-		(collision.type == _collision_result_structure && collision.plane.n.k > 0.7f);
-}
-
-/* a bot stopped or blocked on its way: of the eight ways round it (rays of
-a length, at a height above its point), the free one nearest its goal's,
-not straight on (it is stopped there); 1-8, or 0 when none is free */
-static short bot_free_way(
-	struct bot *bot,
-	real_point3d const *position,
-	real ti,
-	real tj,
-	real height,
-	real length)
-{
-	real best = -2.f;
-	short k, way = 0;
-
-	for (k = 0; k < 8; k++)
-	{
-		real along = bot_ways[k][0] * ti + bot_ways[k][1] * tj;
-
-		if (along > 0.9f || along <= best || !bot_way_free(bot, position, height, bot_ways[k][0], bot_ways[k][1], length))
-			continue;
-		best = along;
-		way = (short)(k + 1);
-	}
-	return way;
-}
 
 static short bot_walk_objective(
 	struct bot *bot,
@@ -2626,7 +3229,11 @@ static short bot_walk_objective(
 	boolean point = bot_role_point(bot, position, &goal);
 	boolean engage = FALSE;
 	short team = bot_team(bot);
-	boolean zone;
+	boolean zone, other_floor;
+	/* (on its way to a flag, a hill or a ball it stops for an enemy within 10
+	units -- but only one much nearer than that goal: on a small map a fight
+	would else never end before it; it fires as it goes) */
+	real near_way = point ? MIN(10.f, 0.25f * distance3d(position, &goal)) : 10.f;
 
 	if (bot->keep_timer > 0)
 		bot->keep_timer -= step;
@@ -2668,7 +3275,7 @@ static short bot_walk_objective(
 	{
 	case _bot_role_attack:
 	case _bot_role_return:
-		engage = in_range && distance < (bot->role == _bot_role_attack ? 10.f : 6.f);
+		engage = in_range && distance < (bot->role == _bot_role_attack ? near_way : 6.f);
 		break;
 	case _bot_role_carry:
 		arrive = objectives.engine == game_engine_ctf ? 0.3f : 1.f;
@@ -2692,7 +3299,7 @@ static short bot_walk_objective(
 		d = horizontal_distance(position, &goal);
 		/* (near it only on its floor: from below or above it, on along the
 		path) */
-		if (fabsf(goal.z - position->z) < 2.f)
+		if (fabsf(goal.z - position->z) < 2.f && bot->link_phase < _bot_link_go)
 		{
 			if (d <= arrive + 3.f && in_range)
 				return _bot_goal_fight;
@@ -2722,12 +3329,12 @@ static short bot_walk_objective(
 
 			for (i = 0; i < (short)king_globals.hill_point_count; i++)
 				reach = MAX(reach, horizontal_distance(&king_globals.hill_center, &king_globals.hill_points[i]));
-			engage = in_range && distance < 10.f && horizontal_distance(position, &king_globals.hill_center) > reach + 2.f;
+			engage = in_range && distance < near_way && horizontal_distance(position, &king_globals.hill_center) > reach + 2.f;
 		}
 		break;
 	}
 	case _bot_role_ball:
-		engage = in_range && distance < 10.f;
+		engage = in_range && distance < near_way;
 		arrive = bot->role_rank ? 8.f : 0.3f;
 		break;
 	case _bot_role_hunt:
@@ -2742,7 +3349,8 @@ static short bot_walk_objective(
 	}
 	if (!point)
 		return _bot_goal_fight;
-	if (engage)
+	/* (none in the middle of a link) */
+	if (engage && bot->link_phase < _bot_link_go)
 		return _bot_goal_fight;
 	bot_goal_ground(bot, &goal);
 	goal = bot->role_ground;
@@ -2778,7 +3386,9 @@ static short bot_walk_objective(
 			return _bot_goal_fight;
 		}
 	}
-	if (d <= arrive && goal.z - position->z < (arrive >= 3.f ? 2.f : 0.4f) &&
+	/* (not on a link, nor on the floor under it with a link up) */
+	other_floor = bot->link_phase >= _bot_link_go || bot_other_floor(bot, bot->role_surface);
+	if (!other_floor && d <= arrive && goal.z - position->z < (arrive >= 3.f ? 2.f : 0.4f) &&
 		position->z - goal.z < (arrive >= 3.f ? 2.f : 1.f))
 	{
 		return (bot->role == _bot_role_carry && objectives.engine == game_engine_ctf) || bot->role == _bot_role_return ||
@@ -2805,12 +3415,18 @@ static short bot_walk_objective(
 		}
 	}
 	/* (near the hill's centre -- 3 units across, 2 of its height -- it never
-	leaves the goal (but on its way to a bend found backward): there its
+	leaves the goal (but on its way to a bend found backward, or on
+	another floor: under the hill): there its
 	count runs only to just under the give-up, for its 1-s stop below, and
 	it starts afresh as the bot steps out: there it gets its full 3 s) */
-	zone = bot->role == _bot_role_hill && bot->approach_state != 2 && d < 3.f && fabsf(goal.z - position->z) < 2.f;
-	if (bot->hill_zone && !zone)
+	zone = bot->role == _bot_role_hill && bot->approach_state != 2 && d < 3.f && fabsf(goal.z - position->z) < 2.f &&
+		!other_floor;
+	/* (over a link, its own limit counts: up a ladder it moves nowhere
+	across; its end is a new start, however near it was on the floor below) */
+	if ((bot->hill_zone && !zone) || (bot->path_valid && bot->link_phase >= _bot_link_go))
 		bot->role_still = 0;
+	if (bot->path_valid && bot->link_phase >= _bot_link_go)
+		bot->role_best = 1e9f;
 	bot->hill_zone = (short)zone;
 	/* (in 3 s of its thoughts neither a unit nearer nor 2 units moved (not
 	on a free way: that leads off the path) --
@@ -2850,9 +3466,15 @@ static short bot_walk_objective(
 		bot->role_best = d;
 		/* (a carrier, a racer or a roamer -- SCREEN CHEAT's, whose pause
 		would leave it standing: a real search this time, not the straight
-		test that led it here, and no pause) */
+		test that led it here, and no pause; nor for a goal on another floor
+		with a way there: by another link, if there is one) */
 		bot->direct_wait = DIRECT_PATH_RETRY_TICKS;
-		if (bot->role != _bot_role_carry && bot->role != _bot_role_race && bot->role != _bot_role_roam)
+		if (other_floor && bot->link_chosen)
+		{
+			bot->link_avoid = bot->link_chosen;
+			bot->link_avoid_until = game_time_get() + LINK_AVOID_TICKS;
+		}
+		else if (bot->role != _bot_role_carry && bot->role != _bot_role_race && bot->role != _bot_role_roam)
 		{
 			bot->role_pause = OBJECTIVE_PAUSE_TICKS;
 			return _bot_goal_fight;
@@ -2865,8 +3487,9 @@ static short bot_walk_objective(
 		plan_path(bot, NONE, &goal, surface);
 	}
 	/* (a point above it within 2.5 units, a ledge or a rock: a jump up,
-	once a second at most -- a person's way onto it; right below it too) */
-	if (d < 2.5f && goal.z - position->z > 0.4f && goal.z - position->z < 2.f && bot->role != _bot_role_carry &&
+	once a second at most -- a person's way onto it; right below it too; not
+	with a link to its floor) */
+	if (!other_floor && d < 2.5f && goal.z - position->z > 0.4f && goal.z - position->z < 2.f && bot->role != _bot_role_carry &&
 		bot->keep_timer <= 0)
 	{
 		bot->jump_timer = 1;
@@ -2882,8 +3505,12 @@ static short bot_walk_objective(
 		real ti = d > 0.01f ? (goal.x - position->x) / d : 0.f, tj = d > 0.01f ? (goal.y - position->y) / d : 0.f;
 		boolean pathed = surface >= 0 && (d > 1.f || fabsf(goal.z - position->z) > 0.4f) && bot->path_valid &&
 			bot->path.step_index < bot->path.step_count;
+		boolean aside;
 
-		if (d > 0.01f && (bot->unstick_timer > 0 || (bot->side_timer <= 0 && bot->role_still >= TICKS_PER_SECOND &&
+		/* (on a link: only that) */
+		if (bot->link_phase != _bot_link_none)
+			bot->side_timer = 0;
+		else if (d > 0.01f && (bot->unstick_timer > 0 || (bot->side_timer <= 0 && bot->role_still >= TICKS_PER_SECOND &&
 			(!pathed || horizontal_distance(position, &bot->role_from) < 1.f))))
 		{
 			bot->unstick_timer = 0;
@@ -2898,7 +3525,8 @@ static short bot_walk_objective(
 		/* (right under its point: no way across to walk along a wall) */
 		if (d <= 0.01f)
 			bot->side_timer = 0;
-		if (bot->side_timer > 0)
+		aside = bot->side_timer > 0;
+		if (aside)
 		{
 			bot->side_timer -= step;
 			/* (a free way that ends: what it moved is no progress) */
@@ -2918,13 +3546,21 @@ static short bot_walk_objective(
 				move->i = mi / m;
 				move->j = mj / m;
 			}
+			/* (at a rim: on along its path; it ends there as well) */
+			if (pathed && bot_way_rim(position, move->i, move->j, 0.7f))
+			{
+				bot->side_timer = 0;
+				if (bot->side_turn > 0)
+					bot->role_from = *position;
+				aside = FALSE;
+			}
 		}
-		else if (surface >= 0 && (d > 1.f || fabsf(goal.z - position->z) > 0.4f) &&
+		if (!aside && surface >= 0 && (d > 1.f || fabsf(goal.z - position->z) > 0.4f) &&
 			follow_path(bot, &unit->object.position, move))
 		{
 			*along_path = TRUE;
 		}
-		else if (d > 0.01f)
+		else if (!aside && d > 0.01f)
 		{
 			/* (no path to the point itself -- the last step, a point with no
 			surface under it, or one Halo's paths do not reach: straight) */
@@ -3365,7 +4001,7 @@ static void objectives_update(
 }
 
 #else
-/* (the campaign and online cartridges) */
+/* (the Slayer module) */
 static long bot_hidden_enemy(
 	struct bot const *bot)
 {
@@ -4879,7 +5515,9 @@ static void think(
 			if (bot->seat_role != _bot_seat_gunner && bot->seat_role != _bot_seat_passenger)
 				bot->reach_ticks = 0;
 			bot->sight_timer = 0;
-			bot->path_valid = FALSE;
+			/* (its way to an objective stays: not one to the target) */
+			if (bot->role == _bot_role_none || bot->role == _bot_role_hunt || bot->role_pause > 0)
+				bot->path_valid = FALSE;
 			bot->last_seen.x = bot->last_seen.y = bot->last_seen.z = 0.f;
 		}
 	}
@@ -5112,6 +5750,14 @@ static void think(
 		desired.k = 0.f;
 		normalize(&desired);
 	}
+	else if (along_path && bot->link_phase >= _bot_link_go)
+	{
+		/* (over a link: along it, up a ladder) */
+		desired.i = move.i;
+		desired.j = move.j;
+		desired.k = bot->link_phase == _bot_link_go && bot_links.links[bot->link - 1].kind == _bot_link_ladder ? 1.f : 0.f;
+		normalize(&desired);
+	}
 	else if (bot->target_unit != NONE && (bot->target_visible || (!along_path && bot->goal_weapon == NONE)))
 	{
 		desired.i = bot->last_seen.x - eye.x;
@@ -5241,6 +5887,8 @@ static void think(
 		forward = bot->unstick_throttle.i;
 		strafe = bot->unstick_throttle.j;
 	}
+	else if (along_path && bot->link_phase >= _bot_link_go)
+		bot->stuck_timer = 0; /* (up a ladder it moves nowhere across) */
 	else if (vehicle_index == NONE && (bot->stuck_check -= step) <= 0)
 	{
 		bot->stuck_check = 16;
@@ -5322,6 +5970,7 @@ static void think(
 	at the target -- no fire) */
 	if (bot->target_visible && distance < weapon->far_range + 6.f && current_weapon != NONE &&
 		!(weapon->style == _style_explosive && distance < 4.f) && bot->swap_timer <= 0 &&
+		!(along_path && bot->link_phase >= _bot_link_go) &&
 		!(bot->drive_point && bot->seat_role == _bot_seat_driver))
 	{
 		struct bot_pistol const *pistol = &pistol_fire[combat_skill];
@@ -5419,7 +6068,9 @@ static void think(
 	of -- a throw takes the kind in hand, units.c); a roll a second with the
 	enemy in sight 4 to 14 units away (a30's marines: 3 to 14), 6 s at
 	least between throws, and none with a teammate within 3 units of the
-	enemy (Halo's AI keeps its friends out of the blast: actor_combat.c) */
+	enemy (Halo's AI keeps its friends out of the blast: actor_combat.c), nor
+	at a link, from its line-up on: over it the bot faces along it, at a
+	ladder's wall (away from it for longer, it lines up again) */
 	{
 		short grenade = unit->unit.current_grenade_index;
 
@@ -5432,6 +6083,7 @@ static void think(
 	if (bot->grenade_timer > 0)
 		bot->grenade_timer -= step;
 	if (bot->grenade_timer <= 0 && bot->target_visible && distance >= 4.f && distance <= 14.f &&
+		(bot->link_phase == _bot_link_none || game_time_get() - bot->link_last > 2 * MAXIMUM_THINK_STEP) &&
 		vehicle_index == NONE && unit_get_grenade_count(player->unit_index, unit->unit.current_grenade_index) > 0 &&
 		!teammate_near(bot, &target_position))
 	{
@@ -5609,11 +6261,23 @@ static void bots_actions(
 		}
 		if (!seat_changed)
 			bot_trigger_tick(bot, action, now);
+		if (bot->link)
+			bot_link_tick(bot, action, now);
 		/* (a flag or the ball in hand, on foot or as a passenger: no trigger,
 		grenade, swap or reload on any tick, a held action or a pistol's
 		press between thoughts too) */
 		{
 			struct unit_datum *carrier = unit_get(player->unit_index);
+#if BOT_OBJECTIVES
+			short carried = unit_inventory_get_must_be_readied_weapon(player->unit_index);
+
+			/* (one taken up just as the bot changed weapons -- its wish for
+			the other one goes on between thoughts -- would go on its back,
+			held by no one: into its hand, as player_control.c has it for a
+			player) */
+			if (carried != NONE)
+				action->desired_weapon_index = carried;
+#endif
 
 			if ((carrier->object.parent_object_index == NONE || bot->seat_role == _bot_seat_passenger) &&
 				bot_holds_objective(unit_inventory_get_weapon(player->unit_index, carrier->unit.current_weapon_index)))

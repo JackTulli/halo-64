@@ -295,7 +295,8 @@ def main(argv=None):
     # program keeps a stub, port/n64/game/n64_hud64_stub.c), and the
     # projectiles' tracers, trails and glows, rom:/projectiles.dso (the
     # program keeps the setting, the hook and the dots,
-    # port/n64/src/n64_particles.c), and the bots', rom:/bots.dso (the
+    # port/n64/src/n64_particles.c), and the bots', rom:/bots.dso, and
+    # rom:/bots_objectives.dso for games with objectives (one source; the
     # program keeps a stub, port/n64/game/n64_bots_stub.c; the campaign and
     # online cartridges, whose games have no bots, have none), and SCREEN
     # CHEAT's, rom:/screencheat.dso (the program keeps the mode and the
@@ -311,11 +312,13 @@ def main(argv=None):
     module_sources = {"port/n64/src/n64_hud64.c": "hud64", "port/n64/game/n64_hud64_game.c": "hud64",
                       "port/n64/src/n64_projectiles.c": "projectiles", "port/n64/game/n64_projectiles_game.c": "projectiles",
                       "port/n64/src/n64_projectiles_full.c": "projectiles_full", "port/n64/game/n64_bots.c": "bots",
+                      "port/n64/game/n64_bots_objectives.c": "bots_objectives",
                        "port/n64/game/n64_screen_cheat.c": "screencheat", "port/n64/src/n64_screen_cheat_draw.c": "screencheat",
                        "port/n64/src/n64_menu_pages.c": "menupages", "port/n64/src/n64_title_stars.c": "titlestars",
                        "port/n64/src/n64_loading_draw.c": "loading"}
     module_exports = {"hud64": "n64_hud64_entries", "projectiles": "n64_projectiles_entries",
                       "projectiles_full": "n64_projectiles_full_entries", "bots": "n64_bots_entries",
+                      "bots_objectives": "n64_bots_entries",
                        "screencheat": "n64_screen_cheat_entries", "menupages": "n64_menu_pages_entries",
                        "titlestars": "n64_title_stars_entries", "loading": "n64_loading_entries"}
 
@@ -438,8 +441,8 @@ def main(argv=None):
             add(objects, obj_dir, name, game_cflags)
             game_objects.append(name)
         for source in sorted((PORT_DIR / "game").glob("*.c")):
-            # (the bots' module: not on the campaign and online cartridges, where no game has bots)
-            if source.name == "n64_bots.c" and (campaign or "HALO_N64_ONLINE" in extra_defines):
+            # (the bots' modules: not on the campaign and online cartridges, where no game has bots)
+            if source.name in {"n64_bots.c", "n64_bots_objectives.c"} and (campaign or "HALO_N64_ONLINE" in extra_defines):
                 continue
             # (SCREEN CHEAT's module: not on the campaign cartridge, which has no game types)
             if source.name == "n64_screen_cheat.c" and campaign:
@@ -562,7 +565,8 @@ def main(argv=None):
                 outputs.append(posix(fsdir / "levels" / f"{name}.enc"))
             else:
                 outputs += [posix(fsdir / "levels" / f"{name}.tiles"), posix(fsdir / "levels" / f"{name}-low.lvl"),
-                            posix(fsdir / "levels" / f"{name}-low.mdl"), posix(fsdir / "fx" / f"{name}.dyn")]
+                            posix(fsdir / "levels" / f"{name}-low.mdl"), posix(fsdir / "fx" / f"{name}.dyn"),
+                            posix(fsdir / "maps" / f"{name}.ways")]
             sources = ["build/xbox/disc/maps/a30.map"] if not campaign else []
             # (the level's edits: tools/n64/campaign_editor.html)
             edits = Path("campaign_edits") / f"{name}.json"
