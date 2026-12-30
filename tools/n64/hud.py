@@ -19,7 +19,9 @@ full-width ones by rom:/hud/<map>-wide.list, in the same order, after a line
 
 Two panels' glyphs are set by hand at 320 across and stand a pixel or two
 from where Halo's units put them (hud_panels.py): the half-size lists begin
-with their places.
+with their places. The reticles are the zoomed views' own drawings, each in a
+cell of whole texels (hud_reticles.py), and their images have a second sprite
+for split screen, "/<the image's number>" after its name in the lists.
 
 WIDESCREEN squeezes the picture to three quarters of its width, the HUD with
 it (n64_render_hud_squeeze): both sets again at three quarters across,
@@ -28,7 +30,8 @@ The game reads the sets of the display's shape alone.
 
 HUD STYLE 64 still shows some of Halo's images (the motion sensor among
 them), and is laid out for the averaged ones: with that style the game reads
-<map>-64.list and <map>-64-wide.list, every image averaged (halve).
+<map>-64.list and <map>-64-wide.list, every image averaged (halve) but the
+reticles', which stand in the other sets' cells.
 
 Halo's own images are drawn again at the pixels they are shown at, not
 averaged (redrawn, hud_raster.py): lines stay whole, holes open, rounds and
@@ -79,7 +82,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageFilter
 
-from . import hud_panels, hud_raster, toolpaths
+from . import hud_panels, hud_raster, hud_reticles, toolpaths
 from .bitmaps import bitmap_images, decode
 from .level import MKSPRITE, share_file
 from .walk import Walker
@@ -367,13 +370,19 @@ HALO_IMAGES = frozenset("""
 """.split())
 
 
+def fingerprint(img):
+    """an image's texels, as HALO_IMAGES names them"""
+    return f"{zlib.crc32(img.convert('RGBA').tobytes()):08x}"
+
+
 def halo_image(img):
     """whether an image is Halo's own, texel for texel"""
-    return f"{zlib.crc32(img.convert('RGBA').tobytes()):08x}" in HALO_IMAGES
+    return fingerprint(img) in HALO_IMAGES
 
 
 # the sets of sprites: a list's name after the map's; full width; WIDESCREEN's;
-# with the images drawn again (HUD STYLE ORIGINAL's), or all averaged
+# with the images drawn again (HUD STYLE ORIGINAL's), or all but the reticles'
+# averaged
 SETS = (("", False, False, True), ("-wide", True, False, True), ("-ws", False, True, True),
         ("-ws-wide", True, True, True), ("-64", False, False, False), ("-64-wide", True, False, False))
 
@@ -411,6 +420,10 @@ class HudExporter:
         # the panels' glyphs set by hand, and where their parts stand
         # (hud_panels.find)
         self.glyphs, self.parts = {}, {}
+        # the reticles' images, their cells (hud_reticles.find), and the map's
+        # fields that change with the HUD's sprites: (a record's address, its
+        # field) -> bytes (convert.py override_bytes)
+        self.reticles, self.changed = {}, {}
         # the folder of the images drawn again, shared by the maps (their
         # HUDs are the same art, some seconds of work each); None: none
         self.cache = Path(cache) if cache else None
@@ -461,6 +474,7 @@ class HudExporter:
         if unknown:
             print(f"warning: {self.map_name}: the HUD's {' and '.join(unknown)} panel is not Halo's: its glyph and "
                   f"count stay as the map has them", file=sys.stderr)
+        self.reticles, self.changed = hud_reticles.find(self, bitmaps, fingerprint)
         additive = self.additive_crosshairs(uses) if self.custom else set()
         # (the teammates' markers' bitmap, hud.c hud_n64_draw_players: the
         # globals' multiplayer HUD bitmap, which no HUD tag reaches; converted
@@ -521,7 +535,7 @@ class HudExporter:
                 elif "damage_arrows" in tag.name:
                     arrows.append((number, img, False, self.rectangles(tag, i, img)))
                 self.numbers_of.setdefault(tag.index, {})[i] = (number, img, "meter" in tag.name, tag)
-                self.write(img, out, "meter" in tag.name, additive=number in self.additive, art=art,
+                self.write(img, out, "meter" in tag.name, additive=number in self.additive,
                            lines=number in self.lines)
                 self.sprite_of[pointer + i * size] = number
                 self.count += 1
@@ -538,7 +552,31 @@ class HudExporter:
         self.pack()
         if markers is not None:
             images += self.append_markers(markers, out, bf, size)
+        self.append_split(out)
         return images
+
+    def append_split(self, out):
+        """the reticles' images as split screen draws them, at half the size (hud_reticles.py), the last sprites of
+        the lists (written again): one for each image that holds nothing else"""
+        first = self.count
+        for (tag, index), (cells, others) in self.reticles.items():
+            cells = hud_reticles.halved(cells)
+            if others or not cells:
+                continue
+            if self.count >= 256:  # n64_hud.c MAXIMUM_SPRITES
+                print(f"warning: {self.map_name}: no sprite number left for the reticles of split screen")
+                break
+            number, img, _, _ = self.numbers_of[tag][index]
+            self.art[self.count] = ("split", number)
+            for name, full_width, squeezed, _ in SETS:
+                across = (1.0 if full_width else 0.5) * (0.375 if squeezed else 0.5)
+                sheet = Image.new("RGBA", (round(img.width * across), img.height // 4), (255, 255, 255, 0))
+                png = out / f"{self.count}{name}.png"
+                self.save(hud_reticles.draw(sheet, cells, full_width, squeezed, True), png, "IA8")
+                self.names[name].append(share_file(png.with_suffix(".sprite"), self.out_dir / "hud", ".sprite"))
+            self.count += 1
+        if self.count > first:
+            self.write_lists()
 
     def append_markers(self, tag, out, bf, size):
         """the teammates' markers' images as the last sprites of the lists,
@@ -561,7 +599,7 @@ class HudExporter:
             number = self.count
             if not self.custom or halo_image(img):
                 self.art[number] = ("shape", ())
-            self.write(img, out, False, marker=True, art=self.art.get(number))
+            self.write(img, out, False, marker=True)
             self.sprite_of[pointer + i * size] = number
             self.count += 1
             made += 1
@@ -594,17 +632,29 @@ class HudExporter:
             # where the counter's digits are set by hand Halo's units from
             # one to the next, n64_hud_digit_pitch, else 0. A list without it
             # is of averaged images alone, as all were before these sets)
-            first = f"#{self.bytes.get(name, 0)}\n" if full_width else \
-                f"#{hud_raster.DIGIT_PITCH[squeezed] if self.digits_set else 0}\n" if again else ""
+            pitch = hud_raster.DIGIT_PITCH[squeezed] if self.digits_set and again else 0
+            first = f"#{self.bytes.get(name, 0) if full_width else pitch}\n"
             if again and not full_width:
                 # (before the "#" line: the last of them is the pitch to a
                 # program without n64_hud_place)
                 first = hud_panels.lines(self.parts, 0.375 if squeezed else 0.5,
                                          lambda image: self.numbers_of[image[0]][image[1]][0]) + first
-            marks = ("+" if not again else "*" if k in self.meters else self.art[k][1] if self.art.get(k, " ")[0] == "slots" else
-                     "" if k in self.art else "+" for k in range(self.count))
+            marks = (self.mark(k, again) for k in range(self.count))
             (hud_dir / f"{self.map_name}{name}.list").write_text(
                 first + "".join(f"{n}{mark}\n" for n, mark in zip(self.names[name], marks)), newline="\n")
+
+    def mark(self, number, again):
+        """what follows a sprite's name in a set's list (n64_hud.c read_list)"""
+        art = self.art_in(number, again)
+        if art is None:
+            return "+"
+        return "*" if number in self.meters else art[1] if art[0] == "slots" else f"/{art[1]}" if art[0] == "split" else ""
+
+    def art_in(self, number, again):
+        """how a sprite is drawn again in a set (redrawn), or None: averaged. The set of averaged images has the
+        reticles' cells too: the map's rectangles are the cells"""
+        art = self.art.get(number)
+        return art if again or art and art[0] in ("reticles", "split") else None
 
     def redrawn(self, tag, index, img, scales):
         """how an image is drawn again at its sprites' own pixels
@@ -616,6 +666,9 @@ class HudExporter:
         averaged line whole and opaque, the arrows at the horizon closed"""
         if (tag.index, index) in self.glyphs:
             return ("glyph", *self.glyphs[tag.index, index])
+        if (tag.index, index) in self.reticles:
+            cells, others = self.reticles[tag.index, index]
+            return "reticles", cells, tuple(hud_raster.whole(self.rectangles(tag, index, img), *img.size)) if others else None
         if self.custom and not halo_image(img) or any(min(scale) < 0.75 for scale in scales) or \
                 tag.name.endswith(ANGLE_TICKS):
             return None
@@ -921,10 +974,10 @@ class HudExporter:
             (self.out_dir / "hud" / f"{self.map_name}{name}.subs").write_text("".join(text), newline="\n")
         return len(lines)
 
-    def write(self, img, out, meter, additive=False, marker=False, art=None, lines=False):
+    def write(self, img, out, meter, additive=False, marker=False, lines=False):
         """an image's sprite in each set (SETS), its number self.count"""
         for name, full_width, squeezed, again in SETS:
-            sprite = self.prepare(img, meter, full_width, additive, squeezed, art if again else None, lines)
+            sprite = self.prepare(img, meter, full_width, additive, squeezed, self.art_in(self.count, again), lines)
             fmt = self.format(sprite, meter)
             if marker:
                 # (IA8 only for the green image, which the program tints green;
@@ -938,7 +991,7 @@ class HudExporter:
     def draw(self, number, img, meter, full_width=False, squeezed=False, again=True):
         """a sprite's image as write made it"""
         return self.prepare(img, meter, full_width, number in self.additive, squeezed,
-                            self.art.get(number) if again else None, number in self.lines)
+                            self.art_in(number, again), number in self.lines)
 
     def prepare(self, img, meter, full_width=False, additive=False, squeezed=False, art=None, lines=False):
         """a sprite's image: averaged (halve; WIDESCREEN's the same; lines: a
@@ -972,6 +1025,11 @@ class HudExporter:
                 return hud_panels.glyph("times", across, size) if squeezed else \
                     hud_panels.times_apart(self.prepare(art[2], False, art=("shape", ())))
             art = ("shape", ())
+        if art[0] == "reticles":
+            # (what else the image has -- the zoom labels -- as before)
+            sheet = Image.new("RGBA", (round(img.width * across), img.height // 2), (255, 255, 255, 0)) \
+                if art[2] is None else self.prepare(img, False, full_width, squeezed=squeezed, art=("shape", art[2]))
+            return hud_reticles.draw(sheet, art[1], full_width, squeezed)
         kept = None
         if self.cache:
             key = repr((hud_raster.VERSION, img.size, across, art)).encode() + img.tobytes()

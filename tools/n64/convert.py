@@ -279,6 +279,9 @@ class N64Policy(Policy):
         return None
 
     def override_bytes(self, tag, struct_name, field_name, address):
+        # the reticles' sprite rectangles (tools/n64/hud_reticles.py)
+        if self.hud is not None and (address, field_name) in self.hud.changed:
+            return self.hud.changed[address, field_name]
         if struct_name == "Flag" and field_name in ("width", "height", "cell width", "cell height",
                                                     "trailing edge shape offset"):
             if address not in self.coarse_flags()[0]:
@@ -444,7 +447,8 @@ class CampaignPolicy(N64Policy):
         from .campaign import PLACEMENT_STRUCTS
         if struct_name in PLACEMENT_STRUCTS and field_name == "position" and address in self.placements.moved:
             return struct.pack(">3f", *self.placements.moved[address])
-        return None
+        # the reticles' sprite rectangles (tools/n64/hud_reticles.py)
+        return self.hud.changed.get((address, field_name)) if self.hud is not None else None
 
     def replace_block(self, tag, path, count, pointer):
         from .collision import BLOCK_NAMES, compact_block_from_map
