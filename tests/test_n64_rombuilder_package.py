@@ -1,5 +1,4 @@
 """Package recipe smoke tests; PyInstaller and all native binaries are stubbed."""
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -18,12 +17,11 @@ class PackageTests(unittest.TestCase):
         self.tools = self.root / "n64tools"
         self.elf = self.root / "elf"
         self.invader = self.root / "invader"
-        self.pc_tools = self.root / "pctools"
+        self.ce_tools = self.root / "cetools"
         self.pc_elf = self.root / "pcelf"
-        self.notices = self.root / "pcnotices"
         self.output = self.root / "output"
-        for folder in [self.tools, self.elf / "campaign", self.pc_tools, self.pc_elf, self.notices,
-                       self.repo / "tools" / "n64", self.repo / "assets" / "paintball",
+        for folder in [self.tools, self.elf / "campaign", self.ce_tools, self.pc_elf,
+                       self.repo / "tools" / "n64" / "invader_lite", self.repo / "assets" / "paintball",
                        self.repo / "assets" / "hud64", self.repo / "assets" / "gametype",
                        self.repo / "port" / "n64", self.invader / "src" / "tag" / "hek" / "definition",
                        self.invader / "include" / "invader" / "hek", self.invader / "src" / "bitmap" / "p8"]:
@@ -33,10 +31,9 @@ class PackageTests(unittest.TestCase):
         for folder in [self.elf, self.elf / "campaign", self.pc_elf]:
             for name in ["halo.elf.stripped", "halo.elf.sym"]:
                 (folder / name).write_bytes(b"program fixture")
-        for name in package.PC_TOOLS:
-            (self.pc_tools / (name + ".exe")).write_bytes(b"never executed PC fixture")
-        (self.pc_tools / "dependency.dll").write_bytes(b"supplied dependency fixture")
-        (self.notices / "LICENSE.txt").write_text("matching supplied tool licence fixture")
+        for name in package.CE_TOOLS:
+            (self.ce_tools / (name + ".exe")).write_bytes(b"never executed conversion fixture")
+        (self.repo / "tools" / "n64" / "invader_lite" / "NOTICE").write_text("the conversion tools' licences")
         (self.repo / "tools" / "n64" / "rombuilder_main.py").write_text("# entry point")
         (self.repo / "assets" / "paintball" / "paint-splatter-original.png").write_bytes(b"original art fixture")
         # (HUD STYLE 64's textures, which the package carries: assets/hud64)
@@ -100,7 +97,7 @@ class PackageTests(unittest.TestCase):
         self.run_package()
         self.assertIn("elf/multiplayer/halo.elf.stripped", self.payload)
         self.assertIn("elf/campaign/halo.elf.stripped", self.payload)
-        self.assertFalse(any(k.startswith("pc-tools/") or "pc-expansion" in k for k in self.payload))
+        self.assertFalse(any(k.startswith("ce-tools/") or "pc-expansion" in k for k in self.payload))
         self.assertIn("art/paint-splatter-original.png", self.payload)
         self.assertIn("art/gametype/screen-cheat.png", self.payload)
         # (the programs' version, which the ROM builder on macOS and Linux checks)
@@ -137,24 +134,23 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(self.payload, {})
             (self.tools / "away").rename(self.tools / name)
 
-    def test_optional_pc_payload_is_distinct_hashed_and_notice_bound(self):
-        self.run_package(["--pc-expansion-elf", str(self.pc_elf), "--pc-tools", str(self.pc_tools),
-                          "--pc-tool-notices", str(self.notices)])
+    def test_pc_payload_has_its_program_and_the_tools_custom_edition_maps_use(self):
+        self.run_package(["--pc-expansion-elf", str(self.pc_elf), "--ce-tools", str(self.ce_tools)])
         self.assertIn("elf/pc-expansion/halo.elf.stripped", self.payload)
         self.assertIn("bin/mkasset.exe", self.payload)
         self.assertIn("compress_map", package.CONVERTERS)
         self.assertIn("fx_pool", package.CONVERTERS)
-        manifest = json.loads(self.payload["pc-tools.json"])
-        self.assertEqual(len(manifest), len(package.PC_TOOLS) + 1)
-        self.assertTrue(all(len(item["sha256"]) == 64 for item in manifest))
-        self.assertTrue((self.output / package.NAME / "pc-tools" / "LICENSE.txt").is_file())
+        self.assertEqual({k for k in self.payload if k.startswith("ce-tools/")}, {f"ce-tools/{n}.exe" for n in package.CE_TOOLS})
+        self.assertFalse(any(k.startswith("elf/custom/") for k in self.payload))
+        notices = self.output / package.NAME
+        self.assertEqual((notices / "custom-edition-tools-NOTICE.txt").read_text(), "the conversion tools' licences")
+        self.assertIn("PC Expansion", (notices / "README.txt").read_text())
         self.assertFalse(any(k.endswith(".map") for k in self.payload))
 
     def test_pc_package_missing_mkasset_fails_before_pyinstaller(self):
         (self.tools / "mkasset.exe").unlink()
         with self.assertRaises(SystemExit) as context:
-            self.run_package(["--pc-expansion-elf", str(self.pc_elf), "--pc-tools", str(self.pc_tools),
-                              "--pc-tool-notices", str(self.notices)])
+            self.run_package(["--pc-expansion-elf", str(self.pc_elf), "--ce-tools", str(self.ce_tools)])
         self.assertEqual(context.exception.code, 2)
         self.assertEqual(self.payload, {})
 
@@ -180,10 +176,14 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(self.payload, {})
 
     def test_incomplete_pc_package_rejected_before_execution(self):
-        with self.assertRaises(SystemExit) as context:
-            self.run_package(["--pc-tools", str(self.pc_tools)])
-        self.assertEqual(context.exception.code, 2)
-        self.assertEqual(self.payload, {})
+        incomplete = [["--ce-tools", str(self.ce_tools)], ["--pc-expansion-elf", str(self.pc_elf)],
+                      ["--pc-expansion-elf", str(self.root), "--ce-tools", str(self.ce_tools)],
+                      ["--pc-expansion-elf", str(self.pc_elf), "--ce-tools", str(self.tools)]]
+        for options in incomplete:
+            with self.subTest(options), self.assertRaises(SystemExit) as context:
+                self.run_package(options)
+            self.assertEqual(context.exception.code, 2)
+            self.assertEqual(self.payload, {})
 
 
 if __name__ == "__main__":

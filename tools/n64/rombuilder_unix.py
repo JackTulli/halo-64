@@ -6,14 +6,16 @@ player; the tools beside them are Windows programs. This takes the zip's
 programs, Invader's tag definitions, art and port.json, builds the tools
 the ROM builder runs from their sources -- libdragon's mksprite,
 audioconv64, mkdfs, n64tool, ed64romconfig and mkasset at LIBDRAGON_COMMIT
-with LIBDRAGON_PATCHES, and for Custom Edition maps invader-lite and
-ogg2wav at INVADER_COMMIT (tools/n64/invader_lite/build.sh, Linux only),
+with LIBDRAGON_PATCHES, and for the PC maps and Custom Edition maps
+invader-lite and ogg2wav at INVADER_COMMIT (tools/n64/invader_lite/build.sh),
 all with TOOL_FLAGS -- and runs tools/n64/rombuilder.py with that payload
 (HALO64_PAYLOAD):
 
     python3 -m tools.n64.rombuilder_unix --release <Halo64RomBuilder.zip>
         <disc image or maps folder> -o <folder>
-        [--multiplayer] [--campaign] [--custom-edition <CE map or .zip>...]
+        [--multiplayer] [--campaign]
+        [--pc-expansion --pc-source <Halo PC's maps folder or .iso>]
+        [--custom-edition <CE map or .zip>...]
         [--ce-tools <folder>] [--jobs N] [--font <Halo.ttf>] [--tools <folder>]
 
 --release also takes the zip's folder, unpacked. The release must be of
@@ -93,10 +95,13 @@ VENV = "python3 -m venv ~/halo-64-venv && ~/halo-64-venv/bin/pip install pillow,
        "~/halo-64-venv/bin/python3"
 INSTALL_HINTS = {
     "darwin": f"xcode-select --install gives git, make and the C and C++ compilers; Python 3.12 or later with "
-              f"Pillow (python.org or Homebrew), for example {VENV}",
-    "linux": "on Debian or Ubuntu: sudo apt install build-essential git python3-pil, and for Custom Edition maps "
+              f"Pillow (python.org or Homebrew), for example {VENV}; for PC and Custom Edition maps, cmake and ninja: "
+              "~/halo-64-venv/bin/pip install cmake ninja",
+    "linux": "on Debian or Ubuntu: sudo apt install build-essential git python3-pil, and for PC and Custom Edition maps "
              "cmake ninja-build zlib1g-dev libsamplerate0-dev",
 }
+# the cartridges made here (the online one's kit is for Windows)
+UNIX_CARTRIDGES = ("multiplayer", "campaign", "pc_expansion", "custom")
 
 
 class Stopped(Exception):
@@ -107,29 +112,27 @@ class Stopped(Exception):
         self.number = number
 
 
-def chosen_cartridges(multiplayer=False, campaign=False, custom=False):
+def chosen_cartridges(multiplayer=False, campaign=False, custom=False, pc_expansion=False):
     """the cartridges as tools/n64/rombuilder.py chooses them: the ones asked
     for, else multiplayer and the campaign"""
-    chosen = [name for name, wanted in (("multiplayer", multiplayer), ("campaign", campaign)) if wanted]
-    if custom:
-        chosen.append("custom")
-    return chosen or ["multiplayer", "campaign"]
+    wanted = dict(zip(UNIX_CARTRIDGES, (multiplayer, campaign, pc_expansion, custom)))
+    return [name for name in UNIX_CARTRIDGES if wanted[name]] or ["multiplayer", "campaign"]
 
 
-def builds_ce_tools(cartridges, ce_tools, system=None):
-    """True if invader-lite is built here: Custom Edition maps without a
-    --ce-tools folder. Its build (tools/n64/invader_lite/build.sh) is for
-    Linux"""
-    if "custom" not in cartridges or ce_tools:
-        return False
-    if not (system or sys.platform).startswith("linux"):
-        raise BuildError("Custom Edition maps need invader-lite, and tools/n64/invader_lite/build.sh builds it on "
-                         "Linux only: build the Custom Edition cartridge on Linux, or name a folder of Invader's "
-                         "tools and ogg2wav (or ffmpeg) built for this system with --ce-tools")
-    return True
+def builds_ce_tools(cartridges, ce_tools):
+    """True if invader-lite is built here: PC or Custom Edition maps without a
+    --ce-tools folder"""
+    return not ce_tools and bool({"pc_expansion", "custom"} & set(cartridges))
 
 
 # ---------- what the machine needs
+
+def tool_path():
+    """PATH, then this Python's own folder: where a venv has cmake and ninja
+    (pip install cmake ninja), also when it is not activated"""
+    return os.pathsep.join([os.environ.get("PATH", os.defpath), str(Path(sys.executable).parent)])
+
+
 
 def developer_tools_missing():
     """macOS: True without the command line developer tools (/usr/bin/git,
@@ -162,7 +165,7 @@ def missing_prerequisites(ce_tools_built, system=None):
         commands += [("cmake", "cmake"), ("ninja", "ninja"), ("bash", "bash")]
     for command, what in commands:
         words = shlex.split(command)
-        if not words or not shutil.which(words[0]):
+        if not words or not shutil.which(words[0], path=tool_path()):
             missing.append(what)
     return missing
 
@@ -356,7 +359,7 @@ def compile_jobs(limit=None):
 def tool_environment(jobs):
     """the environment the tools are built in: TOOL_FLAGS added to CFLAGS and
     CXXFLAGS (libdragon's tools/Makefile and CMake add theirs to these)"""
-    env = dict(os.environ, JOBS=str(jobs))
+    env = dict(os.environ, JOBS=str(jobs), PATH=tool_path())
     for name in ("CFLAGS", "CXXFLAGS"):
         env[name] = f"{env.get(name, '')} {TOOL_FLAGS}".strip()
     return env
@@ -471,7 +474,7 @@ def build_libdragon_tools(folder, work, jobs):
 def build_ce_tools(folder, work, jobs):
     """invader-lite and ogg2wav (tools/n64/invader_lite/build.sh) in folder,
     built at INVADER_COMMIT with TOOL_FLAGS"""
-    from .ce_prepare import INVADER_TOOLS
+    from .invader_tools import INVADER_TOOLS
     names = [f"invader-{name}" for name in INVADER_TOOLS] + ["ogg2wav"]
     wanted = invader_stamp()
     if tools_ready(folder, wanted, names):
@@ -482,7 +485,8 @@ def build_ce_tools(folder, work, jobs):
     source, log = work / "invader", work / "invader-lite.log"
     fetch(INVADER_URL, INVADER_COMMIT, source, log)
     build = work / "invader-lite"
-    run(["bash", REPO / INVADER_LITE / "build.sh", source, build, "linux"], log, "building invader-lite",
+    run(["bash", REPO / INVADER_LITE / "build.sh", source, build, "macos" if sys.platform == "darwin" else "linux"], log,
+        "building invader-lite",
         env=tool_environment(jobs))
     for path in (build / "dist").iterdir():
         shutil.copy2(path, folder / path.name)
@@ -497,6 +501,10 @@ def rombuilder_command(args, work):
     command = [sys.executable, "-m", "tools.n64.rombuilder", str(args.source.resolve()),
                "-o", str(args.output.resolve()), "--work", str(work)]
     command += [f"--{name}" for name in ("multiplayer", "campaign") if getattr(args, name)]
+    if args.pc_expansion:
+        command.append("--pc-expansion")
+    if args.pc_source:
+        command += ["--pc-source", str(args.pc_source.resolve())]
     if args.custom_edition:
         command += ["--custom-edition", *[str(path.resolve()) for path in args.custom_edition]]
     if args.ce_tools:
@@ -535,7 +543,7 @@ def remove_work(work):
 
 
 def build(args):
-    cartridges = chosen_cartridges(args.multiplayer, args.campaign, bool(args.custom_edition))
+    cartridges = chosen_cartridges(args.multiplayer, args.campaign, bool(args.custom_edition), args.pc_expansion)
     ce_tools_built = builds_ce_tools(cartridges, args.ce_tools)
     missing = missing_prerequisites(ce_tools_built)
     if missing:
@@ -546,6 +554,10 @@ def build(args):
                          "its folder)")
     if not args.source.exists():
         raise BuildError(f"no disc image or maps folder at {args.source}")
+    if args.pc_expansion and not args.pc_source:
+        raise BuildError("the PC Expansion cartridge needs your Halo PC maps too: --pc-source <maps folder or .iso>")
+    if args.pc_source and not args.pc_source.exists():
+        raise BuildError(f"no Halo PC maps folder or disc image at {args.pc_source}")
     if args.tools and args.tools.exists() and not args.tools.is_dir():
         raise BuildError(f"--tools {args.tools} is a file: name a folder")
     jobs = compile_jobs()
@@ -589,11 +601,16 @@ def main():
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--multiplayer", action="store_true")
     parser.add_argument("--campaign", action="store_true")
+    parser.add_argument("--pc-expansion", action="store_true",
+                        help="a cartridge of Halo PC's six maps and as many of the Xbox maps as fit beside them")
+    parser.add_argument("--pc-source", type=Path,
+                        help="your Halo PC: the installed game's maps folder, or a disc image with loose maps (also for "
+                        "the Custom Edition cartridge's shared pictures that no Xbox map has)")
     parser.add_argument("--custom-edition", type=Path, nargs="+", metavar="MAP",
                         help="a cartridge of these Halo Custom Edition maps (.map, or .zip files of them)")
     parser.add_argument("--ce-tools", type=Path,
-                        help="Invader's tools and ogg2wav for the Custom Edition maps (default: invader-lite, "
-                        "built here; Linux)")
+                        help="Invader's tools and ogg2wav for the PC maps and the Custom Edition maps (default: "
+                        "invader-lite, built here)")
     parser.add_argument("--jobs", type=int, help="conversions at a time")
     parser.add_argument("--font", type=Path)
     parser.add_argument("--tools", type=Path,

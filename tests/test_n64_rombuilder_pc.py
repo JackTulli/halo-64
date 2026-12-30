@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 import weakref
 
+from tools.n64 import invader_tools
 from tools.n64 import rombuilder as rb
 from tools.n64.pc_input import PC_MAPS
 
@@ -96,6 +97,8 @@ class BuilderTests(unittest.TestCase):
         self.elf.write_bytes(b"code")
         self.tools = self.root / "trusted-tools"
         self.tools.mkdir()
+        for name in [*("invader-" + tool for tool in invader_tools.INVADER_TOOLS), "ogg2wav"]:
+            (self.tools / (name + invader_tools.SUFFIXES[0])).write_bytes(b"trusted tool fixture, never executed")
         self.mkasset = self.root / "mkasset.exe"
         self.mkasset.write_bytes(b"trusted tool fixture, never executed")
         self.addCleanup(patch.stopall)
@@ -117,7 +120,7 @@ class BuilderTests(unittest.TestCase):
 
     def test_vanilla_default_sources_have_no_pc_requirement_or_flags(self):
         builder = self.builder(["multiplayer", "campaign"], pc_source=self.root / "missing")
-        with patch("tools.n64.pc_prepare.validate_tools", side_effect=AssertionError("PC was touched")):
+        with patch("tools.n64.invader_tools.find_tools", side_effect=AssertionError("PC was touched")):
             outputs = builder.run()
         self.assertEqual([p.name for p in outputs], ["halo-n64.z64", "halo-campaign.z64"])
         conversions = [a for m, a in builder.calls if m == "convert"]
@@ -134,9 +137,8 @@ class BuilderTests(unittest.TestCase):
                 self.assertEqual(Path(args[-1]).name, "filesystem")
 
     def test_pc_separate_19_map_pipeline_explicit_sources_and_ui(self):
-        builder = self.builder(["pc_expansion"], pc_source=self.pc, pc_tools=self.tools)
-        with patch("tools.n64.pc_prepare.validate_tools", return_value=self.tools):
-            outputs = builder.run()
+        builder = self.builder(["pc_expansion"], pc_source=self.pc, ce_tools=self.tools)
+        outputs = builder.run()
         self.assertEqual([p.name for p in outputs], ["halo-pc-expansion.z64"])
         # (the PC maps' preparation takes the Xbox HUD images from the staged Xbox maps)
         preparation = next(a for m, a in builder.calls if m == "pc_prepare")
@@ -178,14 +180,97 @@ class BuilderTests(unittest.TestCase):
         self.assertFalse(builder.input_stage.exists())
 
     def test_combined_selection_keeps_main_and_campaign_pc_free(self):
-        builder = self.builder(["multiplayer", "campaign", "pc_expansion"], pc_source=self.pc, pc_tools=self.tools)
-        with patch("tools.n64.pc_prepare.validate_tools", return_value=self.tools):
-            outputs = builder.run()
+        builder = self.builder(["multiplayer", "campaign", "pc_expansion"], pc_source=self.pc, ce_tools=self.tools)
+        outputs = builder.run()
         self.assertEqual(len(outputs), 3)
         args = [a for m, a in builder.calls if m == "convert"]
         self.assertEqual(sum("--pc-expansion" in a for a in args), 19)
         self.assertEqual(sum("--campaign" in a for a in args), 1)
         self.assertEqual(sum("--pc-expansion" not in a and "--campaign" not in a for a in args), 13)
+
+    def test_the_pc_maps_xbox_maps_only_the_ones_it_needs(self):
+        """its own Xbox maps, and the ones that Firefight, the menu and the PC maps' HUD images come from"""
+        from tools.n64.pc_prepare import XBOX_HUD_SOURCE
+        config = dict(CONFIG, pc_expansion={"maps": ["stock3", *PC_MAPS], "title": "T"})
+        with patch.object(rb, "port_config", return_value=config):
+            builder = self.builder(["pc_expansion"], pc_source=self.pc, ce_tools=self.tools)
+            self.assertEqual(set(builder.needed_maps()), {"stock3", XBOX_HUD_SOURCE, "ui", "a30"})
+            builder.run()
+        self.assertEqual([Path(a[0]).stem for m, a in builder.calls if m == "convert"].count("stock3"), 1)
+        self.assertEqual(len([a for m, a in builder.calls if m == "convert"]), 7)
+
+    def too_large(self, builder, fits):
+        """a ROM is over 64 MB with more than that many maps"""
+        original_worker, original_tool, count = builder.run_worker, builder.run_tool, []
+        def run_worker(text, module, arguments):
+            original_worker(text, module, arguments)
+            if module == "convert":
+                name = Path(arguments[0]).stem
+                tree = Path(arguments[arguments.index("--filesystem") + 1])
+                for file in (f"maps/{name}.map", f"levels/{name}.lvl", f"levels/{name}-low.lvl", f"fx/{name}.fx", "shared/all.sprite"):
+                    (tree / file).parent.mkdir(parents=True, exist_ok=True)
+                    (tree / file).write_bytes(b"content")
+            elif module == "soundbank":
+                count[:] = [len(arguments[2:])]
+        def run_tool(text, command):
+            original_tool(text, command)
+            if "--output" in command and count[0] > fits:
+                with Path(command[command.index("--output") + 1]).open("r+b") as stream:
+                    stream.truncate(rb.MAX_ROM_BYTES + 1)
+        builder.run_worker, builder.run_tool = run_worker, run_tool
+
+    def test_a_pc_rom_over_64_mb_goes_without_its_last_xbox_maps(self):
+        kept = {}
+        builder = self.builder(["pc_expansion"], pc_source=self.pc, ce_tools=self.tools)
+        self.too_large(builder, 17)
+        original_tool, fractions = builder.run_tool, []
+        builder.report = lambda fraction, step: fractions.append(fraction)
+        def run_tool(text, command):
+            if command[0] == "mkdfs":
+                tree = Path(command[-1]).with_name("filesystem")
+                kept[Path(command[-1]).name] = {p.relative_to(tree).as_posix() for p in tree.rglob("*") if p.is_file()}
+            original_tool(text, command)
+        builder.run_tool = run_tool
+        output, = builder.run()
+        self.assertTrue(output.is_file())
+        self.assertEqual(sorted(kept), ["packed-filesystem-17", "packed-filesystem-18", "packed-filesystem-19"])
+        gone = {f for name in ("stock11", "stock10") for f in
+                (f"maps/{name}.map", f"levels/{name}.lvl", f"levels/{name}-low.lvl", f"fx/{name}.fx")}
+        self.assertEqual(kept["packed-filesystem-19"] - kept["packed-filesystem-17"], gone)
+        self.assertIn("maps/stock1.map", kept["packed-filesystem-17"])  # (not stock11's or stock10's)
+        self.assertIn("shared/all.sprite", kept["packed-filesystem-17"])
+        # (every step that reads the choice of maps gets the smaller one, and no map is converted again)
+        left = BASE[:-2] + list(PC_MAPS)
+        for module, start in (("soundbank", 2), ("prune", 1)):
+            last = [a for m, a in builder.calls if m == module][-1]
+            self.assertEqual([n for n in last[start:] if n != "ui"], left)
+        self.assertEqual(sum(m == "convert" for m, _ in builder.calls), 19)
+        self.assertEqual(sum(m == "music" for m, _ in builder.calls), 1)
+        self.assertEqual([note.split(":")[1].split(" did")[0].strip() for note in builder.notes if "did not fit" in note],
+                         ["Stock11", "Stock10"])
+        self.assertLessEqual(max(fractions), 1.0)
+        self.assertEqual(list(builder.output.glob("*.tmp")), [])
+
+    def test_a_pc_rom_keeps_the_pc_maps_and_one_xbox_map(self):
+        builder = self.builder(["pc_expansion"], pc_source=self.pc, ce_tools=self.tools)
+        self.too_large(builder, 0)
+        with self.assertRaisesRegex(rb.BuildError, "maximum ROM size is 64 MiB"):
+            builder.run()
+        last = [a for m, a in builder.calls if m == "soundbank"][-1]
+        self.assertEqual(last[2:], [BASE[0], *PC_MAPS])
+        self.assertEqual(list(builder.output.glob("*.z64")), [])
+
+    def test_map_names_for_players(self):
+        self.assertEqual([rb.map_title(n) for n in ("beavercreek", "hangemhigh", "sidewinder")],
+                         ["Battle Creek", "Hang 'Em High", "Sidewinder"])
+
+    def test_pc_missing_tools_fail_before_conversion(self):
+        for tools in (None, self.root / "nowhere", self.root / "empty"):
+            (self.root / "empty").mkdir(exist_ok=True)
+            builder = self.builder(["pc_expansion"], pc_source=self.pc, ce_tools=tools)
+            with patch.object(rb, "ce_tools_folder", return_value=None), self.assertRaisesRegex(rb.BuildError, "PC maps"):
+                builder.run()
+            self.assertEqual(builder.calls, [])
 
     def test_pc_missing_source_fails_before_conversion(self):
         builder = self.builder(["pc_expansion"])
@@ -315,7 +400,7 @@ class BuilderTests(unittest.TestCase):
 
     def test_pc_missing_mkasset_fails_before_conversion(self):
         self.mkasset.unlink()
-        builder = self.builder(["pc_expansion"], pc_source=self.pc, pc_tools=self.tools)
+        builder = self.builder(["pc_expansion"], pc_source=self.pc, ce_tools=self.tools)
         with self.assertRaisesRegex(rb.BuildError, "mkasset"):
             builder.run()
         self.assertEqual(builder.calls, [])
@@ -338,12 +423,12 @@ class BuilderTests(unittest.TestCase):
         cache(self.xbox / "bloodgulch.map", 5)
         cache(self.pc / "timberland.map", 5)
         with self.assertRaisesRegex(rb.BuildError, "Xbox cache version 5"):
-            self.builder(["pc_expansion"], pc_source=self.pc, pc_tools=self.tools).run()
+            self.builder(["pc_expansion"], pc_source=self.pc, ce_tools=self.tools).run()
 
     def test_missing_pc_ui_fails_before_conversion(self):
         (self.pc / "ui.map").unlink()
         with self.assertRaises(rb.BuildError):
-            self.builder(["pc_expansion"], pc_source=self.pc, pc_tools=self.tools).run()
+            self.builder(["pc_expansion"], pc_source=self.pc, ce_tools=self.tools).run()
 
     def test_same_sized_changed_xbox_input_is_fresh(self):
         source = rb.MapSource(self.xbox)
@@ -470,7 +555,7 @@ class BuilderTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_package_without_pc_tools_greys_out_the_pc_cartridge(self):
+    def test_package_without_the_tools_or_program_greys_out_the_pc_cartridge(self):
         import tkinter as tk
         from tools.n64 import rombuilder_gui as gui
         payload = self.root / "payload-without-pc"
@@ -480,15 +565,15 @@ class BuilderTests(unittest.TestCase):
         try:
             with patch.object(gui, "load_settings", return_value={"pc_expansion": True}), \
                     patch.object(gui, "payload_root", return_value=payload):
-                self.assertFalse(gui.pc_expansion_included())
+                self.assertFalse(gui.included("pc-expansion", tools=True))
                 app = gui.App(root)
                 root.update_idletasks()
                 self.assertFalse(app.choice["pc_expansion"].get())
                 self.assertEqual(app.pc_panel.winfo_manager(), "")
-            (payload / "pc-tools").mkdir()
-            (payload / "elf" / "pc-expansion").mkdir()
-            with patch.object(gui, "payload_root", return_value=payload):
-                self.assertTrue(gui.pc_expansion_included())
+            for folder, there in ((payload / "ce-tools", False), (payload / "elf" / "pc-expansion", True)):
+                folder.mkdir()
+                with patch.object(gui, "payload_root", return_value=payload):
+                    self.assertEqual(gui.included("pc-expansion", tools=True), there)
         finally:
             root.destroy()
 
@@ -499,9 +584,9 @@ class BuilderTests(unittest.TestCase):
         app.cancel = threading.Event()
         with patch.object(gui, "RomBuilder") as cls:
             cls.return_value.run.return_value = []
-            app.run_build("xbox", "out", ["pc_expansion"], "pc", "trusted")
+            app.run_build("xbox", "out", ["pc_expansion"], "pc", [], "trusted")
             self.assertEqual(cls.call_args.kwargs["pc_source"], "pc")
-            self.assertEqual(cls.call_args.kwargs["pc_tools"], "trusted")
+            self.assertEqual(cls.call_args.kwargs["ce_tools"], "trusted")
 
 
 if __name__ == "__main__":

@@ -3,9 +3,8 @@ Windows Python that has pillow, tkinterdnd2, sv-ttk and pyinstaller:
 
     python tools/n64/package_rombuilder.py --tools <folder> --out <folder>
         [--elf build/n64] [--invader ~/n64/invader]
-        [--pc-expansion-elf build/n64/pc-expansion --pc-tools <trusted tools>
-         --pc-tool-notices <matching licence/source-offer files>]
-        [--custom-elf build/n64/custom --ce-tools <invader-lite and ogg2wav for Windows>]
+        [--ce-tools <invader-lite and ogg2wav for Windows>
+         [--custom-elf build/n64/custom] [--pc-expansion-elf build/n64/pc-expansion]]
         [--online-kit <halo64-link's link/sc64/make-kit.sh --template folder>]
         [--sight-tables <folder of the levels' sight tables>]
         [--allow-test-flags]
@@ -20,10 +19,11 @@ folder).
 convert.py then puts onto the cartridge. They are numbers made from the game's
 maps, so nothing of them goes in without the option.
 
-The Custom Edition cartridge (--custom-elf, --ce-tools, together): its
-program (ninja target custom) and the tools that make Custom Edition maps
-Xbox maps, built by tools/n64/invader_lite/build.sh for Windows; their
-notices come from tools/n64/invader_lite.
+The Custom Edition cartridge (--custom-elf) and the PC Expansion one
+(--pc-expansion-elf): their programs (ninja targets custom and pc-expansion)
+and, for both, the tools that make such maps Xbox maps (--ce-tools), built by
+tools/n64/invader_lite/build.sh for Windows; their notices come from
+tools/n64/invader_lite.
 
 What goes in, beside Python and the converters (tools/n64): the payload --
 libdragon's tools for Windows (tools/n64/build_windows_tools.sh), each
@@ -51,6 +51,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO))
+from tools.n64.invader_tools import INVADER_TOOLS  # noqa: E402
 from tools.n64.rombuilder import BuildError, check_module_files, elf_symbols  # noqa: E402
 from tools.n64.version import VERSION  # noqa: E402
 NAME = "Halo64RomBuilder"
@@ -60,9 +61,8 @@ TOOLS = ("mksprite", "audioconv64", "mkdfs", "n64tool", "ed64romconfig", "mkasse
 OWN_TOOLS = ("horizon",)
 CONVERTERS = ("convert", "ui", "music", "soundbank", "prune", "pc_prepare", "pc_thumbnails", "paint_masks", "decal_bank",
               "compress_map", "fx_pool", "ce_prepare", "animation_decompress")
-PC_TOOLS = tuple("invader-" + name for name in ("extract", "convert", "refactor", "bludgeon", "edit", "sound", "build")) + ("ffmpeg",)
-# the Custom Edition maps' tools (tools/n64/ce_prepare.py)
-CE_TOOLS = tuple("invader-" + name for name in ("extract", "convert", "refactor", "bludgeon", "edit", "sound", "build")) + ("ogg2wav",)
+# what makes Custom Edition's and Halo PC's maps Xbox maps (tools/n64/invader_tools.py)
+CE_TOOLS = tuple("invader-" + name for name in INVADER_TOOLS) + ("ogg2wav",)
 
 NOTICES = """Halo 64 ROM Builder
 ===================
@@ -126,9 +126,8 @@ def main():
     parser.add_argument("--tools", type=Path, required=True, help="libdragon's tools for Windows (.exe)")
     parser.add_argument("--elf", type=Path, default=REPO / "build" / "n64", help="the N64 build folder")
     parser.add_argument("--invader", type=Path, default=Path.home() / "n64" / "invader")
-    parser.add_argument("--pc-expansion-elf", type=Path, help="optional distinct PC expansion program folder")
-    parser.add_argument("--pc-tools", type=Path, help="trusted Windows Invader + FFmpeg executables and required DLLs")
-    parser.add_argument("--pc-tool-notices", type=Path, help="licence/source-offer notices matching your supplied PC tool builds")
+    parser.add_argument("--pc-expansion-elf", type=Path,
+                        help="the PC Expansion cartridge's program folder (build/n64/pc-expansion)")
     parser.add_argument("--custom-elf", type=Path, help="the Custom Edition cartridge's program folder (build/n64/custom)")
     parser.add_argument("--ce-tools", type=Path, help="invader-lite's Windows tools and ogg2wav.exe (tools/n64/invader_lite)")
     parser.add_argument("--online-kit", type=Path,
@@ -150,15 +149,17 @@ def main():
     sight_tables = sorted(args.sight_tables.glob("*.vis")) if args.sight_tables else []
     if args.sight_tables and not sight_tables:
         parser.error(f"no sight tables (*.vis) in {args.sight_tables}")
-    if bool(args.custom_elf) != bool(args.ce_tools):
-        parser.error("the Custom Edition cartridge needs --custom-elf and --ce-tools together")
+    converted = {"custom": args.custom_elf, "pc-expansion": args.pc_expansion_elf}
+    if any(converted.values()) != bool(args.ce_tools):
+        parser.error("--ce-tools goes with --custom-elf, --pc-expansion-elf or both")
     if args.ce_tools:
         for name in CE_TOOLS:
             if not (args.ce_tools / f"{name}.exe").is_file():
-                parser.error(f"missing Custom Edition tool: {name}.exe")
+                parser.error(f"missing map conversion tool: {name}.exe")
+    for cartridge, folder in converted.items():
         for name in ("halo.elf.stripped", "halo.elf.sym"):
-            if not (args.custom_elf / name).is_file():
-                parser.error(f"missing the Custom Edition program's {name} (ninja -f build/n64/build.ninja custom)")
+            if folder and not (folder / name).is_file():
+                parser.error(f"missing the {cartridge} program's {name} (ninja -f build/n64/build.ninja {cartridge})")
 
     for name in TOOLS:
         if not (args.tools / f"{name}.exe").is_file():
@@ -169,20 +170,8 @@ def main():
     palette = args.invader / "src" / "bitmap" / "p8" / "p8_palette"
     if not palette.is_file() or palette.stat().st_size != 1024:
         parser.error("Invader src/bitmap/p8/p8_palette must contain exactly 1024 bytes")
-    selected = (args.pc_expansion_elf, args.pc_tools, args.pc_tool_notices)
-    if any(selected) and not all(selected):
-        parser.error("PC expansion packaging requires --pc-expansion-elf, --pc-tools and --pc-tool-notices together")
-    if args.pc_expansion_elf:
-        for name in PC_TOOLS:
-            if not (args.pc_tools / f"{name}.exe").is_file():
-                parser.error(f"missing supplied PC tool: {name}.exe")
-        if not args.pc_tool_notices.is_dir() or not any(p.is_file() for p in args.pc_tool_notices.iterdir()):
-            parser.error("--pc-tool-notices must contain the supplied tools' licence/source-offer notices")
     programs = [("multiplayer", args.elf), ("campaign", args.elf / "campaign")]
-    if args.pc_expansion_elf:
-        programs.append(("pc-expansion", args.pc_expansion_elf))
-    if args.custom_elf:
-        programs.append(("custom", args.custom_elf))
+    programs += [(cartridge, folder) for cartridge, folder in converted.items() if folder]
     # (Halo 64 Online's program, when the build has it: ninja target online)
     if (args.elf / "online" / "halo.elf.stripped").is_file():
         programs.append(("online", args.elf / "online"))
@@ -243,18 +232,6 @@ def main():
         shutil.copytree(REPO / "assets" / "hud64", art / "hud64")
         # (SCREEN CHEAT's game type picture: project-original, tools/n64/screen_cheat_emblem.py)
         shutil.copytree(REPO / "assets" / "gametype", art / "gametype")
-        if args.pc_tools:
-            pc_tools = payload / "pc-tools"
-            pc_tools.mkdir()
-            supplied = [args.pc_tools / f"{name}.exe" for name in PC_TOOLS]
-            supplied += sorted(p for p in args.pc_tools.iterdir() if p.suffix.lower() == ".dll" and p.is_file())
-            inventory = []
-            for binary in supplied:
-                target_binary = pc_tools / binary.name
-                shutil.copy2(binary, target_binary)
-                inventory.append({"name": binary.name, "bytes": binary.stat().st_size,
-                                  "sha256": hashlib.sha256(binary.read_bytes()).hexdigest()})
-            (payload / "pc-tools.json").write_text(json.dumps(inventory, indent=2), encoding="utf-8")
         if args.ce_tools:
             ce_tools = payload / "ce-tools"
             ce_tools.mkdir()
@@ -277,20 +254,14 @@ def main():
         notices.mkdir()
         (notices / "README.txt").write_text(NOTICES, encoding="utf-8")
         shutil.copy2(args.invader / "LICENSE.md", notices / "invader-LICENSE.md")
-        if args.pc_tool_notices:
-            shutil.copytree(args.pc_tool_notices, notices / "pc-tools")
-            with (notices / "README.txt").open("a", encoding="utf-8") as readme:
-                readme.write("\nOptional PC expansion: includes supplied Invader executables and FFmpeg. "
-                             "See pc-tools/ for their matching licences and source information. "
-                             "Only code, tools and project-original paint art are bundled; supply your own Halo PC maps.\n")
         if args.ce_tools:
             lite = REPO / "tools" / "n64" / "invader_lite"
             shutil.copy2(lite / "NOTICE", notices / "custom-edition-tools-NOTICE.txt")
             with (notices / "README.txt").open("a", encoding="utf-8") as readme:
-                readme.write("\nThe Custom Edition cartridge: Invader's tools (GPL-3.0) built without its optional "
-                             "libraries as tools/n64/invader_lite in the halo-64 sources describes, and ogg2wav "
+                readme.write("\nThe Custom Edition and PC Expansion cartridges: Invader's tools (GPL-3.0) built without its "
+                             "optional libraries as tools/n64/invader_lite in the halo-64 sources describes, and ogg2wav "
                              "(stb_vorbis); see custom-edition-tools-NOTICE.txt for their licences and sources. "
-                             "No Custom Edition maps come with it: add your own.\n")
+                             "No Custom Edition or Halo PC maps come with it: add your own.\n")
         if sight_tables:
             with (notices / "README.txt").open("a", encoding="utf-8") as readme:
                 readme.write("\nSight tables: this package has numbers that tools/n64/level_sight.py in the halo-64 sources "
