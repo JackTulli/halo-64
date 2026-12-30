@@ -380,6 +380,11 @@ static void make_events(
 			forward = *global_forward3d;
 		effect_new_unattached_from_markers(definition_index, NONE, NULL, 1, NULL, &point, &forward,
 			PIN(effect.scale_a, 0.f, 1.f), PIN(effect.scale_b, 0.f, 1.f), NULL, NULL, FALSE);
+		/* (another player's flame ended in the air: the fire there, as
+		projectile_update's here. This cartridge has the Xbox maps only,
+		whose flame does nothing else with it) */
+		if (!strcmp(tag_get_name(definition_index), "weapons\\flamethrower\\effects\\flame detonation"))
+			n64_flame_end(NONE, effect.point);
 		made++;
 	}
 	while (n64_online_take_sound(&sound))

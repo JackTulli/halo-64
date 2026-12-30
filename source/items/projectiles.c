@@ -1292,6 +1292,19 @@ boolean projectile_update(
 		{
 			break;
 		}
+#ifdef HALO_N64
+		/* (the Xbox maps' flame, which its range ends: it has no timer, as
+		the PC version's has. It hurts here and shows nothing: its fire) */
+		if (definition->projectile.timer_upper_bound == 0.0f &&
+			n64_projectile_kind(projectile->definition_index) == 2)
+		{
+			long stream = projectile->object.owner_player_index != NONE ?
+				projectile->object.owner_player_index :
+				projectile->object.owner_object_index;
+
+			n64_flame_end(DATUM_INDEX_TO_ABSOLUTE_INDEX(stream), (float const *)&projectile->object.position);
+		}
+#endif
 		projectile_detonate(projectile_index, collision_count == 0, time_remaining);
 		/* the detonated projectile is deleted below */
 

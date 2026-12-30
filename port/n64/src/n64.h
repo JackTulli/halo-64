@@ -881,6 +881,9 @@ struct n64_pop_part
 };
 int n64_pop_part(int effect_tag_index, int event_index, int emitter_index, struct n64_pop_part *part);
 void n64_flame_trail(const float *position, const float *velocity);
+/* a flame of an Xbox map ended in the air, where Halo's explosion hurts: the
+fire there, one a stream (its shooter; -1: not known), that the next ones keep */
+void n64_flame_end(long stream, const float *position);
 /* A sniper round's move this tick, visual only: joined into its ribbon from
 the muzzle (n64_particles.c). */
 void n64_sniper_ribbon(const float *start, const float *end);
