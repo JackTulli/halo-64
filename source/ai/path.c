@@ -382,6 +382,7 @@ void path_state_new(
 	state->closed_surfaces = NULL;
 	state->opened_count = 0;
 	state->cleared = state->clearing_over = FALSE;
+	state->entry_cost = NULL;
 #else
 	csmemset(state, 0, sizeof(*state));
 #endif
@@ -1685,6 +1686,10 @@ static boolean path_state_traverse(
 				cost = linear_distance;
 				closest_approach_to_attractor = 0.0f;
 			}
+#ifdef HALO_N64
+			if (state->entry_cost)
+				cost += state->entry_cost(edge->adjacent_surface_index, &entry_point, linear_distance);
+#endif
 			cumulative_cost = cheapest_node->cumulative_cost + cost;
 
 			total_cost_estimate = cumulative_cost;
