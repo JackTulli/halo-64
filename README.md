@@ -332,10 +332,10 @@ made as before.
 
 After each new build, copy both again. A map's file goes with the ROM it was
 made with, and the game does not start one that belongs to another. It checks
-the whole file when a map is played for the first time after switching on, and
-a part of it each time after that; a damaged one does not start. The title says
-how many maps it found. A map that cannot be played is in the list
-with the reason:
+the file, all but the sounds' samples, when a map is played for the first time
+after switching on, and a part of it each time after that; a map whose file is
+found damaged does not start. The title says how many maps it found. A map
+that cannot be played is in the list with the reason:
 
 | The menu says | What to do |
 |---|---|
