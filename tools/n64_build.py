@@ -45,8 +45,8 @@ TINY3D = Path(os.environ.get("TINY3D", Path.home() / "n64" / "tiny3d"))
 # files before conversion. They are not imported by the converter dependency
 # closure and must not invalidate every converted level when their UI changes.
 # (The loading screen's image is its own step: tools/n64/loading_image.py.)
-NON_CONVERTER_TOOLS = frozenset({"package_rombuilder.py", "pc_input.py", "pc_prepare.py", "xiso.py", "fx_pool.py",
-                                 "loading_image.py"})
+NON_CONVERTER_TOOLS = frozenset({"package_rombuilder.py", "pc_input.py", "pc_prepare.py", "invader_tools.py", "xiso.py",
+                                 "fx_pool.py", "loading_image.py"})
 
 
 def converter_source(path):
@@ -179,13 +179,17 @@ def main(argv=None):
     BUILD_DIR = args.build_dir
     from tools.n64.convert import validate_pc_maps, PC_MAPS
     from tools.n64.pc_prepare import check_recipe
+    # (the PC cartridge's ROM needs its maps; its program alone, as the other cartridges', none)
+    pc_rom = args.pc_expansion and not args.programs_only
+    if args.programs_only and (args.pc_maps or args.pc_ui_bitmap):
+        parser.error("--programs-only reads no maps: leave out --pc-maps and --pc-ui-bitmap")
     try:
-        pc_maps = validate_pc_maps(args.pc_expansion, args.pc_maps)
+        pc_maps = validate_pc_maps(pc_rom, args.pc_maps)
         if pc_maps is not None:
             check_recipe(pc_maps)
     except (ValueError, OSError) as error:
         parser.error(str(error))
-    if args.pc_expansion:
+    if pc_rom:
         if args.pc_ui_bitmap is None or not args.pc_ui_bitmap.is_file():
             parser.error("--pc-expansion requires --pc-ui-bitmap with the extracted owned PC menu bitmap")
         args.pc_ui_bitmap = args.pc_ui_bitmap.resolve()
@@ -712,16 +716,19 @@ def main(argv=None):
                                 custom.get("title"), False, compression=custom.get("rom_elf_compression", 1),
                                 program_only=True)
         n.build("custom", "phony", program)
-    if args.pc_expansion:
+    # the PC maps' cartridge (port.json "pc_expansion"): with --pc-expansion and its maps, or (--programs-only) its
+    # program alone, target pc-expansion, for the ROM Builder, which makes its ROMs from the player's maps
+    if args.pc_expansion or args.programs_only:
         pc = port.get("pc_expansion")
         if not pc:
             parser.error("port.json has no pc_expansion configuration")
         rom, _, _ = variant(BUILD_DIR / "pc-expansion", pc.get("defines", []), pc.get("maps", []),
                             pc.get("flags", []), pc.get("rom", "halo-pc-expansion.z64"),
-                            pc.get("title", "HALO 64 PC EXPANSION"), False, True,
-                            pc.get("rom_elf_compression", 1))
-        targets.append(rom)
-        n.build("pc-expansion", "phony", posix(rom))
+                            pc.get("title", "HALO 64 PC EXPANSION"), False, pc_rom,
+                            pc.get("rom_elf_compression", 1), program_only=args.programs_only)
+        if pc_rom:
+            targets += products(rom)
+        n.build("pc-expansion", "phony", products(rom))
     n.default([escape_path(posix(t)) for t in targets])
     out.close()
     print(f"wrote {BUILD_DIR / 'build.ninja'}: {game_count} game units, {object_count} objects a cartridge, "

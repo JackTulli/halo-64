@@ -117,20 +117,13 @@
     "flags": []
   },
   "pc_expansion": {
-    "comment": "Additive PC multiplayer cartridge; explicit PC map input is required by tools/n64_build.py.",
+    "comment": "the PC maps' cartridge: Halo PC's six maps and as many of the Xbox game's as fit in 64 MB (all 13 do not). The program lists the maps that its cartridge has (n64_menu.c). The ROM Builder leaves out the last of the Xbox game's maps named here when a ROM would be too large (tools/n64/rombuilder.py). tools/n64_build.py needs the PC maps for the ROM (--pc-expansion), not for the program (--programs-only)",
     "maps": [
-      "wizard",
-      "beavercreek",
       "bloodgulch",
-      "boardingaction",
-      "carousel",
-      "chillout",
-      "damnation",
       "hangemhigh",
-      "longest",
+      "beavercreek",
+      "damnation",
       "prisoner",
-      "putput",
-      "ratrace",
       "sidewinder",
       "dangercanyon",
       "deathisland",

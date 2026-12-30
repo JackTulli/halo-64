@@ -53,7 +53,7 @@ class BuildGraphTests(unittest.TestCase):
         out, _ = self.generate()
         s = self.text(out)
         maps = re.findall(r'^build .*?/filesystem/maps/(\w+)\.map .*?: convert_map ', s, re.M)
-        self.assertEqual(len(maps), 14)  # thirteen multiplayer + campaign a30
+        self.assertEqual(len(maps), 27)  # thirteen multiplayer, the online cartridge's thirteen + campaign a30
         self.assertNotIn('timberland.map', s)
         self.assertNotIn('HALO_N64_PC_EXPANSION', s)
         self.assertIn('HALO_N64_CAMPAIGN', s)
@@ -80,7 +80,7 @@ class BuildGraphTests(unittest.TestCase):
         s = self.text(out)
         edge = next(line for line in s.splitlines() if ': convert_map ' in line)
         for name in ('rombuilder.py', 'rombuilder_gui.py', 'rombuilder_main.py',
-                     'package_rombuilder.py', 'pc_input.py', 'pc_prepare.py', 'xiso.py', 'fx_pool.py',
+                     'package_rombuilder.py', 'pc_input.py', 'pc_prepare.py', 'invader_tools.py', 'xiso.py', 'fx_pool.py',
                      'test_buildgraph.py', 'test_portable_assets.py'):
             self.assertNotIn('tools/n64/' + name, edge)
         for name in ('convert.py', 'bitmaps.py', 'tagdefs.py', 'toolpaths.py',
@@ -142,7 +142,7 @@ class BuildGraphTests(unittest.TestCase):
         self.assertIn('halo-pc-expansion.z64', s)
         self.assertIn('HALO_N64_PC_EXPANSION', s)
         pc_maps = re.findall(r'^build .*?/pc-expansion/filesystem/maps/(\w+)\.map .*?: convert_map ', s, re.M)
-        self.assertEqual(len(pc_maps), 19)
+        self.assertEqual(len(pc_maps), 12)
         self.assertIn('title = HALO 64 PC EXPANSION', s)
         pc_rom = next(b for b in s.split('\nbuild ') if 'halo-pc-expansion.z64: z64 ' in b)
         self.assertIn('rom_elf_compression = 1', pc_rom)
@@ -154,7 +154,7 @@ class BuildGraphTests(unittest.TestCase):
         self.assertIn('/ui/scene.bin', thumbnail_edge)
         self.assertNotIn(' || ', thumbnail_edge)
         links = [line for line in s.splitlines() if ': link ' in line]
-        self.assertEqual(len(links), 3)
+        self.assertEqual(len(links), 5)  # multiplayer, campaign, online, custom, pc-expansion
         for line in links:
             for name in ('libdragon.a', 'libm.a', 'libdragonsys.a', 'libc.a', 'port/n64/halo64.ld', 'crt0.o', 'libt3d.a'):
                 self.assertIn(name, line)
@@ -182,8 +182,8 @@ class BuildGraphTests(unittest.TestCase):
         outputs, inputs = pool[0].split(': fx_pool ', 1)
         self.assertIn('tools/n64/fx_pool.py', inputs)
         self.assertIn('/fx-pool-validate', inputs)
-        self.assertEqual(inputs.count('/filesystem/fx/'), 19)
-        self.assertEqual(outputs.count('/filesystem-packed/fx/'), 20)
+        self.assertEqual(inputs.count('/filesystem/fx/'), 12)
+        self.assertEqual(outputs.count('/filesystem-packed/fx/'), 13)
         self.assertIn('filesystem-packed.fx-pool.stamp', outputs)
         self.assertIn('filesystem-packed.fx-pool.json', outputs)
         self.assertNotIn('.owner.json', outputs)
@@ -193,7 +193,7 @@ class BuildGraphTests(unittest.TestCase):
         converters = [line for line in edges if ': convert_map ' in line]
         self.assertTrue(all('fx_pool.py' not in line for line in converters))
         dfs = [line for line in edges if ': mkdfs' in line]
-        self.assertEqual(len(dfs), 3)
+        self.assertEqual(len(dfs), 4)  # multiplayer, campaign, online, pc-expansion
         pc = next(line for line in dfs if '/pc-expansion/halo.dfs:' in line)
         self.assertIn(': mkdfs_packed ', pc)
         self.assertIn('/filesystem-packed/', pc)
