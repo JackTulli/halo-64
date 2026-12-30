@@ -468,8 +468,9 @@ def crouch_ways(level, name):
     for start, end in CROUCH_WAYS.get(name, ()):
         length = math.dist(start, end)
         ground, low = [], 0
-        for k in range(int(length / 0.02) + 1):
-            x, y, z = (a + (b - a) * k * 0.02 / length for a, b in zip(start, end))
+        steps = math.ceil(length / 0.02)
+        for k in range(steps + 1):
+            x, y, z = (a + (b - a) * (k * 0.02 / length if k < steps else 1.0) for a, b in zip(start, end))
             g = level.ground(x, y, z + 0.1, 0.2)
             if not g or not level.walk[g[1]]:
                 break
@@ -634,10 +635,16 @@ def build(xmap, defs, bsp, pathfinding):
 
 
 def write(xmap, defs, bsp_tag, output):
-    """a map's file (an empty one when no link matters)"""
-    offsets = {f.name: o for o, f in defs.fields("ScenarioStructureBSP")}
-    _, pointer = struct.unpack("<iI", xmap.read(bsp_tag.address + offsets["collision bsp"], 8))
-    count, address = struct.unpack("<iI", xmap.read(bsp_tag.address + offsets["pathfinding surfaces"], 8))
-    data = build(xmap, defs, CollisionBSP.read(xmap, pointer), xmap.read(address, max(count, 0)))
+    """a map's file (an empty one when no link matters); optional, so a map
+    whose links fail is converted all the same, with an empty file (its bots
+    then find no way to another floor)"""
+    try:
+        offsets = {f.name: o for o, f in defs.fields("ScenarioStructureBSP")}
+        _, pointer = struct.unpack("<iI", xmap.read(bsp_tag.address + offsets["collision bsp"], 8))
+        count, address = struct.unpack("<iI", xmap.read(bsp_tag.address + offsets["pathfinding surfaces"], 8))
+        data = build(xmap, defs, CollisionBSP.read(xmap, pointer), xmap.read(address, max(count, 0)))
+        print(f"{xmap.name}: {data[9] if data else 0} links between floors")
+    except Exception as error:  # noqa: BLE001 (any failure: no links)
+        data = None
+        print(f"{xmap.name}: links between floors left out ({type(error).__name__}: {error})")
     output.write_bytes(data or b"")
-    print(f"{xmap.name}: {data[9] if data else 0} links between floors")

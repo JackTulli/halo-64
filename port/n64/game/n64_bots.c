@@ -51,6 +51,7 @@ Firefight use too, and what lasts from game to game.
 #include "memory/data.h"
 #include "objects/objects.h"
 #include "physics/collisions.h"
+#include "physics/collision_bsp_definitions.h"
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
 #include "units/unit_definitions.h"
@@ -1005,6 +1006,7 @@ test given back); a line gives the gates, steps, time and stopping limit */
 #define GATE_LOOK_STEPS 768
 #define GATE_LOOK_MICROSECONDS 2000000
 static void bots_find_gates(void);
+static boolean bots_path_data(void);
 static void bot_gate_drop(byte *pathfinding);
 static void bots_load_links(void);
 static short surface_floor(long surface_index);
@@ -1056,7 +1058,7 @@ static void bots_create_players(
 	for (i = 0; i < MAXIMUM_BOTS; i++) bot_ghost_spawn_units[i] = NONE;
 	/* The native map has loaded now; keep this scratch (under 32 KiB) outside the
 	arena, rather than pinning its released tail before a larger map loads. */
-	if (bots.active && !bots_path_state)
+	if (bots.active && !bots_path_state && bots_path_data())
 		bots_path_state = (struct path_state *)malloc(path_state_long_size());
 	if (!bots.active)
 		return;
@@ -1147,6 +1149,17 @@ under it out of the path data, so that ways lead round it (for as long as
 the map's image stays: the next game on the same map keeps them), and no
 straight walk crosses it; and an enemy behind one (the straight line to it
 crosses one) is no target to go for, unless it is the one it fights and sees */
+
+/* whether the level's path data has one entry for each of its surfaces: that
+of an odd Custom Edition map may have fewer or none. Its bots plan no ways */
+static boolean bots_path_data(
+	void)
+{
+	struct structure_bsp const *structure = global_structure_bsp_get();
+
+	return structure && structure->collision_bsp.count > 0 && structure->pathfinding_surfaces.count ==
+		TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp)->surfaces.count;
+}
 
 /* the ground under a point (a ray down 3 units from 0.5 above it) and its
 surface, or NONE */
@@ -2131,6 +2144,13 @@ it needs no others */
 
 char const *n64_loaded_map_name(void);
 
+/* whether a place in the file is one in a level (also none that is no number) */
+static boolean bot_link_point_sound(
+	real_point3d const *point)
+{
+	return fabsf(point->x) < 1e5f && fabsf(point->y) < 1e5f && fabsf(point->z) < 1e5f;
+}
+
 static void bots_load_links(
 	void)
 {
@@ -2148,7 +2168,7 @@ static void bots_load_links(
 	boolean sound, all;
 
 	bots_free_links();
-	if (!structure)
+	if (!bots_path_data())
 		return;
 	snprintf(line, sizeof(line), "rom:/maps/%s.ways", n64_loaded_map_name());
 	if ((file = n64_file_open(line)) < 0)
@@ -2182,6 +2202,7 @@ static void bots_load_links(
 			struct bot_link *link = &bot_links.links[k];
 
 			sound = link->surface < header.surfaces && link->kind <= _bot_link_crouch &&
+				bot_link_point_sound(&link->from) && bot_link_point_sound(&link->to) &&
 				link->from_floor && link->from_floor <= header.floors && link->to_floor && link->to_floor <= header.floors;
 			if (!all)
 				link->to_floor = 1;

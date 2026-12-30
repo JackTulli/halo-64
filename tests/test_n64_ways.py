@@ -1,5 +1,8 @@
+import contextlib
+import io
 import struct
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -43,6 +46,12 @@ class CrouchWays(unittest.TestCase):
     def test_ground_up_to_the_low_part_s_end(self):
         found = self.ways(FakeLevel([0.3, 0.7, 2.0]))
         self.assertEqual(found, [({0, 1}, self.START, self.END)])
+
+    def test_ground_that_ends_just_before_the_end_is_left_out(self):
+        """the end itself is looked at too, not only a place each 0.02 units"""
+        with mock.patch.object(self.__class__, "END", (1.25, 0.0, 0.0)):
+            self.assertEqual(self.ways(FakeLevel([0.3, 0.7, 1.245])), [])
+            self.assertEqual(len(self.ways(FakeLevel([0.3, 0.7, 1.25]))), 1)
 
     def test_other_map_has_none(self):
         self.assertEqual(ways.crouch_ways(FakeLevel([0.3, 0.7, 2.0]), "another"), [])
@@ -121,6 +130,48 @@ class Build(unittest.TestCase):
         self.assertTrue(all(row[7] < 3 for row in rows[:2]))
         ground = data[12 + 32 * links + links * floors:]
         self.assertEqual(list(ground), [3, 3, 1, 4, 4, 1, 2])
+
+
+class Write(unittest.TestCase):
+    """the file of a map: its links, or an empty one"""
+
+    def write(self, build, read=bytes(8)):
+        xmap, defs, tag = mock.Mock(), mock.Mock(), mock.Mock(address=0)
+        xmap.name = "fake"
+        xmap.read = lambda address, size: read[:size]
+        names = ("collision bsp", "pathfinding surfaces")
+        fields = []
+        for k, name in enumerate(names):
+            field = mock.Mock()
+            field.name = name
+            fields.append((8 * k, field))
+        defs.fields = lambda _: fields
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "fake.ways"
+            output.write_bytes(b"from an earlier build")
+            with mock.patch.object(ways, "build", build), mock.patch.object(
+                ways.CollisionBSP, "read", lambda *_: None
+            ), contextlib.redirect_stdout(said):
+                ways.write(xmap, defs, tag, output)
+            return output.read_bytes(), said.getvalue()
+
+    def test_links_are_written(self):
+        data = struct.pack(">4sIBBH", b"WAYS", 7, 2, 3, 0)
+        self.assertEqual(self.write(lambda *_: data), (data, "fake: 3 links between floors\n"))
+
+    def test_no_link_leaves_an_empty_file(self):
+        self.assertEqual(self.write(lambda *_: None), (b"", "fake: 0 links between floors\n"))
+
+    def test_a_map_that_fails_leaves_an_empty_file_and_goes_on(self):
+        for name, build, read in (
+            ("links that fail", mock.Mock(side_effect=IndexError("surface 9")), bytes(8)),
+            ("a level that ends too early", lambda *_: b"", bytes(3)),
+        ):
+            with self.subTest(name):
+                data, said = self.write(build, read)
+                self.assertEqual(data, b"")
+                self.assertIn("fake: links between floors left out (", said)
 
 
 if __name__ == "__main__":
