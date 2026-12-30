@@ -135,10 +135,17 @@ struct path_node
 {
 	short child_node_index;
 	short parent_node_index;
+#ifndef HALO_N64
+	/* (the N64's nodes do without: the parent node has its surface, and the
+	difference of the two path_distance_from_origin is the distance: 44 bytes
+	a node) */
 	long parent_node_surface_index;
+#endif
 	long surface_index;
 	real_point3d entry_point;
+#ifndef HALO_N64
 	real linear_distance_to_entry_point;
+#endif
 	real closest_approach_to_attractor;
 	real path_distance_from_origin;
 	real cumulative_cost;
@@ -147,8 +154,8 @@ struct path_node
 	short depth;
 	short heap_location;
 #ifndef HALO_N64
-	/* (only ai_debug.c reads these, not built for the N64: 52 bytes a node
-	instead of 68, fewer cache lines touched by a search) */
+	/* (only ai_debug.c reads these, not built for the N64: fewer cache lines
+	touched by a search) */
 	short last_render_id;
 	real closest_distance_to_attractor;
 	real_point3d closest_point_to_attractor;
@@ -189,6 +196,17 @@ struct path_state
 	struct path_heap_element heap[1025];
 #endif
 	short hash_table[PATH_HASH_TABLE_SIZE];
+#ifdef HALO_N64
+	/* a search in parts past a full node list, for a caller that sets this
+	after path_state_new and clears the list when that is due (n64_bots.c's
+	bots_clear_places): a bit for each of the level's surfaces, set for one
+	that is closed and no longer in the list; how many surfaces the search
+	opened; whether the list was cleared, and whether that is of no more
+	use */
+	byte *closed_surfaces;
+	short opened_count;
+	boolean cleared, clearing_over;
+#endif
 };
 
 struct obstacle_disc
@@ -369,6 +387,13 @@ void path_input_set_attractor(
 /* a search in parts (path.c) */
 boolean path_state_find_begin(struct path_state *state);
 boolean path_state_find_continue(struct path_state *state, short budget, boolean *found);
+/* the memory of a state with its closed_surfaces behind it */
+long path_state_long_size(void);
+/* its node list, with room for a surface's neighbours no more, is to be
+cleared before the search goes on */
+#define PATH_CLEAR_AT 16
+#define path_state_clearing_due(state) ((state)->closed_surfaces && !(state)->clearing_over && \
+	(state)->node_count > PATH_NODE_LIST_SIZE - PATH_CLEAR_AT)
 #endif
 void path_state_new(
 	struct path_input const *input,

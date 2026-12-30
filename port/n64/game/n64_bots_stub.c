@@ -236,15 +236,15 @@ void n64_bots_create_players(
 		const char *file = game_engine_get_variant()->game_engine_index != game_engine_slayer || n64_screen_cheat ?
 			BOTS_OBJECTIVES_MODULE : BOTS_MODULE;
 
-		/* (the path search's memory is one piece of 30 KB, taken after
+		/* (the path search's memory is one piece of 27 to 32 KB, taken after
 		these: its room is held while the module and the bots' records find
 		theirs, which else can break up the only piece left for it --
 		Infinity's Capture the Flag -- and leave the bots without paths. Where
 		there is none, HUD STYLE ORIGINAL's face and scope go first. By malloc,
 		as the search's: its header and trailer are part of the room) */
-		room = malloc(sizeof(struct path_state));
+		room = malloc(path_state_long_size());
 		if (!room && n64_hud_give_back_spare())
-			room = malloc(sizeof(struct path_state));
+			room = malloc(path_state_long_size());
 		module = n64_module_load_into(file, N64_BOTS_ENTRIES, 0, &address, NULL, 0, &resident);
 		if (!module && room)
 		{

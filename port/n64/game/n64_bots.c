@@ -409,13 +409,17 @@ struct bot
 	short watch_timer;
 	/* the free ways walked on its way to the hill with no progress since */
 	short side_tries;
+	/* the fresh starts of its ticks without progress (bot_start_afresh), and
+	where the first of them was */
+	short fresh_starts;
+	real_point3d fresh_from;
 #endif
 };
 
 /* New LOD fields extend the old prefix; read diagnostic stride from DWARF.
 (The vehicles' fields come after the rest: the stride grows, the old offsets
 stay.) */
-typedef char n64_bot_observer_stride[sizeof(struct bot) == (BOT_OBJECTIVES ? 564 : 540) ? 1 : -1];
+typedef char n64_bot_observer_stride[sizeof(struct bot) == (BOT_OBJECTIVES ? 580 : 540) ? 1 : -1];
 typedef char n64_bot_observer_ghost_offset[offsetof(struct bot, ghost_profile) == 246 ? 1 : -1];
 
 static struct
@@ -470,7 +474,8 @@ image (n64_map_load loads a map again only for another): the program's
 (n64_bots_stub.c, n64_bots_module.h), as this module goes with the map */
 #define bot_gates n64_bot_gates
 
-/* the pathfinder's working state (32,908 bytes, only while there are bots) */
+/* the pathfinder's working state, its bits behind it (27 to 29 KB on the
+maps so far: path_state_long_size; only while there are bots) */
 static struct path_state *bots_path_state;
 
 /* the links between the map's floors (the links section): as in its file,
@@ -621,6 +626,34 @@ static real horizontal_distance(
 
 	return square_root(dx * dx + dy * dy);
 }
+
+#if BOT_OBJECTIVES
+/* the count of its ticks without progress starts afresh, from here: twice
+at most while the bot stays within FRESH_REACH of the first place -- further
+than a walk aside leads -- and keeps its goal: a goal out of reach is
+given up after 9 s of them at the latest, not 3 (a fight does not count,
+as before); a give-up that is due stays due */
+#define FRESH_STARTS 2
+#define FRESH_REACH 6.f
+
+static void bot_start_afresh(
+	struct bot *bot,
+	real_point3d const *position)
+{
+	if (bot->role_still >= OBJECTIVE_PROGRESS_TICKS)
+		return;
+	if (bot->fresh_starts == 0 || horizontal_distance(position, &bot->fresh_from) > FRESH_REACH)
+	{
+		bot->fresh_from = *position;
+		bot->fresh_starts = 0;
+	}
+	if (bot->fresh_starts >= FRESH_STARTS)
+		return;
+	bot->fresh_starts++;
+	bot->role_from = *position;
+	bot->role_still = 0;
+}
+#endif
 
 static void normalize(
 	real_vector3d *v)
@@ -1019,10 +1052,10 @@ static void bots_create_players(
 	bots.created = 0;
 	csmemset(&objectives, 0, sizeof(objectives));
 	for (i = 0; i < MAXIMUM_BOTS; i++) bot_ghost_spawn_units[i] = NONE;
-	/* The native map has loaded now; keep this 32 KiB scratch outside the
+	/* The native map has loaded now; keep this scratch (under 32 KiB) outside the
 	arena, rather than pinning its released tail before a larger map loads. */
 	if (bots.active && !bots_path_state)
-		bots_path_state = (struct path_state *)malloc(sizeof(struct path_state));
+		bots_path_state = (struct path_state *)malloc(path_state_long_size());
 	if (!bots.active)
 		return;
 	bots_load_links();
@@ -1794,6 +1827,66 @@ static boolean bots_way_breaks_off(
 		(real_point2d const *)&steps[last].point, steps[last].surface_index, &collision);
 }
 
+/* the search's list of places is nearly full and the goal not reached: most
+of them are closed ones that lead nowhere any more -- no open one, nor the
+closest one, came by them. They are given back, and a bit for each of their
+surfaces keeps the search from opening it again. The rest move together, and
+the search goes on just as it would with a longer list. Once fewer than
+CLEAR_LEAST come free it is of no more use */
+#define CLEAR_LEAST 160
+
+static void bots_clear_places(
+	void)
+{
+	struct path_state *state = bots_path_state;
+	short moved[PATH_NODE_LIST_SIZE], index, count = 0, k;
+
+	if (!state->cleared)
+	{
+		csmemset(state->closed_surfaces, 0, (state->structure->pathfinding_surfaces.count + 7) / 8);
+		state->cleared = TRUE;
+	}
+	csmemset(moved, NONE, sizeof(moved));
+	/* (heap[0] is none: the closest node in its place) */
+	for (k = 0; k < state->heap_count; k++)
+	{
+		index = k ? state->heap[k].node_index : state->closest_node_index;
+		for (; index != NONE && moved[index] == NONE; index = state->node_list[index].parent_node_index)
+			moved[index] = 0;
+	}
+	for (index = 0; index < state->node_count; index++)
+	{
+		struct path_node const *node = &state->node_list[index];
+
+		if (moved[index] == NONE)
+		{
+			SET_FLAG(state->closed_surfaces[node->surface_index >> 3], node->surface_index & 7, TRUE);
+			continue;
+		}
+		if (count != index)
+			state->node_list[count] = *node;
+		moved[index] = count++;
+	}
+	state->clearing_over = count > PATH_NODE_LIST_SIZE - CLEAR_LEAST;
+	state->node_count = count;
+	for (k = 1; k < state->heap_count; k++)
+		state->heap[k].node_index = moved[state->heap[k].node_index];
+	if (state->closest_node_index != NONE)
+		state->closest_node_index = moved[state->closest_node_index];
+	csmemset(state->hash_table, NONE, sizeof(state->hash_table));
+	for (index = 0; index < count; index++)
+	{
+		struct path_node *node = &state->node_list[index];
+		short hash_slot = (short)((node->surface_index & PATH_HASH_KEY_MASK) << 3);
+
+		if (node->parent_node_index != NONE)
+			node->parent_node_index = moved[node->parent_node_index];
+		while (state->hash_table[hash_slot] != NONE)
+			hash_slot = (short)((hash_slot + 1) & PATH_HASH_TABLE_MASK);
+		state->hash_table[hash_slot] = index;
+	}
+}
+
 /* the search going on: this tick's part, and once it is over the path to
 its bot (a bot that died or changed bodies since gives it up); the next
 search may begin TICKS_BETWEEN_PATHS after */
@@ -1815,6 +1908,13 @@ static void bots_search_step(
 		return;
 	}
 	profile_start = bot_profile_start();
+	/* (in a tick of its own: it takes as long as opening so many surfaces) */
+	if (path_state_clearing_due(bots_path_state))
+	{
+		bots_clear_places();
+		bot_profile_end(2, profile_start);
+		return;
+	}
 	complete = path_state_find_continue(bots_path_state, SEARCH_SURFACES_PER_TICK, &found);
 	bot_profile_end(2, profile_start);
 	if (!complete) return;
@@ -1874,6 +1974,14 @@ static void bots_search_step(
 		bot->path_floor = surface_floor(bots_path_state->input.start_surface_index);
 		bot->link = bots.search_link;
 		bot->link_phase = _bot_link_none;
+#if BOT_OBJECTIVES
+		/* (its time without a way does not count against this one) */
+		{
+			real_point3d position;
+
+			bot_start_afresh(bot, object_get_origin(bot->unit_index, &position));
+		}
+#endif
 	}
 	if (bots.search_backward)
 	{
@@ -2536,8 +2644,13 @@ static void plan_path(
 	goal, or before the place to go round, long before it is round) */
 	input.whole_search = bot->avoid_ticks > 0 || fabsf(goal.z - start.z) > 1.f;
 	path_state_new(&input, bots_path_state, NULL);
+	/* (a list of places too short for the way there -- round a canyon's wall
+	on a large map -- goes on past its end: bots_clear_places) */
+	/* (a bit for each surface of the level that was loaded when the state
+	was made: a multiplayer map keeps its one level) */
+	bots_path_state->closed_surfaces = (byte *)(bots_path_state + 1);
 	/* (any way that leads nearer is kept, however far off it ends: over a
-	large map the search's list of places is full long before the goal) */
+	large map the search is over long before the goal) */
 	path_state_destination(bots_path_state, &goal, goal_surface, 1000.f);
 	/* (in parts, bots_search_step; the next search waits for its end) */
 	if (!path_state_find_begin(bots_path_state))
@@ -2688,6 +2801,7 @@ static void bot_goal_ground(
 	bot->role_surface = NONE;
 	bot->role_best = 1e9f;
 	bot->role_still = 0;
+	bot->fresh_starts = 0;
 	bot->role_from = *point;
 	bot->side_timer = bot->side_ticks = 0;
 	bot->approach_state = 0;
@@ -3640,6 +3754,7 @@ static short bot_walk_objective(
 	{
 		/* (a goal given up a while ago: it fights as in Slayer) */
 		bot->role_pause -= step;
+		bot->fresh_starts = 0;
 		/* (then to the hill afresh: with its count of no progress from the
 		place it gave up at, and the rest of its walk aside there, it took
 		itself for stuck again as it walked past) */
