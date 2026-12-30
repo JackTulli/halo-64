@@ -893,10 +893,26 @@ struct n64_pop_part
 	float fps_low, fps_high; /* frames a second */
 };
 int n64_pop_part(int effect_tag_index, int event_index, int emitter_index, struct n64_pop_part *part);
-void n64_flame_trail(const float *position, const float *velocity);
 /* a flame of an Xbox map ended in the air, where Halo's explosion hurts: the
 fire there, one a stream (its shooter; -1: not known), that the next ones keep */
 void n64_flame_end(long stream, const float *position);
+void n64_flame_trail(const float *position, const float *velocity);
+/* whether this program's maps can have the PC version's flame: 0 leaves its
+code and its list out */
+#if defined(HALO_N64_PC_EXPANSION) || defined(HALO_N64_CUSTOM_MAPS)
+#define N64_PC_FLAMES 1
+#else
+#define N64_PC_FLAMES 0
+#endif
+/* The PC version's flames (n64_particles.c): each enters once, on its first
+tick; n64_flame_of holds, by its number's low bits (an object's place, of
+HALO_PORT_MAXIMUM_OBJECTS_PER_MAP), the high half of the last that entered */
+#define N64_FLAME_OBJECTS 512
+extern unsigned short n64_flame_of[N64_FLAME_OBJECTS];
+void n64_flame(long projectile_index, const float *position);
+/* where it is and its velocity a tick, or 0 when it is gone or sticks to
+somebody (projectiles.c) */
+int n64_flame_place(long projectile_index, float *position, float *velocity);
 /* A sniper round's move this tick, visual only: joined into its ribbon from
 the muzzle (n64_particles.c). */
 void n64_sniper_ribbon(const float *start, const float *end);

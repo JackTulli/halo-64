@@ -415,6 +415,39 @@ static void burns_reset(void)
 	n64_burn_reset();
 }
 
+/* The fire of the PC version's flamethrower: each of its flames in flight (a
+projectile; Halo's own particle system is not drawn here) is one picture, drawn
+straight from where the flame is. A shot is two flames, a shot every 2.5 ticks,
+and a flame flies for 1.3 seconds: some thirty in the air for one player's gun.
+As particles behind each flame they asked for three times the budget that all
+effects share: most were refused, the fire had gaps at the nozzle, and the
+other effects lost their share. (The Xbox maps' flame: n64_flame_trail.)
+Here: a list of the flames. A flame enters on its first tick (n64_flame) and
+its place is read from the game once a frame; gone, it fades out where it was
+(left, in 64ths of a second as its age) and gives its place to the list's
+last. With the list full a new flame takes the place of the one farthest gone.
+No heap */
+#define FLAMES 160
+#define FLAME_FADE 10
+/* the 64ths that a flame grows, its radii in world units, and the 64ths until
+it has cooled from yellow to orange */
+#define FLAME_GROWS 26
+#define FLAME_SMALL 0.06f
+#define FLAME_LARGE 0.2f
+#define FLAME_COOLS 51
+/* the most pictures in a view: one, two, three or four players */
+#define FLAMES_DRAWN 40
+static const uint8_t flames_drawn[4] = {FLAMES_DRAWN, 28, 18, 18};
+static struct flame
+{
+	float position[3];
+	int32_t projectile;
+	uint8_t age, left, in_the_air;
+} flames[FLAMES];
+static int flames_live;
+static uint8_t flames_clock; /* 64ths of a second: their swelling */
+/* the last flame that each of the game's objects was: its number's high half */
+unsigned short n64_flame_of[N64_FLAME_OBJECTS];
 void n64_particles_set_enhanced(int on) { enhanced_fx = !!on; }
 int n64_particles_enhanced(void) { return enhanced_fx; }
 
@@ -460,6 +493,11 @@ void n64_particles_release(void)
 	fx.live = 0;
 	memset(fx.explosions, 0, sizeof(fx.explosions));
 	burns_reset();
+	if (N64_PC_FLAMES)
+	{
+		memset(n64_flame_of, 0, sizeof(n64_flame_of));
+		flames_live = 0;
+	}
 }
 
 /* a small hash: 0..1 */
@@ -877,9 +915,10 @@ void n64_particle_spawn(const struct n64_particle_spawn *spawn)
 	fx.spawned++;
 }
 
-/* Follow the real damaging projectile. Xbox's ribbon contrails are absent
-from the native renderer, so a bounded, expanding fire trail makes the PC
-Flamethrower readable. It shares the existing particle budget in every view. */
+/* The Xbox maps' flame, each tick: it flies almost three times as fast as the
+PC version's, and one picture a flame leaves gaps between them. So it keeps an
+expanding trail of particles, within the budget that all effects share: eight
+ticks in the air, it asks for a third of that at most */
 void n64_flame_trail(const float *position, const float *velocity)
 {
 	struct n64_particle_spawn p = {0};
@@ -900,6 +939,80 @@ void n64_flame_trail(const float *position, const float *velocity)
 	p.flags = N64_PARTICLE_FLAME;
 	p.local_player = -1;
 	n64_particle_spawn(&p);
+}
+
+/* a flame's first tick (projectile_update) */
+void n64_flame(long projectile_index, const float *position)
+{
+	struct flame *f = &flames[flames_live];
+
+	if (flames_live < FLAMES)
+		flames_live++;
+	else
+	{
+		/* (one that fades, the faintest; or the oldest in the air: it does not
+		come back) */
+		int most = -1;
+
+		for (int i = 0; i < FLAMES; i++)
+		{
+			int gone = flames[i].in_the_air ? flames[i].age : 256 + FLAME_FADE - flames[i].left;
+
+			if (gone > most)
+				most = gone, f = &flames[i];
+		}
+	}
+	n64_flame_of[projectile_index & (N64_FLAME_OBJECTS - 1)] = (unsigned short)(projectile_index >> 16);
+	memcpy(f->position, position, sizeof(f->position));
+	f->projectile = (int32_t)projectile_index;
+	f->age = 0;
+	f->left = FLAME_FADE;
+	f->in_the_air = 1;
+}
+
+/* (each frame, after its ticks) */
+static void flames_update(float dt)
+{
+	int step = (int)(n64_min_f(dt, 1.f) * 64.f + 0.5f);
+
+	flames_clock += step;
+	for (int i = 0; i < flames_live;)
+	{
+		struct flame *f = &flames[i];
+		float velocity[3];
+
+		if (f->in_the_air && n64_flame_place(f->projectile, f->position, velocity))
+		{
+			/* (the second of a shot's two, by its number, is drawn half the way
+			back to the next shot's: so the stream has no beads) */
+			float back = f->projectile & 0x10000 ? n64_min_f(f->age * (30.f / 64.f), 1.25f) : 0.f;
+
+			for (int k = 0; k < 3; k++)
+				f->position[k] -= velocity[k] * back;
+			f->age = f->age + step < 255 ? f->age + step : 255;
+			i++;
+			continue;
+		}
+		f->in_the_air = 0;
+		if (f->left > step)
+		{
+			f->left -= step;
+			i++;
+		}
+		else if (i < --flames_live)
+			*f = flames[flames_live];
+	}
+}
+
+/* what burns: the flames, the fires at their ends, the players' edges. (Apart
+from its caller, as the flames' drawing is) */
+static __attribute__((noinline)) void fires_update(float dt)
+{
+	if (N64_PC_FLAMES && flames_live && dt > 0.f)
+		flames_update(dt);
+	if (flame_ends.count || n64_burn_gate.wants || n64_burn_gate.apart > 0.f)
+		flame_ends_update(dt);
+	n64_burn_update(dt);
 }
 
 void n64_particles_update(float dt)
@@ -939,9 +1052,7 @@ void n64_particles_update(float dt)
 		if (e->live && (e->age += n64_min_f(dt, 0.25f)) >= (e->paint ? .48f : SMOKE_START + SMOKE_TIME))
 			e->live = 0;
 	}
-	if (flame_ends.count || n64_burn_gate.wants || n64_burn_gate.apart > 0.f)
-		flame_ends_update(dt);
-	n64_burn_update(dt);
+	fires_update(dt);
 	/* (a shield pop's pictures given back once no pop particle is left: below) */
 	if (!fx.live)
 		pop_pictures_release();
@@ -989,6 +1100,109 @@ struct drawn
 	uint8_t cell;
 	uint8_t flags;
 };
+
+/* a particle's or a flame's rectangle, its centre (x, y, z) in the camera's
+space, and its depth; 0 where it is not in the view (too near, in the fog, too
+small, past the edges) */
+static inline int place_drawn(struct drawn *d, const struct n64_particle_view *view, float x, float y, float z, float radius,
+	float m22, float m32, float largest)
+{
+	float scale, depth;
+
+	if (z < view->z_least || (view->fog_end > 0.f && z > view->fog_end))
+		return 0;
+	x *= view->x_scale;
+	scale = view->pixels_per_unit / z;
+	d->x0 = view->center_x + x * scale;
+	d->y0 = view->center_y - y * scale;
+	radius *= scale;
+	/* (no bigger than MAXIMUM_PIXELS across a half: a flash right at the
+	eye filled the view) */
+	if (radius > largest)
+		radius = largest;
+	if (radius < 0.4f || d->x0 + radius < view->x0 || d->x0 - radius > view->x1 ||
+		d->y0 + radius < view->y0 || d->y0 - radius > view->y1)
+		return 0;
+	/* (a hair nearer than the surface it sits on) */
+	depth = (-m22 + m32 / (z * 0.995f)) * 0.5f + 0.5f - view->depth_pull;
+	if (depth < 0.f)
+		depth = 0.f;
+	d->depth = depth >= 1.f ? 0x7FFF : (uint16_t)(depth * 0x7FFF);
+	d->x1 = d->x0 + radius;
+	d->y1 = d->y0 + radius;
+	d->x0 -= radius;
+	d->y0 -= radius;
+	if (view->chunky)
+	{
+		/* (the view is drawn half as wide, then widened) */
+		d->x0 = view->x0 + (d->x0 - view->x0) * view->chunky_scale;
+		d->x1 = view->x0 + (d->x1 - view->x0) * view->chunky_scale;
+	}
+	d->z = z;
+	return 1;
+}
+
+/* the flames' pictures in this view, into drawn; how many. Up to the view's
+most: the young ones first (the streams from the nozzles; the nearest, where
+they are more than that), then of the older ones the same each frame, by their
+numbers */
+static int place_flames(struct drawn *drawn, const struct n64_particle_view *view, float m22, float m32,
+	float largest)
+{
+	int count = 0, most = flames_drawn[projectile_views > 4 ? 3 : projectile_views - 1];
+
+	for (int pass = -1; pass < 4 && count < most; pass++)
+	{
+		for (int i = 0; i < flames_live; i++)
+		{
+			struct flame const *f = &flames[i];
+			struct drawn d;
+			float dx, dy, dz, z, radius, alpha, cool;
+			int at = count, swell;
+
+			if ((f->age <= FLAME_GROWS ? -1 : f->projectile >> 17 & 3) != pass)
+				continue;
+			dx = f->position[0] - view->eye[0];
+			dy = f->position[1] - view->eye[1];
+			dz = f->position[2] - view->eye[2];
+			z = dx * view->forward[0] + dy * view->forward[1] + dz * view->forward[2];
+			if (z < view->z_least)
+				continue;
+			radius = f->age >= FLAME_GROWS ? FLAME_LARGE : FLAME_SMALL + (FLAME_LARGE - FLAME_SMALL) / FLAME_GROWS * f->age;
+			/* (it swells and shrinks, each flame at its own time, but all in the
+			same half second: together too they grow twice a second at most, and
+			a view full of them does not flicker quickly) */
+			swell = ((f->projectile >> 16) * 5 + (flames_clock >> 2)) & 7;
+			radius *= 0.88f + 0.06f * (swell < 4 ? swell : 8 - swell);
+			if (!place_drawn(&d, view, dx * view->right[0] + dy * view->right[1] + dz * view->right[2],
+				dx * view->up[0] + dy * view->up[1] + dz * view->up[2], z, radius, m22, m32, largest))
+				continue;
+			if (count == most)
+			{
+				if (pass >= 0)
+					break;
+				at = 0;
+				for (int k = 1; k < count; k++)
+					if (drawn[k].z > drawn[at].z)
+						at = k;
+				if (drawn[at].z <= z)
+					continue;
+			}
+			else
+				count++;
+			alpha = f->left * (208.f / FLAME_FADE);
+			if (view->fog_end > 0.f && z > view->fog_start)
+				alpha *= 1.f - (z - view->fog_start) / (view->fog_end - view->fog_start);
+			cool = f->age >= FLAME_COOLS ? 1.f : f->age * (1.f / FLAME_COOLS);
+			d.color = 0xFF000000 | (uint32_t)(242.f - 82.f * cool) << 16 | (uint32_t)(190.f - 150.f * cool) << 8 |
+				(uint32_t)alpha;
+			d.cell = flame_cell;
+			d.flags = N64_PARTICLE_FLAME;
+			drawn[at] = d;
+		}
+	}
+	return count;
+}
 
 static int compare_drawn(const void *a, const void *b)
 {
@@ -1514,15 +1728,28 @@ static __attribute__((noinline)) int flame_ends_drawn(const struct n64_particle_
 	return (int)(d - first);
 }
 
+/* a view's fire, first in draw_particles' list: the flames, then the fires at
+their ends; how many. (Apart from draw_particles, which keeps its size and with
+it the functions after it their places: port/n64/order) */
+static __attribute__((noinline)) int fires_drawn(struct drawn *drawn, const struct n64_particle_view *view, float m22,
+	float m32, float largest)
+{
+	int count = N64_PC_FLAMES && flames_live ? place_flames(drawn, view, m22, m32, largest) : 0;
+
+	if (flame_ends.count)
+		count += flame_ends_drawn(view, drawn + count, m22, m32);
+	return count;
+}
+
 static void draw_particles(const struct n64_particle_view *view)
 {
 	int popped = 0;
 
-	static struct drawn drawn[MAXIMUM_PARTICLES + FLAME_ENDS];
+	static struct drawn drawn[MAXIMUM_PARTICLES + (N64_PC_FLAMES ? FLAMES_DRAWN : 0) + FLAME_ENDS];
 	int count = 0;
 	float m22, m32, largest;
 
-	if ((!fx.live && !flame_ends.count) || !fx.atlas.buffer)
+	if ((!fx.live && !(N64_PC_FLAMES && flames_live) && !flame_ends.count) || !fx.atlas.buffer)
 		return;
 	/* tiny3d's depth: OpenGL's projection, then (ndc / 2 + 1/2) x 0x7FFF */
 	m22 = (view->z_far + view->z_near) / (view->z_near - view->z_far);
@@ -1530,11 +1757,13 @@ static void draw_particles(const struct n64_particle_view *view)
 	/* (the largest half-size below, the view's: a division a particle, the
 	compiler not knowing the view is not one of the particles drawn) */
 	largest = MAXIMUM_PIXELS * view->pixels_per_unit / 207.f;
-	for (int i = 0; i < MAXIMUM_PARTICLES; i++)
+	if (!view->first_person)
+		count = fires_drawn(drawn, view, m22, m32, largest);
+	for (int i = 0; i < MAXIMUM_PARTICLES && fx.live; i++)
 	{
 		struct particle const *p = &fx.particles[i];
 		struct drawn *d = &drawn[count];
-		float x, y, z, radius, alpha, scale, depth;
+		float x, y, z, radius, alpha;
 		int first_person = p->flags & N64_PARTICLE_FIRST_PERSON;
 
 		if (!p->live || first_person != (view->first_person ? N64_PARTICLE_FIRST_PERSON : 0))
@@ -1563,21 +1792,9 @@ static void draw_particles(const struct n64_particle_view *view)
 			y = dx * view->up[0] + dy * view->up[1] + dz * view->up[2];
 			z = dx * view->forward[0] + dy * view->forward[1] + dz * view->forward[2];
 		}
-		if (z < view->z_least || (view->fog_end > 0.f && z > view->fog_end))
-			continue;
 		/* (half again Halo's size: fewer, larger particles) */
 		radius = p->radius * 1.5f * (1.f + (p->end_scale - 1.f) * (p->age / p->life));
-		x *= view->x_scale;
-		scale = view->pixels_per_unit / z;
-		d->x0 = view->center_x + x * scale;
-		d->y0 = view->center_y - y * scale;
-		radius *= scale;
-		/* (no bigger than MAXIMUM_PIXELS across a half: a flash right at the
-		eye filled the view) */
-		if (radius > largest)
-			radius = largest;
-		if (radius < 0.4f || d->x0 + radius < view->x0 || d->x0 - radius > view->x1 ||
-			d->y0 + radius < view->y0 || d->y0 - radius > view->y1)
+		if (!place_drawn(d, view, x, y, z, radius, m22, m32, largest))
 			continue;
 		/* fading out over its whole life */
 		alpha = 1.f - p->age / p->life;
@@ -1595,22 +1812,6 @@ static void draw_particles(const struct n64_particle_view *view)
 		alpha *= (p->flags & N64_PARTICLE_ADDITIVE) ? 1.f : (p->color & 0xFF) * (1.f / 255.f);
 		if (alpha < 0.02f)
 			continue;
-		/* (a hair nearer than the surface it sits on) */
-		depth = (-m22 + m32 / (z * 0.995f)) * 0.5f + 0.5f - view->depth_pull;
-		if (depth < 0.f)
-			depth = 0.f;
-		d->depth = depth >= 1.f ? 0x7FFF : (uint16_t)(depth * 0x7FFF);
-		d->x1 = d->x0 + radius;
-		d->y1 = d->y0 + radius;
-		d->x0 -= radius;
-		d->y0 -= radius;
-		if (view->chunky)
-		{
-			/* (the view is drawn half as wide, then widened) */
-			d->x0 = view->x0 + (d->x0 - view->x0) * view->chunky_scale;
-			d->x1 = view->x0 + (d->x1 - view->x0) * view->chunky_scale;
-		}
-		d->z = z;
 		{
 			/* the tint times the cell's own colour */
 			uint8_t const *hue = fx.cell_colours[p->cell & (CELLS - 1)];
@@ -1629,8 +1830,6 @@ static void draw_particles(const struct n64_particle_view *view)
 		d->flags = p->flags;
 		count++;
 	}
-	if (flame_ends.count && !view->first_person)
-		count += flame_ends_drawn(view, drawn + count, m22, m32);
 	if (!count)
 	{
 		if (popped)

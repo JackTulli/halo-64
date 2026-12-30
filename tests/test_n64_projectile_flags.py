@@ -201,6 +201,9 @@ struct sound_location { real_point3d position; real_vector3d forward, translatio
 #define unit_get_camera_position(index, point) (*(point) = objects[index].object.position)
 /* (the N64's look of a projectile: not here) */
 static int n64_projectile_kind(int index) { return index % 3 + 1; }
+enum { N64_FLAME_OBJECTS = 512, N64_PC_FLAMES = 1 };
+static unsigned short n64_flame_of[N64_FLAME_OBJECTS];
+void n64_flame(long projectile, float const *position) { (void)projectile, (void)position; }
 void n64_flame_trail(float const *position, float const *velocity) { (void)position, (void)velocity; }
 void n64_flame_end(long stream, float const *position) { (void)stream, (void)position; }
 void n64_unit_burns(long unit, int hurt) { (void)unit, (void)hurt; }
@@ -231,6 +234,8 @@ static void shoot(int owner, real error, boolean aimed)
 	projectile_new(SHOT);
 }
 
+static void a_look(struct object_datum *shot) { (void)shot; }
+
 /* the PC version's flame, with these flags (its numbers are the tag's) */
 static void flames(int flags, char const *who, real hit_at, int count)
 {
@@ -255,6 +260,7 @@ static void flames(int flags, char const *who, real hit_at, int count)
 		for (tick = 1; tick < 1000; tick++)
 		{
 			projectile_update(SHOT); reach = shot->object.position.x;
+			a_look(shot);
 			if (!hit && TEST_FLAG(shot->projectile.flags, _projectile_attached_bit)) hit = tick, ran = shot->projectile.detonation_timer, after = shot->projectile.detonation_timer_delta;
 			if (!shot->alive) break;
 		}
@@ -373,6 +379,7 @@ class ProjectileFlagsTest(unittest.TestCase):
     def setUpClass(cls):
         projectiles, tag, objects, units, weapons = ((SOURCE / name).read_text(encoding='latin-1').replace('\r\n', '\n') for name in (
             'items/projectiles.c', 'items/projectile_definitions.h', 'objects/objects.c', 'units/units.c', 'items/weapons.c'))
+        cls.projectiles = projectiles
         # (shoot() does what this line does: when it changes, the flag's velocity must be looked at again)
         assert weapons.count('scale_vector3d(&data.forward, velocity, &data.translational_velocity);') == 1
         cls.code = '\n'.join([
@@ -380,7 +387,8 @@ class ProjectileFlagsTest(unittest.TestCase):
             between(tag, 'struct projectile_material_response_definition\n{', 'struct projectile_definition\n{'),
             between(projectiles, 'enum projectile_datum_flags\n{', '/* ---------- macros */'),
             between(projectiles, 'struct _projectile_runtime_datum\n{', 'struct projectile_runtime_datum\n{'), 'static real const global_gravity = 0.0035651791f;',
-            WORLD, between(projectiles, 'static real projectile_calculate_deceleration_from_distances(', '/* ---------- public code */'),
+            WORLD, '#ifdef HALO_N64', function(projectiles, 'static __attribute__((noinline)) void n64_flame_tick('), '#endif',
+            between(projectiles, 'static real projectile_calculate_deceleration_from_distances(', '/* ---------- public code */'),
             *(function(objects, name) for name in ('long object_get_ultimate_parent(', 'void object_get_velocities(')),
             function(units, 'void unit_adjust_projectile_ray('),
             *(function(projectiles, name) for name in (
@@ -491,7 +499,7 @@ class ProjectileFlagsTest(unittest.TestCase):
         # (n64_unit_burns: each tick, without a hurt; never one in flight)
         stand_in = 'void n64_unit_burns(long unit, int hurt) { (void)unit, (void)hurt; }'
         kind = '{ return index % 3 + 1; }'
-        condition = '			if (projectile->object.parent_object_index != NONE)\n				n64_unit_burns('
+        condition = '	if (projectile->object.parent_object_index != NONE)\n		n64_unit_burns('
         code = '#define HALO_N64\n' + self.code
         for text in (stand_in, kind, condition):
             self.assertEqual(code.count(text), 1)
@@ -500,9 +508,43 @@ class ProjectileFlagsTest(unittest.TestCase):
 
         def ends(program, hit_at):
             return subprocess.run([str(program), str(FLAME), 'stands', str(hit_at), '40'], capture_output=True).returncode
-        program, fault = self.made(code, 'sticks'), self.made(code.replace(condition, '				n64_unit_burns('), 'sticks-fault')
+        program, fault = self.made(code, 'sticks'), self.made(code.replace(condition, '		n64_unit_burns('), 'sticks-fault')
         self.assertEqual((ends(program, 0), ends(program, 2)), (0, 5))
         self.assertEqual(ends(fault, 0), 6)
+
+    def test_the_two_flames_have_their_own_fire(self):
+        # (n64_flame: the PC version's, which has a timer; n64_flame_trail: the Xbox maps')
+        code = '#define HALO_N64\n' + self.code.replace('{ return index % 3 + 1; }', '{ return 2; }')
+        code = code.replace('n64_flame_of[N64_FLAME_OBJECTS];', 'n64_flame_of[N64_FLAME_OBJECTS] = { 1, 1, 1, 1 };')  # (others')
+        timer = 'the_definition.projectile.timer_lower_bound = 1.3f; the_definition.projectile.timer_upper_bound = 8.f;'
+        listed, trail = 'void n64_flame(long projectile, float const *position) { ', 'void n64_flame_trail(float const *position, float const *velocity) { '
+        for text in (timer, listed, trail):
+            self.assertEqual(code.count(text), 1)
+
+        def ends(name, code):
+            program = self.made(code.replace(listed, listed + 'exit(8); ').replace(trail, trail + 'exit(9); '), name)
+            return subprocess.run([str(program), str(FLAME), 'stands', '0', '1'], capture_output=True).returncode
+        self.assertEqual((ends('pc-flame', code), ends('xbox-flame', code.replace(timer, ''))), (8, 9))
+
+    def test_the_fire_is_where_the_flame_is_until_it_sticks(self):
+        # (n64_flame_place, read once a frame: a flame that sticks has its position in the space of the body's node)
+        place = function(self.projectiles, 'int n64_flame_place(')
+        condition, stand_in = ' || flame->object.parent_object_index != NONE', 'static void a_look(struct object_datum *shot) { (void)shot; }'
+        for text, one in ((place, condition), (self.code, stand_in)):
+            self.assertEqual(text.count(one), 1)
+
+        def ends(name, place, hit_at):
+            look = place + '''static void a_look(struct object_datum *shot)
+{
+	float at[3] = { 9, 9, 9 }, velocity[3]; int free = shot->object.parent_object_index == NONE;
+	if (!shot->alive) return;
+	if (n64_flame_place(SHOT, at, velocity) != free || (free && at[0] != shot->object.position.x)) exit(7);
+	if (!free) exit(5);
+}'''
+            program = self.made('#define HALO_N64\n' + self.code.replace(stand_in, look), name)
+            return subprocess.run([str(program), str(FLAME), 'stands', str(hit_at), '40'], capture_output=True).returncode
+        self.assertEqual((ends('place', place, 0), ends('place', place, 2)), (0, 5))
+        self.assertEqual(ends('place-fault', place.replace(condition, ''), 2), 7)
 
     def test_the_original_code_does_not_read_the_flags(self):
         for who, hit_at in (('runs', 0), ('sits', 0), ('stands', 2)):

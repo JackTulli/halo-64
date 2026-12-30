@@ -387,7 +387,7 @@ void projectiles_initialize(
 #ifdef HALO_N64
 /* a definition's kind in projectile_update, from its tag name, found once a
 map (it was compared each tick): 1 the sniper round (its trail,
-n64_sniper_ribbon), 2 the flamethrower's (its fire, n64_flame_trail), 3
+n64_sniper_ribbon), 2 the flamethrower's (its fire, n64_flame_tick), 3
 neither (the projectiles' look); 0 not found yet */
 #define N64_PROJECTILE_KINDS 8
 /* (the definition's absolute index + 1 in bits 2-31, its kind in bits 0-1) */
@@ -830,6 +830,46 @@ void projectile_accelerate(
 	return;
 }
 
+#ifdef HALO_N64
+/* a flamethrower's flame (n64_particles.c, once a frame): where it is and its
+velocity a tick; 0 when it is gone, or sticks to somebody: its position is then
+in the space of the body's node, and the fire would show near the map's origin */
+typedef char n64_flame_objects_check[HALO_PORT_MAXIMUM_OBJECTS_PER_MAP == N64_FLAME_OBJECTS ? 1 : -1];
+int n64_flame_place(
+	long projectile_index,
+	float *position,
+	float *velocity)
+{
+	struct object_datum const *flame = (struct object_datum const *)object_try_and_get_and_verify_type(
+		projectile_index, _object_mask_projectile);
+
+	if (!flame || flame->object.parent_object_index != NONE)
+		return 0;
+	memcpy(position, &flame->object.position, sizeof(flame->object.position));
+	memcpy(velocity, &flame->object.translational_velocity, sizeof(flame->object.translational_velocity));
+	return 1;
+}
+
+/* a flamethrower's flame, each tick before it moves (apart from
+projectile_update, which keeps its size and with it the functions after it
+their places: port/n64/order) */
+static __attribute__((noinline)) void n64_flame_tick(
+	long projectile_index,
+	struct projectile_runtime_datum const *projectile,
+	struct projectile_definition const *definition)
+{
+	/* (the Xbox maps' flame has no timer: its range ends it) */
+	if (!N64_PC_FLAMES || definition->projectile.timer_upper_bound == 0.0f)
+		n64_flame_trail((const float *)&projectile->object.position,
+			(const float *)&projectile->object.translational_velocity);
+	else if (n64_flame_of[projectile_index & (N64_FLAME_OBJECTS - 1)] != (unsigned short)(projectile_index >> 16))
+		n64_flame(projectile_index, (const float *)&projectile->object.position);
+	/* (it sticks to somebody: they burn until it goes out) */
+	if (projectile->object.parent_object_index != NONE)
+		n64_unit_burns(projectile->object.parent_object_index, FALSE);
+}
+
+#endif
 boolean projectile_update(
 	long projectile_index)
 {
@@ -858,12 +898,7 @@ boolean projectile_update(
 		if (kind == 2)
 		{
 			n64_look = FALSE;
-			extern void n64_flame_trail(const float *, const float *);
-			n64_flame_trail((const float *)&projectile->object.position,
-				(const float *)&projectile->object.translational_velocity);
-			/* (it sticks to somebody: they burn until it goes out) */
-			if (projectile->object.parent_object_index != NONE)
-				n64_unit_burns(projectile->object.parent_object_index, FALSE);
+			n64_flame_tick(projectile_index, projectile, definition);
 		}
 	}
 #endif
