@@ -51,6 +51,7 @@ Firefight use too, and what lasts from game to game.
 #include "memory/data.h"
 #include "objects/objects.h"
 #include "physics/collisions.h"
+#include "physics/collision_bsp_definitions.h"
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
 #include "units/unit_definitions.h"
@@ -157,10 +158,11 @@ this long (its thoughts) is left for a while */
 #define OBJECTIVE_PROGRESS_TICKS (3 * TICKS_PER_SECOND)
 #define OBJECTIVE_PAUSE_TICKS (10 * TICKS_PER_SECOND)
 /* links between a map's floors (the links section; ticks): the longest a
-bot lines up for one, the longest one takes, how long one that failed is
-left for others */
+bot lines up for one, the longest one takes (one walked crouched), how long
+one that failed is left for others */
 #define LINK_LINE_UP_TICKS 45
 #define LINK_TICKS (2 * TICKS_PER_SECOND + TICKS_PER_SECOND / 2)
+#define LINK_CROUCH_TICKS (4 * TICKS_PER_SECOND)
 #define LINK_AVOID_TICKS (15 * TICKS_PER_SECOND)
 
 enum
@@ -409,13 +411,17 @@ struct bot
 	short watch_timer;
 	/* the free ways walked on its way to the hill with no progress since */
 	short side_tries;
+	/* the fresh starts of its ticks without progress (bot_start_afresh), and
+	where the first of them was */
+	short fresh_starts;
+	real_point3d fresh_from;
 #endif
 };
 
 /* New LOD fields extend the old prefix; read diagnostic stride from DWARF.
 (The vehicles' fields come after the rest: the stride grows, the old offsets
 stay.) */
-typedef char n64_bot_observer_stride[sizeof(struct bot) == (BOT_OBJECTIVES ? 564 : 540) ? 1 : -1];
+typedef char n64_bot_observer_stride[sizeof(struct bot) == (BOT_OBJECTIVES ? 580 : 540) ? 1 : -1];
 typedef char n64_bot_observer_ghost_offset[offsetof(struct bot, ghost_profile) == 246 ? 1 : -1];
 
 static struct
@@ -470,7 +476,8 @@ image (n64_map_load loads a map again only for another): the program's
 (n64_bots_stub.c, n64_bots_module.h), as this module goes with the map */
 #define bot_gates n64_bot_gates
 
-/* the pathfinder's working state (32,908 bytes, only while there are bots) */
+/* the pathfinder's working state, its bits behind it (27 to 29 KB on the
+maps so far: path_state_long_size; only while there are bots) */
 static struct path_state *bots_path_state;
 
 /* the links between the map's floors (the links section): as in its file,
@@ -492,7 +499,8 @@ enum
 	_bot_link_drop = 0, /* walked over a rim */
 	_bot_link_jump,
 	_bot_link_teleporter,
-	_bot_link_ladder
+	_bot_link_ladder,
+	_bot_link_crouch /* (walked crouched, under something too low to stand) */
 };
 
 enum
@@ -621,6 +629,34 @@ static real horizontal_distance(
 
 	return square_root(dx * dx + dy * dy);
 }
+
+#if BOT_OBJECTIVES
+/* the count of its ticks without progress starts afresh, from here: twice
+at most while the bot stays within FRESH_REACH of the first place -- further
+than a walk aside leads -- and keeps its goal: a goal out of reach is
+given up after 9 s of them at the latest, not 3 (a fight does not count,
+as before); a give-up that is due stays due */
+#define FRESH_STARTS 2
+#define FRESH_REACH 6.f
+
+static void bot_start_afresh(
+	struct bot *bot,
+	real_point3d const *position)
+{
+	if (bot->role_still >= OBJECTIVE_PROGRESS_TICKS)
+		return;
+	if (bot->fresh_starts == 0 || horizontal_distance(position, &bot->fresh_from) > FRESH_REACH)
+	{
+		bot->fresh_from = *position;
+		bot->fresh_starts = 0;
+	}
+	if (bot->fresh_starts >= FRESH_STARTS)
+		return;
+	bot->fresh_starts++;
+	bot->role_from = *position;
+	bot->role_still = 0;
+}
+#endif
 
 static void normalize(
 	real_vector3d *v)
@@ -970,6 +1006,7 @@ test given back); a line gives the gates, steps, time and stopping limit */
 #define GATE_LOOK_STEPS 768
 #define GATE_LOOK_MICROSECONDS 2000000
 static void bots_find_gates(void);
+static boolean bots_path_data(void);
 static void bot_gate_drop(byte *pathfinding);
 static void bots_load_links(void);
 static short surface_floor(long surface_index);
@@ -1019,10 +1056,10 @@ static void bots_create_players(
 	bots.created = 0;
 	csmemset(&objectives, 0, sizeof(objectives));
 	for (i = 0; i < MAXIMUM_BOTS; i++) bot_ghost_spawn_units[i] = NONE;
-	/* The native map has loaded now; keep this 32 KiB scratch outside the
+	/* The native map has loaded now; keep this scratch (under 32 KiB) outside the
 	arena, rather than pinning its released tail before a larger map loads. */
-	if (bots.active && !bots_path_state)
-		bots_path_state = (struct path_state *)malloc(sizeof(struct path_state));
+	if (bots.active && !bots_path_state && bots_path_data())
+		bots_path_state = (struct path_state *)malloc(path_state_long_size());
 	if (!bots.active)
 		return;
 	bots_load_links();
@@ -1112,6 +1149,17 @@ under it out of the path data, so that ways lead round it (for as long as
 the map's image stays: the next game on the same map keeps them), and no
 straight walk crosses it; and an enemy behind one (the straight line to it
 crosses one) is no target to go for, unless it is the one it fights and sees */
+
+/* whether the level's path data has one entry for each of its surfaces: that
+of an odd Custom Edition map may have fewer or none. Its bots plan no ways */
+static boolean bots_path_data(
+	void)
+{
+	struct structure_bsp const *structure = global_structure_bsp_get();
+
+	return structure && structure->collision_bsp.count > 0 && structure->pathfinding_surfaces.count ==
+		TAG_BLOCK_GET_ELEMENT(&structure->collision_bsp, 0, struct collision_bsp)->surfaces.count;
+}
 
 /* the ground under a point (a ray down 3 units from 0.5 above it) and its
 surface, or NONE */
@@ -1794,6 +1842,66 @@ static boolean bots_way_breaks_off(
 		(real_point2d const *)&steps[last].point, steps[last].surface_index, &collision);
 }
 
+/* the search's list of places is nearly full and the goal not reached: most
+of them are closed ones that lead nowhere any more -- no open one, nor the
+closest one, came by them. They are given back, and a bit for each of their
+surfaces keeps the search from opening it again. The rest move together, and
+the search goes on just as it would with a longer list. Once fewer than
+CLEAR_LEAST come free it is of no more use */
+#define CLEAR_LEAST 160
+
+static void bots_clear_places(
+	void)
+{
+	struct path_state *state = bots_path_state;
+	short moved[PATH_NODE_LIST_SIZE], index, count = 0, k;
+
+	if (!state->cleared)
+	{
+		csmemset(state->closed_surfaces, 0, (state->structure->pathfinding_surfaces.count + 7) / 8);
+		state->cleared = TRUE;
+	}
+	csmemset(moved, NONE, sizeof(moved));
+	/* (heap[0] is none: the closest node in its place) */
+	for (k = 0; k < state->heap_count; k++)
+	{
+		index = k ? state->heap[k].node_index : state->closest_node_index;
+		for (; index != NONE && moved[index] == NONE; index = state->node_list[index].parent_node_index)
+			moved[index] = 0;
+	}
+	for (index = 0; index < state->node_count; index++)
+	{
+		struct path_node const *node = &state->node_list[index];
+
+		if (moved[index] == NONE)
+		{
+			SET_FLAG(state->closed_surfaces[node->surface_index >> 3], node->surface_index & 7, TRUE);
+			continue;
+		}
+		if (count != index)
+			state->node_list[count] = *node;
+		moved[index] = count++;
+	}
+	state->clearing_over = count > PATH_NODE_LIST_SIZE - CLEAR_LEAST;
+	state->node_count = count;
+	for (k = 1; k < state->heap_count; k++)
+		state->heap[k].node_index = moved[state->heap[k].node_index];
+	if (state->closest_node_index != NONE)
+		state->closest_node_index = moved[state->closest_node_index];
+	csmemset(state->hash_table, NONE, sizeof(state->hash_table));
+	for (index = 0; index < count; index++)
+	{
+		struct path_node *node = &state->node_list[index];
+		short hash_slot = (short)((node->surface_index & PATH_HASH_KEY_MASK) << 3);
+
+		if (node->parent_node_index != NONE)
+			node->parent_node_index = moved[node->parent_node_index];
+		while (state->hash_table[hash_slot] != NONE)
+			hash_slot = (short)((hash_slot + 1) & PATH_HASH_TABLE_MASK);
+		state->hash_table[hash_slot] = index;
+	}
+}
+
 /* the search going on: this tick's part, and once it is over the path to
 its bot (a bot that died or changed bodies since gives it up); the next
 search may begin TICKS_BETWEEN_PATHS after */
@@ -1815,6 +1923,13 @@ static void bots_search_step(
 		return;
 	}
 	profile_start = bot_profile_start();
+	/* (in a tick of its own: it takes as long as opening so many surfaces) */
+	if (path_state_clearing_due(bots_path_state))
+	{
+		bots_clear_places();
+		bot_profile_end(2, profile_start);
+		return;
+	}
 	complete = path_state_find_continue(bots_path_state, SEARCH_SURFACES_PER_TICK, &found);
 	bot_profile_end(2, profile_start);
 	if (!complete) return;
@@ -1874,6 +1989,14 @@ static void bots_search_step(
 		bot->path_floor = surface_floor(bots_path_state->input.start_surface_index);
 		bot->link = bots.search_link;
 		bot->link_phase = _bot_link_none;
+#if BOT_OBJECTIVES
+		/* (its time without a way does not count against this one) */
+		{
+			real_point3d position;
+
+			bot_start_afresh(bot, object_get_origin(bot->unit_index, &position));
+		}
+#endif
 	}
 	if (bots.search_backward)
 	{
@@ -2009,12 +2132,24 @@ floor leads to the first link on it, the link itself is the way's last
 part, and from its end the bot plans anew. The floor of each surface goes
 into the 6 bits of its pathfinding byte that Halo leaves 0: no memory; a map
 without a file, or with none that matter, has none of it, nor has Slayer on
-a map with nearly all its ground on one floor */
+a map with nearly all its ground on one floor, but for the links walked
+crouched (below). The other way round, a place that the path data joins to
+the rest and a standing body hardly ever leaves (the corners beside the
+ramps of Infinity's bases) is made a floor of its own, with a link out of it
+that is walked crouched: Slayer loads those links on every map, alone where
+it needs no others */
 
 #define BOT_FLOOR_MASK 0x3F
 #define BOT_SURFACE_WALKABLE 0x40
 
 char const *n64_loaded_map_name(void);
+
+/* whether a place in the file is one in a level (also none that is no number) */
+static boolean bot_link_point_sound(
+	real_point3d const *point)
+{
+	return fabsf(point->x) < 1e5f && fabsf(point->y) < 1e5f && fabsf(point->z) < 1e5f;
+}
 
 static void bots_load_links(
 	void)
@@ -2029,30 +2164,51 @@ static void bots_load_links(
 	} header;
 	byte part[256], *pathfinding;
 	char line[96];
-	long file, size, at = 0, n, k;
-	boolean sound;
+	long file, size, first = 0, at = 0, n, k;
+	boolean sound, all;
 
 	bots_free_links();
-	if (!structure)
+	if (!bots_path_data())
 		return;
 	snprintf(line, sizeof(line), "rom:/maps/%s.ways", n64_loaded_map_name());
 	if ((file = n64_file_open(line)) < 0)
 		return;
 	if (n64_file_read(file, &header, sizeof(header)) == (long)sizeof(header) && !memcmp(header.magic, "WAYS", 4) &&
-		header.surfaces == (unsigned long)structure->pathfinding_surfaces.count && header.floors <= BOT_FLOOR_MASK &&
-		(BOT_OBJECTIVES || header.slayer))
+		header.surfaces == (unsigned long)structure->pathfinding_surfaces.count && header.floors <= BOT_FLOOR_MASK)
 	{
+		all = BOT_OBJECTIVES || header.slayer;
 		size = header.count * (sizeof(struct bot_link) + header.floors);
-		bot_links.links = (struct bot_link *)malloc(size);
+		if (!all)
+		{
+			/* (Slayer, nearly all the ground one floor: only the links walked
+			crouched, the file's last ones, and no costs) */
+			struct bot_link last;
+
+			for (first = header.count; first > 0; first--)
+			{
+				n64_file_seek(file, sizeof(header) + (first - 1) * sizeof(last));
+				if (n64_file_read(file, &last, sizeof(last)) != (long)sizeof(last) || last.kind != _bot_link_crouch)
+					break;
+			}
+			n64_file_seek(file, sizeof(header) + first * sizeof(last));
+			header.count = (byte)(header.count - first);
+			size = header.count * sizeof(last);
+		}
+		bot_links.links = size ? (struct bot_link *)malloc(size) : NULL;
 		sound = bot_links.links && n64_file_read(file, bot_links.links, size) == size;
 		/* (no link to a surface or a floor the map does not have) */
 		for (k = 0; sound && k < header.count; k++)
 		{
-			struct bot_link const *link = &bot_links.links[k];
+			struct bot_link *link = &bot_links.links[k];
 
-			sound = link->surface < header.surfaces && link->kind <= _bot_link_ladder &&
+			sound = link->surface < header.surfaces && link->kind <= _bot_link_crouch &&
+				bot_link_point_sound(&link->from) && bot_link_point_sound(&link->to) &&
 				link->from_floor && link->from_floor <= header.floors && link->to_floor && link->to_floor <= header.floors;
+			if (!all)
+				link->to_floor = 1;
 		}
+		if (sound && !all)
+			n64_file_seek(file, sizeof(header) + (first + header.count) * (sizeof(struct bot_link) + header.floors));
 		if (sound)
 		{
 			pathfinding = (byte *)structure->pathfinding_surfaces.address;
@@ -2062,16 +2218,23 @@ static void bots_load_links(
 					break;
 				for (k = 0; k < n; k++)
 				{
+					byte floor = part[k] & BOT_FLOOR_MASK;
+
+					/* (all but the crouched links' own floors, the last
+					ones: one floor) */
+					if (!all && floor && floor < bot_links.links[0].from_floor)
+						floor = 1;
 					/* (a surface a gate took out of the data stays out) */
 					if (pathfinding[at + k] & BOT_SURFACE_WALKABLE)
-						pathfinding[at + k] = (byte)((pathfinding[at + k] & ~BOT_FLOOR_MASK) | (part[k] & BOT_FLOOR_MASK));
+						pathfinding[at + k] = (byte)((pathfinding[at + k] & ~BOT_FLOOR_MASK) | floor);
 				}
 			}
 		}
 		if (at == (long)header.surfaces && at > 0)
 		{
 			bot_links.count = header.count;
-			bot_links.floors = header.floors;
+			/* (no costs: no way is planned over a link, bot_choose_link) */
+			bot_links.floors = all ? header.floors : 0;
 			bot_links.costs = (byte const *)&bot_links.links[header.count];
 		}
 		else if (bot_links.links)
@@ -2201,6 +2364,25 @@ static short bot_choose_link(
 	return best;
 }
 
+/* the link out of a place that a body leaves only crouched, if the bot
+stands in one (its number + 1; the converter puts these last) */
+static short bot_crouch_out(
+	struct bot const *bot)
+{
+	real_point3d point;
+	short floor, k = bot_links.count;
+
+	if (!k || bot_links.links[k - 1].kind != _bot_link_crouch)
+		return 0;
+	floor = surface_floor(biped_find_pathfinding_surface_index(bot->unit_index, &point));
+	for (; k > 0 && bot_links.links[k - 1].kind == _bot_link_crouch; k--)
+	{
+		if (bot_links.links[k - 1].from_floor == floor)
+			return k;
+	}
+	return 0;
+}
+
 /* the way a link goes (horizontal, unit length) */
 static void bot_link_way(
 	struct bot_link const *link,
@@ -2260,6 +2442,8 @@ static boolean bot_take_link(
 
 	if (link->kind == _bot_link_ladder)
 		limit += (long)(fabsf(link->to.z - link->from.z) * 30.f);
+	else if (link->kind == _bot_link_crouch)
+		limit = LINK_CROUCH_TICKS;
 	bot_link_way(link, &i, &j);
 	along = x * i + y * j;
 	side = y * i - x * j;
@@ -2280,9 +2464,12 @@ static boolean bot_take_link(
 			return FALSE;
 	}
 	bot->link_last = now;
-	/* (on its floor: over) */
+	/* (on its floor: over. A crouched walk: only near the link's end, where
+	it can stand, or at once for a bot that got out before it set off) */
 	floor = surface_floor(biped_find_pathfinding_surface_index(bot->unit_index, &point));
-	if (floor == link->to_floor && position->z > link->to.z - 0.3f && position->z < link->to.z + 1.f)
+	if (floor == link->to_floor && position->z > link->to.z - 0.3f && position->z < link->to.z + 1.f &&
+		(link->kind != _bot_link_crouch || bot->link_phase == _bot_link_line_up ||
+		horizontal_distance(position, &link->to) < 0.15f))
 	{
 		return FALSE;
 	}
@@ -2381,7 +2568,9 @@ static boolean bot_take_link(
 }
 
 /* each tick, whatever the bot's thinking rate: the jump of a link, as it
-runs over its place */
+runs over its place, and the crouch under a low one -- a thought's held
+action has no crouch, so it is set here each tick, and it ends with the way,
+the link's time, the bot's life or its walk */
 static void bot_link_tick(
 	struct bot *bot,
 	struct player_action *action,
@@ -2391,11 +2580,16 @@ static void bot_link_tick(
 	real_point3d position;
 	real i, j, along;
 
-	if (!bot->link || bot->link_phase != _bot_link_go || !bot->path_valid ||
-		(link = &bot_links.links[bot->link - 1])->kind != _bot_link_jump || now - bot->link_last > MAXIMUM_THINK_STEP)
-	{
+	if (!bot->link || bot->link_phase != _bot_link_go || !bot->path_valid || now - bot->link_last > MAXIMUM_THINK_STEP)
 		return;
+	link = &bot_links.links[bot->link - 1];
+	if (link->kind == _bot_link_crouch && now - bot->link_start <= LINK_CROUCH_TICKS &&
+		unit_get(bot->unit_index)->object.parent_object_index == NONE)
+	{
+		action->control_flags |= FLAG(_unit_control_crouch_modifier_bit);
 	}
+	if (link->kind != _bot_link_jump)
+		return;
 	object_get_origin(bot->unit_index, &position);
 	bot_link_way(link, &i, &j);
 	along = (position.x - link->from.x) * i + (position.y - link->from.y) * j;
@@ -2427,6 +2621,23 @@ static void plan_path(
 	/* (on a link: once it is over) */
 	if (bot->link_phase != _bot_link_none && bot->path_valid)
 		return;
+	/* (in a place it leaves only crouched: out of it first, wherever it
+	goes; the link is right here, no search. After one that failed -- a body
+	in the way -- as to any link; at once again where these links are all
+	there is: any other way leads against the gap) */
+	if ((link = bot_crouch_out(bot)) != 0 &&
+		!(bot_links.floors && link == bot->link_avoid && game_time_get() < bot->link_avoid_until))
+	{
+		bot->path.step_count = bot->path.step_index = 0;
+		bot->path_valid = TRUE;
+		bot->path_age = 0;
+		bot->path_floor = bot_links.links[link - 1].from_floor;
+		bot->link = bot->link_chosen = link;
+		bot->link_phase = _bot_link_line_up;
+		bot->link_start = bot->link_last = game_time_get();
+		bot->link_tries = 0;
+		return;
+	}
 	/* (its own search still going on: it waits for that) */
 	if (!bots_path_state || (!search && !direct) || bots.search_owner == (short)(bot - bots.bots) + 1)
 		return;
@@ -2536,8 +2747,13 @@ static void plan_path(
 	goal, or before the place to go round, long before it is round) */
 	input.whole_search = bot->avoid_ticks > 0 || fabsf(goal.z - start.z) > 1.f;
 	path_state_new(&input, bots_path_state, NULL);
+	/* (a list of places too short for the way there -- round a canyon's wall
+	on a large map -- goes on past its end: bots_clear_places) */
+	/* (a bit for each surface of the level that was loaded when the state
+	was made: a multiplayer map keeps its one level) */
+	bots_path_state->closed_surfaces = (byte *)(bots_path_state + 1);
 	/* (any way that leads nearer is kept, however far off it ends: over a
-	large map the search's list of places is full long before the goal) */
+	large map the search is over long before the goal) */
 	path_state_destination(bots_path_state, &goal, goal_surface, 1000.f);
 	/* (in parts, bots_search_step; the next search waits for its end) */
 	if (!path_state_find_begin(bots_path_state))
@@ -2688,6 +2904,7 @@ static void bot_goal_ground(
 	bot->role_surface = NONE;
 	bot->role_best = 1e9f;
 	bot->role_still = 0;
+	bot->fresh_starts = 0;
 	bot->role_from = *point;
 	bot->side_timer = bot->side_ticks = 0;
 	bot->approach_state = 0;
@@ -3640,6 +3857,7 @@ static short bot_walk_objective(
 	{
 		/* (a goal given up a while ago: it fights as in Slayer) */
 		bot->role_pause -= step;
+		bot->fresh_starts = 0;
 		/* (then to the hill afresh: with its count of no progress from the
 		place it gave up at, and the rest of its walk aside there, it took
 		itself for stuck again as it walked past) */
@@ -6021,6 +6239,11 @@ static void think(
 			bot->goal_ticks = 0;
 		}
 	}
+	/* (in a place it leaves only crouched: out of it first -- to a weapon or
+	a vehicle it walks straight, there against a wall) */
+	if ((bot->goal_weapon != NONE || bot->goal_vehicle != NONE || bot->flip_vehicle != NONE) &&
+		vehicle_index == NONE && bot_crouch_out(bot))
+		bot->goal_weapon = bot->goal_vehicle = bot->flip_vehicle = NONE;
 	if (bot->goal_weapon != NONE)
 	{
 		struct object_datum *object = object_try_and_get(bot->goal_weapon);

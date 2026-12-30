@@ -171,6 +171,10 @@ than the shortest before smoothing straightens it */
 open this call (-1: no limit), and whether it stopped for that */
 static short n64_traverse_budget = -1;
 static boolean n64_traverse_paused;
+
+/* the surfaces a search with a bit for each surface (path_state_clearing_due)
+opens at most */
+#define PATH_LONGEST_SEARCH 1024
 #endif
 #include "ai/ai_debug.h"
 #include "ai/ai_profile.h"
@@ -239,8 +243,10 @@ typedef char path_destination_surface_index_offset_assert[
 	offsetof(struct path_destination, surface_index) == 0xC ? 1 : -1];
 typedef char path_destination_target_radius_offset_assert[
 	offsetof(struct path_destination, target_radius) == 0x10 ? 1 : -1];
+#ifndef HALO_N64 /* (4 bytes nearer on the N64: path.h) */
 typedef char path_node_surface_index_offset_assert[
 	offsetof(struct path_node, surface_index) == 0x8 ? 1 : -1];
+#endif
 
 /* ---------- prototypes */
 
@@ -373,6 +379,9 @@ void path_state_new(
 	count and the hash table is cleared by path_state_reset -- clearing the
 	whole 47 KB for every search was ~2.5 ms of cache line fills */
 	csmemset(state, 0, offsetof(struct path_state, node_list));
+	state->closed_surfaces = NULL;
+	state->opened_count = 0;
+	state->cleared = state->clearing_over = FALSE;
 #else
 	csmemset(state, 0, sizeof(*state));
 #endif
@@ -1151,10 +1160,14 @@ static boolean path_state_begin(
 			node_index = state->node_count++;
 			initial_node = &state->node_list[node_index];
 			initial_node->parent_node_index = NONE;
+#ifndef HALO_N64
 			initial_node->parent_node_surface_index = NONE;
+#endif
 			initial_node->surface_index = state->input.start_surface_index;
 			initial_node->entry_point = state->input.start_point;
+#ifndef HALO_N64
 			initial_node->linear_distance_to_entry_point = 0.0f;
+#endif
 			initial_node->closest_approach_to_attractor = REAL_MAX;
 			initial_node->path_distance_from_origin = 0.0f;
 			initial_node->cumulative_cost = 0.0f;
@@ -1452,7 +1465,11 @@ boolean path_state_estimated_distance(
 			while (current_node_index != NONE && path_distance < 0.8f)
 			{
 				node = path_get_node(state, current_node_index);
+#ifdef HALO_N64
+				path_distance = node->path_distance_from_origin;
+#else
 				path_distance += node->linear_distance_to_entry_point;
+#endif
 				current_node_index = node->child_node_index;
 			}
 
@@ -1481,6 +1498,16 @@ boolean path_state_estimated_distance(
 	return result;
 }
 
+#ifdef HALO_N64
+/* the memory of a search that may go past a full node list: the state, and
+behind it its closed_surfaces for the level that is loaded */
+long path_state_long_size(
+	void)
+{
+	return sizeof(struct path_state) + (global_structure_bsp_get()->pathfinding_surfaces.count + 7) / 8;
+}
+#endif
+
 static boolean path_state_traverse(
 	struct path_state *state)
 {
@@ -1498,16 +1525,21 @@ static boolean path_state_traverse(
 		short edge_index;
 
 #ifdef HALO_N64
-		/* (a search in parts: this call's share used up) */
+		long parent_surface_index;
+
+		/* (a search in parts: this call's share used up, or its node list to
+		be cleared by the caller first) */
 		if (n64_traverse_budget >= 0)
 		{
-			if (n64_traverse_budget == 0)
+			if (n64_traverse_budget == 0 || path_state_clearing_due(state))
 			{
 				n64_traverse_paused = TRUE;
 				break;
 			}
 			n64_traverse_budget--;
 		}
+		if (state->closed_surfaces && ++state->opened_count > PATH_LONGEST_SEARCH)
+			break;
 		/* the node list full and the destination none of its nodes: no node
 		can be added, so the search can't reach it -- it ends here, at the
 		closest node so far, instead of emptying the heap (~13 ms) */
@@ -1565,6 +1597,10 @@ static boolean path_state_traverse(
 			}
 		}
 
+#ifdef HALO_N64
+		parent_surface_index = cheapest_node->parent_node_index == NONE ? NONE :
+			path_get_node(state, cheapest_node->parent_node_index)->surface_index;
+#endif
 		edge_count = build_path_edges_for_surface(
 			state->structure,
 			cheapest_node->surface_index,
@@ -1587,7 +1623,11 @@ static boolean path_state_traverse(
 			struct path_node *new_node;
 			struct path_node previous_node_values;
 
+#ifdef HALO_N64
+			if (adjacent_surface_index == parent_surface_index)
+#else
 			if (adjacent_surface_index == cheapest_node->parent_node_surface_index)
+#endif
 			{
 				passable = FALSE;
 			}
@@ -1731,6 +1771,11 @@ static boolean path_state_traverse(
 					}
 					else
 					{
+#ifdef HALO_N64
+						/* (closed, its node given back) */
+						if (state->cleared && TEST_FLAG(state->closed_surfaces[adjacent_surface_index >> 3], adjacent_surface_index & 7))
+							break;
+#endif
 						if (state->node_count < PATH_NODE_LIST_SIZE)
 						{
 							new_node_index = state->node_count++;
@@ -1756,10 +1801,14 @@ static boolean path_state_traverse(
 			new_node = path_get_node(state, new_node_index);
 			previous_node_values = *new_node;
 			new_node->parent_node_index = cheapest_node_index;
+#ifndef HALO_N64
 			new_node->parent_node_surface_index = cheapest_node->surface_index;
+#endif
 			new_node->surface_index = edge->adjacent_surface_index;
 			new_node->entry_point = entry_point;
+#ifndef HALO_N64
 			new_node->linear_distance_to_entry_point = linear_distance;
+#endif
 			new_node->closest_approach_to_attractor = closest_approach_to_attractor;
 			new_node->path_distance_from_origin = path_distance_from_origin;
 			new_node->cumulative_cost = cumulative_cost;
