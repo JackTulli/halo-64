@@ -919,7 +919,7 @@ __function_order = .;
 *(.text.__rdpq_paragraph_build)
 *(.text.__get_exception_name.isra.*)
 *libc.a:libc_a-reallocr.o(.text)
-*(.text.area_of_effect_cause_damage_to_object)
+*(.text.area_of_effect_cause_damage_to_object.lto_priv.*)
 *(.text.recurse_path)
 *(.text.n64_hud_marker_quad)
 *(.text.point_physics_update.constprop.*)
