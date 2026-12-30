@@ -170,6 +170,9 @@ def elf_files(cartridge):
 MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "bots_objectives.dso", "screencheat.dso",
            "menupages.dso", "titlestars.dso", "loading.dso")
 
+# (and the displays' on the player's own weapons)
+MODULES += ("weapons.dso",)
+
 # (and HUD STYLE ORIGINAL's zoomed views')
 MODULES += ("hudzoom.dso",)
 

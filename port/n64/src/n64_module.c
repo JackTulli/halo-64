@@ -261,8 +261,9 @@ static int link_relocations(uint8_t *base, int file, uint32_t at, const char *na
 heap for it, and not given back by n64_module_free) */
 static void *module_home;
 
-/* (n64_module_load_spare: only into room the heap has) */
-static int spare_only;
+/* (n64_module_load_spare: only into room the heap has; n64_module_load_end:
+and at its end, n64_heap_end_take) */
+static int spare_only, at_end;
 
 void *n64_module_load(const char *path, const char *name, unsigned long margin, void **address)
 {
@@ -276,6 +277,16 @@ void *n64_module_load_spare(const char *path, const char *name, unsigned long ma
 	spare_only = 1;
 	module = n64_module_load_into(path, name, margin, address, NULL, 0, NULL);
 	spare_only = 0;
+	return module;
+}
+
+void *n64_module_load_end(const char *path, const char *name, unsigned long margin, void **address)
+{
+	void *module;
+
+	at_end = 1;
+	module = n64_module_load_spare(path, name, margin, address);
+	at_end = 0;
 	return module;
 }
 
@@ -321,7 +332,10 @@ void *n64_module_load_into(const char *path, const char *name, unsigned long mar
 		need = home ? temporaries : header.resident_size,
 		spare = home ? margin : margin > temporaries ? margin : temporaries;
 
-	if (spare_only ? n64_heap_free() < need + spare || !n64_heap_has(need) : !n64_render_room_leaving(need, spare))
+	if (at_end)
+		base = n64_heap_free() < need + spare ? NULL : n64_heap_end_take(need);
+	if (at_end ? !base : spare_only ? n64_heap_free() < need + spare || !n64_heap_has(need) :
+		!n64_render_room_leaving(need, spare))
 	{
 		debugf("module: %s: %lu + %lu KB wanted, %lu KB free\n", path, need / 1024, spare / 1024,
 			n64_heap_free() / 1024);
@@ -330,7 +344,7 @@ void *n64_module_load_into(const char *path, const char *name, unsigned long mar
 	}
 	/* (the resident part first, below the rest, which is given back; at
 	the alignment n64dso gives the image in it, the module's segment's) */
-	if ((base = home ? home : memalign(32, header.resident_size)) && (names = malloc(head.relocations + 1)) &&
+	if ((base = home ? home : base ? base : memalign(32, header.resident_size)) && (names = malloc(head.relocations + 1)) &&
 		lseek(file, header.resident_offset, SEEK_SET) == (off_t)header.resident_offset &&
 		read(file, base, header.resident_size) == (ssize_t)header.resident_size &&
 		lseek(file, header.link_offset, SEEK_SET) == (off_t)header.link_offset &&
@@ -345,7 +359,9 @@ void *n64_module_load_into(const char *path, const char *name, unsigned long mar
 	close(file);
 	if (!linked)
 	{
-		if (base != home)
+		if (at_end)
+			n64_heap_end_give();
+		else if (base != home)
 			free(base);
 		*address = NULL;
 		return NULL;

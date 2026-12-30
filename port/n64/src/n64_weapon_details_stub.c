@@ -1,0 +1,162 @@
+/*
+N64_WEAPON_DETAILS_STUB.C
+
+The displays that Halo draws on some weapons apart from their models -- of the
+assault, sniper and plasma rifles, the plasma pistol and the flamethrower --
+are a module, rom:/weapons.dso (n64_weapon_details.c). Here, the program's
+part: what the game has to draw in a view, and the module, loaded when a view
+first shows such a weapon in its player's hands, only into room the heap has
+besides the model cache's margin. When no view drew a display for a while, all
+of it is given back; and at once when anything else needs memory (a model that
+finds no room: first of all, n64_render.c model_give_way; the rest: with HUD
+STYLE ORIGINAL's text face, n64_hud_give_back_spare). While it is out nothing
+is drawn; the next display asks for it again, after a while (DETAILS_AWAY).
+*/
+
+#include <libdragon.h>
+#include <string.h>
+
+#include "n64.h"
+#include "n64_weapon_details_module.h"
+
+/* (compiled for size, as n64_dynamic.c is) */
+#define SMALL __attribute__((optimize("Os")))
+
+#define WEAPON_DETAILS_MODULE "rom:/weapons.dso"
+/* (as the projectiles', n64_particles.c) */
+#define DETAILS_HEAP_FREE (96 * 1024)
+/* what it keeps of the heap, at most: its resident part, a display's data */
+#define DETAILS_ROOM (17 * 1024)
+/* the frames without a display after which the module is given back, and those
+after a give-back or a refusal before it is asked for again */
+#define DETAILS_IDLE 300
+#define DETAILS_HOLD 120
+/* the milliseconds that a display stays away at least once a player saw it go:
+twice as long with every time in a map, to 80 s, so that none comes and goes */
+#define DETAILS_AWAY 10000
+#define DETAILS_AWAY_TIMES 3
+/* the frames after which the RDP is surely done with what one drew */
+#define DETAILS_DRAWN 8
+
+struct n64_weapon_display n64_weapon_display = {.model = -1};
+
+static const struct n64_weapon_details_entries *entry;
+static void *module;
+/* the last frame with a display in it, the last that drew one */
+static unsigned long drawn, shown, hold, back;
+static int gone, owed;
+/* the HUD's spare does not lie at the heap's end */
+static int elsewhere;
+/* the frame, and the reads of the cartridge it may still make: one a frame (the
+module, its file's list, a display), so that no frame waits for all three */
+static unsigned long reading;
+static int reads;
+/* the last models that n64_weapon_has_display was asked about (their index
+and 1), and whether they may have a display in this map */
+static struct { unsigned short model, display; } known[8];
+
+SMALL int n64_weapon_details_give_back(void)
+{
+	int seen = reading - shown < DETAILS_DRAWN;
+
+	if (!module)
+		return 0;
+	/* (asked for in a recording, the HUD's: the RSP cannot be waited for
+	there. Given back by the next view instead, n64_weapon_details_draw) */
+	owed = seen && rspq_block_is_recording();
+	if (owed)
+		return 0;
+	entry->end(seen);
+	n64_heap_end_give();
+	module = NULL;
+	hold = drawn + DETAILS_HOLD;
+	if (seen)
+	{
+		back = get_ticks_ms() + (DETAILS_AWAY << gone);
+		if (gone < DETAILS_AWAY_TIMES)
+			gone++;
+	}
+	return 1;
+}
+
+SMALL void n64_weapon_details_release(void)
+{
+	n64_weapon_details_give_back();
+	hold = back = gone = elsewhere = 0;
+	memset(known, 0, sizeof(known));
+}
+
+SMALL unsigned long n64_weapon_details_bytes(void)
+{
+	return module ? n64_heap_end_taken() : 0;
+}
+
+/* HUD STYLE ORIGINAL's text face, scope and split screen's reticles are free to
+the module, as to all that is not theirs (n64_hud_spare_bytes): given back
+where it has its room, in all and at the heap's end, only with them. Whether
+they lie at the end shows once they are gone: if not, not again in this map */
+SMALL static void spare_out_of_the_way(void)
+{
+	unsigned long free = n64_heap_free(), end = n64_heap_end_room(), spare = n64_hud_spare_bytes();
+
+	if ((free >= DETAILS_ROOM + DETAILS_HEAP_FREE && end >= DETAILS_ROOM) || elsewhere ||
+		free + spare < DETAILS_ROOM + DETAILS_HEAP_FREE || end + spare < DETAILS_ROOM)
+		return;
+	n64_hud_give_back_spare();
+	elsewhere = n64_heap_end_room() < DETAILS_ROOM;
+}
+
+/* (the names once a model, not once a view: the weapons without a display
+cost least) */
+SMALL int n64_weapon_has_display(int model, const char *name)
+{
+	/* (those that the converter makes: tools/n64/displays.py) */
+	static const char names[][16] = {"assault rifle", "sniper rifle", "plasma rifle", "plasma pistol",
+		"flamethrower"};
+	int k = model & 7;
+
+	if (known[k].model != model + 1)
+	{
+		known[k].model = model + 1;
+		known[k].display = 0;
+		for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++)
+			known[k].display |= strstr(name, names[i]) != NULL;
+	}
+	return known[k].display;
+}
+
+SMALL void n64_weapon_details_draw(const struct n64_particle_view *view, unsigned long frame)
+{
+	int display = view->first_person && n64_weapon_display.model >= 0, made;
+	void *address;
+
+	if (owed)
+		n64_weapon_details_give_back();
+	if (reading != frame)
+		reads = 1;
+	reading = frame;
+	if (display)
+		drawn = frame;
+	if (!module && display && frame >= hold && (!gone || (long)(get_ticks_ms() - back) >= 0))
+	{
+		reads = 0;
+		spare_out_of_the_way();
+		module = n64_module_load_end(WEAPON_DETAILS_MODULE, N64_WEAPON_DETAILS_ENTRIES, DETAILS_HEAP_FREE, &address);
+		entry = address;
+		hold = frame + DETAILS_HOLD;
+		shown = frame - DETAILS_DRAWN;
+	}
+	if (module && display)
+	{
+		made = entry->display(view, &reads);
+		if (made > 0)
+			shown = frame;
+		/* (none in this map: not asked for again) */
+		else if (!made)
+			known[n64_weapon_display.model & 7].display = 0;
+	}
+	else if (module && frame - drawn > DETAILS_IDLE)
+		n64_weapon_details_give_back();
+	if (view->first_person)
+		n64_weapon_display.model = -1;
+}

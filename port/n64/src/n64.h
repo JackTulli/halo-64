@@ -586,6 +586,10 @@ int n64_render_game_world_models(short *tags, int most);
 node n's matrix is node_matrices[node_remap[n]] (a first-person model's,
 which are its animation graph's) */
 int n64_render_object_remapped(const struct n64_object *object, const short *node_remap);
+/* the first-person model drawn last (its tag's index), and its matrices as the
+RSP has them (n64_render.c; MATRICES_MOVED in the lowest bit) */
+extern int n64_render_first_person_model;
+extern unsigned long n64_render_first_person_matrices;
 /* the menu: a scene's models without a level (levels/<name>.mdl; NULL:
 none), the colour a frame is cleared to (0xRRGGBB) */
 void n64_render_load_scene(const char *name);
@@ -872,6 +876,39 @@ number (n64_render.c); 0: no view. n64_render_dynamic_begin then draws the
 view's objects first, before a grid is drawn */
 int n64_render_dynamic_view(struct n64_particle_view *view, unsigned long *fog_rgba, unsigned long *frame);
 void n64_render_dynamic_begin(void);
+
+/* the displays that Halo draws on some weapons apart from their models
+(n64_weapon_details_stub.c, its module n64_weapon_details.c). The one on the
+view's own weapon: the weapon just drawn (its model tag's index; -1: none), its
+nodes, its function values, Halo's time (s) for what moves on it, its opacity,
+and whether its animation turns it out of its place */
+extern struct n64_weapon_display
+{
+	int model;
+	const float *node_matrices;
+	const short *node_remap;
+	/* the same as the RSP has them, a model's node each
+	(n64_render_first_person_matrices) */
+	unsigned long matrices;
+	const float *functions;
+	float seconds;
+	/* how far from its matrices the model is drawn (n64_render_set_motion: a
+	passenger's, with its vehicle) */
+	float moved[3];
+	unsigned char opacity, turned;
+} n64_weapon_display;
+/* whether a first-person model, by its name, may have one */
+int n64_weapon_has_display(int model, const char *name);
+/* a view's, after its particles, the world's or the first-person ones */
+void n64_weapon_details_draw(const struct n64_particle_view *view, unsigned long frame);
+/* the module given back: before other memory is looked for (1 if it was in);
+with the map */
+int n64_weapon_details_give_back(void);
+void n64_weapon_details_release(void);
+/* the heap's bytes that it holds with its data */
+unsigned long n64_weapon_details_bytes(void);
+/* the map's name (n64_cache_files.c) */
+const char *n64_loaded_map_name(void);
 /* a box (least and greatest x, y and z) that the current view can show even
 in part (n64_dynamic.c): King's band tests it before it does anything else */
 int n64_dynamic_in_view(const float *low, const float *high);
@@ -1649,6 +1686,18 @@ void n64_module_forget(void *module);
 /* as n64_module_load, but only into room the heap has: nothing is dropped
 or given back for it (the projectiles' module, which gives way to all) */
 void *n64_module_load_spare(const char *path, const char *name, unsigned long margin, void **address);
+/* the same, at the heap's end (n64_heap_end_take): given back with
+n64_heap_end_give, not with n64_module_free */
+void *n64_module_load_end(const char *path, const char *name, unsigned long margin, void **address);
+/* bytes from the heap's end, at a multiple of 64 (NULL: not there); all that
+were taken given back at once (n64_main.c). Only the weapons' details take
+them */
+unsigned long n64_heap_end_room(void);
+void *n64_heap_end_take(unsigned long bytes);
+void n64_heap_end_give(void);
+unsigned long n64_heap_end_taken(void);
+/* the room at the heap's end for sbrk_top's other users */
+void n64_heap_end_part(void);
 
 /* the pause menu (START in a game, port/n64/game/n64_game.c): the
 scoreboard over the frame's views, every player and bot a row, sorted --

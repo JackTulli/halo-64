@@ -270,7 +270,8 @@ running notebook. Paths are relative to `source/`.
   palette), and the renderer uploads a palette with 8-15 times the player's
   colour. No second RDP cycle for players any more.
 - Transparent model shaders: meters (the plasma rifle's heat gauge, which
-  drew as white noise) and numeric displays are left out; the rest are
+  drew as white noise) and numeric displays are left out (those on the
+  player's own weapon are drawn apart: below); the rest are
   cut-out RGBA16 glows, unlit.
 - Models and their textures are read from the cartridge when first drawn
   (the models file keeps per-model data after its tables) and dropped
@@ -278,6 +279,117 @@ running notebook. Paths are relative to `source/`.
   145 KB free to ~770 KB.
 - Debugging: port.json flag "debug_weapon=<weapon tag>" makes it the
   spawn weapon (n64_files.c n64_debug_text reads name=value settings).
+
+## The displays on the weapons (December 2026)
+
+- The assault rifle's rounds and compass and the sniper rifle's trace and
+  dial are parts of Halo's models whose shaders pick a bitmap's frame from
+  the weapon's function values, or mix several maps that move with the
+  time. A batch of a model is a recorded block and can do neither, so
+  those parts are left out of the model and written apart
+  (tools/n64/displays.py: fx/<map>.dsp, and their data in fx/dsp-<CRC-32>.bin,
+  which the maps share) and drawn on the weapon after it,
+  in the same depth. The rifle's faint line pattern is left out.
+- The plasma rifle's heat gauge and the plasma pistol's ring of charge are
+  meters in Halo: each texel of their map
+  has a level, and the texels under the weapon's function value are lit, from
+  green to red. Its picture has 16 colours, which stand for groups of levels,
+  and a palette for each of 32 values: a new value loads another palette, and
+  the gauge is one pass over its pixels at any value. Its mesh is drawn by
+  tiny3d with the node matrices of the weapon just drawn, with no work for a
+  point on the CPU, and has 8 triangles of Halo's 19: a point goes where no
+  lit texel moves by more than a hundredth of the gauge's size. A texel is
+  shown or not (alpha compare), its edge mixed with the weapon's colour in
+  the palette, so that the RDP reads no pixel back. The gauge follows the
+  function, not the heat: Halo's plasma rifle never shows less than a tenth.
+  The pistol's ring is two triangles.
+  In the emulator (ares) all of it takes 0.14 ms of the CPU in one view and a
+  view of split screen; its triangles take about 0.2 ms of the RDP in one view
+  and 0.1 in a view of four (calculated).
+- The flamethrower's screen: the Xbox maps' has three meters (heat, firing,
+  fuel in four blocks) on one map, so three palettes in one picture; the words
+  under them (C, PSI) are mixed into their colours, for the bars lie over them.
+  The PC maps' has a red bar that Halo's map moves with 1 - heat (it fills
+  with the heat, from its foot) and three digits of the fuel. The bar is made
+  as a meter; a digit's ten values are ten palettes of one picture, whose 32
+  colours stand for the texels that are lit by the same values. In one view of
+  240 lines a digit has 7 rows: there the digits are the rifle's 4x6 ones,
+  upright on whole pixels, and at 480 lines Halo's own on the screen. In
+  views of two and four they would have 3 rows, which nobody can read: they
+  are left out there, the bar stays (the HUD has the count).
+  The program looks at a display's data once, as it reads it: where the file
+  is of another version of the converter, cut short, or points outside
+  itself, the weapon has no display. The converter leaves
+  one out, with a line, where a map's own weapon lacks a bitmap or a map of
+  its shader, and halves a picture that has no room beside its palettes (2 KB:
+  8 bits a texel with two meters). The function values are held to 0 to 1, as
+  Halo's numeric shaders hold their counts.
+  The bars are drawn 14 of tiny3d's depth steps before the gun, for the glass
+  is not quite flat in the N64's model.
+- They are a module, rom:/weapons.dso (src/n64_weapon_details.c), loaded when
+  a view first shows such a weapon in its player's hands, only if 96 KB stay
+  free besides, and given back 300 frames after the last one was shown. It is
+  given back at once when other memory is short
+  (src/n64_weapon_details_stub.c), before any model is refused or pushed out
+  for want of room, a projectile's and one past the game's range included --
+  with the next view if the HUD asks for it in a recording: the RSP cannot be
+  waited for in one. While it is out nothing is drawn: the glass of the rifle
+  is then empty. To a model it gives way first and alone; to all else with HUD
+  STYLE ORIGINAL's text face, scope and split screen reticles
+  (n64_hud_give_back_spare; its bytes count with theirs as free,
+  n64_hud_spare_bytes). To the module those three are free in their turn:
+  where its room is there, 96 KB besides, or at the heap's end, only with
+  them, they go. It comes back once 96 KB stay free besides it again, at the
+  earliest 10 seconds after a player saw it go, 20, 40 and 80 the next times:
+  it does not come and go.
+  The cartridge is read once a frame (the module, its file's list, a display's
+  pictures).
+- The module and the displays' data lie at the end of the heap (n64_main.c
+  n64_heap_end_take, libdragon's sbrk_top), under the game's stack or
+  z-buffer, and all of it goes back at once. In a free piece of the heap,
+  taken in the middle of a game, they would leave two; what is loaded around
+  them stays after them, and a model that needs one piece could then find
+  none. Where the room above malloc's top chunk is too small, the chunk's
+  whole pages go back to it first; if it is still too small there is no
+  display. What is left of the room joins the chunk (whole pages), and so does
+  what is given back: malloc extends the chunk by a request's whole size,
+  whatever it holds, so the two apart are two pieces. Nothing of theirs is
+  recorded: a recorded block would be malloc's, in the middle of the heap.
+  The game's display is only closed once they are gone, for its blocks at the
+  heap's end go back in their order.
+- The rifle's rounds are its first function value times 60, the compass
+  the fourth in eighths of a turn, both rounded, as Halo's numeric shaders
+  do.
+- Where the weapon is drawn moved with a vehicle (n64_vehicle_smooth.c: a
+  passenger's own, another rider's) its details are moved as far.
+- A digit is 10 pixels high in one view of 240 lines and 5 to 6 with two
+  to four views. A filtered one less than about 8 pixels high, or as
+  narrow (one view of 320 or 256 pixels in WIDESCREEN), cannot be read
+  while the weapon moves (of 140 digits in 14 poses 7 to 69 were read
+  wrong by a program, most of them an 8 as a 9 or a 6 as a 5), so digits
+  drawn for that size are set on whole pixels (none wrong).
+  They stand upright; while the weapon's animation turns it (a reload, a
+  melee attack, a grenade, a change of weapon) the filtered ones lie on
+  it. By the animation's state, not an angle: they cannot flicker.
+- Which of them: by the room in the glass, height and width, with the
+  weapon at rest (WIDESCREEN draws it a quarter narrower, a field of view
+  or a coarser 3D resolution smaller). Two 4x6 digits need 9 pixels, two
+  3x5 ones 7; under about 5 the filtered ones lie on the weapon again.
+- A tile of the RDP shows only the first 256 rows of its texture (T's low 8
+  bits), though 4 KB hold 512 of 16 I4 texels: the large digits' sheet (344
+  rows) needs a second tile. A test checks that every picture is in one.
+- What the displays cost is the program's time, not pixels: each is one
+  upload, one mode and few vertices. The corners go to the view by one
+  matrix a node, a fan sends each corner once, digits on whole pixels are
+  texture rectangles, and the sniper's layers of one combiner are drawn
+  together.
+- Halo adds a display's light to the glass. The RDP's blender wraps past white,
+  so the colours are blended by their own strength.
+- The glass under the rifle's display is lit by itself in Halo. Its
+  texture is stretched and tinted by the texels it uses with that light
+  (models.py lit_grey): the tint of the whole bitmap left it grey. The
+  six PC maps' files hold an empty map of that light: there it is as much
+  as the glass has on average in Halo's own maps.
 
 ## Level lighting from the lightmap (October 2026)
 

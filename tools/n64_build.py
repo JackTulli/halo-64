@@ -304,9 +304,11 @@ def main(argv=None):
     # cartridge, whose menu has no game types, has none), the main menu's
     # CONTROLS and CONTROL STYLE pages', rom:/menupages.dso (loaded while one
     # of them shows: n64_menu.c), the title's stars', rom:/titlestars.dso
-    # (loaded with the title's scene: n64_menu.c), and the loading screen's,
+    # (loaded with the title's scene: n64_menu.c), the loading screen's,
     # rom:/loading.dso (the program keeps the hooks,
-    # port/n64/src/n64_loading.c); no link-time optimisation, no small data
+    # port/n64/src/n64_loading.c), and the weapons' displays',
+    # rom:/weapons.dso (the program keeps a stub,
+    # port/n64/src/n64_weapon_details_stub.c); no link-time optimisation, no small data
     # (-G0: a module reaches the program's data by address). Each module is
     # linked on its own with its one export
     module_sources = {"port/n64/src/n64_hud64.c": "hud64", "port/n64/game/n64_hud64_game.c": "hud64",
@@ -315,12 +317,13 @@ def main(argv=None):
                       "port/n64/game/n64_bots_objectives.c": "bots_objectives",
                        "port/n64/game/n64_screen_cheat.c": "screencheat", "port/n64/src/n64_screen_cheat_draw.c": "screencheat",
                        "port/n64/src/n64_menu_pages.c": "menupages", "port/n64/src/n64_title_stars.c": "titlestars",
-                       "port/n64/src/n64_loading_draw.c": "loading"}
+                       "port/n64/src/n64_loading_draw.c": "loading", "port/n64/src/n64_weapon_details.c": "weapons"}
     module_exports = {"hud64": "n64_hud64_entries", "projectiles": "n64_projectiles_entries",
                       "projectiles_full": "n64_projectiles_full_entries", "bots": "n64_bots_entries",
                       "bots_objectives": "n64_bots_entries",
                        "screencheat": "n64_screen_cheat_entries", "menupages": "n64_menu_pages_entries",
-                       "titlestars": "n64_title_stars_entries", "loading": "n64_loading_entries"}
+                       "titlestars": "n64_title_stars_entries", "loading": "n64_loading_entries",
+                       "weapons": "n64_weapon_details_entries"}
 
     # (and HUD STYLE ORIGINAL's zoomed views, rom:/hudzoom.dso: the program
     # keeps a stub, port/n64/game/n64_hud_zoom_stub.c)

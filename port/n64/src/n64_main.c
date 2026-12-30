@@ -298,6 +298,91 @@ unsigned long n64_heap_top(char **start)
 	return *start ? *(unsigned long *)(top + 4) & ~3UL : 0;
 }
 
+/* What is loaded in the middle of a game and given back in it (the weapons'
+details, n64_weapon_details_stub.c) lies at the heap's end, under the game's
+stack or its z-buffer: libdragon's sbrk_top lowers the end by it. In a free
+piece of the heap it would leave two, and what was loaded around it meanwhile
+would keep them apart: a model that needs one piece could then find none. The
+room above malloc's top chunk is where it comes from; where that is too small
+the top chunk's whole pages go back to it first. What is left of the room
+then joins the top chunk, and so does what is given back: malloc extends the
+top by a request's whole size, whatever the top holds, so a top chunk and a
+room of 20 KB each would not hold a model of 30 KB. Whatever else calls
+sbrk_top finds this given back and the room apart again: n64_render.c
+game_display_close */
+int _malloc_trim_r(struct _reent *, size_t);
+void *sbrk(int incr);
+void *sbrk_top(int incr);
+extern struct mallinfo __malloc_current_mallinfo;
+
+static unsigned long end_taken;
+static int end_joined;
+
+static __attribute__((cold)) void heap_end_join(void)
+{
+	char *top;
+	/* (whole pages: from an end that is not at a page's, malloc's next
+	extension would start a new top chunk and close the old one off) */
+	unsigned long size = n64_heap_top(&top), room = (__heap_top - __heap_end) & ~(MALLOC_PAGE - 1);
+
+	if (!top || top + size != __heap_end || (unsigned long)__heap_end & (MALLOC_PAGE - 1) || !room ||
+		sbrk((int)room) == (void *)-1)
+		return;
+	/* (as malloc_extend_top's own end) */
+	*(unsigned long *)(top + 4) += room;
+	__malloc_current_mallinfo.arena += room;
+	end_joined = 1;
+}
+
+/* the most that can be taken there */
+__attribute__((cold)) unsigned long n64_heap_end_room(void)
+{
+	char *top;
+	unsigned long size = n64_heap_top(&top);
+
+	/* (malloc_trim keeps a chunk of the least size) */
+	if (!top || top + size != __heap_end || size <= MALLOC_MINSIZE)
+		size = MALLOC_MINSIZE + 1;
+	return __heap_top - __heap_end + ((size - MALLOC_MINSIZE - 1) & ~(MALLOC_PAGE - 1));
+}
+
+__attribute__((cold)) void *n64_heap_end_take(unsigned long bytes)
+{
+	void *place;
+
+	bytes = (bytes + 63) & ~63UL;
+	if ((unsigned long)(__heap_top - __heap_end) < bytes)
+		_malloc_trim_r(_REENT, 0);
+	if ((place = sbrk_top((int)bytes)) == (void *)-1)
+		place = NULL;
+	else
+		end_taken += bytes;
+	heap_end_join();
+	return place;
+}
+
+__attribute__((cold)) void n64_heap_end_give(void)
+{
+	if (end_taken)
+	{
+		sbrk_top(-(int)end_taken);
+		heap_end_join();
+	}
+	end_taken = 0;
+}
+
+__attribute__((cold)) unsigned long n64_heap_end_taken(void)
+{
+	return end_taken;
+}
+
+__attribute__((cold)) void n64_heap_end_part(void)
+{
+	if (end_joined)
+		_malloc_trim_r(_REENT, 0);
+	end_joined = 0;
+}
+
 /* the heap's free total less the bytes the map's image left out, the heap's
 since the map's display was made (n64_map_given): as if they were still
 held */

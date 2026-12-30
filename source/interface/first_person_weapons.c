@@ -476,6 +476,20 @@ long first_person_weapon_get_local_index(
 }
 
 #ifdef HALO_N64
+/* the weapon that a player's first-person view holds; whether one of the
+animations that turn it far plays (the N64 renderer's displays on it) */
+long n64_first_person_weapon_held(
+	short local_player_index,
+	boolean *turned)
+{
+	struct first_person_weapon const *first_person_weapon= first_person_weapon_get(local_player_index);
+
+	*turned= first_person_weapon->state==_first_person_weapon_state_melee ||
+		first_person_weapon->state>=_first_person_weapon_state_reload_while_empty;
+
+	return first_person_weapon->weapon_index;
+}
+
 void n64_first_person_model_draw(long model_index, struct real_matrix4x3 const *node_matrices,
 	short const *node_remap, real_rgb_color const *tint);
 #endif

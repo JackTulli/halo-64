@@ -3,7 +3,8 @@
 The converter shares textures, HUD sprites, animation graphs and model data
 between maps by content (tex/, hud/, anim/, mdl/ in the cartridge's file
 tree, each map's list of what it uses beside them), and the shield pop's
-pictures (fx/pop-<CRC-32>.pic, named by each map's fx/<map>.pop);
+pictures (fx/pop-<CRC-32>.pic, named by each map's fx/<map>.pop) and the
+weapons' displays' data (fx/dsp-<CRC-32>.bin, by each map's fx/<map>.dsp);
 conversions of earlier builds leave files behind. Run before the file
 system is packed:
 
@@ -50,6 +51,22 @@ def main():
     for path in (root / "maps").glob("*.anim"):
         path.unlink()
     prune_shield_pop(root, maps)
+    prune_displays(root, maps)
+
+
+def prune_displays(root, maps):
+    """the displays' data that no map's file names, and the files of maps the
+    cartridge no longer has (tools/n64/displays.py)"""
+    from .displays import shared
+    folder = root / "fx"
+    tables = [folder / f"{m}.dsp" for m in maps]
+    used = set().union(*(shared(table.read_bytes()) for table in tables if table.exists()))
+    for path in folder.glob("dsp-*.bin"):
+        if path.stem not in used:
+            path.unlink()
+    for path in folder.glob("*.dsp"):
+        if path not in tables:
+            path.unlink()
 
 
 def prune_shield_pop(root, maps):
