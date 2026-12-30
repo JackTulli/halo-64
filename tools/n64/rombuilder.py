@@ -162,12 +162,13 @@ def elf_files(cartridge):
 # the modules a program may have beside it, each in the ROM's files as it is:
 # HUD STYLE 64's (rom:/hud64.dso), the projectiles' tracers, trails and
 # glows (rom:/projectiles.dso), PROJECTILES FULL's long contrails
-# (rom:/projectiles_full.dso), the bots' (rom:/bots.dso), SCREEN CHEAT's
+# (rom:/projectiles_full.dso), the bots' (rom:/bots.dso; for games with
+# objectives rom:/bots_objectives.dso), SCREEN CHEAT's
 # (rom:/screencheat.dso), the main menu's CONTROLS and CONTROL STYLE pages'
 # (rom:/menupages.dso), the title's stars' (rom:/titlestars.dso) and the
 # loading screen's (rom:/loading.dso)
-MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "screencheat.dso", "menupages.dso",
-           "titlestars.dso", "loading.dso")
+MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "bots_objectives.dso", "screencheat.dso",
+           "menupages.dso", "titlestars.dso", "loading.dso")
 
 # (and HUD STYLE ORIGINAL's zoomed views')
 MODULES += ("hudzoom.dso",)

@@ -2,6 +2,7 @@
 N64_BOTS_STUB.C
 
 The bots' resident part. Their code and state are a module, rom:/bots.dso
+for Slayer, rom:/bots_objectives.dso for objectives and SCREEN CHEAT
 (port/n64/game/n64_bots.c, built by tools/n64_build.py): loaded for a game
 with bots once its map is in (n64_bots_create_players, as the path search's
 memory is: after the map, so that it splits none of the memory the map
@@ -23,6 +24,7 @@ game without bots.
 
 #include "math/real_math.h"
 #include "objects/objects.h"
+#include "game/game_engine.h"
 #include "ai/path.h"
 #include "ai/path_structure_bsp.h"
 #include "ai/ai_debug.h"
@@ -31,6 +33,7 @@ game without bots.
 
 #include "../src/n64.h"
 #include "n64_bots_module.h"
+#include "n64_screen_cheat_module.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -39,8 +42,10 @@ game without bots.
 #include "n64_bot_names.h"
 #include "n64_bot_ghosts.h"
 
-/* the module's file (n64_module.c finds it room) */
+/* the module's file (n64_module.c finds it room): Slayer's, and the one
+with the objectives' code (n64_bots_objectives.c) */
 #define BOTS_MODULE "rom:/bots.dso"
+#define BOTS_OBJECTIVES_MODULE "rom:/bots_objectives.dso"
 #define MAXIMUM_BOTS N64_MAXIMUM_BOTS
 
 /* (the module's, kept here from game to game) */
@@ -224,12 +229,32 @@ void n64_bots_create_players(
 	{
 		unsigned long long start = n64_microseconds();
 		unsigned long resident = 0;
-		void *address;
+		void *address, *room;
+		int records;
 		char line[96];
+		/* (SCREEN CHEAT's bots have a role too, whatever the game) */
+		const char *file = game_engine_get_variant()->game_engine_index != game_engine_slayer || n64_screen_cheat ?
+			BOTS_OBJECTIVES_MODULE : BOTS_MODULE;
 
+		/* (the path search's memory is one piece of 30 KB, taken after
+		these: its room is held while the module and the bots' records find
+		theirs, which else can break up the only piece left for it --
+		Infinity's Capture the Flag -- and leave the bots without paths. Where
+		there is none, HUD STYLE ORIGINAL's face and scope go first. By malloc,
+		as the search's: its header and trailer are part of the room) */
+		room = malloc(sizeof(struct path_state));
+		if (!room && n64_hud_give_back_spare())
+			room = malloc(sizeof(struct path_state));
+		module = n64_module_load_into(file, N64_BOTS_ENTRIES, 0, &address, NULL, 0, &resident);
+		if (!module && room)
+		{
+			/* (not both: the bots without paths) */
+			free(room);
+			room = NULL;
+			module = n64_module_load_into(file, N64_BOTS_ENTRIES, 0, &address, NULL, 0, &resident);
+		}
 		/* (no room for it: no bots this game; n64_module.c's line says how
 		much there was) */
-		module = n64_module_load_into(BOTS_MODULE, N64_BOTS_ENTRIES, 0, &address, NULL, 0, &resident);
 		if (!module)
 		{
 			n64_log("n64: the bots' module did not load: no bots");
@@ -237,12 +262,19 @@ void n64_bots_create_players(
 			return;
 		}
 		entry = (const struct n64_bots_entries *)address;
-		snprintf(line, sizeof(line), "n64: bots' module loaded, %lu bytes, in %lu us", resident,
+		snprintf(line, sizeof(line), "n64: %s loaded, %lu bytes, in %lu us", file, resident,
 			(unsigned long)(n64_microseconds() - start));
 		n64_log(line);
+		records = entry->begin(bots_count, bots_skill, bots_teams);
+		if (room)
+		{
+			free(room);
+			if (!records)
+				records = entry->begin(bots_count, bots_skill, bots_teams);
+		}
 		/* (no room for the bots' records: no bots this game either, the
 		module given back) */
-		if (!entry->begin(bots_count, bots_skill, bots_teams))
+		if (!records)
 		{
 			n64_log("n64: no room for the bots' records: no bots");
 			n64_bots_module_end();

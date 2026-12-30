@@ -799,6 +799,10 @@ def convert(path, output, filesystem=None, campaign=False, pc_expansion=False, p
         made.write_bytes(bytes(repacker.policy.streams[graph]))
         names.append(share_file(made, anim_dir, ".anim"))
     write_list(Path(output).with_suffix(".anims"), names)
+    # the links between the level's floors, for the bots (ways.py)
+    if not campaign:
+        from .ways import write
+        write(xmap, repacker.defs, bsp_tag, Path(output).with_suffix(".ways"))
     # the sounds' files (soundbank.py packs them)
     sounds = repacker.policy.sounds
     if sounds is not None:
