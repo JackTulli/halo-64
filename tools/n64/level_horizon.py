@@ -827,11 +827,35 @@ def pack_pictures(picture, kept, levels, at):
     return pictures, textures
 
 
-def mesh_check(cells, records, links, vertices, strips):
-    """a number of where the mesh is, by cell, and which batches of the level it
-    stands for (level_sight.py proves these hidden): nothing of its colours"""
-    places = b"".join(vertices[i:i + 16] for i in range(0, len(vertices), 32))
-    return zlib.crc32(b"".join((cells, records, links, places, strips)))
+def cell_lists(data):
+    """where the batches that lie in each cell begin, after the rows"""
+    return struct.unpack_from(">I", data, 28)[0] + ROWS * ((struct.unpack_from(">H", data, 6)[0] + 31) // 32) * 4
+
+
+def mesh_cells(data):
+    """by cell of a level's file its box and the mesh's triangles there, 1/64 unit"""
+    cell_count, = struct.unpack_from(">H", data, 12)
+    cells, batches, _, _, vertices, strips = struct.unpack_from(">6I", data, 20)
+    for c in range(cell_count):
+        *box, batch, count = struct.unpack_from(">6h2H", data, cells + 16 * c)
+        faces = []
+        for i in range(batch, batch + count):
+            pair, strip, vertex_count = struct.unpack_from(">HHB", data, batches + 8 * i)
+            points = [struct.unpack_from(">3h", data, vertices + (pair + v // 2) * 32 + v % 2 * 8) for v in range(vertex_count)]
+            faces += [[points[v] for v in face] for face in strip_triangles(data, strips + strip * 8)]
+        yield box, [face for face in faces if len(set(face)) == 3]
+
+
+def mesh_check(data):
+    """a number of where a file's mesh is, by cell, and which batches of the level it
+    stands for (level_sight.py proves these hidden). Not of its light, nor of what
+    follows from it: the batches, the strips and the rows of what is dimmed. Light
+    comes from pictures, which another computer may make a little different"""
+    check = zlib.crc32(data[cell_lists(data):struct.unpack_from(">I", data, 32)[0]])
+    for box, faces in mesh_cells(data):
+        turned = sorted(min(face[k:] + face[:k] for k in range(3)) for face in faces)
+        check = zlib.crc32(struct.pack(f">6hI{len(turned) * 9}h", *box, len(turned), *(v for face in turned for p in face for v in p)), check)
+    return check
 
 
 def sight_targets(data, level):
@@ -839,23 +863,16 @@ def sight_targets(data, level):
     for level_sight.py. What shows a cell is in these triangles: the mesh's own, and
     those parts of the level that a far view draws the cell for, as the mesh lies now
     over them and now under"""
-    _, version, batch_count, _, cell_count, _, _, _, cells, batches, rows, _, vertices, strips = struct.unpack_from(
-        ">4sHHI4H6I", data)
+    _, version, batch_count, _, cell_count = struct.unpack_from(">4sHHIH", data)
     if version != VERSION or batch_count != level.batch_count:
         raise ValueError("these far hills were made with another converter")
-    lists = rows + ROWS * ((batch_count + 31) // 32) * 4
+    lists = cell_lists(data)
     first = struct.unpack_from(f">{cell_count + 1}H", data, lists)
     words = lists + (cell_count + 2 & ~1) * 2
     places = words + 4 * first[-1]
     drawn = [faces + [face[::-1] for face in faces] if flags & MATERIAL_TWO_SIDED else faces for flags, _, faces in level.triangles()]
     targets = []
-    for c in range(cell_count):
-        *box, batch, count = struct.unpack_from(">6h2H", data, cells + 16 * c)
-        faces = []
-        for i in range(batch, batch + count):
-            pair, strip, vertex_count = struct.unpack_from(">HHB", data, batches + 8 * i)
-            points = [struct.unpack_from(">3h", data, vertices + (pair + v // 2) * 32 + v % 2 * 8) for v in range(vertex_count)]
-            faces += [[points[v] for v in face] for face in strip_triangles(data, strips + strip * 8) if len(set(face)) == 3]
+    for c, (box, faces) in enumerate(mesh_cells(data)):
         for w in range(first[c], first[c + 1]):
             bits, = struct.unpack_from(">I", data, words + 4 * w)
             for k in range(32):
@@ -888,14 +905,15 @@ def write(level, mesh, skyline, kept, lights, tiles, path, pixels=0):
     pictures, blocks[3] = pack_pictures(picture, kept, levels, at)
     last = (at + len(pictures) + 15) & ~15
     out = bytearray(struct.pack(">4sHHI4H9IHxxI", b"H64H", VERSION, level.batch_count, level.check(), mesh.cell_count, count,
-                                len(kept), GROUND_SHIFT, *offsets, at, last, pixels,
-                                mesh_check(cells, records, rows, vertex_data, strips)))
+                                len(kept), GROUND_SHIFT, *offsets, at, last, pixels, 0))
     for offset, block in zip(offsets + [at, last], blocks + [pictures, skyline]):
         out += b"\0" * (offset - len(out)) + block
     out += b"\0" * (-len(out) % 16)
+    check = mesh_check(out)
+    struct.pack_into(">I", out, 60, check)
     path.write_bytes(out)
     return {"cells": mesh.cell_count, "batches": count, "triangles": len(mesh.triangles), "textures": len(kept),
-            "skyline": len(skyline), "bytes": len(out)}
+            "skyline": len(skyline), "bytes": len(out), "mesh": check}
 
 
 def start_places(xmap, definitions):

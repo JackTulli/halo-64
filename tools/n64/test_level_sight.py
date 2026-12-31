@@ -224,6 +224,31 @@ def scattered_table(check=1234):
     return whole + bytes(-len(whole) % 4) + objects, objects
 
 
+class HillsTests(unittest.TestCase):
+    def test_what_the_converter_says(self):
+        """a line when the table's bits are for other far hills, and none when they
+        are for these, when it has none, or when there is no table"""
+        table, objects = scattered_table()
+        without = bytearray(table)
+        struct.pack_into(">H", without, len(table) - len(objects) + 22, 0)
+        with tempfile.TemporaryDirectory() as folder, mock.patch("builtins.print") as said:
+            installed = Path(folder) / "levels" / "valley.vis"
+            installed.parent.mkdir()
+            installed.touch()
+            for file, mesh, lines in (table, 0x89ABCDEF, 0), (table, 0x89ABCDEE, 1), (without, 5, 0), (table[:-1], 5, 0):
+                (Path(folder) / "valley.vis").write_bytes(file)
+                said.reset_mock()
+                level_sight.check_hills(folder, "valley", folder, mesh)
+                self.assertEqual(said.call_count, lines)
+            # (a table that was left out, or none)
+            said.reset_mock()
+            (Path(folder) / "valley.vis").write_bytes(table)
+            installed.unlink()
+            level_sight.check_hills(folder, "valley", folder, 5)
+            level_sight.check_hills(folder, "valley", None, 5)
+            said.assert_not_called()
+
+
 class CroppedTests(RowsTests):
     def test_the_edges_go(self):
         """each eye, in the grid, in what is cropped and out of both, finds what

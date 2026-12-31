@@ -422,6 +422,20 @@ def install(filesystem, name, tables):
         print(f"{name} sight tables: {size} bytes")
 
 
+def check_hills(filesystem, name, tables, mesh):
+    """says when a level's table (install) has bits for the cells of other far hills
+    than the ones made here (level_horizon.py mesh_check): the game then does
+    without them"""
+    if not (Path(filesystem) / "levels" / f"{name}.vis").is_file():
+        return
+    table = (Path(tables) / f"{name}.vis").read_bytes()
+    if struct.unpack_from(">H", table, 4)[0] != 2 or not is_whole(table):
+        return
+    count, other = struct.unpack_from(">HI", table, (table_end(table) + 3 & ~3) + 22)
+    if count and other != mesh:
+        print(f"{name}: its sight table was made with other far hills: their cells' bits are not used")
+
+
 class ObjectsLevel(Level):
     """a level with more batches after its own, which are no cover"""
 

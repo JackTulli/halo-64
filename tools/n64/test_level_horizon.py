@@ -488,6 +488,34 @@ class FileTests(unittest.TestCase):
         # (the number of the mesh: another light has the same, another place not)
         self.assertNotEqual(others[0], data)
         self.assertEqual([other[60:64] == data[60:64] for other in others], [True, False])
+        # (light that is another by more than a corner is joined over makes another
+        # vertex and other strips, but the same number; a triangle turned over, or
+        # one in another cell, has not)
+        far = lambda k, light: ((k & 1, k >> 1, 0.0), (0.0, 0.0), (light,) * 3, (light,) * 3)
+        def numbers(cell, *corners, dim=False):
+            both = SimpleNamespace(cell_count=2, boxes=[(0.0,) * 6] * 2, links=[[0, 1]], triangles=[
+                (PLAIN, 0, [far(k, .5) for k in range(3)]), (PLAIN, cell, [far(*corner) for corner in corners])])
+            with tempfile.TemporaryDirectory() as folder, mock.patch.object(level_horizon, "can_dim", lambda *a: dim), \
+                    mock.patch.object(level_horizon, "ground_map", lambda *a: (ground, [0.0] * 2, [1.0] * 2)):
+                made = Path(folder) / "valley.hzn"
+                stats = level_horizon.write(level, both, b"skyline", [], {}, {}, made)
+                self.assertEqual(struct.unpack_from(">I", made.read_bytes(), 60)[0], stats["mesh"])
+                return stats["mesh"], made.read_bytes()[60 + 4:]
+        level.batch_count = 1
+        same, bytes_same = numbers(0, (1, .5), (3, .5), (2, .5))
+        for light in .56, .57, .9:
+            number, rest = numbers(0, (1, light), (3, .5), (2, .5))
+            self.assertEqual(number, same)
+            self.assertNotEqual(rest, bytes_same)
+        # (nor what is only dimmed under the mesh)
+        number, rest = numbers(0, (1, .5), (3, .5), (2, .5), dim=True)
+        self.assertEqual(number, same)
+        self.assertNotEqual(rest, bytes_same)
+        self.assertEqual(numbers(0, (3, .5), (2, .5), (1, .5))[0], same)
+        self.assertNotEqual(numbers(0, (3, .5), (1, .5), (2, .5))[0], same)
+        other = numbers(1, (1, .5), (3, .5), (2, .5))[0]
+        self.assertNotEqual(other, same)
+        self.assertNotEqual(numbers(1, (3, .5), (1, .5), (2, .5))[0], other)
         # (what level_sight.py proves: the mesh's own triangles and the level's
         # in the cell's box, each side of a two-sided one)
         near, wide = [(0, 0, -9), (64, 0, 9), (0, 64, 9)], [(-90, 0, 0), (90, 90, 0), (90, 0, 0)]

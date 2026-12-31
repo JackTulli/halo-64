@@ -183,8 +183,10 @@ running notebook. Paths are relative to `source/`.
   mesh's triangles there and those of the level that the cell stands for
   (`sight_targets`): the mesh lies now over the level, now under it. The level's file
   is the same with hills and without, so the table's check takes it; the cells' bits
-  hold for one mesh only (`mesh_check`: where it is, not its colours) and are not
-  used with another.
+  hold for one mesh only (`mesh_check`: its triangles' places, not its light, which
+  may differ a little from one computer to another) and are not used with another;
+  the converter then says so. (Light that differs by more can make another mesh: it
+  has a part in which edges the simplifier takes away.)
 - With one view an empty vehicle at rest past the old range is not drawn while the
   ground hides it (`vehicle_hidden`): six lines through the level's collision, to
   its highest point, its middle, both sides and halfway to them, asked again when the
