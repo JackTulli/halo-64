@@ -40,7 +40,7 @@ def converter(memory):
     made.map = SimpleNamespace(read=lambda address, size: memory[address:address + size])
     made.defs = SimpleNamespace(size=lambda name: 20)
     made.f = lambda name: {field: 4 * k for k, field in enumerate(FIELDS)}
-    made.current_scale, made.current_flags, made.unfolded = 1.0, 0, {}
+    made.current_scale, made.current_flags, made.unfolded, made.field_textures = 1.0, 0, {}, set()
     return made
 
 
