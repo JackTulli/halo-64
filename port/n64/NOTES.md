@@ -706,6 +706,19 @@ frustum, far limit and clusters work as before.
   whenever it stops: when the time is up, on Ctrl-C, or when 20 cells in a row
   gained little (`--least`). With `--keep <folder>` it goes on another time. The
   objects' part stays as it is.
+- `carry <old file tree> build/n64/filesystem <old tables> sight_tables` takes
+  tables over to the same levels cut into other batches, in seconds: the proof
+  is of triangles, not of batches. A new batch is left out where each of its
+  triangles was; the objects' part goes along as it is. It compares the corners'
+  places, their order round and what the proof reads of a material's flags
+  (`PROOF_FLAGS`). A triangle that the old level has not is drawn, with its
+  batch, from everywhere. A triangle that stands in several old batches counts
+  as seen where one of these is; only a batch that is unchanged as a whole keeps
+  its own bits, so the same level gets the same table. A cover that moved or is
+  gone, or a material of another kind, refuses. The old levels' files must be there still. So, when a
+  converter changed: light, a texture or its place on the ground (without other
+  batches), or the horizon alone: nothing to do; other batches: `carry`; places
+  or materials' kinds: `make`.
 - Options that paid (December 2026): Damnation `make --fine --low-rows 0`, and
   its lighter level `make --rows 0`, without `--fine`; both levels of Hang 'Em
   High and Rat Race, `--rows 128 --low-rows 128`; the others `make` as it is.

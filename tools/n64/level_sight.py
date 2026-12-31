@@ -46,6 +46,18 @@ objects' part stays as it is. It ends sooner when 20 cells in a row gain less
 than <cost> each (300: a batch costs its triangles and 11), or on Ctrl-C. With
 --keep the next run goes on from there.
 
+    python -m tools.n64.level_sight carry <old file tree> <file tree> <tables> <new tables>
+
+takes the tables of the old tree's levels over to the levels of the new one, in
+seconds, where a converter only cut a level's triangles into other batches: a
+new batch is left out of a cell if each of its triangles is hidden there. Two
+rules say which are: a batch that is unchanged as a whole keeps its own bits;
+for any other, a triangle that several old batches have (an overlay's, a twin)
+is hidden only where all of these are. No
+proof is made, so a level whose triangles moved, or hide what they did not or
+the other way about, needs `make` again, and says so. The objects' part goes
+with the rows: the level hides them, and that is the same.
+
 A large open level takes hours. With --keep each finished cell goes to a file
 in <folder> (a few MB a level at most), and the same command goes on from
 there after a stop, to the same table byte for byte. Cells of another level,
@@ -65,7 +77,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .level import MATERIAL_FALLS, MATERIAL_OVERLAY, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_WATER, is_mist
+from .level import (MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_FALLS, MATERIAL_OVERLAY, MATERIAL_TRANSPARENT,
+                    MATERIAL_TWO_SIDED, MATERIAL_WATER, is_mist)
 
 # the cells (world units: sideways, up)
 CELL = (8, 2)
@@ -92,6 +105,11 @@ PALETTE_ENTRY = 48
 MOST_PIECES = 252
 MODEL_SCALE = 1024
 SKY = -1
+# what the proof reads of a material's flags: what is no cover (sight_table.c
+# FLAGS_NOT_COVER), and what has no back
+NOT_COVER = (MATERIAL_ALPHA_TEST | MATERIAL_TRANSPARENT | MATERIAL_OVERLAY | MATERIAL_WATER | MATERIAL_BLEND |
+             MATERIAL_FALLS)
+PROOF_FLAGS = NOT_COVER | MATERIAL_TWO_SIDED
 # a packed row is made from at most so many others, one from the next
 PACKED_STEPS = 8
 
@@ -722,6 +740,80 @@ def refine(map_path, filesystem, tables, minutes, low=False, threads=3, keep=Non
         shutil.move(made, path)
 
 
+def placed_triangles(level):
+    """by batch of a level the triangles as the proof sees them: ((the corners
+    in their order round, from the least), the flags that it reads)"""
+    for flags, _, faces in level.triangles():
+        corners = [[tuple(point) for point in face] for face in faces]
+        yield [(min((*face[k:], *face[:k]) for k in range(3)), flags & PROOF_FLAGS) for face in corners]
+
+
+def carried(table, old, new):
+    """(the table of a level for the same level cut into other batches, by new
+    batch the old ones that have its triangles). A cell's row says of an old
+    batch that no triangle of it is seen from there: so none of a new batch is
+    whose triangles all come from such ones. That holds as long as what hid them
+    is all there still: a cover that is gone, or that hides now what it did not,
+    refuses. A new batch without an old one's triangles, or with one more, is
+    drawn (None)"""
+    if not fits(table, old):
+        raise ValueError("its sight table was made from another conversion")
+    owners, whole, there = {}, {}, set()
+    for batch, triangles in enumerate(placed_triangles(old)):
+        whole.setdefault(tuple(sorted(triangles)), set()).add(batch)
+        for triangle in triangles:
+            owners.setdefault(triangle, set()).add(batch)
+    sources = []
+    for triangles in placed_triangles(new):
+        there.update(triangles)
+        same = whole.get(tuple(sorted(triangles)))
+        known = [same] if same else [owners.get(triangle) for triangle in triangles]
+        sources.append(sorted(set().union(*known)) if all(known) else None)
+    changed = {corners for corners, _ in there ^ owners.keys()}
+    changed &= {corners for corners, _ in there} & {corners for corners, _ in owners}
+    if changed:
+        raise ValueError(f"{len(changed)} triangles have a material of another kind: it needs a new sight table")
+    gone = sum(not flags & NOT_COVER for _, flags in owners.keys() - there)
+    if gone:
+        raise ValueError(f"{gone} triangles that hide something moved or are gone: it needs a new sight table")
+    cells, (rows, row_bytes) = struct.unpack_from(">3H", table, 36), struct.unpack_from(">2H", table, 42)
+    first, end = 48 + cells[0] * cells[1] * cells[2], table_end(table)
+    new_bytes = (new.batch_count + 7) // 8
+    out = bytearray(table[:6] + struct.pack(">HI", new.batch_count, new.check()) + table[12:44] +
+                    struct.pack(">H", new_bytes) + table[46:first])
+    for at in range(first, end, row_bytes):
+        row = bytearray(new_bytes)
+        for batch, from_ones in enumerate(sources):
+            if from_ones is None or any(table[at + i // 8] & 0x80 >> i % 8 for i in from_ones):
+                row[batch // 8] |= 0x80 >> batch % 8
+        out += row
+    if len(table) > end:
+        out += bytes(-len(out) % 4) + table[(end + 3) & ~3:]
+    return bytes(out), sources
+
+
+def carry(old_filesystem, filesystem, tables, new_tables):
+    """carried for each table of a folder; whether none was refused"""
+    done = True
+    Path(new_tables).mkdir(parents=True, exist_ok=True)
+    for path in sorted(Path(tables).glob("*.vis")):
+        old, new = (Path(tree) / "levels" / f"{path.stem}.lvl" for tree in (old_filesystem, filesystem))
+        if not old.is_file() or not new.is_file():
+            print(f"{path.stem}: no level of this name in both file trees: left out")
+            continue
+        old, new = Level(old.read_bytes()), Level(new.read_bytes())
+        try:
+            table, sources = carried(path.read_bytes(), old, new)
+        except ValueError as error:
+            print(f"{path.stem}: {error}")
+            done = False
+            continue
+        (Path(new_tables) / path.name).write_bytes(table)
+        print(f"{path.stem}: {old.batch_count} batches, now {new.batch_count}; with triangles that are new (always drawn) "
+              f"{sources.count(None)}")
+    return done
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -751,7 +843,14 @@ def main():
     command.add_argument("--low", action="store_true", help="the lighter level's table")
     command.add_argument("--threads", type=int, default=3)
     command.add_argument("--keep", type=Path, help="a folder for the refined cells: a start again goes on from there")
+    command = commands.add_parser("carry")
+    command.add_argument("old_filesystem", type=Path, help="the file tree whose levels the tables were made from")
+    command.add_argument("filesystem", type=Path)
+    command.add_argument("tables", type=Path)
+    command.add_argument("new_tables", type=Path)
     args = parser.parse_args()
+    if args.command == "carry":
+        raise SystemExit(not carry(args.old_filesystem, args.filesystem, args.tables, args.new_tables))
     if args.command == "refine":
         refine(args.map, args.filesystem, args.tables, args.minutes, args.low, args.threads, args.keep, args.least)
     elif args.command == "objects":

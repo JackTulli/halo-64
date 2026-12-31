@@ -7,6 +7,7 @@ import itertools
 import math
 import os
 import random
+import re
 import shutil
 import signal
 import struct
@@ -22,8 +23,8 @@ from . import level_sight
 from .level import (MATERIAL_ALPHA_TEST, MATERIAL_DOUBLE, MATERIAL_FALLS, MATERIAL_MIST, MATERIAL_SLIDE,
                     MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_WATER)
 from .level_sight import (AT_REST, MODEL_SCALE, NO_GROUND, PACKED_STEPS, TOOL, Level, air_batches, boxes_about, build_tool,
-                          cover_flags, cropped, fits, ground_squares, item_box, model_boxes, objects_part, packed, packed_rows,
-                          piece_box, run_tool, table_end)
+                          carried, cover_flags, cropped, fits, ground_squares, item_box, model_boxes, objects_part, packed,
+                          packed_rows, piece_box, run_tool, table_end)
 from .models import transform_point
 
 ROOM_A, WALL_A, ROOM_B = range(3)
@@ -813,6 +814,139 @@ class DistanceTests(unittest.TestCase):
             subprocess.run([os.environ.get("CC", "cc"), "-O2", "-w", "-o", f"{folder}/distance", f"{folder}/distance.c"], check=True)
             made = subprocess.run([f"{folder}/distance"], check=True, capture_output=True, text=True)
         self.assertEqual(made.stdout, "1 0")
+
+
+def level_of(batches):
+    """a converted level: (its material's flags, its triangles) by batch"""
+    records, vertices, strips = b"", b"", b""
+    for i, (_, triangles) in enumerate(batches):
+        records += struct.pack(">HBBII6h", i, 3 * len(triangles), len(triangles), len(vertices) // 32, len(strips), *[0] * 6)
+        points = [point for triangle in triangles for point in triangle]
+        for a, b in zip(points[::2], points[1::2] + [(0, 0, 0)]):
+            vertices += struct.pack(">3hH3hH16x", *a, 0, *b, 0)
+        for k in range(len(triangles)):
+            strips += struct.pack(">HHI4H", 3, k + 1 < len(triangles), 0, 3 * k, 3 * k + 1, 3 * k + 2, 0)
+    materials = b"".join(struct.pack(">hH", 0, flags) for flags, _ in batches)
+    at = [68, 68 + len(materials)]
+    at += [at[1] + len(records), at[1] + len(records) + len(vertices)]
+    return Level(struct.pack(">4sIf4H8I16x", b"H64L", 4, 1 / 64, 0, len(batches), 0, len(batches), 68, at[0], 68, at[1], at[2],
+                             len(vertices), at[3], len(strips)) + materials + records + vertices + strips)
+
+
+class CarryTests(unittest.TestCase):
+    """a table for the same level cut into other batches"""
+    OPAQUE, GLASS = 0, MATERIAL_TRANSPARENT
+
+    def triangle(self, number, turn=0):
+        points = [(number, 0, 0), (number, 640, 0), (number, 0, 640)]
+        return points[turn:] + points[:turn]
+
+    def table(self, level, *rows, part=b""):
+        """by cell the batches that are seen from it"""
+        size = (level.batch_count + 7) // 8
+        out = struct.pack(">4s2HI6f3H2H2x", b"H64V", 2 if part else 1, level.batch_count, level.check(), *[0.0] * 3, *[0.5] * 3,
+                          len(rows) + 1, 1, 1, len(rows), size) + bytes([0, *range(1, len(rows) + 1)])
+        for seen in rows:
+            out += sum(1 << size * 8 - 1 - batch for batch in seen).to_bytes(size, "big")
+        return out + (bytes(-len(out) % 4) + part if part else b"")
+
+    def rows(self, table):
+        size, = struct.unpack_from(">H", table, 44)
+        first = 48 + struct.unpack_from(">H", table, 36)[0]
+        return [{b for b in range(size * 8) if table[at + b // 8] & 0x80 >> b % 8} for at in range(first, table_end(table), size)]
+
+    def setUp(self):
+        t = self.triangle
+        self.batches = [(self.OPAQUE, [t(0), t(1)]), (self.OPAQUE, [t(2), t(3)]), (self.GLASS, [t(4), t(5)])] + \
+            [(self.OPAQUE, [t(10 + i)]) for i in range(6)]
+        self.old = level_of(self.batches)
+        self.made = self.table(self.old, {0, 4}, {1, 2, 8}, part=b"objects' part")
+
+    def test_the_same_level_has_the_same_table(self):
+        self.assertEqual(carried(self.made, self.old, self.old)[0], self.made)
+        # (one triangle in two batches, of which only one is seen)
+        for flags in self.OPAQUE, self.GLASS:
+            level = level_of([*self.batches, (flags, [self.triangle(0), self.triangle(20)])])
+            for seen in {0}, {9}:
+                made = self.table(level, seen)
+                self.assertEqual(carried(made, level, level)[0], made)
+
+    def test_a_batch_is_seen_where_a_triangle_of_it_is(self):
+        t = self.triangle
+        new = level_of([(self.OPAQUE, [t(3, 1), t(10, 2)]), (self.OPAQUE, [t(2), t(0)]), (self.OPAQUE, [t(1)]),
+                        (self.OPAQUE, [t(11), t(12), t(13), t(14)]), (self.GLASS, [t(5)]), (self.GLASS, [t(4)]),
+                        (self.OPAQUE, [t(15)])] + [(self.GLASS, [t(5)])] * 3)
+        table, sources = carried(self.made, self.old, new)
+        self.assertEqual(self.rows(table), [{1, 2, 3}, {0, 1, 4, 5, 6, 7, 8, 9}])
+        self.assertEqual(sources, [[1, 3], [0, 1], [0], [4, 5, 6, 7], [2], [2], [8], [2], [2], [2]])
+        self.assertTrue(fits(table, new) and not fits(table, self.old))
+        self.assertEqual(table[12:44] + table[48:51], self.made[12:44] + self.made[48:51])
+        self.assertEqual((table_end(table) % 4 != 0, table[(table_end(table) + 3) & ~3:]), (True, b"objects' part"))
+
+    def test_a_triangle_of_two_batches_is_seen_where_one_is(self):
+        t = self.triangle
+        level = level_of([*self.batches, (self.OPAQUE, [t(0), t(20)])])
+        new = level_of([(self.OPAQUE, [t(1)]), (self.OPAQUE, [t(0)]), (self.OPAQUE, [t(20), t(0)]), *self.batches[1:]])
+        self.assertEqual(self.rows(carried(self.table(level, {0}, {9}, {4}), level, new)[0]), [{0, 1}, {1, 2}, {6}])
+
+    def test_what_is_new_is_drawn(self):
+        t = self.triangle
+        for more in t(30), [t(4)[0], t(4)[2], t(4)[1]], [(4, 0, 1), *t(4)[1:]]:
+            new = level_of([*self.batches[:2], (self.GLASS, [t(4), t(5), more]), *self.batches[3:]])
+            table, sources = carried(self.table(self.old, {0}), self.old, new)
+            self.assertEqual((self.rows(table), sources[2]), ([{0, 2}], None))
+
+    def test_a_cover_that_is_not_there_refuses(self):
+        t = self.triangle
+        for changed, said in (([t(0)], "gone"), ([t(0), t(1), t(1)[::-1]], None), ([t(0), t(1)[::-1]], "gone"),
+                              ([t(0), [(1, 0, 1), *t(1)[1:]]], "gone")):
+            new = level_of([(self.OPAQUE, changed), *self.batches[1:]])
+            with self.assertRaisesRegex(ValueError, said) if said else contextlib.nullcontext():
+                carried(self.made, self.old, new)
+        # (glass hid nothing)
+        carried(self.made, self.old, level_of([*self.batches[:2], (self.GLASS, [t(4)]), *self.batches[3:]]))
+
+    def test_another_kind_of_material_refuses(self):
+        for batch, flags, refused in ((0, MATERIAL_TRANSPARENT, True), (0, MATERIAL_TWO_SIDED, True), (0, MATERIAL_ALPHA_TEST, True),
+                                      (2, 0, True), (2, MATERIAL_TRANSPARENT | MATERIAL_WATER, True), (0, MATERIAL_MIST, True),
+                                      (0, MATERIAL_DOUBLE, False), (0, 64, False), (0, MATERIAL_SLIDE, False)):
+            changed = list(self.batches)
+            changed[batch] = flags, changed[batch][1]
+            with self.subTest(batch=batch, flags=flags), \
+                    self.assertRaisesRegex(ValueError, "another kind") if refused else contextlib.nullcontext():
+                carried(self.made, self.old, level_of(changed))
+
+    def test_only_its_own_level_s_table(self):
+        with self.assertRaisesRegex(ValueError, "another conversion"):
+            carried(self.made, level_of(self.batches[1:]), self.old)
+
+    def test_the_flags_are_those_that_the_proof_reads(self):
+        text = TOOL.read_text()
+        numbers, = re.findall(r"FLAGS_NOT_COVER = ([\d| ]+)", text)
+        self.assertEqual(level_sight.NOT_COVER, sum(map(int, numbers.split("|"))))
+        # (an overlay is no cover)
+        self.assertEqual(sorted(set(re.findall(r"batch_flags\[[^&]*& (\w+)", text))), ["FLAGS_NOT_COVER", "FLAG_OVERLAY", "FLAG_TWO_SIDED"])
+        self.assertEqual(level_sight.PROOF_FLAGS, level_sight.NOT_COVER | int(*re.findall(r"FLAG_TWO_SIDED = (\d+)", text)))
+
+    def test_the_command(self):
+        with tempfile.TemporaryDirectory() as folder:
+            old, new, tables, out = (Path(folder, name) for name in ("old", "new", "tables", "out"))
+            moved = level_of([(self.OPAQUE, [self.triangle(40)]), *self.batches[1:]])
+            for tree, levels in (old, {"a": self.old, "b": self.old}), (new, {"a": level_of(self.batches[::-1]), "b": moved}):
+                (tree / "levels").mkdir(parents=True)
+                for name, level in levels.items():
+                    (tree / "levels" / f"{name}.lvl").write_bytes(level.data)
+            tables.mkdir()
+            for name in "abc":
+                (tables / f"{name}.vis").write_bytes(self.made)
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertFalse(level_sight.carry(old, new, tables, out))
+                (tables / "b.vis").unlink()
+                self.assertTrue(level_sight.carry(old, new, tables, out))
+            self.assertEqual([path.name for path in out.iterdir()], ["a.vis"])
+            self.assertEqual(self.rows((out / "a.vis").read_bytes()), [{8, 4}, {7, 6, 0}])
+            self.assertRegex(said.getvalue(), "b: 2 triangles that hide something moved or are gone")
+            self.assertIn("c: no level", said.getvalue())
 
 
 @NEEDS_COMPILER
