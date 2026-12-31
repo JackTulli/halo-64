@@ -1,6 +1,6 @@
 # The levels' sight tables in the ROM Builder's package. "sight_tables.py make"
 # writes this file: port/n64/docs/RELEASING.md, "Before a stable version".
-zip: https://github.com/JackTulli/halo-64/releases/download/sight-tables/sight-tables-848d7126.zip
-sha256: 848d7126803807a948af49f0b4b0007dca76292ce90d1e61f32655cabea9ab9b
+zip: https://github.com/JackTulli/halo-64/releases/download/sight-tables/sight-tables-f2d19ff8.zip
+sha256: f2d19ff8d5deda4583282691c567546699b2c74c0ab41816f0657409678bfbfe
 files: 12
-converter: bb6bb92dfad561364baec8883371e22fc70cc197
+converter: 31378e84828a895fe9314708fe4ec53ffb649cdb
