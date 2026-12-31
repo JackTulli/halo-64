@@ -4944,6 +4944,7 @@ void n64_object_poses_forget(
 	void)
 {
 	csmemset(n64_last_poses, NONE, sizeof(n64_last_poses));
+	csmemset(n64_vehicle_poses, 0, sizeof(n64_vehicle_poses));
 	n64_object_poses_wait = TRUE;
 
 	return;
