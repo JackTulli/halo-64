@@ -246,7 +246,6 @@ static void n64_rider_poses_make(void) {}
 void n64_objects_seen_reset(void) {}
 int n64_view_total;
 static void n64_clustered_projectiles_forget(void);
-static boolean n64_projectile_links_may_wait;
 void n64_projectile_links_make(void);
 void object_disconnect_from_map(long object_index);
 void object_reconnect_to_map(long object_index, struct location const *location);
@@ -534,7 +533,6 @@ class ProjectileLinksTests(unittest.TestCase):
             ("object_reconnect_to_map", later, ";"),
             ("object_reconnect_to_map", "n64_projectile_links_make();", ";"),
             ("objects_in_sphere", "n64_projectile_links_make_in_sphere(center, radius);", ";"),
-            ("objects_in_sphere", "n64_projectile_links_may_wait = FALSE;", ";"),
             ("n64_object_translate_in_place", "n64_projectile_links_make();", ";"),
             ("n64_projectile_translate_in_clusters", later, ";"),
             ("notes", "n64_clustered_projectiles_forget();", ";"),
@@ -547,7 +545,6 @@ class ProjectileLinksTests(unittest.TestCase):
     def test_every_call_that_saves_work_is_needed(self):
         # each of these, left out: the same answers, with work that nobody asked for
         for change in (
-            ("objects_in_sphere", "n64_projectile_links_may_wait = TRUE;", ";"),
             ("objects_reconnect_to_structure_bsp", "n64_projectile_links_forget();", ";"),
             ("n64_projectile_translate_in_clusters", " &&\n\t\t\t!n64_projectile_link_find(object_index, object_index)", ""),
         ):

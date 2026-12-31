@@ -234,18 +234,12 @@ boolean debug_objects_position_velocity = FALSE;
 
 /* ---------- public code */
 
-#ifdef HALO_N64
-/* TRUE while objects_in_sphere asks: it has made the links that it needs */
-static boolean n64_projectile_links_may_wait;
-#endif
-
 long cluster_get_first_noncollideable_object(
 	long *reference_index,
 	short cluster_index)
 {
 #ifdef HALO_N64
-	if (!n64_projectile_links_may_wait)
-		n64_projectile_links_make();
+	n64_projectile_links_make();
 #endif
 	return cluster_partition_get_first_datum(
 		&noncollideable_object_cluster_partition,
@@ -2862,12 +2856,19 @@ short objects_in_sphere(
 	long *object_indices,
 	short maximum_count)
 {
+#ifndef HALO_N64
 	long temporary_object_indices[MAXIMUM_OBJECTS_PER_MAP];
+#endif
 	short cluster_indices[MAXIMUM_CLUSTERS_PER_STRUCTURE];
 
 	short cluster_count;
+#ifdef HALO_N64
+	short cluster_index;
+	short class_index;
+#else
 	short object_count_in_clusters;
 	short object_index;
+#endif
 	
 	short result = 0;
 
@@ -2889,17 +2890,58 @@ short objects_in_sphere(
 #ifdef HALO_N64
 	if (TEST_FLAG(type_flags, _object_type_projectile))
 		n64_projectile_links_make_in_sphere(center, radius);
-	n64_projectile_links_may_wait = TRUE;
-#endif
+
+	/* (objects_in_clusters_by_indices and the loop below in one: the same
+	objects in the same order. The bounding sphere is asked first: most
+	objects of a cluster are out of reach, and their mark and type lie in
+	other cache lines. One out of reach is left unmarked: the next cluster
+	that lists it finds it out of reach again) */
+	if (!class_flags)
+	{
+		class_flags = NONE;
+	}
+
+	object_marker_begin();
+	for (cluster_index = 0; cluster_index<cluster_count; ++cluster_index)
+	{
+		/* (the collideable ones, then the others) */
+		for (class_index = 0; class_index<2; ++class_index)
+		{
+			struct cluster_partition *partition = class_index ?
+				&noncollideable_object_cluster_partition :
+				&collideable_object_cluster_partition;
+			long reference;
+			long object_index;
+
+			if (!TEST_FLAG(class_flags, class_index))
+			{
+				continue;
+			}
+
+			for (object_index = cluster_partition_get_first_datum(partition, &reference, cluster_indices[cluster_index]);
+				object_index!=NONE && result<maximum_count;
+				object_index = cluster_partition_get_next_datum(partition, &reference))
+			{
+				struct object_header_datum const *header = n64_object_header_lookup(object_index);
+				struct object_datum *object = header->datum;
+
+				if (TEST_FLAG(type_flags, header->type) &&
+					point_in_sphere(center, &object->object.bounding_sphere_center, (object->object.bounding_sphere_radius)+radius) &&
+					n64_object_mark(object))
+				{
+					object_indices[result++] = object_index;
+				}
+			}
+		}
+	}
+	object_marker_end();
+#else
 	object_count_in_clusters = objects_in_clusters_by_indices(
 		class_flags,
 		cluster_count,
 		cluster_indices,
 		NUMBEROF(temporary_object_indices),
 		temporary_object_indices);
-#ifdef HALO_N64
-	n64_projectile_links_may_wait = FALSE;
-#endif
 	for (object_index = 0; object_index<object_count_in_clusters && result<maximum_count; ++object_index)
 	{
 		struct object_datum *object = object_get(temporary_object_indices[object_index]);
@@ -2910,6 +2952,7 @@ short objects_in_sphere(
 		}
 		
 	}
+#endif
 
 	return result;
 }

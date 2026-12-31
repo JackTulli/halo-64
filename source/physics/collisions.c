@@ -2498,37 +2498,35 @@ static boolean n64_pill_features_in_sphere(
 				{
 					continue;
 				}
-				/* (object_mark_function in place: the same mark, made the
-				same way) */
+				/* (object_get_features_in_sphere's own tests before the call,
+				the bounding sphere first: most objects in the clusters are
+				out of the pill's reach, and their mark and flags lie in other
+				cache lines. One out of reach adds nothing: an object in a
+				cluster is no one's child and has no siblings. It is left
+				unmarked: the next cluster that lists it finds it out of reach
+				again) */
 				object = header->datum;
-				if (object->object.magic_number == global_object_marker)
+				reach = object->object.bounding_sphere_radius;
+				reach += radius;
+				delta_x = object->object.bounding_sphere_center.x - center->x;
+				delta_y = object->object.bounding_sphere_center.y - center->y;
+				delta_z = object->object.bounding_sphere_center.z - center->z;
+				if (!(delta_x * delta_x + delta_y * delta_y + delta_z * delta_z <= reach * reach))
 				{
 					continue;
 				}
-				object->object.magic_number = global_object_marker;
-				/* (then object_get_features_in_sphere's own first tests, in
-				its order, before the call: most objects in the clusters are
-				out of the pill's reach, and one out of reach with no siblings
-				-- an object in a cluster is no one's child -- adds nothing) */
-				if (object->object.next_object_index == NONE)
+				if (!n64_object_mark(object))
 				{
-					if (object_index == ignore_object_index ||
+					continue;
+				}
+				if (object->object.next_object_index == NONE &&
+					(object_index == ignore_object_index ||
 						TEST_FLAG(object->object.flags, _object_invisible_bit) ||
 						TEST_FLAG(object->object.flags, _object_no_collisions_bit) ||
 						(TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
-							object->object.type == _object_type_biped))
-					{
-						continue;
-					}
-					reach = object->object.bounding_sphere_radius;
-					reach += radius;
-					delta_x = object->object.bounding_sphere_center.x - center->x;
-					delta_y = object->object.bounding_sphere_center.y - center->y;
-					delta_z = object->object.bounding_sphere_center.z - center->z;
-					if (!(delta_x * delta_x + delta_y * delta_y + delta_z * delta_z <= reach * reach))
-					{
-						continue;
-					}
+							object->object.type == _object_type_biped)))
+				{
+					continue;
 				}
 				object_get_features_in_sphere(
 					flags,
