@@ -6624,6 +6624,22 @@ static boolean n64_object_idle(
 	}
 	return FALSE;
 }
+
+/* The list that objects_update holds lasts while the objects that share it take
+turns one after another, weapons and equipment (1) or projectiles (2): dropped
+before an object of another kind is updated. The kind of this one */
+static short n64_object_list_kind(
+	short type,
+	short last_kind)
+{
+	short kind = TEST_FLAG(FLAG(_object_type_weapon) | FLAG(_object_type_equipment), type) ? 1 :
+		type == _object_type_projectile ? 2 :
+		0;
+
+	if (kind != last_kind || !kind)
+		n64_collision_item_list_drop();
+	return kind;
+}
 #endif
 
 void objects_update(
@@ -6639,9 +6655,10 @@ void objects_update(
 
 	boolean dont_update_object = ((game_time_get()&1)!=0) && game_players_are_double_speed();
 #ifdef HALO_N64
-	/* (the falling items' rays share it while they take turns: collisions.c,
-	n64_collision_item_list_take) */
+	/* (the falling items' rays share it while they take turns, and so do the
+	projectiles': collisions.c, n64_collision_item_list_take) */
 	struct n64_near_list item_list;
+	short list_kind = 0;
 #endif
 
 	profile_enter(section);
@@ -6747,10 +6764,7 @@ void objects_update(
 					int const timed = n64_objects_timed();
 					unsigned long n64_start = timed ? n64_ticks() : 0;
 
-					/* (the falling items' list lasts while weapons and
-					equipment alone take turns) */
-					if (!TEST_FLAG(FLAG(_object_type_weapon) | FLAG(_object_type_equipment), object_header->type))
-						n64_collision_item_list_drop();
+					list_kind = n64_object_list_kind(object_header->type, list_kind);
 					/* a holstered weapon off its turn: its own update only */
 					if (((game_time_get() + i) & 3) && n64_object_holstered(object_header) &&
 						!TEST_FLAG(object_header->flags, _object_header_do_not_update_bit))
@@ -6781,9 +6795,6 @@ void objects_update(
 		}
 		++i;
 	}
-#ifdef HALO_N64
-	n64_collision_item_list_hold(NULL);
-#endif
 
 	object_header = (struct object_header_datum *)object_header_data->data;
 	for (i = 0; i<object_header_data->count; ++object_header)
@@ -6804,6 +6815,9 @@ void objects_update(
 					object_header->flags,
 					_object_header_being_created_bit,
 					FALSE);
+#ifdef HALO_N64
+				list_kind = n64_object_list_kind(object_header->type, list_kind);
+#endif
 				object_update(DATUM_INDEX_NEW(i, object_header->identifier));
 			}
 
@@ -6814,6 +6828,9 @@ void objects_update(
 		}
 		++i;
 	}
+#ifdef HALO_N64
+	n64_collision_item_list_hold(NULL);
+#endif
 
 	objects_garbage_collection();
 

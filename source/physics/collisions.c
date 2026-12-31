@@ -228,8 +228,8 @@ is made on its first use: the objects whose bounding spheres reach the
 list's sphere, with a rounding margin, and every object that has a sibling
 or lies beyond N64_NEAR_LIST_LIMIT. Every object it leaves out fails the
 query's own bounding-sphere test, so the query finds the same features and
-hits in the same order. After any reconnect or disconnect of the cluster
-partitions (an object made, removed or moved, as an effect of a query can
+hits in the same order. After any reconnect or disconnect of a
+collideable object (one made, removed or moved, as an effect of a query can
 do) the next lookup drops the lists, and they are made again on use. The
 list holds up to 4 clusters with up to 32 listed objects each: further
 clusters, clusters with more listed objects, and queries that fail the
@@ -346,6 +346,43 @@ void n64_collision_item_list_take(
 		list->for_items = TRUE;
 		n64_item_list_valid = n64_near_list != NULL;
 	}
+}
+
+/* A projectile's ray, from where it is to where it flies, walked every
+collideable object of the clusters it touches as well, and a shotgun's shot is
+15 projectiles that fly side by side. Those that take turns one after another
+share the list that objects_update holds, as the items do, but it leaves no
+type out. To make a list costs as much as the walk that it saves: so the first
+one only leaves its sphere, with room for its neighbours, and walks in full;
+the next one whose ray fits inside makes the list. Other objects do not move
+while only projectiles are updated: one that is made, deleted, attached or
+dropped is a reconnect or disconnect, which drops the cluster lists. A
+projectile with a collision model, which is in them itself, takes no list, and
+none is left behind it. */
+#define N64_PROJECTILE_LIST_ROOM 6.0f
+
+void n64_collision_projectile_list_take(
+	real_point3d const *point,
+	real_point3d const *end)
+{
+	struct n64_near_list *list = n64_item_list;
+	real_vector3d vector;
+	real_point3d center;
+
+	if (!list)
+		return;
+	vector_from_points3d(point, end, &vector);
+	if (n64_item_list_valid && n64_near_list_holds_segment(list, point, &vector))
+	{
+		n64_near_list = list;
+		return;
+	}
+	center.x = point->x + vector.i*0.5f;
+	center.y = point->y + vector.j*0.5f;
+	center.z = point->z + vector.k*0.5f;
+	n64_collision_near_list_begin(list, &center, magnitude3d(&vector)*0.5f + N64_PROJECTILE_LIST_ROOM);
+	n64_item_list_valid = n64_near_list != NULL;
+	n64_near_list = NULL;
 }
 
 /* TRUE when the sphere lies wholly inside the near list's sphere */

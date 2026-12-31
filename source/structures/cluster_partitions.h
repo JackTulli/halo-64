@@ -84,8 +84,9 @@ void n64_cluster_partition_refresh(
 /* ---------- globals */
 
 #ifdef HALO_N64
-/* counts every reconnect and disconnect: when it has moved, a vehicle
-step's near list (collisions.c) drops its cluster lists at its next lookup */
+/* counts the reconnects and disconnects of collideable objects: when it has
+moved, a vehicle step's near list and the projectiles' list (collisions.c)
+drop their cluster lists at their next lookup */
 extern unsigned long n64_cluster_partition_changes;
 /* counts the reconnects and disconnects of collideable objects other than
 weapons and equipment, which a falling item's ray does not test: an item

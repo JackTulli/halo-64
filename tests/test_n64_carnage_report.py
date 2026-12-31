@@ -523,7 +523,7 @@ struct profile_section { char const *name; long index; boolean active; };
 enum { _object_header_active_bit, _object_header_being_created_bit, _object_header_being_deleted_bit, _object_header_do_not_update_bit,
 	_object_header_automatically_deactivate_bit, _object_header_connected_to_map_bit, _object_header_child_bit };
 enum { _object_deleted_when_deactivated_bit, _object_at_rest_bit };
-enum { _object_type_biped, _object_type_vehicle, _object_type_weapon, _object_type_equipment, _object_mask_unit = 3 };
+enum { _object_type_biped, _object_type_vehicle, _object_type_weapon, _object_mask_unit = 3 };
 struct object_datum { struct { unsigned long flags; long parent_object_index, next_object_index; } object; struct { long player_index; } unit; } data;
 struct object_header_datum { short identifier, cluster_index; unsigned flags; unsigned char type; struct object_datum *datum; } headers[8];
 struct { struct object_header_datum *data; short count; } pool = {headers, 8}, *object_header_data = &pool;
@@ -548,8 +548,7 @@ unsigned long n64_ticks(void) { return 0; }
 #define n64_object_idle(header) 0
 #define n64_object_holstered(header) ((header)->type == _object_type_weapon)
 #define n64_collision_item_list_hold(list)
-#define n64_collision_item_list_drop()
-#define FLAG(bit) (1 << (bit))
+#define n64_object_list_kind(type, kind) (kind)
 #define object_update(index) updates[(index) & 7]++
 #define object_type_update(index) updates[(index) & 7]++
 #define object_delete_recursive(index, siblings) (headers[(index) & 7].identifier = 0, gone++)

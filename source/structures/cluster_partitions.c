@@ -104,12 +104,11 @@ static void n64_cluster_partition_changed(
 	struct cluster_partition const *partition,
 	long datum_index)
 {
+	if (partition != &collideable_object_cluster_partition)
+		return;
 	n64_cluster_partition_changes++;
-	if (partition == &collideable_object_cluster_partition &&
-		!TEST_FLAG(FLAG(_object_type_weapon) | FLAG(_object_type_equipment), object_header_get(datum_index)->type))
-	{
+	if (!TEST_FLAG(FLAG(_object_type_weapon) | FLAG(_object_type_equipment), object_header_get(datum_index)->type))
 		n64_cluster_partition_changes_for_items++;
-	}
 }
 #endif
 
