@@ -1504,12 +1504,14 @@ static uint8_t *space_planet_load(struct space_feature *f, uint8_t *p, const uin
 }
 
 /* the painted sky just read into space.data: checked, its indices made
-tiny3d's; 0 when it cannot be drawn */
+tiny3d's; 0 when it cannot be drawn, -1 when this game leaves it out */
 static int painted_sky_load(long size)
 {
 	const struct painted_header *h = painted_sky_check(space.data, (uint32_t)size);
 	const struct painted_piece *piece;
 
+	if (h && !painted_sky_shown(h, renderer.players, n64_render_slow()))
+		return -1;
 	if (!h || !(space.matrices = malloc_uncached(sizeof(T3DMat4FP) * FRAMES_IN_FLIGHT * MAXIMUM_VIEWS)))
 		return 0;
 	piece = (const struct painted_piece *)(space.data + h->pieces);
@@ -1551,10 +1553,13 @@ static void space_sky_load(const char *map_name)
 	fclose(file);
 	if (painted_sky_file(space.data))
 	{
-		if (!painted_sky_load(size))
+		int loaded = painted_sky_load(size);
+
+		if (loaded <= 0)
 		{
 			space_sky_unload();
-			debugf("n64: no painted sky (%ld B, not drawable or no room)\n", size);
+			debugf("n64: no painted sky (%ld B, %s)\n", size, !loaded ? "not drawable or no room" :
+				"left out with 3 or 4 players at the N64's speed");
 			return;
 		}
 		space.bytes = before > n64_heap_free() ? before - n64_heap_free() : 0;

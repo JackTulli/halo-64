@@ -351,6 +351,188 @@ class PaintedSkyTests(unittest.TestCase):
             sky.pack_painted([(triangles, -1, True)], [], [], ((0, 0, 1), 2.0))
 
 
+def cube(colours, size=16):
+    """a cube map's faces, each of one colour"""
+    return [(size, size, bytes(colour + (255,)) * size * size, 1) for colour in colours]
+
+
+def dusk(name="damnation"):
+    """a sky like Halo's dusk: a wide level sea a little under the eye, and
+    land on it to one side"""
+    p = painted(name)
+    corners = [(-40.0, -40.0, -1.0), (40.0, -40.0, -1.0), (40.0, 40.0, -1.0), (-40.0, 40.0, -1.0)]
+    p.layers["sea"] = sky.Sea(corners, [(0.0, 0.0)] * 4, [(0, 1, 2), (0, 2, 3)], cube([(70, 75, 105)] * 6))
+    land = [sky.direction(a, e) for e in (0.5, -4.5) for a in range(0, 91, 10)]
+    faces = [(a, b, c) for i in range(9) for a, b, c in ((i, 10 + i, i + 1), (i + 1, 10 + i, 11 + i))]
+    grass, small = picture(4, 4, lambda x, y: (120, 130, 90, 255)), picture(
+        8, 8, lambda x, y: (150, 150, 150, 255) if x % 2 else (90, 90, 90, 255))
+    p.layers["land"] = sky.Layer(land, [(i % 10 / 9, i // 10) for i in range(20)], faces,
+                                 [(4, 4, grass.tobytes(), 1.0), (8, 8, small.tobytes(), 2.0)], 2)
+    p.haze = (0.37, 0.40, 0.55), 0.2
+    return p
+
+
+class DuskTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sky = dusk()
+        cls.sky.dome()
+        cls.sky.shore()
+        cls.file = File(sky.pack_painted(cls.sky.pieces, cls.sky.textures, [], cls.sky.cover))
+
+    def test_no_edge_under_the_horizon(self):
+        """a window may show what is straight under the eye: the sea goes on
+        there, and nowhere stops at a line"""
+        for azimuth in range(2, 360, 9):
+            before = None
+            for k in range(0, 169):
+                colour, piece = self.file.look(sky.direction(azimuth, -5.8 - k * 0.5))
+                self.assertIsNotNone(colour, (azimuth, k))
+                if before:
+                    self.assertLess(max(abs(a - b) for a, b in zip(colour, before)), 0.02, (azimuth, k))
+                before = colour
+            model = self.sky.look(sky.direction(azimuth, -89), self.sky.BEHIND)
+            self.assertLess(max(abs(a - b) for a, b in zip(before, model)), 0.015, azimuth)
+
+    def test_drawn_all_round(self):
+        rng = random.Random(5)
+        for _ in range(3000):
+            d = sky.unit(tuple(rng.gauss(0, 1) for _ in range(3)))
+            self.assertIsNotNone(self.file.look(d)[0], d)
+
+    def test_land_and_sea_near_the_model(self):
+        rng = random.Random(6)
+        errors = []
+        for _ in range(3000):
+            d = sky.direction(rng.uniform(0, 360), rng.uniform(-8, -1.2))
+            errors.append(max(abs(a - b) for a, b in zip(self.file.look(d)[0], self.sky.look(d, self.sky.BEHIND))))
+        errors.sort()
+        self.assertLess(sum(errors) / len(errors), 0.03)
+        self.assertLess(errors[len(errors) * 9 // 10], 0.08)
+
+    def test_glow_ends_at_the_horizon(self):
+        # (it went on down to 30 degrees under it, and stopped at an edge)
+        for azimuth in (140, 220, 300):
+            above, below = (self.file.look(sky.direction(azimuth, e))[0] for e in (1.0, -2.0))
+            self.assertGreater(sum(above) - sum(below), 0.1, azimuth)
+
+    def test_corners_read_the_part_loaded(self):
+        for piece, shape in zip(self.file.pieces, self.file.shapes):
+            if piece[4] >= 0:
+                _, _, _, _, _, _, rows, first, columns = self.file.textures[piece[4]]
+                for _, _, corners in shape:
+                    for _, _, (s, t) in corners:
+                        self.assertTrue(first <= s <= first + columns - 1 and -0.5 <= t <= rows - 0.5, (piece[4], s, t))
+
+    def written(self, name, made=dusk):
+        with tempfile.TemporaryDirectory() as folder:
+            p = made(name)
+            p.root = Path(folder)
+            p.sky_model, p.model_parts, p.read, p.windows = lambda: 1, lambda model: None, lambda parts: True, lambda: []
+            p.write()
+            return File((p.root / "levels" / f"{name}.sky").read_bytes())
+
+    def test_no_ring_over_a_dusk(self):
+        """the dome covers it there (PaintedSky.COVERED); not in the clear
+        afternoon"""
+        self.assertEqual(self.written("x").data, self.file.data)
+        self.assertEqual({p[5] for p in self.file.pieces}, {1})
+        self.assertEqual(self.file.cover[3], 2.0)
+        self.assertEqual({p[5] for p in self.written("x", painted).pieces}, {0, 1})
+
+    def test_few_players(self):
+        """n64_painted_sky.h, painted_header.few_players"""
+        for name, few in (("damnation", 1), ("prisoner", 1), ("wizard", 0)):
+            self.assertEqual(struct.unpack_from(">I", self.written(name).data, 72)[0], few, name)
+
+
+class DuskPartsTests(unittest.TestCase):
+    def test_the_sea_mirrors_its_map(self):
+        # (Direct3D's faces: +x, -x, +y, -y, +z, -z; the sea's plane is level,
+        # so that what is under the horizon shows what is as far over it)
+        colours = [(40 * i + 20, 0, 255 - 40 * i) for i in range(6)]
+        corners = [(-100.0, -100.0, -5.0), (100.0, -100.0, -5.0), (100.0, 100.0, -5.0), (-100.0, 100.0, -5.0)]
+        sea = sky.Sea(corners, [(0.0, 0.0)] * 4, [(0, 1, 2), (0, 2, 3)], cube(colours))
+        for d, face in (((1, 0, -0.1), 0), ((-1, 0, -0.1), 1), ((0, 1, -0.1), 2), ((0, -1, -0.1), 3), ((0.1, 0, -1), 4)):
+            colour = sea.at(sky.unit(d))
+            for a, b in zip(colour, colours[face]):
+                self.assertAlmostEqual(a, b / 255, 5, d)
+            self.assertEqual(colour[3], 1.0)
+        self.assertIsNone(sea.at((0.0, 0.0, 1.0)))
+        # which way a face lies: its columns and its rows
+        rows = picture(16, 16, lambda x, y: (x * 16, y * 16, 0, 255)).tobytes()
+        sea.maps = [(16, 16, rows, 1)] * 6
+        for d, (s, t) in (((1, 0.5, 0.25), (0.375, 0.25)), ((-1, 0.5, 0.25), (0.625, 0.25)), ((0.5, 1, 0.25), (0.75, 0.625)),
+                          ((0.5, -1, 0.25), (0.75, 0.375)), ((0.5, 0.25, 1), (0.75, 0.375)), ((0.5, 0.25, -1), (0.25, 0.375))):
+            # (looked at from a mirror that turns nothing)
+            colour = sea.reflection(sky.unit(d), (0.0, 0.0, 0.0))
+            self.assertAlmostEqual(colour[0], (s * 16 - 0.5) * 16 / 255, 4, d)
+            self.assertAlmostEqual(colour[1], (t * 16 - 0.5) * 16 / 255, 4, d)
+
+    def test_a_cube_maps_faces(self):
+        """each with its smaller copies, filled up to 128 bytes"""
+        image = type("Image", (), {"width": 8, "height": 8, "mipmaps": 2, "format": "rgba", "offset": 1000})()
+        places = []
+
+        def decode(m, image, most):
+            places.append(image.offset)
+            return picture(8, 8, lambda x, y: (len(places), 0, 0, 255))
+
+        p = sky.PaintedSky(None, None, ".", "x")
+        with mock.patch.multiple(sky, bitmap_images=lambda m, tag, defs: [image], decode=decode,
+                                 _mip_size=lambda format, w, h: w * h * 4):
+            faces = p.cube("a map")
+        # (256 + 64 + 16 bytes)
+        self.assertEqual(places, [1000 + 384 * i for i in range(6)])
+        self.assertEqual([f[2][0] for f in faces], [1, 2, 3, 4, 5, 6])
+
+    def test_a_dusks_parts(self):
+        """its haze is the map's; a part nobody has looked at, or land without
+        its sea, is another sky"""
+        img = picture(4, 4, lambda x, y: (90, 80, 70, 255))
+
+        def shader(name):
+            return type("Shader", (), {"name": f"sky\\sky dusk\\shaders\\{name}", "group": 0, "address": 0})
+
+        names = ["threshold dusk", "basis dusk", "ring dusk", "water dusk", "horizon land", "sky dusk", "clouds dusk"]
+        # (the land from both sides: Halo draws the one that faces the eye)
+        front, back = (0, 1, 2), (0, 2, 1)
+
+        def read(names, name="damnation"):
+            p = sky.PaintedSky(None, None, ".", name)
+            p.defs = type("Defs", (), {"fourcc_struct": staticmethod(lambda group: "a shader")})
+            p.shader_maps, p.bitmap, p.map_scale = (lambda shader: ["a map"]), (lambda tag: img), (lambda shader, i: 1.0)
+            p.plane, p.cube, p.dependency = lambda *shape: (None,) * 3, lambda tag: cube([(1, 2, 3)] * 6), lambda address: "a map"
+            p.first_sky = lambda: type("Sky", (), {"address": 0})
+            p.offsets = lambda name: {"outdoor fog color": 0, "reflection map": 0}
+            p.m = type("Map", (), {"read": staticmethod(lambda address, size: struct.pack("<3f", 0.5, 0.25, 0.75))})
+            corners = [(1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (1.0, 0.0, 1.0)]
+            return p.read([(shader(n), corners, [(0.0, 0.0)] * 3, [front, back]) for n in names]), p
+
+        good, p = read(names)
+        self.assertTrue(good)
+        self.assertEqual(p.haze, ((0.5, 0.25, 0.75), sky.DUSK_HAZE["damnation"]))
+        self.assertEqual(len(p.layers["land"].triangles), 1)
+        self.assertEqual(len(p.layers["sky"].triangles), 2)
+        self.assertEqual(p.layers["land"].times, 2)
+        self.assertEqual(read(names, "x")[1].haze, ((0.5, 0.25, 0.75), 0.0))
+        # (what the dome covers is left out, whether the model has it or not)
+        self.assertEqual(set(p.layers), {"sky", "clouds", "sea", "land"})
+        self.assertTrue(read([n for n in names if n != "ring dusk"])[0])
+        self.assertFalse(read(names + ["moon dusk"])[0])
+        self.assertFalse(read([n for n in names if n != "water dusk"])[0])
+        self.assertFalse(read([n for n in names if n != "horizon land"])[0])
+        self.assertFalse(read([n for n in names if n not in ("water dusk", "horizon land")])[0])
+        # (the clear afternoon: with its ring, and no haze)
+        names = ["sky clear blue", "threshold clear afternoon", "basis clear afternoon", "ring clear afternoon",
+                 "clouds puffy light"]
+        good, p = read(names)
+        self.assertTrue(good)
+        self.assertEqual(set(p.layers), set(p.WHOLE))
+        self.assertEqual(p.haze[1], 0.0)
+        self.assertFalse(read([n for n in names if n != "ring clear afternoon"])[0])
+
+
 class OtherSkyTests(unittest.TestCase):
     def test_unknown_sky_writes_nothing(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -20,6 +20,9 @@ struct painted_header
 	/* a cone (axis, cosine of its half angle) with nothing of the dome in
 	sight: a box inside it leaves the dome out */
 	float cover[4];
+	/* 1: with three and four players only on a machine that draws faster than
+	the N64 (painted_sky_shown) */
+	uint32_t few_players;
 };
 
 /* a part of the sky: one load of the vertex cache, one list of strips */
@@ -115,6 +118,13 @@ static __attribute__((cold)) const uint8_t *space_part_end(const uint8_t *body, 
 			return NULL;
 	}
 	return triangles + triangle_bytes;
+}
+
+/* whether a game with this many players here shows the sky; slow: on a machine
+as slow as the N64 (n64_render_slow) */
+static inline int painted_sky_shown(const struct painted_header *h, int players, int slow)
+{
+	return !h->few_players || players < 3 || !slow;
 }
 
 /* the file's header when all of it can be drawn as it is, or NULL (cold: once
