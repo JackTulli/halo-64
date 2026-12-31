@@ -88,6 +88,8 @@ that it is drawn, pixels of 240 lines */
 many units a pixel a unit of 240 lines: 55 units, and 45 with two views */
 #define HORIZON_TREES (55.f / 228.5f)
 #define HORIZON_TREES_TWO (45.f / 134.5f)
+/* vehicles that an answer is kept for (vehicle_hidden) */
+#define HORIZON_VEHICLES 32
 /* the frame's node matrices for what stands past the game's range (n64_render.c
 MATRICES_PER_FRAME are those of the rest), 60 KB for all the frames in flight. And
 42 KB on a level that leaves the heap less than HORIZON_HEAP_AMPLE past them: Ice
@@ -134,6 +136,16 @@ struct level_horizon
 		uint8_t cells[HORIZON_CELLS];
 		int count, beside; /* the first so many: HORIZON_BEHIND */
 	} choices[MAXIMUM_VIEWS];
+	/* (one view) parked vehicles past the game's range: whether the ground hid
+	one, asked from `eye` (vehicle_hidden) */
+	struct horizon_vehicle
+	{
+		uint32_t vehicle, frame; /* (its index: never 0) */
+		float eye[3], at[3];
+		int hidden, wait; /* (or drawn, for so many frames) */
+	} vehicles[HORIZON_VEHICLES];
+	uint32_t lines_frame;
+	int lines; /* left in that frame */
 	/* by frame in flight and view its projection, and the one for
 	HORIZON_BEHIND */
 	T3DMat4FP projections[FRAMES_IN_FLIGHT][MAXIMUM_VIEWS][2] __attribute__((aligned(16)));
@@ -809,6 +821,118 @@ static int horizon_far_tree(float distance_squared)
 	if (from < renderer.visible_range)
 		from = renderer.visible_range;
 	return renderer.horizon && distance_squared >= from * from;
+}
+
+/* A parked vehicle past the game's range that the ground hides is not drawn: a
+dozen of them behind a ridge cost a frame over 4 ms in ares (one view alone: two
+views' end sooner, horizon_least_pixels, and gained nothing). It is hidden when
+the level stands before its highest point and both its sides, each
+VEHICLE_MARGIN farther out than it reaches, its middle and halfway to both sides,
+and stays so while the eye has moved too little for any of it to come out. Else it
+is asked again at once, and drawn where nothing is known or the frame has fewer
+lines left than it may take. (Six points are no proof for all of it: through a gap
+between them one vehicle in 400 that showed was left out on Sidewinder, two pixels
+of it; with four points it was one in 200, and six pixels.) Where the last answer
+held for fewer than VEHICLE_HELD_FRAMES (the eye drives) it is drawn for a second:
+the lines cost more than they save. One that moves or that somebody is on is always
+drawn: new lines in every frame take longer than it does (.8 ms for three against
+.4), and a rider must not vanish.
+Only ground from HIDDEN_BY units on is asked: the nearer it is, the more of
+what is behind it comes out as the eye moves. */
+#define VEHICLE_MARGIN .6f
+#define HIDDEN_BY 30.f
+/* a frame's lines, and what one vehicle may take of them: with fewer left it is
+drawn */
+#define VEHICLE_LINES 8
+#define VEHICLE_POINTS 6
+/* one in sight is drawn: asked again so many frames later; and one whose answer
+held for fewer than so many, so many later */
+#define VEHICLE_SEEN_FRAMES 8
+#define VEHICLE_HELD_FRAMES 6
+#define VEHICLE_WAIT_FRAMES 30
+
+static int point_hidden(float x, float y, float z)
+{
+	float to[3] = {x, y, z}, from[3], way[3], distance, part;
+
+	for (int k = 0; k < 3; k++)
+		way[k] = to[k] - renderer.cull_eye[k];
+	distance = sqrtf(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+	part = distance <= HIDDEN_BY ? 0.f : HIDDEN_BY / distance;
+	for (int k = 0; k < 3; k++)
+		from[k] = renderer.cull_eye[k] + way[k] * part;
+	return n64_level_between(from, to);
+}
+
+static int vehicle_hidden(const struct n64_object *object)
+{
+	struct level_horizon *horizon = level.horizon;
+	struct horizon_vehicle *answers = horizon->vehicles, *answer = NULL, *oldest = answers;
+	float center[3], radius, way[3], flat, distance, moved = 0.f;
+	long vehicle = object->key ? n64_parked_vehicle((long)object->key, center, &radius) : -1;
+	int was_hidden;
+
+	if (vehicle == -1)
+		return 0;
+	if (horizon->lines_frame != renderer.frame_index)
+	{
+		horizon->lines_frame = renderer.frame_index;
+		horizon->lines = VEHICLE_LINES;
+	}
+	for (int i = 0; i < HORIZON_VEHICLES && !answer; i++)
+	{
+		if (answers[i].vehicle == (uint32_t)vehicle)
+			answer = &answers[i];
+		else if (renderer.frame_index - answers[i].frame > renderer.frame_index - oldest->frame)
+			oldest = &answers[i];
+	}
+	for (int k = 0; k < 3; k++)
+		way[k] = center[k] - renderer.cull_eye[k];
+	flat = way[0] * way[0] + way[1] * way[1];
+	distance = sqrtf(flat + way[2] * way[2]);
+	flat = sqrtf(flat);
+	if (distance <= HIDDEN_BY + radius)
+		return 0;
+	was_hidden = answer && answer->hidden && !memcmp(answer->at, center, sizeof(answer->at));
+	if (was_hidden)
+	{
+		for (int k = 0; k < 3; k++)
+			moved += (renderer.cull_eye[k] - answer->eye[k]) * (renderer.cull_eye[k] - answer->eye[k]);
+		if (sqrtf(moved) * (distance + radius - HIDDEN_BY) <= VEHICLE_MARGIN * HIDDEN_BY)
+			return 1;
+		if (renderer.frame_index - answer->frame < VEHICLE_HELD_FRAMES)
+		{
+			answer->hidden = 0;
+			answer->wait = VEHICLE_WAIT_FRAMES;
+			return 0;
+		}
+	}
+	else if (answer && !answer->hidden && renderer.frame_index - answer->frame < (uint32_t)answer->wait)
+		return 0;
+	if (horizon->lines < VEHICLE_POINTS || flat <= 0.f)
+		return 0;
+	if (!answer)
+		answer = oldest;
+	answer->vehicle = (uint32_t)vehicle;
+	answer->frame = renderer.frame_index;
+	memcpy(answer->eye, renderer.cull_eye, sizeof(answer->eye));
+	memcpy(answer->at, center, sizeof(answer->at));
+	answer->wait = VEHICLE_SEEN_FRAMES;
+	answer->hidden = point_hidden(center[0], center[1], center[2] + radius + VEHICLE_MARGIN);
+	horizon->lines--;
+	if (answer->hidden)
+	{
+		answer->hidden = point_hidden(center[0], center[1], center[2]);
+		horizon->lines--;
+	}
+	for (int i = 0; i < 4 && answer->hidden; i++)
+	{
+		float out = (i < 2 ? radius + VEHICLE_MARGIN : radius * .5f) / (i & 1 ? flat : -flat);
+
+		answer->hidden = point_hidden(center[0] + way[1] * out, center[1] - way[0] * out, center[2] + radius * .5f);
+		horizon->lines--;
+	}
+	return answer->hidden;
 }
 
 /* A body past the game's range is half a pixel wide: its triangles missed the

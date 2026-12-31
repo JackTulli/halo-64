@@ -11779,7 +11779,8 @@ static void render_object(const struct n64_object *object)
 	/* (for the game it is in view all the same, and within its range its model
 	is kept, as before) */
 	hidden = object_hidden(object, model - models.models, model);
-	if (object_past_range && hidden)
+	if (object_past_range &&
+		(hidden || (object->tier == N64_TIER_ACTOR && renderer.view_total == 1 && vehicle_hidden(object))))
 		return;
 	/* (the view models kept: the weapon, not the arms, n64_render_game.c;
 	on the PC Expansion cartridge only the arms rank with decoration in a

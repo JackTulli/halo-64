@@ -45,6 +45,7 @@ renderer's (port/n64/src/n64_render.c).
 #include "structures/structures.h"
 #include "structures/structure_bsp_definitions.h"
 #include "physics/bsp3d.h"
+#include "physics/collisions.h"
 #include "physics/collision_bsp_definitions.h"
 #include "scenario/sky_definitions.h"
 #include "objects/widgets/light_volumes.h"
@@ -2228,6 +2229,49 @@ void render_frame_pregame(
 	render.frame_index++;
 	render_frame_begin();
 	return;
+}
+
+long n64_parked_vehicle(
+	long object_index,
+	float *center,
+	float *radius)
+{
+	long vehicle_index = object_get_ultimate_parent(object_index);
+	const struct object_datum *vehicle = object_get(vehicle_index);
+	long child;
+
+	if (vehicle->object.type != _object_type_vehicle || !TEST_FLAG(vehicle->object.flags, _object_at_rest_bit))
+		return NONE;
+	for (child = vehicle->object.first_child_object_index; child != NONE; child = object_get(child)->object.next_object_index)
+	{
+		if (TEST_FLAG(_object_mask_unit, object_get(child)->object.type))
+			return NONE;
+	}
+	for (int k = 0; k < 3; k++)
+		center[k] = vehicle->object.bounding_sphere_center.n[k];
+	*radius = vehicle->object.bounding_sphere_radius;
+	return vehicle_index;
+}
+
+int n64_level_between(
+	const float *from,
+	const float *to)
+{
+	extern int n64_collision_any_hit;
+	struct collision_result hit;
+	real_point3d point = {{from[0], from[1], from[2]}};
+	real_vector3d vector = {{to[0] - from[0], to[1] - from[1], to[2] - from[2]}};
+	int between;
+
+	n64_collision_any_hit = 1;
+	/* (not what Halo's own sight lines leave out: a glass, a wall that nobody
+	sees, a fence) */
+	between = collision_test_vector(FLAG(_collision_test_front_facing_surfaces_bit) |
+		FLAG(_collision_test_ignore_two_sided_surfaces_bit) | FLAG(_collision_test_ignore_invisible_surfaces_bit) |
+		FLAG(_collision_test_ignore_breakable_surfaces_bit) | FLAG(_collision_test_structure_bit),
+		&point, &vector, NONE, &hit);
+	n64_collision_any_hit = 0;
+	return between;
 }
 
 void render_frame_present(

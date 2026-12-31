@@ -180,6 +180,13 @@ running notebook. Paths are relative to `source/`.
   batch that the cell stands for (`horizon_cell_hidden`). A cell with one large
   batch in sight is drawn whole. The level's file is the same with hills and
   without, so the table's check takes it.
+- With one view an empty vehicle at rest past the old range is not drawn while the
+  ground hides it (`vehicle_hidden`): six lines through the level's collision, to
+  its highest point, its middle, both sides and halfway to them, asked again when the
+  eye has moved far enough for any of it to come out. Whatever is not known is drawn,
+  and so is a vehicle that moves or has somebody on it. While the eye moves so fast
+  that an answer holds for a few frames only, the vehicle is drawn, and asked about
+  once a second.
 - The pines of Sidewinder, Ice Fields and Danger Canyon are cards, which the
   simplifier cannot join. Over the hills, from 55 units on (45 with two views, 32
   with three or four: where a view without hills ends), they are a quarter of their
