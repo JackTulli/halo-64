@@ -2,12 +2,15 @@
 
 One window: drop Halo's Xbox disc image (or its maps folder) on it, tick
 the cartridges (and add Custom Edition maps for a cartridge of them: drop
-their .map or .zip files on it), choose where they go, Build. The build runs on a thread of
+their .map or .zip files on it), choose where they go (this computer, an SD
+card or both: sd_card.py), Build. The build runs on a thread of
 its own (each conversion a process: rombuilder.py), its progress and log
 posted to the window through a queue. tkinterdnd2 gives the window its
 drag and drop (without it, the buttons still choose); sv_ttk its look.
 """
 
+import copy
+import functools
 import json
 import os
 import queue
@@ -19,7 +22,10 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from .rombuilder import BuildError, Cancelled, CUSTOM_MAP_LIMIT, MapSource, RomBuilder, payload_root
+from . import sd_card
+from .pc_input import PC_MAPS
+from .rombuilder import (BuildError, Cancelled, CARTRIDGES, CUSTOM_MAP_LIMIT, MapSource, RomBuilder, default_work_folder, payload_root,
+                         port_config)
 from .version import VERSION
 
 try:
@@ -36,14 +42,16 @@ CARTRIDGE_TEXT = {
                      "own; also needs your copy of Halo for PC"),
     "sd_maps": ("Maps on the SD card", "halo-sd.z64",
                 "one ROM with all thirteen Xbox maps, and Halo PC's six when you give your copy of Halo for PC. Also writes "
-                "the folder HALO64, a file for each map: copy it with the ROM to the top of your flash cart's SD card. Tried "
-                "on a SummerCart64 only"),
+                "the folder HALO64, a file for each map. Tick \"On an SD card\" below, or copy both to the top of the card "
+                "yourself. Tried on a SummerCart64 only"),
     "custom": ("Custom Edition maps", "halo-custom-edition.z64",
                f"Halo Custom Edition multiplayer maps you add (up to {CUSTOM_MAP_LIMIT}) on a cartridge of their own"),
     "online": ("Online (Halo 64 Online)", "halo-online.z64",
                "the multiplayer maps played online, on an N64 with a SummerCart64 wired to your PC; also writes "
                "the Halo64Online folder with Halo 64 Link and the rest it needs (its README.txt says how)"),
 }
+FIRST_STEP = "Choose your cartridges and source files, then build."
+OTHER_FOLDER = "Another folder…"
 # what a Custom Edition map comes as
 CE_FILES = (".map", ".zip")
 
@@ -115,6 +123,14 @@ def clock_text(fraction, elapsed):
     return text
 
 
+def box_text(text, most=1500):
+    """a message for a box, which has no room for a long one: the rest is in
+    the log"""
+    if len(text) <= most:
+        return text
+    return text[:most].rsplit(" ", 1)[0] + " …\n\n(All of it: tick \"Show details\".)"
+
+
 def open_folder(path):
     if sys.platform == "win32":
         os.startfile(str(path))  # noqa: S606 (the user's own folder)
@@ -122,7 +138,96 @@ def open_folder(path):
         subprocess.Popen(["xdg-open", str(path)])
 
 
+class OldFiles:
+    """the list of old map files on the card, and the question"""
+
+    def __init__(self, root, style, card, changes, then):
+        self.rows, self.changes, self.result = changes.rows, changes, None
+        self.ticks = [row.tick for row in changes.rows]
+        self.then = {"build": " and build", "copy": " and copy", "": ""}[then]
+        self.box = box = tk.Toplevel(root, highlightthickness=1, highlightbackground="#8a8a8a",
+                                     bg=style.lookup("TFrame", "background") or "#1c1c1c")
+        box.title("Old files on the card")
+        box.transient(root)
+        box.resizable(False, False)
+        inner = ttk.Frame(box, padding=(20, 16))
+        inner.pack(fill="both", expand=True)
+        ttk.Label(inner, text="Old files on the card", style="Section.TLabel").grid(row=0, column=0, sticky="w")
+        if self.rows:
+            ttk.Label(inner, text="The new ROM does not need these map files. Delete the ticked ones?" if then == "build" else
+                      "Delete the ticked ones?").grid(row=1, column=0, sticky="w", pady=(4, 8))
+            listing = ttk.Frame(inner)
+            listing.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+            self.table = ttk.Treeview(listing, columns=("file", "size", "why"), show="headings", height=min(8, len(self.rows)),
+                                      selectmode="none")
+            for name, text, width, side in (("file", "File", 270, "w"), ("size", "Size", 80, "e"), ("why", "", 270, "w")):
+                self.table.heading(name, text=text, anchor=side)
+                self.table.column(name, width=width, anchor=side)
+            for i, row in enumerate(self.rows):
+                self.table.insert("", "end", iid=str(i), values=("", sd_card.size_text(row.found.size), "   " + row.why))
+            self.table.grid(row=0, column=0)
+            if len(self.rows) > 8:
+                bar = ttk.Scrollbar(listing, orient="vertical", command=self.table.yview)
+                bar.grid(row=0, column=1, sticky="ns")
+                self.table.configure(yscrollcommand=bar.set)
+            self.table.bind("<Button-1>", self.toggle)
+        ttk.Label(inner, text="\n".join(sd_card.changes_text(card, changes)), wraplength=620, justify="left").grid(row=3, column=0, sticky="w", pady=(4, 14))
+        buttons = ttk.Frame(inner)
+        buttons.grid(row=4, column=0, sticky="e")
+        self.names = [card.name_on(row.found.path) for row in self.rows]
+        # (deleting is never what the Return key or the bright button does)
+        self.delete_button = ttk.Button(buttons, command=lambda: self.close(True))
+        self.keep_button = ttk.Button(buttons, text=(f"Keep them{self.then}" if self.rows else self.then[5:].capitalize() or "OK"),
+                                      command=lambda: self.close(False))
+        try:
+            self.keep_button.configure(style="Accent.TButton")
+        except tk.TclError:
+            pass
+        if self.rows:
+            self.delete_button.pack(side="left")
+        self.keep_button.pack(side="left", padx=8)
+        self.cancel_button = ttk.Button(buttons, text="Cancel", command=box.destroy)
+        self.cancel_button.pack(side="left")
+        box.bind("<Return>", lambda e: self.close(False))
+        box.bind("<Escape>", lambda e: box.destroy())
+        self.show()
+        box.update_idletasks()
+        x = root.winfo_rootx() + (root.winfo_width() - box.winfo_reqwidth()) // 2
+        y = root.winfo_rooty() + max(0, (root.winfo_height() - box.winfo_reqheight()) // 3)
+        box.geometry(f"+{max(0, x)}+{max(0, y)}")
+
+    def toggle(self, event):
+        row = self.table.identify_row(event.y)
+        # (one that a ROM may need stays)
+        if row and not self.rows[int(row)].held:
+            self.ticks[int(row)] = not self.ticks[int(row)]
+            self.show()
+
+    def show(self):
+        for i, tick in enumerate(self.ticks):
+            self.table.set(str(i), "file", ("☑  " if tick else "☐  ") + self.names[i])
+        ticked = [row.found.size for row, tick in zip(self.rows, self.ticks) if tick]
+        self.delete_button.configure(state="normal" if ticked else "disabled",
+                                     text=f"Delete {len(ticked)} file{'s' * (len(ticked) != 1)} "
+                                          f"({sd_card.size_text(sum(ticked))}){self.then}")
+
+    def close(self, delete):
+        self.result = [row for row, tick in zip(self.rows, self.ticks) if tick and delete]
+        self.box.destroy()
+
+    def answer(self):
+        """the Rows whose files may go, or None: stop"""
+        self.box.wait_visibility()
+        self.box.grab_set()
+        self.keep_button.focus_set()
+        self.box.wait_window()
+        return self.result
+
+
 class App:
+    # why the build button is off
+    off = ""
+
     def __init__(self, root):
         self.root = root
         self.settings = load_settings()
@@ -138,6 +243,16 @@ class App:
         self.messages = queue.Queue()
         self.started = None
         self.outputs = []
+        # the SD card: its top folder, once chosen; the cards that are in; what
+        # is on it, once looked at (sd_card.Card and Look); a number for each
+        # look, so that an old one's result is known
+        self.card_top = None
+        self.card_volumes = []
+        self.card_seen = None
+        self.card_look = 0
+        # finished ROMs that wait for the card: (their folder, the ROMs' names,
+        # are they saved nowhere else)
+        self.waiting = None
 
         self.fraction = 0.0
 
@@ -295,14 +410,52 @@ class App:
         self.show_custom_maps()
         self.toggle_pc_inputs()
 
-        # 3. where they go
-        ttk.Label(section, text="3   Save the ROMs in", style="Section.TLabel").grid(row=7, column=0, sticky="w")
+        # 3. where they go: this computer, an SD card, or both
+        ttk.Label(section, text="3   Save the ROMs", style="Section.TLabel").grid(row=7, column=0, sticky="w")
         where = ttk.Frame(section)
         where.grid(row=8, column=0, sticky="ew", pady=(6, 12))
         where.columnconfigure(0, weight=1)
+        self.on_computer = tk.BooleanVar(value=self.settings.get("on_computer", True))
+        self.on_card = tk.BooleanVar(value=self.settings.get("on_card", False))
+        ttk.Checkbutton(where, text="On this computer", variable=self.on_computer, command=self.show_places).grid(
+            row=0, column=0, sticky="w")
+        self.computer_panel = ttk.Frame(where, padding=(28, 2, 0, 6))
+        self.computer_panel.grid(row=1, column=0, sticky="ew")
+        self.computer_panel.columnconfigure(0, weight=1)
         self.output = tk.StringVar(value=self.settings.get("output", default_output()))
-        ttk.Entry(where, textvariable=self.output).grid(row=0, column=0, sticky="ew")
-        ttk.Button(where, text="Browse…", command=self.choose_output).grid(row=0, column=1, padx=(8, 0))
+        ttk.Entry(self.computer_panel, textvariable=self.output).grid(row=0, column=0, sticky="ew")
+        ttk.Button(self.computer_panel, text="Browse…", command=self.choose_output).grid(row=0, column=1, padx=(8, 0))
+        ttk.Checkbutton(where, text="On an SD card", variable=self.on_card, command=self.card_ticked).grid(
+            row=2, column=0, sticky="w")
+        self.card_panel = ttk.Frame(where, padding=(28, 2, 0, 0))
+        self.card_panel.grid(row=3, column=0, sticky="ew")
+        self.card_panel.columnconfigure(0, weight=1)
+        self.card_name = tk.StringVar()
+        self.card_list = ttk.Combobox(self.card_panel, textvariable=self.card_name, state="readonly", postcommand=self.find_cards)
+        self.card_list.grid(row=0, column=0, sticky="ew")
+        self.card_list.bind("<<ComboboxSelected>>", self.card_chosen)
+        self.check_button = ttk.Button(self.card_panel, text="Check card…", command=self.check_card)
+        self.check_button.grid(row=0, column=1, padx=(8, 0))
+        # (with a card chosen: its state, its folders)
+        self.card_details = ttk.Frame(self.card_panel)
+        self.card_details.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.card_details.columnconfigure(1, weight=1)
+        self.card_state = tk.Label(self.card_details, text="", font=("Segoe UI", 10), wraplength=640, justify="left", anchor="w",
+                                   bg=self.style.lookup("TFrame", "background") or "#1c1c1c")
+        self.card_state.grid(row=0, column=0, columnspan=3, sticky="w")
+        self.card_text = ttk.Label(self.card_details, text="", style="Small.TLabel", wraplength=640, justify="left")
+        self.card_text.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        self.card_folders = {}
+        for row, (key, name, first) in enumerate((("card_roms", "ROMs in", ""), ("card_maps", "Maps in", sd_card.FOLDER)), 2):
+            # (the folders on the card are remembered, the card is not)
+            value = tk.StringVar(value=self.settings.get(key, first))
+            parts = (ttk.Label(self.card_details, text=name), ttk.Entry(self.card_details, textvariable=value),
+                     ttk.Button(self.card_details, text="Browse…", command=lambda k=key: self.choose_card_folder(k)))
+            for sequence in ("<Return>", "<FocusOut>"):
+                parts[1].bind(sequence, lambda e: self.look_at_card())
+            for column, part in enumerate(parts):
+                part.grid(row=row, column=column, sticky="ew", padx=(10 * (column > 0), 0), pady=2)
+            self.card_folders[key] = (value, parts)
         ttk.Label(section, style="Small.TLabel", wraplength=680, justify="left",
                   text="No Halo files come with this program: it converts your own copy.").grid(
             row=9, column=0, sticky="w", pady=(0, 4))
@@ -325,12 +478,20 @@ class App:
         self.open_button = ttk.Button(actions, text="Open folder", command=self.open_output)
         self.open_button.grid(row=0, column=3, sticky="e")
         self.open_button.grid_remove()
+        # (for finished ROMs that the card has not)
+        self.waiting_buttons = ttk.Frame(actions)
+        self.waiting_buttons.grid(row=1, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        self.again_button = ttk.Button(self.waiting_buttons, text="Try again", command=self.check_card)
+        self.again_button.pack(side="left")
+        self.save_button = ttk.Button(self.waiting_buttons, text="Save on this computer…", command=self.save_waiting)
+        self.drop_button = ttk.Button(self.waiting_buttons, text="Delete them", command=self.drop_waiting)
+        self.waiting_buttons.grid_remove()
         self.progress = ttk.Progressbar(bottom, mode="determinate", maximum=1000)
         self.progress.grid(row=1, column=0, sticky="ew", pady=(12, 4))
         status = ttk.Frame(bottom)
         status.grid(row=2, column=0, sticky="ew")
         status.columnconfigure(0, weight=1)
-        self.step = ttk.Label(status, text="Choose your cartridges and source files, then build.", style="Small.TLabel")
+        self.step = ttk.Label(status, text=FIRST_STEP, style="Small.TLabel", wraplength=680, justify="left")
         self.step.grid(row=0, column=0, sticky="w")
         self.clock = ttk.Label(status, text="", style="Small.TLabel")
         self.clock.grid(row=0, column=1, sticky="e")
@@ -366,7 +527,14 @@ class App:
             self.set_source(self.settings["source"], quiet=True)
         if self.settings.get("pc_source") and self.pc_data_used():
             self.set_pc_source(self.settings["pc_source"], quiet=True)
+        if self.on_card.get():
+            self.find_cards()
+        self.show_places()
+        kept = sd_card.kept_builds()
+        if kept:
+            self.wait_for_card(*kept[-1], True, "The finished ROMs of your last build are not on a card yet.")
         self.root.after(100, self.poll)
+        self.root.after(2000, self.watch_cards)
 
     # ---------- the source
 
@@ -446,6 +614,8 @@ class App:
     def toggle_pc_inputs(self):
         if not hasattr(self, "pc_panel") or not hasattr(self, "custom_panel"):
             return
+        if hasattr(self, "waiting_buttons"):
+            self.show_places()
         shown = 0
         for wanted, panel in ((self.pc_data_used(), self.pc_panel), (self.choice["custom"].get(), self.custom_panel)):
             if wanted:
@@ -605,6 +775,298 @@ class App:
         if path:
             self.output.set(path)
 
+    def show_places(self):
+        """step 3's inputs: each only when what needs it is ticked or chosen"""
+        def show(widget, wanted):
+            (widget.grid if wanted else widget.grid_remove)()
+
+        card = self.on_card.get()
+        show(self.computer_panel, self.on_computer.get())
+        show(self.card_panel, card)
+        for widget in (self.card_details, self.check_button):
+            show(widget, card and self.card_top)
+        for part in self.card_folders["card_maps"][1]:
+            show(part, self.choice["sd_maps"].get())
+        if not self.card_top:
+            self.card_name.set("Choose your card" if self.card_volumes else "Put the card in")
+        if self.card_top:
+            self.show_card()
+        # why the build is off, in one sentence
+        off = "" if card or self.on_computer.get() else "Tick where to save the ROMs: on this computer, on an SD card, or both."
+        if not off and self.choice["online"].get() and not self.on_computer.get():
+            off = "The Online cartridge needs \"On this computer\": its folder is for this computer."
+        if not off and card and not self.card_top:
+            off = f"{'Choose your card' if self.card_volumes else 'Put the card in'}, or untick \"On an SD card\"."
+        if not self.busy():
+            self.build_button.configure(state="disabled" if off else "normal")
+            if off or self.step.cget("text") == self.off:
+                self.step.configure(text=off or (self.waiting_text if self.waiting else FIRST_STEP))
+        self.off = off
+
+    # ---------- the SD card
+
+    def card_ticked(self):
+        self.find_cards()
+        self.show_places()
+        self.scroll_to_places()
+
+    def scroll_to_places(self):
+        """step 3 is the last: what has just come up there is in sight"""
+        self.root.update_idletasks()
+        self.canvas.yview_moveto(1.0)
+
+    def find_cards(self):
+        """the list: the cards that are in, and any other folder"""
+        try:
+            self.card_volumes = sd_card.cards()
+        except OSError:
+            self.card_volumes = []
+        self.card_list.configure(values=[*(v.label() for v in self.card_volumes), OTHER_FOLDER])
+
+    def watch_cards(self):
+        """a card put in shows by itself, as long as none is chosen"""
+        if self.on_card.get() and not self.card_top and not self.busy():
+            self.find_cards()
+            self.show_places()
+        self.root.after(2000, self.watch_cards)
+
+    def card_chosen(self, _event=None):
+        index = self.card_list.current()
+        self.card_list.selection_clear()
+        if self.busy():
+            return
+        if 0 <= index < len(self.card_volumes):
+            self.set_card(self.card_volumes[index].top, self.card_volumes[index].label())
+            return
+        path = filedialog.askdirectory(title="The card's top folder")
+        card = sd_card.card_around(path) if path else None
+        if card:
+            # (a folder on the card: that is where the ROMs go)
+            self.set_card(card.top, card.label(), Path(path).resolve().relative_to(card.top))
+        elif path:
+            self.set_card(Path(path), str(Path(path)))
+        else:
+            self.card_name.set(self.card_label if self.card_top else "")
+            self.show_places()
+
+    def set_card(self, top, label, roms=None):
+        folders = self.folders_on_card()
+        if roms:
+            folders["card_roms"] = roms
+        self.card_top, self.card_label, self.card_seen = Path(top), label, None
+        self.card_name.set(label)
+        for key, (value, _) in self.card_folders.items():
+            # (shown with the card's own path before them)
+            value.set(str(self.card_top / folders.get(key, sd_card.FOLDER if key == "card_maps" else "")))
+        self.show_places()
+        self.scroll_to_places()
+        self.look_at_card()
+
+    def folders_on_card(self):
+        """{"card_roms", "card_maps": the folder from the card's top}, those
+        that can be one"""
+        folders = {}
+        for key, (value, _) in self.card_folders.items():
+            try:
+                folders[key] = sd_card.folder_on(self.card_top or Path(), value.get())
+            except BuildError:
+                pass
+        return folders
+
+    def choose_card_folder(self, key):
+        value = self.card_folders[key][0]
+        path = filedialog.askdirectory(title="A folder on the card", initialdir=value.get() or str(self.card_top))
+        if path:
+            value.set(str(Path(path)))
+            self.look_at_card()
+
+    def the_card(self):
+        """what makes the chosen card with its folders (sd_card.Card, or a
+        CardError), for a thread: the window's fields are read here"""
+        return functools.partial(sd_card.Card, self.card_top, self.card_folders["card_roms"][0].get(),
+                                 self.card_folders["card_maps"][0].get())
+
+    def roms(self):
+        """(the ticked cartridges' ROMs, the maps that the one with its maps
+        on the card has)"""
+        ticked = [key for key, var in self.choice.items() if var.get()]
+        maps = [*port_config()["maps"], *(PC_MAPS if self.pc_source else [])] if "sd_maps" in ticked else []
+        return [CARTRIDGES[key]["rom"] for key in ticked], maps
+
+    def look_at_card(self):
+        """what is on the card, read on a thread: show_card() has it then"""
+        self.card_look += 1
+        self.card_seen = None
+        number = self.card_look
+        if self.busy() or not self.card_top:
+            return
+        the_card = self.the_card()
+        self.show_card()
+
+        def look():
+            try:
+                card = the_card()
+                self.messages.put(("card", (number, (card, card.look(whole=False)))))
+            except (BuildError, OSError) as error:
+                self.messages.put(("card", (number, str(error))))
+
+        threading.Thread(target=look, daemon=True).start()
+
+    def show_card(self):
+        """the card's state in a line, and what the build will do there"""
+        seen = self.card_seen
+        if seen is None or isinstance(seen, str):
+            self.card_state.configure(text=f"✖  {seen}" if seen else "Looking at the card…",
+                                      fg="#ff6b6b" if seen else self.style.lookup("TLabel", "foreground") or "#ffffff")
+            self.card_text.configure(text="")
+            return
+        card, look = seen
+        roms, maps = self.roms()
+        self.card_state.configure(text=f"✔  {sd_card.size_text(look.free)} free", fg="#6ccb5f")
+        # (what a build would do: the Card itself stays as it is)
+        card = copy.copy(card)
+        try:
+            card.make_way(look, roms, maps)
+        except BuildError as error:
+            self.card_text.configure(text=str(error))
+            return
+        changes = card.changes(look, roms, maps)
+        lines = [card.note] if card.note else []
+        count = len(changes.replaced) + len(changes.rows)
+        if count:
+            lines.append(f"{count} map file{'s of earlier builds are' if count > 1 else ' of an earlier build is'} on it. You are "
+                         "asked before one is deleted.")
+        if changes.roms:
+            lines.append(f"{' and '.join(changes.roms)} on the card {'are' if len(changes.roms) > 1 else 'is'} replaced. The old "
+                         f"one{'s stay' if len(changes.roms) > 1 else ' stays'} until the new one is copied and checked.")
+        self.card_text.configure(text="\n".join([*lines, "Leave the card in until the build is done."]))
+
+    def check_card(self):
+        """without a build: the finished ROMs that wait for the card, or those
+        in this computer's folder, copied to the card where it has not the same,
+        and its old files"""
+        if self.busy() or not self.card_top:
+            if not self.busy():
+                self.on_card.set(True)
+                self.show_places()
+                messagebox.showinfo(TITLE, "Put the card in and choose it under \"On an SD card\".")
+            return
+        if self.waiting:
+            source, roms, _ = self.waiting
+        else:
+            source = Path(self.on_computer.get() and self.output.get().strip() or ".")
+            if not self.may_save_in(source):
+                return
+            roms = [name for name in self.roms()[0] if self.on_computer.get() and (source / name).is_file()]
+        self.start_card(source, roms, None)
+
+    def may_save_in(self, folder):
+        """a folder for the ROMs is not one where finished ROMs wait for a card"""
+        try:
+            sd_card.check_output(folder)
+        except BuildError as error:
+            messagebox.showinfo(TITLE, str(error))
+            return False
+        return True
+
+    def start_card(self, source, roms, build):
+        """the card read to the end on a thread, then the question if there is
+        one (asked()). build: what starts the build then, or None: the copy"""
+        maps, the_card = self.roms()[1], self.the_card()
+        output = self.output.get().strip() if self.on_computer.get() else ""
+
+        def look():
+            card = the_card()
+            if build and output:
+                card.check_apart(output)
+            card.check_writable()
+            new = card.wanted(source, roms)[1] if build is None else None
+            seen = card.look(True, lambda f, text: self.messages.put(("progress", (f, text))), self.cancel)
+            if build:
+                card.make_way(seen, roms, maps)
+                card.check_start(seen, roms, maps)
+            else:
+                card.check_free(seen, roms, new)
+            return "asked", (card, seen, card.changes(seen, roms, maps if new is None else new, new), source, roms, build)
+
+        self.begin()
+        self.run(look)
+
+    def asked(self, card, look, changes, source, roms, build):
+        self.card_seen = (card, look)
+        delete = []
+        if changes.question or not build and changes.rows:
+            delete = OldFiles(self.root, self.style, card, changes, "build" if build else "copy" if roms else "").answer()
+            if delete is None:
+                self.finished(False, "Stopped. Nothing was changed.")
+                return
+        elif not build and not roms:
+            good = sum(f.state == sd_card.GOOD for f in look.files)
+            self.finished(True, f"The card is good: {good} map file{'s' * (good != 1)} checked, no old ones." if look.complete else
+                          f"{good} map file{'s' * (good != 1)} checked and good. Not all of the card could be read, so there may be old ones.")
+            return
+        if build:
+            build(card, delete)
+        else:
+            self.begin()
+            self.run(lambda: self.copy_to_card(card, source, roms, delete))
+
+    def copy_to_card(self, card, source, roms, delete, start=0.0):
+        """(on the thread) the copy; the message that ends it"""
+        def progress(fraction, text):
+            self.messages.put(("progress", (start + (1.0 - start) * fraction, text)))
+        try:
+            return "copied", (source, card.copy(source, roms, delete, log=lambda text: self.messages.put(("log", text)),
+                                                progress=progress, cancel=self.cancel))
+        except Cancelled:
+            return "not copied", (source, roms, "Stopped.")
+        except BuildError as error:
+            return "not copied", (source, roms, f"{error}.")
+
+    def wait_for_card(self, source, roms, alone, text):
+        """finished ROMs that the card has not: what one can do"""
+        self.waiting = (Path(source), roms, alone)
+        self.waiting_text = text + (" The finished ROMs are kept until you copy or save them." if alone else
+                                    " The ROMs are saved on this computer. \"Try again\" or \"Check card…\" copies them.")
+        self.waiting_buttons.grid()
+        for button in (self.save_button, self.drop_button):
+            button.pack_forget()
+            if alone:
+                button.pack(side="left", padx=(8, 0))
+        self.step.configure(text=self.waiting_text)
+
+    def no_waiting(self):
+        self.waiting = None
+        self.waiting_buttons.grid_remove()
+
+    def save_waiting(self):
+        if self.busy() or not self.waiting:
+            return
+        path = filedialog.askdirectory(title="Save the ROMs in", initialdir=self.output.get() or None)
+        if not path:
+            return
+        source, roms, _ = self.waiting
+
+        def save():
+            sd_card.save_kept(source, roms, path, lambda f, text: self.messages.put(("progress", (f, text))))
+            sd_card.drop_kept(source)
+            return "saved", Path(path)
+
+        self.begin()
+        self.run(save)
+
+    def drop_waiting(self):
+        if self.busy() or not self.waiting:
+            return
+        folder, roms, _ = self.waiting
+        maps = len(list((folder / sd_card.SD_FOLDER).glob("*.h64")))
+        what = " and ".join(roms) + (f" with {maps} map files" if maps else "")
+        if messagebox.askyesno(TITLE, f"Delete {what}? They are saved nowhere else: you would have to build them again.",
+                               default="no"):
+            sd_card.drop_kept(folder)
+            self.no_waiting()
+            self.step.configure(text=FIRST_STEP)
+
     def open_output(self):
         target = Path(self.output.get())
         if target.is_dir():
@@ -631,39 +1093,102 @@ class App:
         if "custom" in cartridges and not self.custom_maps:
             messagebox.showinfo(TITLE, "Add your Custom Edition maps (.map or .zip files) for the Custom Edition cartridge.")
             return
-        output = self.output.get().strip()
-        if not output:
+        output = self.output.get().strip() if self.on_computer.get() else None
+        if self.on_computer.get() and not output:
             messagebox.showinfo(TITLE, "Choose a folder for the ROMs.")
             return
+        if output and not self.may_save_in(output):
+            return
+        if self.on_card.get() and not self.card_top:
+            messagebox.showinfo(TITLE, "Put the card in and choose it under \"On an SD card\".")
+            return
+        given_up = None
+        if self.waiting and self.waiting[2]:
+            given_up = self.waiting[0]
+            if not messagebox.askyesno(TITLE, f"The finished ROMs of your last build ({', '.join(self.waiting[1])}) are saved "
+                                       "nowhere else. Delete them and build again?", default="no"):
+                return
         self.remember()
+        pc_source = self.pc_source if self.pc_data_used() else None
+        arguments = (self.source, output, cartridges, pc_source, list(self.custom_maps) if "custom" in cartridges else None,
+                     self.ce_tools.get().strip() or None)
+        if self.on_card.get():
+            self.clear_log()
+            self.start_card(None, self.roms()[0], lambda card, delete: self.start_build(given_up, *arguments, (card, delete)))
+        else:
+            self.start_build(given_up, *arguments)
+
+    def start_build(self, given_up, *arguments):
+        # (not before the card's look and its question: these can stop the build.
+        # Only those that the player said yes to: others can wait by now)
+        if given_up:
+            sd_card.drop_kept(given_up)
+        self.no_waiting()
+        self.begin()
+        self.clear_log()
+        self.builder_thread = threading.Thread(target=self.run_build, args=arguments, daemon=True)
+        self.builder_thread.start()
+
+    def begin(self):
+        """the window while a thread works"""
         self.cancel.clear()
         self.outputs = []
-        self.clear_log()
         self.fraction = 0.0
         self.progress.configure(value=0)
         self.open_button.grid_remove()
         self.build_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
+        for button in (self.check_button, self.again_button, self.save_button, self.drop_button):
+            button.configure(state="disabled")
         self.started = time.time()
-        pc_source = self.pc_source if self.pc_data_used() else None
-        self.builder_thread = threading.Thread(target=self.run_build, args=(self.source, output, cartridges, pc_source,
-                                                     list(self.custom_maps) if "custom" in cartridges else None,
-                                                     self.ce_tools.get().strip() or None),
-                                               daemon=True)
+
+    def run(self, work):
+        """work() on a thread; it returns the message that it ends with"""
+        def thread():
+            try:
+                self.messages.put(work())
+            except Cancelled:
+                self.messages.put(("cancelled", None))
+            except (BuildError, OSError) as error:
+                self.messages.put(("card failed", str(error)))
+            except Exception as error:  # noqa: BLE001 (shown to the player)
+                import traceback
+                self.messages.put(("log", traceback.format_exc()))
+                self.messages.put(("card failed", f"{type(error).__name__}: {error}"))
+
+        self.builder_thread = threading.Thread(target=thread, daemon=True)
         self.builder_thread.start()
 
-    def run_build(self, source, output, cartridges, pc_source=None, custom_maps=None, ce_tools=None):
+    def run_build(self, source, output, cartridges, pc_source=None, custom_maps=None, ce_tools=None, to_card=None):
         def log(text):
             self.messages.put(("log", text))
 
-        def progress(fraction, step):
-            self.messages.put(("progress", (fraction, step)))
+        # (the copy to a card is the bar's last piece)
+        share = 0.97 if to_card else 1.0
 
+        def progress(fraction, step):
+            self.messages.put(("progress", (fraction * share, step)))
+
+        kept = None
         try:
+            if not output:
+                output = kept = sd_card.new_kept(default_work_folder(), [CARTRIDGES[c]["rom"] for c in cartridges])
             builder = RomBuilder(source, output, cartridges, log=log, progress=progress, cancel=self.cancel, pc_source=pc_source,
-                                 custom_maps=custom_maps, ce_tools=ce_tools)
+                                 custom_maps=custom_maps, ce_tools=ce_tools,
+                                 **({"maps_folder": to_card[0].maps_folder, "to_card": True} if to_card else {}))
+            if to_card:
+                builder.check_work_room()
             made = builder.run()
-            self.messages.put(("done", (made, list(builder.notes))))
+            if to_card:
+                roms = [Path(p).name for p in made if Path(p).suffix == ".z64"]
+                if kept:
+                    kept = None
+                    sd_card.keep(Path(output))
+                result = self.copy_to_card(to_card[0], Path(output), roms, to_card[1], share)
+                self.messages.put(("built", (made, list(builder.notes))))
+                self.messages.put(result)
+            else:
+                self.messages.put(("done", (made, list(builder.notes))))
         except Cancelled:
             self.messages.put(("cancelled", None))
         except BuildError as error:
@@ -672,6 +1197,10 @@ class App:
             import traceback
             log(traceback.format_exc())
             self.messages.put(("failed", f"{type(error).__name__}: {error}"))
+        finally:
+            # (a build that did not end well has nothing to keep)
+            if kept:
+                sd_card.end_kept(kept)
 
     def cancel_build(self):
         if self.busy():
@@ -697,7 +1226,47 @@ class App:
                     self.outputs = made
                     self.open_button.grid()
                     if notes:
-                        messagebox.showwarning(TITLE, "\n\n".join(notes)[:1500])
+                        messagebox.showwarning(TITLE, box_text("\n\n".join(notes)))
+                elif kind == "card":
+                    number, seen = value
+                    if number == self.card_look:
+                        self.card_seen = seen
+                        self.show_card()
+                elif kind == "asked":
+                    # (the thread is done: this is its last message)
+                    self.builder_thread.join()
+                    self.asked(*value)
+                elif kind == "built":
+                    self.outputs, notes = value
+                    if notes:
+                        for note in notes:
+                            self.append_log(note)
+                        messagebox.showwarning(TITLE, box_text("\n\n".join(notes)))
+                elif kind == "copied":
+                    source, lines = value
+                    for line in lines:
+                        self.append_log(line)
+                    # (the card has these now, and no others)
+                    sd_card.drop_kept(source)
+                    self.no_waiting()
+                    self.finished(True, "Your card is ready" + ": " * bool(lines) + "; ".join(lines) + ". Eject it before you take it out.")
+                    if self.outputs and self.on_computer.get():
+                        self.open_button.grid()
+                    self.look_at_card()
+                elif kind == "not copied":
+                    source, roms, why = value
+                    self.finished(False, f"✖  {why}")
+                    # (a check of old files alone leaves no ROMs that wait)
+                    if roms:
+                        self.wait_for_card(source, roms, sd_card.is_kept(source), "Not on the card: " + why)
+                elif kind == "saved":
+                    self.no_waiting()
+                    self.output.set(str(value))
+                    self.finished(True, f"Your ROMs are saved in {value}.")
+                    self.open_button.grid()
+                elif kind == "card failed":
+                    self.finished(False, f"✖  {value}")
+                    messagebox.showerror(TITLE, box_text(value))
                 elif kind == "cancelled":
                     self.finished(False, "Stopped.")
                 elif kind == "failed":
@@ -705,7 +1274,7 @@ class App:
                     self.details_shown.set(True)
                     self.toggle_details()
                     self.append_log(value)
-                    messagebox.showerror(TITLE, value[:1500])
+                    messagebox.showerror(TITLE, box_text(value))
         except queue.Empty:
             pass
         if self.busy() and self.started:
@@ -714,8 +1283,10 @@ class App:
         self.root.after(150, self.poll)
 
     def finished(self, success, text):
-        self.build_button.configure(state="normal")
+        self.build_button.configure(state="disabled" if self.off else "normal")
         self.cancel_button.configure(state="disabled")
+        for button in (self.check_button, self.again_button, self.save_button, self.drop_button):
+            button.configure(state="normal")
         self.step.configure(text=text)
         if self.started:
             elapsed = int(time.time() - self.started)
@@ -745,7 +1316,10 @@ class App:
     # ---------- closing
 
     def remember(self):
-        values = {"output": self.output.get(), "geometry": self.root.geometry()}
+        values = {"output": self.output.get(), "geometry": self.root.geometry(), "on_computer": self.on_computer.get(),
+                  "on_card": self.on_card.get()}
+        # (the folders on the card, not the card: another one may be there next time)
+        values.update(self.folders_on_card())
         if self.source:
             values["source"] = self.source
         if self.pc_source:

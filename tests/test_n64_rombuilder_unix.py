@@ -22,6 +22,7 @@ import zipfile
 from unittest.mock import patch
 
 from tools.n64 import package_rombuilder as package
+from tools.n64 import rombuilder
 from tools.n64 import rombuilder_unix as unix
 from tools.n64.rombuilder import CARTRIDGES, BuildError
 from tools.n64.version import VERSION
@@ -56,7 +57,8 @@ def release_zip(path, port=PORT, programs=("multiplayer", "campaign", "custom"),
 def arguments(root, **values):
     args = argparse.Namespace(release=root / "Halo64RomBuilder.zip", source=root / "disc.iso", output=root / "roms",
                               multiplayer=False, campaign=False, pc_expansion=False, sd_maps=False, pc_source=None,
-                              custom_edition=None, ce_tools=None, jobs=None, font=None, tools=None)
+                              custom_edition=None, ce_tools=None, jobs=None, font=None, tools=None, sd_card=None,
+                              sd_rom_folder="", sd_maps_folder="HALO64", sd_only=False)
     for key, value in values.items():
         setattr(args, key, value)
     return args
@@ -587,8 +589,10 @@ class UnixBuilderTests(unittest.TestCase):
         command = unix.rombuilder_command(arguments(self.root, pc_expansion=True, pc_source=Path("Halo/maps")), self.root / "work")
         self.assertEqual(command[8:], ["--pc-expansion", "--pc-source", str(Path("Halo/maps").resolve())])
         self.assertEqual(unix.rombuilder_command(arguments(self.root, sd_maps=True), self.root / "work")[8:], ["--sd-maps"])
+        command = unix.rombuilder_command(arguments(self.root, sd_maps=True, sd_card=self.root, sd_maps_folder="My Halo"), self.root / "work")
+        self.assertEqual(command[8:], ["--sd-maps", "--copied-later", "--sd-maps-folder", "My Halo"])
 
-    def built(self, rombuilder, tools=None):
+    def built(self, rombuilder, tools=None, **more):
         """build() with stubbed tools and ROM builder: (its result, what the ROM builder saw)"""
         release_zip(self.root / "Halo64RomBuilder.zip")
         (self.root / "disc.iso").write_bytes(b"disc fixture")
@@ -613,7 +617,7 @@ class UnixBuilderTests(unittest.TestCase):
         patch.object(unix, "build_ce_tools", side_effect=AssertionError("no Custom Edition maps")).start()
         patch.object(unix, "run_group", side_effect=run_group).start()
         with patch.object(unix.tempfile, "tempdir", str(self.root)):
-            return unix.build(arguments(self.root, tools=tools)), seen
+            return unix.build(arguments(self.root, tools=tools, **more)), seen
 
     def test_build_runs_the_rom_builder_with_the_payload_and_removes_its_work(self):
         code, seen = self.built(lambda work: 0)
@@ -625,6 +629,62 @@ class UnixBuilderTests(unittest.TestCase):
         self.assertNotIn("bin/" + unix.STAMP, seen["files"])
         self.assertFalse(seen["work"].exists())
         self.assertFalse((self.root / "roms").exists())
+
+    def test_the_roms_to_a_card(self):
+        """the ROM builder saves them, this command copies them; --sd-only leaves none here, and a failed build nothing there"""
+        card, kept = self.root / "card", self.root / "kept"
+        card.mkdir()
+        (card / "mine.txt").write_bytes(b"mine")
+
+        def building(work):
+            command = seen_command[0]
+            self.assertIn("--copied-later", command)
+            self.assertNotIn("--sd-card", command)
+
+            class Builder:
+                """the ROM without a build, at the end of the ROM builder's own command line"""
+                check_work_room = staticmethod(lambda: None)
+                notes = ()
+
+                def __init__(self, source, output, cartridges, **more):
+                    self.output = output
+
+                def run(self):
+                    if made:
+                        (self.output / "halo-n64.z64").write_bytes(b"\x80\x37\x12\x40" + bytes(28) + b"HALO N64".ljust(20) + b"a ROM")
+                    if code:
+                        raise BuildError("a fault")
+
+            with patch.object(sys, "argv", command[2:]), patch.object(rombuilder, "RomBuilder", Builder):
+                try:
+                    rombuilder.main()
+                except SystemExit as end:
+                    return end.code
+            return 0
+
+        seen_command = []
+        # (the last: an error after the ROM, which is kept then)
+        for only, code, made in ((False, 0, True), (True, 0, True), (True, 1, False), (True, 1, True)):
+            (self.root / "roms").mkdir(exist_ok=True)
+            seen_command.clear()
+            real = unix.rombuilder_command
+
+            def command(args, work):
+                seen_command.append(real(args, work))
+                return seen_command[0]
+
+            with patch.object(unix, "rombuilder_command", side_effect=command), \
+                    patch.object(unix.sd_card, "default_work_folder", return_value=kept), \
+                    patch.object(unix, "default_work_folder", return_value=kept):
+                result, _ = self.built(building, multiplayer=True, sd_card=card, sd_rom_folder="N64", sd_only=only,
+                                       output=None if only else self.root / "roms")
+            self.assertEqual(result, code)
+            self.assertEqual(files(card), ["N64/halo-n64.z64"] * (code == 0) + ["mine.txt"])
+            self.assertEqual(files(self.root / "roms"), [] if only else ["halo-n64.z64"])
+            self.assertEqual([roms for _, roms in unix.sd_card.kept_builds(kept)], [["halo-n64.z64"]] * (code == 1 and made))
+            self.assertEqual(len(list(kept.glob("kept-*"))), int(code == 1 and made))
+            for folder in (card / "N64", self.root / "roms"):
+                (folder / "halo-n64.z64").unlink(missing_ok=True)
 
     def test_a_failed_build_keeps_its_logs(self):
         def failing(work):
