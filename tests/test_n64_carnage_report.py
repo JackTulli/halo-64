@@ -2,7 +2,7 @@
 source, without retail data: the report's layout (every text inside the screen's HUD INSET, the headings kept for 2 to
 16 players, no cell over the next, the rows, the rule and the prompt apart, the header over the first row's ink); its
 module, which loads before the report records its HUD and leaves nothing behind game after game; the one recording of all
-that it shows, kept as long as that rests; the sound's fade to
+that it shows, kept as long as that rests; the objects, which rest behind it; the sound's fade to
 Halo's gains and back; the header pictures that the converter writes."""
 import re
 import subprocess
@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 REPORT, GAME, TABLE, RENDER = ((ROOT / "port/n64" / name).read_text(encoding="utf-8")
                        for name in ("game/n64_report.c", "game/n64_hud_game.c", "src/n64_score_table.h", "game/n64_render_game.c"))
 
-ENGINE = (ROOT / "source/game/game_engine.c").read_text(encoding="latin-1")
+ENGINE, OBJECTS = ((ROOT / "source" / name).read_text(encoding="latin-1") for name in ("game/game_engine.c", "objects/objects.c"))
+MATCH = (ROOT / "port/n64/game/n64_game.c").read_text(encoding="utf-8")
 
 
 def without_includes(source):
@@ -502,6 +503,92 @@ int main(void)
 """
 
 
+# objects_update with eight objects: active ones, a new one, one that goes, and none behind the last two
+REST = r"""
+#define HALO_N64 1
+typedef unsigned char boolean;
+#define TRUE 1
+#define FALSE 0
+#define NONE (-1)
+#define TEST_FLAG(flags, bit) (((flags) >> (bit)) & 1)
+#define SET_FLAG(flags, bit, value) ((flags) = (value) ? (flags) | 1 << (bit) : (flags) & ~(1 << (bit)))
+#define BIT_VECTOR_SIZE_IN_BYTES(count) (((count) + 7) / 8)
+#define BIT_VECTOR_TEST_FLAG(bits, bit) (((bits)[(bit) / 32] >> ((bit) % 32)) & 1)
+#define csmemcmp memcmp
+#define match_assert(file, line, condition)
+#define profile_enter(section)
+#define profile_exit(section)
+#define DATUM_INDEX_NEW(index, identifier) ((index) | (identifier) << 16)
+struct profile_section { char const *name; long index; boolean active; };
+enum { _object_header_active_bit, _object_header_being_created_bit, _object_header_being_deleted_bit, _object_header_do_not_update_bit,
+	_object_header_automatically_deactivate_bit, _object_header_connected_to_map_bit, _object_header_child_bit };
+enum { _object_deleted_when_deactivated_bit, _object_at_rest_bit };
+enum { _object_type_biped, _object_type_vehicle, _object_type_weapon, _object_mask_unit = 3 };
+struct object_datum { struct { unsigned long flags; long parent_object_index, next_object_index; } object; struct { long player_index; } unit; } data;
+struct object_header_datum { short identifier, cluster_index; unsigned flags; unsigned char type; struct object_datum *datum; } headers[8];
+struct { struct object_header_datum *data; short count; } pool = {headers, 8}, *object_header_data = &pool;
+struct { long active_garbage_object_count; unsigned long last_active_cluster_bits[1], active_cluster_bits[1]; } globals, *object_globals = &globals;
+struct { struct { short count; } clusters; } level = {{1}};
+int n64_objects_settling, state, firefight, time, updates[8], gone, collections;
+unsigned long pvs[1], n64_object_type_time[16], n64_object_type_count[16];
+unsigned long n64_ticks(void) { return 0; }
+#define global_structure_bsp_get() (&level)
+#define players_get_combined_pvs() pvs
+#define game_time_get() time
+#define game_players_are_double_speed() 0
+#define object_get(index) (&data)
+#define unit_get(index) (&data)
+#define object_activate(index)
+#define object_deactivate(index)
+#define object_delete_initial_recursive(index, siblings)
+#define structure_decals_update(last, now, count)
+#define objects_garbage_collection() collections++
+#define n64_objects_timed() 0
+#define n64_object_idle(header) 0
+#define n64_object_holstered(header) ((header)->type == _object_type_weapon)
+#define object_update(index) updates[(index) & 7]++
+#define object_type_update(index) updates[(index) & 7]++
+#define object_delete_recursive(index, siblings) (headers[(index) & 7].identifier = 0, gone++)
+#define n64_game_engine_postgame_state() state
+#define n64_firefight_active() firefight
+STANDS
+UPDATE
+int main(void)
+{
+	for (firefight = 0; firefight < 2; firefight++)
+		for (int k = 0; k < 4; k++)
+		{
+			state = k;
+			int rests = state >= 2 && !firefight;
+
+			memset(headers, 0, sizeof(headers)), memset(updates, 0, sizeof(updates)), gone = collections = 0;
+			for (int i = 0; i < 6; i++)
+				headers[i] = (struct object_header_datum){.identifier = 1, .type = i % 3, .flags = 1 << _object_header_active_bit, .datum = &data};
+			headers[4].flags |= 1 << _object_header_being_created_bit;
+			headers[5].flags |= 1 << _object_header_being_deleted_bit;
+			for (time = 0; time < 8; time++)
+				objects_update();
+			/* (once: the players' units, marked to be killed, die) */
+			for (int i = 0; i < 4; i++)
+				EXPECT(updates[i] == (rests ? 1 : 8));
+			EXPECT(updates[4] == (rests ? 1 : 8) && gone == 1 && !headers[5].identifier && collections == 8);
+			/* later a new object still has its first update, and one that goes is gone */
+			headers[6] = headers[7] = headers[0];
+			headers[6].flags |= 1 << _object_header_being_created_bit;
+			headers[7].flags |= 1 << _object_header_being_deleted_bit;
+			objects_update();
+			EXPECT(updates[6] == 1 && !(headers[6].flags & 1 << _object_header_being_created_bit));
+			EXPECT(gone == 2 && !headers[7].identifier && updates[0] == (rests ? 1 : 9));
+			/* the next match */
+			state = 0;
+			objects_update();
+			EXPECT(updates[0] == (rests ? 2 : 10));
+		}
+	return 0;
+}
+"""
+
+
 @unittest.skipUnless(program.COMPILER, "needs a C compiler")
 class CarnageReport(unittest.TestCase):
     run_program = program.ProgramTest.run_program
@@ -520,6 +607,17 @@ class CarnageReport(unittest.TestCase):
 
     def test_what_it_shows_is_one_number_while_it_rests(self):
         self.run_program(SHOWN.replace("FUNCTIONS", program.functions(ENGINE, "n64_report_prompt", "n64_game_engine_report_shown")))
+
+    def test_the_objects_rest_behind_it(self):
+        code = REST.replace("STANDS", program.functions(MATCH, "n64_game_report_stands")).replace("UPDATE", program.functions(OBJECTS, "objects_update"))
+        self.run_program(code)
+        # faults: a rest at the ending table, in Firefight, none at all, one before the units are dead, one that also keeps
+        # what is to go
+        for right, wrong in (("postgame_state() >= 2", "postgame_state() >= 1"), (" && !n64_firefight_active()", ""), ("&& !resting", ""), ("resting = stood && stands", "resting = stands"),
+                             ("object_globals->active_garbage_object_count = 0;", "if (resting) return;")):
+            self.assertEqual(code.count(right), 1)
+            with self.subTest(wrong), self.assertRaises(AssertionError):
+                self.run_program(code.replace(right, wrong))
 
     def test_the_sound_fades_and_the_next_game_is_as_loud(self):
         names = re.search(r"enum sound_class\n\{.*?\n\};\n", (last_place.CLASSES / "sound_classes.h").read_text(), re.S).group(0)
