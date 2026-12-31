@@ -53,6 +53,7 @@ import contextlib
 import ctypes
 import filecmp
 import gc
+import itertools
 import json
 import os
 import shutil
@@ -68,6 +69,8 @@ REPO = Path(__file__).resolve().parent.parent.parent
 
 # the cartridges (port/n64/port.json's: the multiplayer one's maps, the
 # campaign's), the files a player's ROM is called
+CARTRIDGE_NAMES = {"multiplayer": "Multiplayer", "campaign": "Campaign", "pc_expansion": "PC Expansion",
+                   "custom": "Custom Edition", "sd_maps": "Maps on the SD card", "online": "Online"}
 CARTRIDGES = {
     "multiplayer": {"rom": "halo-n64.z64", "elf": "multiplayer"},
     "campaign": {"rom": "halo-campaign.z64", "elf": "campaign"},
@@ -102,8 +105,29 @@ CONVERSION_BYTES = 900 << 20
 PREPARATION_BYTES = 640 << 20
 MAX_ROM_BYTES = 64 << 20
 # the work files of a cartridge beside its maps' copies: its file trees, its
-# ROM, a map that is being converted
-WORK_BYTES = 500 << 20
+# sounds, its packed files, the maps that are being converted (a build of all
+# 13 maps had 172 MB there at its peak)
+WORK_BYTES = 300 << 20
+# the campaign's one map takes less (136 MB)
+CAMPAIGN_WORK_BYTES = 200 << 20
+# Halo 64 Link's kit and the folder of the maps' files, at most
+KIT_BYTES = 60 << 20
+SD_FILES_BYTES = 100 << 20
+# a map made an Xbox map leaves its tags, its sounds and the new map, about this
+# many times its own size (Halo PC's six: 372 MB from 100 MB)
+PREPARED = 4
+# a build's folder in the work folder: its name, and its mark, which is locked
+# while the build runs
+INPUTS = "inputs-"
+INPUTS_MARK = "building.lock"
+# the folder of a builder without this mark (0.9.0 and before) is an old one when
+# nothing in it changed for this long
+UNMARKED_SECONDS = 2 * 86400
+# the list of the files that the builder wrote into Halo 64 Online's folder
+KIT_LIST = "kit-files.txt"
+# (and the name of a copy that is not finished yet)
+KIT_COPY = "kit-copy.tmp"
+KIT_LIST_HEAD = "The ROM Builder wrote these files. The next build replaces or removes them, and no other file here."
 
 
 class BuildError(Exception):
@@ -169,6 +193,95 @@ def replace_together(new, again="Close that program and build again.", still=lam
             keep.unlink()
         except OSError:
             pass
+
+
+# ---------- the work folder
+
+def hold(path, wait=False):
+    """this file, open and locked until it is closed or this process ends (also
+    when it is killed). None when another process holds it, or when files cannot
+    be locked here"""
+    file = None
+    try:
+        file = open(path, "a+b")
+        if os.name == "nt":
+            import msvcrt
+            file.seek(0)
+            # (LK_LOCK waits for ten seconds)
+            msvcrt.locking(file.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+    except OSError:
+        if file:
+            file.close()
+        return None
+    return file
+
+
+def cut_off(folder):
+    """is this inputs-... folder a build's that was killed?"""
+    if folder.is_symlink() or not folder.is_dir():
+        return False
+    if (folder / INPUTS_MARK).is_file():
+        mark = hold(folder / INPUTS_MARK)
+        if mark:
+            mark.close()
+        return mark is not None
+    # (an older builder's has no mark: its receipts say that it is a build's. One
+    # that was killed before it had a mark is empty)
+    inside = [*folder.rglob("*")]
+    changed = max(path.lstat().st_mtime for path in (folder, *inside))
+    return (not inside or (folder.parent / "receipts" / folder.name).is_dir()) and time.time() - changed > UNMARKED_SECONDS
+
+
+def left_behind(work):
+    """the folders of builds that were killed"""
+    found = []
+    for folder in sorted(work.glob(INPUTS + "*")):
+        with contextlib.suppress(OSError):
+            if cut_off(folder):
+                found.append(folder)
+    return found
+
+
+def left_bytes(work):
+    """what the next build removes of them. 0 while another builder is there"""
+    size = 0
+    door = hold(work / "inputs.lock")
+    if door:
+        # (a folder can go while it is read)
+        with contextlib.closing(door), contextlib.suppress(OSError):
+            size = sum(path.lstat().st_size for folder in left_behind(work) for path in folder.rglob("*"))
+    return size
+
+
+@contextlib.contextmanager
+def cleared(work, log):
+    """the work folder without the folders of builds that were killed: nobody
+    else removes them. One whose build still runs (another window, another
+    command) stays. Inside this, no other builder clears the folder"""
+    work.mkdir(parents=True, exist_ok=True)
+    door = hold(work / "inputs.lock", wait=True)
+    try:
+        for folder in left_behind(work) if door else ():
+            log(f"removing {folder.name}: the work files of an earlier build that was cut off")
+            shutil.rmtree(folder, ignore_errors=True)
+        yield
+    finally:
+        if door:
+            door.close()
+
+
+def gigabytes(size):
+    return f"{size / (1 << 30):.1f} GB"
+
+
+def disk_of(folder):
+    """(the disk's number, its free bytes) for a folder that may not be there yet"""
+    folder = Path(folder).absolute()
+    there = next((path for path in (folder, *folder.parents) if path.exists()), folder)
+    return there.stat().st_dev, shutil.disk_usage(there).free
 
 
 # ---------- are the packed files whole? mkdfs and n64tool do not look whether
@@ -408,6 +521,47 @@ def online_kit_folder():
     folder = root / "online-kit" if root else (Path(os.environ["N64_ONLINE_KIT"])
                                                if os.environ.get("N64_ONLINE_KIT") else None)
     return folder if folder and (folder / "play-sc64.bat").is_file() else None
+
+
+def kit_list(folder):
+    """the files that a build wrote into Halo 64 Online's folder, or None: it
+    has no such list. (A name that leads out of the folder is not the builder's)"""
+    try:
+        lines = (folder / KIT_LIST).read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return None
+    if lines[:1] != [KIT_LIST_HEAD]:
+        return None
+    return [line for line in lines[1:] if line and not set(line) & set("\\:") and not {"", ".", ".."} & set(line.split("/"))]
+
+
+def kit_copy(folder, name, write):
+    """a file of the kit: whole, or as it was before (a full disk, a kill)"""
+    copy = folder / KIT_COPY
+    try:
+        write(copy)
+        os.replace(copy, folder / name)
+    finally:
+        copy.unlink(missing_ok=True)
+
+
+def write_kit_list(folder, names):
+    text = "\n".join([KIT_LIST_HEAD, *sorted({*names, KIT_COPY})]) + "\n"
+    kit_copy(folder, KIT_LIST, lambda copy: copy.write_text(text, encoding="utf-8"))
+
+
+def in_kit(folder, name):
+    """is this file's place really in the folder? Not where a link (or a file)
+    stands for one of the folders between"""
+    parent = (folder / name).parent
+    return not os.path.lexists(parent) or parent.is_dir() and \
+        parent.resolve() == folder.resolve() / parent.relative_to(folder)
+
+
+def free_name(path):
+    """a name beside this one that no file has: ui (2).map"""
+    return next(other for number in itertools.count(2)
+                if not os.path.lexists(other := path.with_name(f"{path.stem} ({number}){path.suffix}")))
 
 
 def sight_tables():
@@ -677,28 +831,69 @@ class RomBuilder:
                 if not path.is_file():
                     raise BuildError(f"the builder is missing its {cartridge} program ({path.name})")
             module_files(cartridge)
+        if "online" in self.cartridges and online_kit_folder():
+            self.check_kit_folder()
 
-    def check_work_room(self):
-        """is there room for the work files? Asked when an SD card is chosen,
-        whose ROMs may be nowhere else"""
-        need = WORK_BYTES * len(self.cartridges) + sum(self.source.size(name) for name in self.needed_maps()
-                                                       if not self.source.missing([name]))
-        if self.pc_source and any(self.with_pc(c) for c in self.cartridges):
+    def needed_room(self):
+        """about what the build writes, and when it is all there at its end:
+        {what: bytes} in the work folder, the same in the folder for the ROMs"""
+        def sizes(source, names):
+            missing = source.missing(names)
+            return sum(source.size(name) for name in names if name not in missing)
+
+        work, output = {"Halo's maps": sizes(self.source, self.needed_maps())}, {}
+        pictures = 0
+        if self.pc_source:
+            from .ce_prepare import PC_ORDER
             from .pc_input import PCMapSource, PC_MAPS
-            pc = PCMapSource(self.pc_source)
-            try:
-                # (prepare_pc: all of these copied, the maps made Xbox maps with their parts beside them)
-                need += sum(pc.size(name) for name in (*PC_MAPS, *PC_MAPS, *PC_MAPS, *PC_MAPS, *PC_MAPS, "bitmaps", "sounds")
-                            if not pc.missing([name]))
-            finally:
-                pc.close()
-        folder = self.work.absolute()
-        while not folder.exists():
-            folder = folder.parent
-        free = shutil.disk_usage(folder).free
-        if free < need:
-            raise BuildError(f"The computer needs about {need / (1 << 30):.1f} GB for the work files. {folder} has "
-                             f"{free / (1 << 30):.1f} GB free")
+            # (data that cannot be read: the build says so)
+            with contextlib.suppress(ValueError, OSError), contextlib.closing(PCMapSource(self.pc_source)) as pc:
+                pictures = sizes(pc, ("bitmaps", *PC_ORDER))
+                if any(self.with_pc(c) for c in self.cartridges):
+                    # (prepare_pc: all of these copied, the maps made Xbox maps)
+                    maps = sizes(pc, PC_MAPS)
+                    work["Halo PC's maps"] = maps + sizes(pc, ("ui", "bitmaps", "sounds")) + PREPARED * maps
+        for cartridge in self.cartridges:
+            size, rom = CAMPAIGN_WORK_BYTES if cartridge == "campaign" else WORK_BYTES, MAX_ROM_BYTES
+            if cartridge == "online":
+                # (its files are the multiplayer cartridge's)
+                size = MAX_ROM_BYTES if "multiplayer" in self.cartridges else size
+                if online_kit_folder():
+                    rom += MAX_ROM_BYTES + KIT_BYTES + sizes(self.source, ["ui", *self.config["maps"]])
+            elif cartridge == "sd_maps":
+                size, rom = size + SD_FILES_BYTES, rom + SD_FILES_BYTES
+            elif cartridge == "custom":
+                from .ce_prepare import XBOX_ORDER
+                zipped = sum(m.file_size for path in self.custom_inputs if path.suffix.lower() == ".zip" for m in zip_maps(path))
+                loose = sum(path.stat().st_size for path in self.custom_inputs if path.suffix.lower() != ".zip")
+                # (prepare_custom: beside them the other Xbox maps, and Halo PC's pictures)
+                size += zipped + PREPARED * (zipped + loose) + pictures + \
+                    sizes(self.source, set(XBOX_ORDER) - set(self.needed_maps()))
+            work[CARTRIDGE_NAMES[cartridge]] = size
+            output[CARTRIDGES[cartridge]["rom"]] = rom
+        return work, output
+
+    def short_of_room(self):
+        """a sentence for each disk that may be too full for this build, with
+        what each cartridge takes, or "". The sizes are a guess: this stops no
+        build"""
+        work, output = self.needed_room()
+        disk, free = disk_of(self.work)
+        output_disk, output_free = disk_of(self.output)
+        left = left_bytes(self.work)
+        places = [(self.work, free + left, work)]
+        if output_disk == disk:
+            work["the finished ROMs"] = sum(output.values())
+        else:
+            places.append((self.output, output_free, output))
+        lines = []
+        for folder, free, parts in places:
+            need = sum(parts.values())
+            if free < need:
+                each = ", ".join(f"{what} {gigabytes(size)}" for what, size in parts.items())
+                lines.append(f"The disk may be too full: the build needs about {gigabytes(need)} in {folder} ({each}), and "
+                             f"{gigabytes(free)} are free there.")
+        return " ".join(lines)
 
     def check_custom(self):
         """the Custom Edition cartridge's maps and tools, before anything runs"""
@@ -744,7 +939,6 @@ class RomBuilder:
         started = time.time()
         self.check()
         self.output.mkdir(parents=True, exist_ok=True)
-        self.work.mkdir(parents=True, exist_ok=True)
         self.total = 0
         for cartridge in self.cartridges:
             # (the online cartridge with the multiplayer one: their files once)
@@ -768,12 +962,21 @@ class RomBuilder:
         if not self.font:
             self.log("(no Halo.ttf font installed: the menu's logo is drawn without its 64)")
         made = []
+        # (before this build has a folder: where the system only imitates such a
+        # lock, NFS, a second look at a file of one's own opens it. A disk that
+        # does not tell its free space is no reason not to build)
+        with contextlib.suppress(OSError, ValueError):
+            short = self.short_of_room()
+            if short:
+                self.log(short)
         # Each run owns a new input stage; equal-size data from a previous disc
-        # can never be reused. Only this generated temporary folder is removed.
-        self.input_stage = Path(tempfile.mkdtemp(prefix="inputs-", dir=self.work))
-        self.receipts = self.work / "receipts" / self.input_stage.name
-        self.receipts.mkdir(parents=True)
+        # can never be reused. At its end only this generated folder is removed.
+        with cleared(self.work, self.log):
+            self.input_stage = Path(tempfile.mkdtemp(prefix=INPUTS, dir=self.work))
+            mark = hold(self.input_stage / INPUTS_MARK)
         try:
+            self.receipts = self.work / "receipts" / self.input_stage.name
+            self.receipts.mkdir(parents=True)
             maps = self.provide_maps()
             if any(self.with_pc(c) for c in self.cartridges):
                 self.prepare_pc(maps)
@@ -790,6 +993,8 @@ class RomBuilder:
                 if kit:
                     made.append(kit)
         finally:
+            if mark:
+                mark.close()
             shutil.rmtree(self.input_stage, ignore_errors=True)
         self.report(1.0, "Done")
         self.log(f"done in {(time.time() - started) / 60:.1f} minutes: " + ", ".join(str(m) for m in made))
@@ -1058,7 +1263,38 @@ class RomBuilder:
                     shutil.copy2(texture, folder / "hudzoom" / texture.name)
         return changed
 
+    def kit_files(self, maps):
+        """{name in Halo 64 Online's folder: the file it is a copy of}"""
+        template, rom = online_kit_folder(), CARTRIDGES["online"]["rom"]
+        return {**{path.relative_to(template).as_posix(): path for path in sorted(template.rglob("*")) if path.is_file()},
+                **{f"maps/{name}.map": maps / f"{name}.map" for name in ["ui", *self.config["maps"]]}, rom: self.output / rom}
+
+    def check_kit_folder(self):
+        """can the kit's files be written? Said before the build, not after it"""
+        folder = self.output / ONLINE_FOLDER
+        for name in (*self.kit_files(self.work), KIT_LIST, KIT_COPY):
+            path = folder / name
+            if not in_kit(folder, name) or path.is_dir():
+                raise BuildError(f"{path if path.is_dir() and in_kit(folder, name) else path.parent} is in the way of Halo 64 "
+                                 "Online's files. Rename it and build again")
+            if os.name == "nt" and path.is_file():
+                try:
+                    # (a program that runs refuses the first, a file open in a program the second)
+                    path.open("r+b").close()
+                    os.rename(path, path)
+                except OSError as error:
+                    raise BuildError(f"{path} cannot be replaced ({error.strerror}). Close Halo 64 Online and build again") from error
+
     def write_online_kit(self, maps):
+        """(another build may write the same folder: one after the other)"""
+        door = hold(self.work / "kit.lock", wait=True)
+        try:
+            return self.write_kit(maps)
+        finally:
+            if door:
+                door.close()
+
+    def write_kit(self, maps):
         """Halo 64 Online's folder for a PC with a SummerCart64, beside the
         ROMs: the kit (Halo 64 Link, the bridge, the launchers), the online
         cartridge, and the Xbox maps the Link plays -- the very ones the
@@ -1071,15 +1307,41 @@ class RomBuilder:
                               "Halo 64 Link is built from github.com/JackTulli/halo64-link (its link/README.md).")
             return None
         folder = self.output / ONLINE_FOLDER
-        # (a folder made before: the kit's parts replaced, its logs kept)
-        for part in ("link", "sc64", "maps"):
-            shutil.rmtree(folder / part, ignore_errors=True)
-        shutil.copytree(template, folder, dirs_exist_ok=True)
-        (folder / "maps").mkdir(parents=True, exist_ok=True)
-        for name in ["ui", *self.config["maps"]]:
+        new = self.kit_files(maps)
+        ours = {name.lower() for name in new}
+        # (a kit from before the list: only the files with these names are its)
+        listed = kit_list(folder)
+        old = {name.lower() for name in listed} if listed is not None else ours
+        folder.mkdir(parents=True, exist_ok=True)
+        # (somebody else's file under a name that the kit needs now)
+        if listed is not None:
+            old.add(KIT_LIST)
+        for name in (*new, KIT_LIST, KIT_COPY):
+            if name.lower() not in old and os.path.lexists(folder / name):
+                (folder / name).rename(free_name(folder / name))
+        # (both kits' files until all is done: a build that is cut off here leaves none unnamed)
+        write_kit_list(folder, {*new, *(listed or ())})
+        for name in listed or ():
+            path = folder / name
+            if name.lower() not in ours and in_kit(folder, name) and (path.is_file() or path.is_symlink()):
+                path.unlink()
+                with contextlib.suppress(OSError):
+                    path.parent.rmdir()
+        for name, source in new.items():
             self.check_cancel()
-            shutil.copyfile(maps / f"{name}.map", folder / "maps" / f"{name}.map")
-        shutil.copyfile(self.output / CARTRIDGES["online"]["rom"], folder / CARTRIDGES["online"]["rom"])
+            target = folder / name
+            if not target.is_symlink() and target.is_file() and filecmp.cmp(source, target, shallow=False):
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            kit_copy(folder, name, lambda copy, source=source: shutil.copy2(source, copy))
+        write_kit_list(folder, new)
+        # (data: the kit's own logs)
+        others = sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_symlink() or path.is_file())
+        others = [name for name in others if name.lower() not in {*ours, KIT_LIST} and not name.startswith("data/")]
+        if others:
+            self.notes.append(f"{ONLINE_FOLDER} also holds {len(others)} file{'s' * (len(others) > 1)} that the builder did not write: "
+                              f"{', '.join(others[:6])}{f' and {len(others) - 6} more' if len(others) > 6 else ''}. "
+                              f"{'They stay' if len(others) > 1 else 'It stays'} there")
         self.step(WEIGHTS["online kit"], f"{ONLINE_FOLDER} folder written")
         self.log(f"{folder}: Halo 64 Online for a PC with a SummerCart64 (its README.txt says how to play)")
         return folder
@@ -1586,8 +1848,6 @@ def main():
                        pc_source=args.pc_source, custom_maps=args.custom_edition,
                        ce_tools=args.ce_tools, log=lambda text: print("   ", text, flush=True), progress=progress,
                        maps_folder=card.maps_folder, to_card=bool(args.sd_card) or args.copied_later)
-            if args.sd_card or args.copied_later:
-                builder.check_work_room()
             builder.run()
         for note in builder.notes:
             print(f"note: {note}", file=sys.stderr)

@@ -1102,6 +1102,8 @@ class App:
         if self.on_card.get() and not self.card_top:
             messagebox.showinfo(TITLE, "Put the card in and choose it under \"On an SD card\".")
             return
+        if not self.enough_room(output, cartridges):
+            return
         given_up = None
         if self.waiting and self.waiting[2]:
             given_up = self.waiting[0]
@@ -1117,6 +1119,24 @@ class App:
             self.start_card(None, self.roms()[0], lambda card, delete: self.start_build(given_up, *arguments, (card, delete)))
         else:
             self.start_build(given_up, *arguments)
+
+    def enough_room(self, output, cartridges):
+        """or the player's yes to a build on a disk that may be too full"""
+        try:
+            # (without a folder the ROMs wait in the work folder for the card)
+            builder = RomBuilder(self.source, output or default_work_folder(), cartridges, log=self.append_log,
+                                 pc_source=self.pc_source if self.pc_data_used() else None,
+                                 custom_maps=list(self.custom_maps) if "custom" in cartridges else None,
+                                 ce_tools=self.ce_tools.get().strip() or None)
+            try:
+                short = builder.short_of_room()
+            finally:
+                builder.source.close()
+        except (BuildError, ValueError, OSError):
+            # (the build says what is wrong)
+            return True
+        return not short or messagebox.askyesno(TITLE, f"{short}\n\nBuild anyway? If the disk gets full, the build stops. "
+                                                "It leaves no half-written ROM.", default="no")
 
     def start_build(self, given_up, *arguments):
         # (not before the card's look and its question: these can stop the build.
@@ -1176,8 +1196,6 @@ class App:
             builder = RomBuilder(source, output, cartridges, log=log, progress=progress, cancel=self.cancel, pc_source=pc_source,
                                  custom_maps=custom_maps, ce_tools=ce_tools,
                                  **({"maps_folder": to_card[0].maps_folder, "to_card": True} if to_card else {}))
-            if to_card:
-                builder.check_work_room()
             made = builder.run()
             if to_card:
                 roms = [Path(p).name for p in made if Path(p).suffix == ".z64"]
