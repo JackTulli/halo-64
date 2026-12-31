@@ -2754,6 +2754,21 @@ static void menu_pace_rdp_done(void *surface)
 		menu_pace.held = surface;
 }
 
+/* libdragon's crash screen closes the display with the interrupts off, and as
+it waits for the blank it calls the blank's handlers itself (vi_wait_vblank). A
+menu frame that is held is no longer the display's then: menu_pace_field showing
+it would be an assertion inside the crash screen, which would stay blank. So it
+is forgotten first (the link wraps display_close: port.json's ldflags). The
+game's own closes hold none */
+void __real_display_close(void);
+void __wrap_display_close(void) __attribute__((used));
+
+void __wrap_display_close(void)
+{
+	menu_pace.held = NULL;
+	__real_display_close();
+}
+
 /* (at a menu frame's start: the period, from how long the frame before was
 shown) */
 static void menu_pace_begin(void)
