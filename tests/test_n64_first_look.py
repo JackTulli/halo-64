@@ -25,8 +25,10 @@ struct viewport { T3DFrustum viewFrustum; };
 /* (the last two: the eye that objects are culled from, when a view is drawn from one moved with a vehicle, and the drawn eye minus it) */
 static struct { struct viewport *viewport; float eye[3], pixels_per_unit, fog_end, visible_range; int fog, horizon, view_total, first_person; float cull_eye[3], cull_shift[3]; } renderer;
 struct n64_object { float center[3], radius; int tier; unsigned char least_pixels; char rest[40]; };
-struct model_record { int far_count; };
+struct model_record { int far_count, far_cards; };
+static int horizon_far_tree(float distance_squared) { return distance_squared > 0.f; }
 static float const screen_height = 240.f; static int object_in_view, object_past_range;
+static struct { struct { struct { unsigned short two_views_pixels; } *header; } *horizon; } level;
 /* (tiny3d's) */
 static int t3d_frustum_vs_sphere(const T3DFrustum *frustum, const T3DVec3 *center, const float radius)
 {
@@ -144,6 +146,38 @@ class FirstLookTests(unittest.TestCase):
             with self.subTest(fault=wrong):
                 self.assertEqual(self.sift.count(right), 1)
                 self.assertNotEqual(self.run_c(self.sift.replace(right, wrong))[0], 0)
+
+
+    def least(self, rule):
+        """horizon_least_pixels by kind (a vehicle, scenery, a body with Halo's own least size), for 1, 2 and 3 views, with
+        a file that gives 0 and 8 pixels"""
+        check = r'''
+int main(void)
+{
+	unsigned short pixels[1]; void *header = pixels; level.horizon = (void *)&header;
+	for (pixels[0] = 0; pixels[0] < 9; pixels[0] += 8)
+		for (renderer.view_total = 1; renderer.view_total < 4; renderer.view_total++)
+		{
+			struct n64_object vehicle = {.tier = N64_TIER_ACTOR}, scenery = {.tier = N64_TIER_ACTOR + 1}, body = {.tier = N64_TIER_ACTOR, .least_pixels = 4};
+			printf("%g %g %g\n", horizon_least_pixels(&vehicle), horizon_least_pixels(&scenery), horizon_least_pixels(&body));
+		}
+	return 0;
+}
+'''
+        code = self.tests[:self.tests.index('static void tests(')]
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'program'
+            made = subprocess.run([CC, '-std=gnu11', '-w', '-x', 'c', '-', '-o', str(program), '-lm'],
+                                  input=PRELUDE + rule(code) + check, text=True, capture_output=True)
+            self.assertEqual(made.returncode, 0, made.stderr[:4000])
+            return subprocess.run([str(program)], text=True, capture_output=True, check=True).stdout.splitlines()
+
+    def test_least_size_past_the_range(self):
+        """a map's file may let two views' vehicles and scenery end sooner; never one view's, nor a body"""
+        right = ['2.5 5 1.7', '5 5 2', '5 5 1.7', '2.5 5 1.7', '8 8 2', '5 5 1.7']
+        self.assertEqual(self.least(lambda code: code), right)
+        for wrong in ('renderer.view_total == 2 && level.', 'level.'), ('horizon->header->two_views_pixels)', 'horizon)'):
+            self.assertNotEqual(self.least(lambda code: code.replace(*wrong, 1)), right, wrong)
 
 
 if __name__ == '__main__':

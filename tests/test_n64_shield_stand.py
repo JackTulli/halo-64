@@ -33,7 +33,7 @@ class Stand(models.ModelConverter):
         self.defs = SimpleNamespace(size=lambda name: SIZE)
         self.map = SimpleNamespace(read=lambda address, size: bytes(self.memory[address:address + size]))
         self.position_scales, self.extra_flags, self.budgets, self.lod_preferences = {}, {}, {}, {}
-        self.first_person, self.units, self.hands, self.no_far = set(), set(), set(), {7}
+        self.first_person, self.units, self.hands, self.no_far, self.far_trees = set(), set(), set(), {7}, set()
         self.reduce_open_shapes, self.first_person_texture_scale = False, 1.0
         self.first_person_graphs, self.scale_shifts, self.node_counts, self.displays = {}, {}, {}, {}
         model, part, permutation = self.f("Model"), self.f("ModelGeometryPart"), self.f("ModelRegionPermutation")

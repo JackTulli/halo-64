@@ -952,6 +952,16 @@ def main():
         from . import level_sight
         level_sight.install(args.filesystem, xmap.name, args.sight_tables)
         print(f"{xmap.name} low level: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+        # the level simplified for the distance (level_horizon.py)
+        from . import level_horizon
+        hills = set()
+        for name in (xmap.name, f"{xmap.name}-low") if xmap.name in level_horizon.LEVELS and not args.custom else ():
+            try:
+                stats = level_horizon.make(xmap, repacker.defs, args.filesystem, name)
+                hills.add(name)
+                print(f"{name} horizon: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+            except level_horizon.NoHorizon as why:
+                print(f"{name} horizon: none, this level ends in fog as before: {why}")
         from .models import FIRST_PERSON_SHAPES, FIRST_PERSON_SHAPES_SPLIT, ModelConverter
         # Firefight's Covenant (imported: merge.py): always their lowest
         # level of detail, few triangles
@@ -968,6 +978,7 @@ def main():
             models.budget_overrides = {i: 250 for i in covenant}
             models.first_person_budget = int(models.first_person_budget * view_scale)
             models.first_person_shape = FIRST_PERSON_SHAPES[quality]
+            models.far_cards = xmap.name in hills
             stats = models.write(args.filesystem / "levels" / f"{xmap.name}{suffix}.mdl")
             print(f"{xmap.name}{suffix} models: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
             # the lighter models of 3-4 player games (the objects at half
@@ -980,6 +991,7 @@ def main():
             low_models.first_person_deviation = 0.06
             low_models.first_person_shape = FIRST_PERSON_SHAPES_SPLIT[quality]
             low_models.detail_atlas = 64
+            low_models.far_cards = f"{xmap.name}-low" in hills
             if (args.pc_expansion and xmap.name in SMALL_FIRST_PERSON_TEXTURE_MAPS or
                     args.custom and xmap.name in SMALL_FIRST_PERSON_TEXTURE_CUSTOM_MAPS):
                 low_models.first_person_texture_scale = SMALL_FIRST_PERSON_TEXTURE_SCALE
@@ -994,14 +1006,6 @@ def main():
         stats = standins.write(xmap, repacker.defs, args.filesystem, xmap.name,
                                args.filesystem / "levels" / f"{xmap.name}.sti")
         print(f"{xmap.name} stand-ins: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
-        # the level simplified for the distance (level_horizon.py)
-        from . import level_horizon
-        for name in (xmap.name, f"{xmap.name}-low") if xmap.name in level_horizon.LEVELS and not args.custom else ():
-            try:
-                stats = level_horizon.make(xmap, repacker.defs, args.filesystem, name)
-                print(f"{name} horizon: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
-            except level_horizon.NoHorizon as why:
-                print(f"{name} horizon: none, this level ends in fog as before: {why}")
         # the effects' particles (port/n64/src/n64_particles.c)
         from .effects import EffectParticles
         stats = EffectParticles(xmap, repacker.defs).write(args.filesystem / "fx" / f"{xmap.name}.fx")

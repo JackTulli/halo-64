@@ -84,6 +84,10 @@ that it is drawn, pixels of 240 lines */
 #define HORIZON_BODY_WIDTH .17f
 #define HORIZON_BODY_PIXELS 1.f
 #define HORIZON_BODY_NODES 32
+/* a tree of cards (model_record.far_cards) is drawn in its far version from so
+many units a pixel a unit of 240 lines: 55 units, and 45 with two views */
+#define HORIZON_TREES (55.f / 228.5f)
+#define HORIZON_TREES_TWO (45.f / 134.5f)
 /* the frame's node matrices for what stands past the game's range (n64_render.c
 MATRICES_PER_FRAME are those of the rest), 60 KB for all the frames in flight. And
 42 KB on a level that leaves the heap less than HORIZON_HEAP_AMPLE past them: Ice
@@ -792,6 +796,19 @@ static float horizon_least_pixels(const struct n64_object *object)
 	if (object->least_pixels)
 		pixels = object->least_pixels * (renderer.view_total == 2 ? 0.5f : 0.5f * 0.85f);
 	return pixels * screen_height * (1.f / 240.f);
+}
+
+/* whether a tree of cards (model_record.far_cards) that far away is drawn as some
+of its own cards: only over far hills, and no nearer than a view without them
+ends, where it is whole */
+static int horizon_far_tree(float distance_squared)
+{
+	float from = renderer.pixels_per_unit * 240.f / screen_height *
+		(renderer.view_total == 2 ? HORIZON_TREES_TWO : HORIZON_TREES);
+
+	if (from < renderer.visible_range)
+		from = renderer.visible_range;
+	return renderer.horizon && distance_squared >= from * from;
 }
 
 /* A body past the game's range is half a pixel wide: its triangles missed the

@@ -686,7 +686,10 @@ struct models_header
 struct model_record
 {
 	uint16_t tag_index;
-	uint8_t node_count, region_count;
+	uint8_t node_count;
+	/* its far version is some of its own cards: a tree of a level with far
+	hills (tools/n64/far_cards.py, n64_horizon.h HORIZON_TREES) */
+	uint8_t far_cards : 1, region_count : 7;
 	uint16_t first_region;
 	/* its vertices are stored at 1 / 2^scale_shift of its size (0 but for a few
 	longer than their 16 bits reach: models.py scale_shift) */
@@ -4949,7 +4952,9 @@ static struct node_box *boxes_of(int index)
 }
 
 /* finds what a model just loaded reaches, all of its permutations and its far
-version, node by node. Kept when the model is dropped */
+version, node by node. Kept when the model is dropped. Not a far tree's cards
+(far_cards), some of them larger: a tree is hidden as its near version is, whose
+box the sight table's pieces hold */
 static void model_boxes(int index)
 {
 	const struct model_record *model = &models.models[index];
@@ -4968,7 +4973,7 @@ static void model_boxes(int index)
 	boxes = boxes_of(index);
 	for (int n = 0; n < model->node_count; n++)
 		boxes[n] = (struct node_box){{INT16_MAX, INT16_MAX, INT16_MAX}, {INT16_MIN, INT16_MIN, INT16_MIN}};
-	for (int b = 0; b < model->far_first + model->far_count; b++)
+	for (int b = 0; b < model->far_first + (model->far_cards ? 0 : model->far_count); b++)
 	{
 		const struct model_batch *batch = &models.batches[model->first_batch + b];
 
@@ -11745,7 +11750,8 @@ static void render_object(const struct n64_object *object)
 			size *= size;
 			if (size < least * least * distance_squared)
 				return;
-			far = model->far_count && size < far_pixels * far_pixels * distance_squared;
+			far = model->far_cards ? horizon_far_tree(distance_squared) :
+				model->far_count && size < far_pixels * far_pixels * distance_squared;
 		}
 	}
 	/* (the frustum is the drawn eye's: the centre moved as far, so that the

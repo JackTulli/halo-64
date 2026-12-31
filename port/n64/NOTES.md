@@ -180,6 +180,15 @@ running notebook. Paths are relative to `source/`.
   batch that the cell stands for (`horizon_cell_hidden`). A cell with one large
   batch in sight is drawn whole. The level's file is the same with hills and
   without, so the table's check takes it.
+- The pines of Sidewinder, Ice Fields and Danger Canyon are cards, which the
+  simplifier cannot join. Over the hills, from 55 units on (45 with two views, 32
+  with three or four: where a view without hills ends), they are a quarter of their
+  triangles: some of their own cards, most of them larger (`tools/n64/far_cards.py`,
+  picked by their picture and kept as a list). A model has the mark in its record's
+  region count (its top bit). Such a tree is hidden as its near version is, whose box
+  the sight table's pieces hold. The models' files for three and four players have them
+  too, for the machines that show the hills there; elsewhere they are a few KB that
+  nobody sees.
 - Over the hills there is Halo's own sky (`tools/n64/sky.py`, `OPEN_MAPS`): the dome,
   the clouds, Threshold, Basis and the ring, in the model's order, for Halo draws
   them so and without depth. Its stars are a small tile that repeats and is added to
