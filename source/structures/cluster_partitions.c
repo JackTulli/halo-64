@@ -98,6 +98,18 @@ static long *code_00180fa0(
 #ifdef HALO_N64
 extern struct cluster_partition light_cluster_partition;
 unsigned long n64_cluster_partition_changes;
+unsigned long n64_cluster_partition_changes_for_items;
+
+static void n64_cluster_partition_changed(
+	struct cluster_partition const *partition,
+	long datum_index)
+{
+	if (partition != &collideable_object_cluster_partition)
+		return;
+	n64_cluster_partition_changes++;
+	if (!TEST_FLAG(FLAG(_object_type_weapon) | FLAG(_object_type_equipment), object_header_get(datum_index)->type))
+		n64_cluster_partition_changes_for_items++;
+}
 #endif
 
 /* ---------- public code */
@@ -364,7 +376,7 @@ void cluster_partition_reconnect(
 	match_assert("c:\\halo\\SOURCE\\structures\\cluster_partitions.c", 0x73, location);
 
 #ifdef HALO_N64
-	n64_cluster_partition_changes++;
+	n64_cluster_partition_changed(partition, datum_index);
 #endif
 	cluster_count = structure_clusters_in_sphere(
 		location->cluster_index,
@@ -405,7 +417,7 @@ void cluster_partition_disconnect(
 	long cluster_reference_index = *first_cluster_reference;
 
 #ifdef HALO_N64
-	n64_cluster_partition_changes++;
+	n64_cluster_partition_changed(partition, datum_index);
 #endif
 	while (cluster_reference_index != NONE)
 	{
@@ -468,6 +480,45 @@ void n64_cluster_partition_refresh(
 			reference_index = &reference->next_reference_index;
 		}
 	}
+
+	return;
+}
+#endif
+
+#ifdef HALO_N64
+/* cluster_partition_disconnect and cluster_partition_reconnect of a datum that
+has moved. Most stay in the clusters that they were in, and then their
+references stay too: two of them for each cluster were given back and taken
+anew at every move */
+void n64_cluster_partition_move(
+	struct cluster_partition *partition,
+	long datum_index,
+	long *first_cluster_reference,
+	real_point3d const *position,
+	float radius,
+	struct location const *location)
+{
+	short cluster_indices[64];
+	short cluster_count = structure_clusters_in_sphere(
+		location->cluster_index,
+		position,
+		radius,
+		NUMBEROF(cluster_indices),
+		cluster_indices);
+
+	if (cluster_count <= NUMBEROF(cluster_indices) &&
+		n64_cluster_partition_reconnect_in_place(
+			partition,
+			datum_index,
+			*first_cluster_reference,
+			cluster_indices,
+			cluster_count))
+	{
+		n64_cluster_partition_changed(partition, datum_index);
+		return;
+	}
+	cluster_partition_disconnect(partition, datum_index, first_cluster_reference);
+	cluster_partition_reconnect(partition, datum_index, first_cluster_reference, position, radius, location);
 
 	return;
 }

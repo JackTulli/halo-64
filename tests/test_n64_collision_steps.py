@@ -1,6 +1,6 @@
 """The collision's quicker steps (source/physics) against the code that they stand for, on random shapes: a ray's walk, what a
-pill's move cannot reach, the features' tests. The game's own functions, cut from its files, are compiled for this machine; no
-map is needed."""
+pill's move cannot reach, the features' tests, the objects near a pill or in a sphere. The game's own
+functions, cut from its files, are compiled for this machine; no map is needed."""
 import re
 import shutil
 import subprocess
@@ -17,6 +17,7 @@ PRELUDE = r'''
 #include <stdio.h>
 #include <string.h>
 #include <limits.h>
+#include <stdlib.h>
 #include <float.h>
 typedef unsigned char byte;
 typedef unsigned char boolean;
@@ -169,6 +170,122 @@ int main(void)
 }
 '''
 
+OBJECTS = r'''
+struct object_datum { struct { unsigned flags; int magic_number; real_point3d bounding_sphere_center; real bounding_sphere_radius; short type; unsigned short damage_flags; int next_object_index; } object; };
+struct object_header_datum { short identifier; byte flags, type; struct object_datum *datum; };
+enum { MAXIMUM_OBJECTS_PER_MAP = 512, MAXIMUM_CLUSTERS_PER_STRUCTURE = 512, CLUSTERS = 24, _object_invisible_bit = 3, _object_no_collisions_bit = 7, _object_dead_bit = 2, _collision_test_objects_first_type_bit = 8 };
+struct cluster_partition { int count[CLUSTERS], list[CLUSTERS][MAXIMUM_OBJECTS_PER_MAP]; };
+struct location { short cluster_index; };
+/* one game for the code as it was and one for the quicker one: each has its own marks */
+static struct game { struct object_header_datum headers[MAXIMUM_OBJECTS_PER_MAP]; struct object_datum objects[MAXIMUM_OBJECTS_PER_MAP]; int marker, inside; } games[2], *game;
+#define global_object_marker (game->marker)
+#define object_header_get(index) (&game->headers[(index) & 0xFFFF])
+#define n64_object_header_lookup object_header_get
+#define object_get(index) (object_header_get(index)->datum)
+#define NUMBEROF(a) (int)(sizeof(a)/sizeof((a)[0]))
+static struct cluster_partition collideable_object_cluster_partition, noncollideable_object_cluster_partition;
+static short near_clusters[CLUSTERS]; static int near_count;
+static short structure_clusters_in_sphere(short cluster, real_point3d const *center, real radius, short most, short *found) { memcpy(found, near_clusters, near_count*sizeof(short)); return near_count; }
+static int cluster_partition_get_next_datum(struct cluster_partition *p, int *at) { int c = *at >> 16, n = (*at)++ & 0xFFFF; return n < p->count[c] ? p->list[c][n] : NONE; }
+static int cluster_partition_get_first_datum(struct cluster_partition *p, int *at, short cluster) { *at = cluster << 16; return cluster_partition_get_next_datum(p, at); }
+#define cluster_get_first_collideable_object(at, c) cluster_partition_get_first_datum(&collideable_object_cluster_partition, at, c)
+#define cluster_get_next_collideable_object(at) cluster_partition_get_next_datum(&collideable_object_cluster_partition, at)
+#define cluster_get_first_noncollideable_object(at, c) cluster_partition_get_first_datum(&noncollideable_object_cluster_partition, at, c)
+#define cluster_get_next_noncollideable_object(at) cluster_partition_get_next_datum(&noncollideable_object_cluster_partition, at)
+static void object_marker_begin(void) { if (game->inside) puts("a search in a search"), exit(1); game->inside = TRUE; ++game->marker; }
+static void object_marker_end(void) { game->inside = FALSE; }
+struct collision_feature_list { int count, objects[4096]; };
+/* the game's own first tests; what passes them makes pieces, in this order */
+static void object_get_features_in_sphere(unsigned flags, int index, real_point3d const *center, real radius, real height, real width, int ignore, struct collision_feature_list *features)
+{
+	struct object_datum *object = object_get(index);
+	if (index != ignore && !TEST_FLAG(object->object.flags, _object_invisible_bit) && !TEST_FLAG(object->object.flags, _object_no_collisions_bit) &&
+		(!TEST_FLAG(object->object.damage_flags, _object_dead_bit) || object->object.type != _object_type_biped) &&
+		point_in_sphere(center, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius + radius) &&
+		TEST_FLAG(flags, object->object.type + _collision_test_objects_first_type_bit))
+		features->objects[features->count++] = index;
+}
+struct n64_pill_cache { short cluster_count; short *cluster_indices; };
+'''
+
+PILL_AS_IT_WAS = r'''
+static void pill_old(struct n64_pill_cache *cache, unsigned flags, real_point3d const *center, real radius, real height, real width, int ignore_object_index, struct collision_feature_list *features)
+{
+	int index, at, object_index;
+	object_marker_begin();
+	for (index = 0; index < cache->cluster_count; index++)
+		for (object_index = cluster_get_first_collideable_object(&at, cache->cluster_indices[index]); object_index != NONE; object_index = cluster_get_next_collideable_object(&at))
+			if (n64_object_mark(object_get(object_index)))
+				object_get_features_in_sphere(flags, object_index, center, radius, height, width, ignore_object_index, features);
+	object_marker_end();
+}
+'''
+
+SEARCHES = r'''
+static real grid(int whole, real most) { return whole ? (real)((int)(rnd() % (unsigned)(2*most + 1)) - (int)most) : fr(-most, most); }
+static void place(int i) /* (whole numbers often: an object just touches the sphere) */
+{
+	int whole = rnd() % 3 != 0, k; real_point3d p = {grid(whole, 12), grid(whole, 12), grid(whole, 4)}; real r = whole ? rnd() % 6 : fr(0, 5);
+	for (k = 0; k < 2; k++) games[k].objects[i].object.bounding_sphere_center = p, games[k].objects[i].object.bounding_sphere_radius = r;
+}
+static void make(int i)
+{
+	int type = rnd() % NUMBER_OF_OBJECT_TYPES, salt = rnd() | 1, k; unsigned flags = rnd() & rnd() & rnd(), damage = rnd() & rnd();
+	for (k = 0; k < 2; k++)
+	{
+		struct object_datum *o = &games[k].objects[i];
+		games[k].headers[i].identifier = salt; games[k].headers[i].type = type; games[k].headers[i].datum = o;
+		o->object.type = type; o->object.flags = flags; o->object.damage_flags = damage; o->object.next_object_index = NONE; o->object.magic_number = games[k].marker - 1;
+	}
+	place(i);
+}
+int main(void)
+{
+	static int found[2][600]; static struct collision_feature_list pieces[2]; long world, ask, some = 0, full = 0, twice = 0, touching = 0, near = 0; int k, i, c;
+	for (world = 0; world < WORLDS; world++)
+	{
+		int objects = rnd() % 4 ? 1 + rnd() % 60 : 1 + rnd() % MAXIMUM_OBJECTS_PER_MAP;
+		for (k = 0; k < 2; k++) games[k].marker = 0;
+		for (i = 0; i < objects; i++) make(i);
+		for (ask = 0; ask < 100; ask++)
+		{
+			int whole = rnd() % 3 != 0; real_point3d center = {grid(whole, 12), grid(whole, 12), grid(whole, 4)}; real radius = whole ? rnd() % 6 : fr(0, 6); struct location location = {0};
+			unsigned classes = rnd() % 4, types = rnd() % 3 ? rnd() : 0, flags = (rnd() | rnd()) << 8; short most = rnd() % 3 ? 64 : rnd() % 8; int ignore = rnd() % objects, count[2];
+			struct n64_pill_cache cache;
+			if (ask % 8 == 0) /* (the objects are listed again, in another order) */
+			{
+				memset(&collideable_object_cluster_partition, 0, sizeof(struct cluster_partition)); memset(&noncollideable_object_cluster_partition, 0, sizeof(struct cluster_partition));
+				for (i = 0; i < objects; i++)
+				{
+					int at = rnd() % 7 ? (int)(i*7919u % objects) : i, handle; struct cluster_partition *p = at % 4 ? &collideable_object_cluster_partition : &noncollideable_object_cluster_partition;
+					handle = games[0].headers[at].identifier << 16 | at;
+					for (c = 0; c < CLUSTERS; c++) if (rnd() % 5 == 0 && p->count[c] < MAXIMUM_OBJECTS_PER_MAP) { int n, listed = FALSE; for (n = 0; n < p->count[c]; n++) listed |= (p->list[c][n] & 0xFFFF) == at; if (!listed) p->list[c][p->count[c]++] = handle; }
+				}
+			}
+			else if (rnd() % 2) place(rnd() % objects);
+			near_count = 0; for (c = rnd() % 4; c < CLUSTERS; c += 1 + rnd() % 8) near_clusters[near_count++] = c;
+			if (rnd() % 8 == 0) near_clusters[near_count++ - (near_count > CLUSTERS - 1)] = near_clusters[0]; /* (a cluster twice) */
+			cache.cluster_count = near_count; cache.cluster_indices = near_clusters;
+			ignore |= games[0].headers[ignore].identifier << 16;
+			for (k = 0; k < 2; k++)
+			{
+				game = &games[k]; memset(found[k], 0x55, sizeof(found[k])); pieces[k].count = 0;
+				if (ask % 3 == 0) (k ? pill_new : pill_old)(&cache, flags, &center, radius, 1, 1, ignore, &pieces[k]);
+				count[k] = (k ? objects_in_sphere_new : objects_in_sphere_old)(classes, types, &location, &center, radius, found[k], most);
+				if (ask % 5 == 0) count[k] += objects_in_clusters_by_indices_old(classes, near_count, near_clusters, 512, found[k] + 80); /* (the aim's search: every object) */
+			}
+			if (count[0] != count[1] || memcmp(found[0], found[1], sizeof(found[0]))) return printf("world %ld question %ld: %d objects found, %d before\n", world, ask, count[1], count[0]), 1;
+			if (pieces[0].count != pieces[1].count || memcmp(pieces[0].objects, pieces[1].objects, pieces[0].count*sizeof(int))) return printf("world %ld question %ld: %d objects with pieces, %d before\n", world, ask, pieces[1].count, pieces[0].count), 1;
+			if (games[0].marker != games[1].marker) return puts("another number of searches"), 1;
+			some += found[0][0] != 0x55555555; full += most > 0 && found[0][most - 1] != 0x55555555; near += pieces[0].count;
+			for (i = 0; i < objects; i++) { struct object_datum *o = &games[0].objects[i]; real reach = o->object.bounding_sphere_radius + radius; touching += reach > 0 && distance_squared3d(&center, &o->object.bounding_sphere_center) == reach*reach; twice += o->object.magic_number != games[1].objects[i].object.magic_number; }
+		}
+	}
+	return printf("%ld searches found objects, %ld lists full, %ld objects just touched, %ld left unmarked, %ld objects near a pill\n", some, full, touching, twice, near), some < 1000 || full < 100 || touching < 1000 || twice < 1000 || near < 1000;
+}
+'''
+
+
 def text_of(path):
     return (SOURCE / path).read_text(encoding='latin-1').replace('\r\n', '\n')
 
@@ -197,7 +314,7 @@ def small_math():
              'static ' + cut(code, 'short const global_projection3d_mappings', '};', True), 'static ' + cut(code, 'real_vector2d *perpendicular2d(', '\n}\n', True)]
     for name in ('set_real_point2d vector_from_points2d scale_vector2d magnitude_squared2d magnitude2d normalize2d dot_product2d cross_product2d projection_from_vector3d '
                  'projection_sign_from_vector3d project_point3d set_real_point3d set_real_vector3d point_from_line3d vector_from_points3d scale_vector3d magnitude_squared3d '
-                 'magnitude3d normalize3d dot_product3d add_vectors3d subtract_vectors3d plane3d_distance_to_point').split():
+                 'magnitude3d normalize3d dot_product3d add_vectors3d subtract_vectors3d plane3d_distance_to_point distance_squared3d point_in_sphere').split():
         found.append(re.search(rf'^__inline \w+ \*?{name}\([^;{{]*\{{.*?^\}}\n', math, re.M | re.S)[0].replace('__inline', 'static', 1))
     return '\n'.join(found)
 
@@ -257,6 +374,20 @@ static int collision_leaf_test_vector(struct collision_bsp const *bsp, short cou
         self.run_c(whole_words(cut(header, 'enum\n{\n\tMAXIMUM_COLLISION_FEATURES_PER_TEST', 'typedef char')),
                    whole_words(cut(header, 'struct n64_feature_reach\n', '};', True)), 'struct n64_feature_reach n64_feature_reach; enum { NUMBER_OF_VERTICES_PER_QUADRILATERAL = 4 };',
                    renamed(body, names, '_old'), ''.join(f'#undef {m}\n' for m in macros), '#define HALO_N64', body, FEATURES)
+
+    def test_the_objects_in_reach(self):
+        """the bounding sphere asked before the mark: the same objects in the same order, also when the list is full"""
+        objects, code = text_of('objects/objects.c'), text_of('physics/collisions.c')
+        search = whole_words(cut(objects, 'short objects_in_sphere(\n\tunsigned long class_flags,\n\tunsigned long type_flags,\n\tstruct location const *location,\n\treal_point3d const *center,\n\treal radius,\n\tlong *object_indices,\n\tshort maximum_count)\n{', '\n}\n', True))
+        names = ['objects_in_sphere', 'objects_in_clusters_by_indices']
+        pill = cut(code, 'static boolean n64_pill_features_in_sphere(', 'short collision_move_pill(')
+        self.run_c(cut(text_of('objects/object_types.h'), 'enum\n{\n\t_object_type_biped = 0,', '};', True).replace('UNSIGNED_LONG_MAX', '-1'), OBJECTS,
+                   whole_words(cut(text_of('objects/objects.h'), 'static __inline__ __attribute__((always_inline)) boolean n64_object_mark(', '\n}\n', True)),
+                   'static boolean object_mark_function(int index) { return n64_object_mark(object_get(index)); }',
+                   renamed(whole_words(cut(objects, 'short objects_in_clusters_by_indices(', '\n}\n', True)) + search, names, '_old'),
+                   '#define HALO_N64\n/* (no projectile here waits for its links) */\n#define n64_projectile_links_make_in_sphere(center, radius) ((void)0)', renamed(search, names, '_new'), PILL_AS_IT_WAS,
+                   'static void pill_new(struct n64_pill_cache *cache, unsigned flags, real_point3d const *center, real radius, real height, real width, int ignore_object_index, struct collision_feature_list *features)\n{\n\tint index;',
+                   whole_words(cut(pill, '\t\tobject_marker_begin();\n', 'object_marker_end();', True)), '}\n#define WORLDS 1000', SEARCHES)
 
 
 if __name__ == '__main__':

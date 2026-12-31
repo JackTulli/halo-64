@@ -81,12 +81,27 @@ void n64_cluster_partition_refresh(
 #endif
 
 
+#ifdef HALO_N64
+void n64_cluster_partition_move(
+	struct cluster_partition *partition,
+	long datum_index,
+	long *first_cluster_reference,
+	real_point3d const *position,
+	float radius,
+	struct location const *location);
+#endif
+
 /* ---------- globals */
 
 #ifdef HALO_N64
-/* counts every reconnect and disconnect: when it has moved, a vehicle
-step's near list (collisions.c) drops its cluster lists at its next lookup */
+/* counts the reconnects and disconnects of collideable objects: when it has
+moved, a vehicle step's near list and the projectiles' list (collisions.c)
+drop their cluster lists at their next lookup */
 extern unsigned long n64_cluster_partition_changes;
+/* counts the reconnects and disconnects of collideable objects other than
+weapons and equipment, which a falling item's ray does not test: an item
+list (collisions.c) drops its cluster lists when it has moved */
+extern unsigned long n64_cluster_partition_changes_for_items;
 #endif
 
 /* ---------- public code */

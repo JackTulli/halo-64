@@ -113,7 +113,7 @@ struct projectile_definition { struct _object_definition object; struct _project
 struct projectile_material_response_definition default_projectile_material_response = { .default_response = _projectile_material_response_detonate };
 static struct projectile_definition the_definition;
 #define projectile_definition_get(index) (&the_definition)
-enum { _object_wholly_under_media_bit, _object_at_rest_bit, _object_dynamic_lighting_recompute_bit, _object_shadowless_bit, _object_deleted_when_deactivated_bit };
+enum { _object_wholly_under_media_bit, _object_at_rest_bit, _object_dynamic_lighting_recompute_bit, _object_shadowless_bit, _object_deleted_when_deactivated_bit, _object_has_collision_model_bit };
 enum { _object_type_biped = 0, _object_mask_unit = 3, _damage_from_weapon_bit = 0, _game_difficulty_value_guidance_vs_player = 0 };
 enum { _collision_result_structure, _collision_result_object, _collision_result_media };
 enum { _collision_test_for_projectiles_flags = 1, _collision_test_for_projectiles_fat_flags, _collision_user_projectiles = 1, MAXIMUM_COLLISION_USER_STACK_DEPTH = 8 };
@@ -212,6 +212,10 @@ int n64_shot_is_teammates(long shot, long unit) { (void)shot, (void)unit; return
 long n64_damage_shooter = -1;
 void n64_sniper_ribbon(float const *from, float const *to) { (void)from, (void)to; }
 #define n64_projectile_moved(index, projectile, to) ((void)0)
+/* (the lists of objects near a ray: none here) */
+#define n64_collision_item_list_drop() ((void)0)
+#define n64_collision_projectile_list_take(from, to) ((void)0)
+#define n64_collision_near_list_end() ((void)0)
 '''
 
 SHOTS = r'''

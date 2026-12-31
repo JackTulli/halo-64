@@ -529,6 +529,7 @@ struct object_header_datum { short identifier, cluster_index; unsigned flags; un
 struct { struct object_header_datum *data; short count; } pool = {headers, 8}, *object_header_data = &pool;
 struct { long active_garbage_object_count; unsigned long last_active_cluster_bits[1], active_cluster_bits[1]; } globals, *object_globals = &globals;
 struct { struct { short count; } clusters; } level = {{1}};
+struct n64_near_list { int none; };
 int n64_objects_settling, state, firefight, time, updates[8], gone, collections;
 unsigned long pvs[1], n64_object_type_time[16], n64_object_type_count[16];
 unsigned long n64_ticks(void) { return 0; }
@@ -546,6 +547,9 @@ unsigned long n64_ticks(void) { return 0; }
 #define n64_objects_timed() 0
 #define n64_object_idle(header) 0
 #define n64_object_holstered(header) ((header)->type == _object_type_weapon)
+#define n64_object_stands(header, index) 0
+#define n64_collision_item_list_hold(list)
+#define n64_object_list_kind(type, kind) (kind)
 #define object_update(index) updates[(index) & 7]++
 #define object_type_update(index) updates[(index) & 7]++
 #define object_delete_recursive(index, siblings) (headers[(index) & 7].identifier = 0, gone++)

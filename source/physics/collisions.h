@@ -188,6 +188,7 @@ struct n64_near_list
 	real radius;
 	real slop;
 	unsigned long partition_changes;
+	boolean for_items; /* an item list: weapons and equipment left out (n64_collision_item_list_take) */
 	short cluster_count;
 	struct
 	{
@@ -203,6 +204,21 @@ void n64_collision_near_list_begin(
 	real radius);
 void n64_collision_near_list_end(
 	void);
+
+/* An item list: objects_update holds one on its stack for a tick; a falling
+item's ray takes it (collisions.c, n64_collision_item_list_take) while only
+weapons and equipment update after it was made, and a projectile's while only
+projectiles do (n64_collision_projectile_list_take) */
+void n64_collision_item_list_hold(
+	struct n64_near_list *list);
+void n64_collision_item_list_drop(
+	void);
+void n64_collision_item_list_take(
+	real_point3d const *point,
+	real_vector3d const *vector);
+void n64_collision_projectile_list_take(
+	real_point3d const *point,
+	real_point3d const *end);
 #endif
 /* ---------- globals */
 

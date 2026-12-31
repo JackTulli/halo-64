@@ -1558,6 +1558,22 @@ static boolean projectile_collision_test_line(
 {
 	struct projectile_runtime_datum *projectile = projectile_runtime_get(projectile_index);
 	struct projectile_definition const *definition = projectile_definition_get(projectile->definition_index);
+#ifdef HALO_N64
+	boolean hit;
+
+	if (TEST_FLAG(projectile->object.flags, _object_has_collision_model_bit))
+		n64_collision_item_list_drop();
+	else
+		n64_collision_projectile_list_take(&projectile->object.position, new_position);
+	hit = collision_test_line(
+		_collision_test_for_projectiles_flags,
+		&projectile->object.position,
+		new_position,
+		projectile->projectile.ignore_object_index,
+		collision);
+	n64_collision_near_list_end();
+	if (hit)
+#else
 
 	if (collision_test_line(
 		_collision_test_for_projectiles_flags,
@@ -1565,6 +1581,7 @@ static boolean projectile_collision_test_line(
 		new_position,
 		projectile->projectile.ignore_object_index,
 		collision))
+#endif
 	{
 		return TRUE;
 	}
