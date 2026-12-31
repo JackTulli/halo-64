@@ -3224,6 +3224,7 @@ static void draw_pages(int layout)
 }
 
 /* (testing, "debug_cycle") */
+#ifdef HALO_N64_MAP_PACKS
 static int next_map(const struct n64_menu_choice *c)
 {
 	int count = c->firefight ? FIREFIGHT_MAP_COUNT : MAP_COUNT, map = c->map;
@@ -3236,6 +3237,9 @@ static int next_map(const struct n64_menu_choice *c)
 	}
 	return map;
 }
+#else
+#define next_map(c) (((c)->map + 1) % ((c)->firefight ? FIREFIGHT_MAP_COUNT : MAP_COUNT))
+#endif
 
 int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int result_count)
 {
