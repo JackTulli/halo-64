@@ -510,7 +510,7 @@ struct n64_view { short eye_open; };
 @sight@
 static struct { struct level_header *header; struct level_batch *batches; struct level_material *materials; void *vertices;
     uint8_t *indices; struct level_sight *sight; const struct sight_objects *objects; const uint8_t *objects_seen;
-    uint8_t *object_pieces; int sight_cell[MAXIMUM_VIEWS]; uint8_t *sight_rows; } level;
+    uint8_t *object_pieces; uint8_t *sight_rows; @place@ } level;
 static struct { int view_count; float eye[3]; } renderer;
 @parts@
 @reader@
@@ -572,15 +572,18 @@ int main(int argc, char **argv)
 """
 
 
-# what the eye's test has around n64_render_game.c's own code: a wall at x = 0
-# up to y = 5, open air past it
+# what the eye's tests have around n64_render_game.c's own code
 EYES = r"""
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #define long int
+#define LONG_MAX 0x7FFFFFFF
 #define NONE -1
 #define TRUE 1
 #define FALSE 0
+#define MAXIMUM_WINDOWS 4
 #define NUMBEROF(array) (sizeof(array) / sizeof(array[0]))
 #define BSP_FLAGGED_INDEX(value) ((long)(value))
 #define TAG_BLOCK_GET_ELEMENT(block, index, type) ((type *)*(block) + (index))
@@ -588,20 +591,200 @@ EYES = r"""
 typedef int boolean;
 typedef struct { struct { float i, j, k; } n; float d; } real_plane3d;
 @node@
-struct collision_bsp { struct { void *nodes, *planes; } bsp3d; };
+struct bsp3d { void *nodes, *planes; };
+struct collision_bsp { struct bsp3d bsp3d; };
+struct structure_leaf { short cluster_index; };
+struct structure_bsp { void *leaves; };
+static struct collision_bsp collision;
+static struct structure_bsp structure;
+static short bsp_index;
+static struct bsp3d *global_bsp3d_get(void) { return &collision.bsp3d; }
+static struct collision_bsp *global_collision_bsp_get(void) { return &collision; }
+static struct structure_bsp *global_structure_bsp_get(void) { return &structure; }
+static short global_structure_bsp_index_get(void) { return bsp_index; }
+@place@
 @reach@
 @open@
+static real_plane3d planes[2048];
+static struct bsp3d_node nodes[2048];
+static struct structure_leaf leaves[2048];
+static int node_count, leaf_count;
+static float middle;
+
+static float chance(float low, float high)
+{
+    static unsigned state = 12345;
+
+    state = state * 1664525u + 1013904223u;
+    return low + (high - low) * (state >> 8) * (1.f / 16777216.f);
+}
+
+/* a level of random planes; one leaf in six is solid */
+static int make_node(int depth)
+{
+    int node = node_count;
+    float length, n[3];
+
+    if (!depth)
+    {
+        if (chance(0, 6) < 1)
+            return NONE;
+        leaves[leaf_count].cluster_index = leaf_count % 50;
+        return LEAF(leaf_count++);
+    }
+    node_count++;
+    for (int k = 0; k < 3; k++)
+        n[k] = chance(-1, 1);
+    length = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    planes[node].n.i = n[0] /= length;
+    planes[node].n.j = n[1] /= length;
+    planes[node].n.k = n[2] /= length;
+    planes[node].d = (n[0] + n[1] + n[2]) * middle + chance(-8, 8);
+    nodes[node].plane_designator = node;
+    nodes[node].children[0] = make_node(depth - 1);
+    nodes[node].children[1] = make_node(depth - 1);
+    return node;
+}
+
+static float distance(int node, const float *eye)
+{
+    return eye[0] * planes[node].n.i + eye[1] * planes[node].n.j + eye[2] * planes[node].n.k - planes[node].d;
+}
+
+static int plain_cluster(const float *eye)
+{
+    int node = 0;
+
+    while (node >= 0)
+        node = nodes[node].children[distance(node, eye) >= 0.f];
+    return node == NONE ? NONE : leaves[node & LONG_MAX].cluster_index;
+}
+
+static int plain_open(int node, const float *eye)
+{
+    float d;
+
+    if (node < 0)
+        return node != NONE;
+    d = distance(node, eye);
+    return (d <= -NEAR_REACH || plain_open(nodes[node].children[1], eye)) && (d >= NEAR_REACH || plain_open(nodes[node].children[0], eye));
+}
+
+/* eyes that go through the level in small steps: with the answers that are kept,
+and without: how many are not the same, and how many of the walks were left out */
+static void go(float where, float step)
+{
+    struct eye_place place = {0};
+    float eye[3] = {where, where, where}, way[3] = {0};
+    int wrong = 0, kept = 0, clusters = 0, open = 0, last = NONE;
+
+    middle = where;
+    for (int i = 0; i < 200000; i++)
+    {
+        float before[3] = {place.eye[0], place.eye[1], place.eye[2]};
+        int cluster, is_open;
+
+        /* (another level under the same eye, as in the campaign) */
+        if (i % 1000 == 0)
+        {
+            node_count = leaf_count = 0;
+            make_node(10);
+            bsp_index++;
+        }
+        if (i % 50 == 0)
+            for (int k = 0; k < 3; k++)
+                way[k] = chance(-step, step) * (i / 50 % 3 != 0);
+        for (int k = 0; k < 3; k++)
+        {
+            eye[k] += way[k];
+            if (fabsf(eye[k] - where) > 8.f)
+                way[k] = -way[k];
+        }
+        cluster = eye_cluster(&place, eye);
+        is_open = eye_open(&place, eye);
+        wrong += cluster != plain_cluster(eye) || is_open != plain_open(0, eye);
+        kept += !memcmp(before, place.eye, sizeof(before));
+        clusters += cluster != last;
+        open += is_open;
+        last = cluster;
+    }
+    printf("%d %d %d %d\n", wrong, kept, clusters, open);
+}
+
+/* one step beside a plane, or beside NEAR_REACH from it, as short as the numbers
+allow */
+static void step_beside(float where)
+{
+    int wrong = 0, kept = 0, clusters = 0, open = 0;
+
+    middle = where;
+    for (int i = 0; i < 200000; i++)
+    {
+        struct eye_place place = {0};
+        float eye[3], beside, digit = where * (1.f / 8388608.f) + 1e-6f;
+        int cluster, is_open;
+
+        node_count = leaf_count = 0;
+        make_node(1);
+        for (int k = 0; k < 3; k++)
+            eye[k] = where + chance(-8, 8);
+        beside = distance(0, eye) + (i % 3 - 1) * NEAR_REACH + chance(-8, 8) * digit;
+        eye[0] -= beside * planes[0].n.i;
+        eye[1] -= beside * planes[0].n.j;
+        eye[2] -= beside * planes[0].n.k;
+        cluster = eye_cluster(&place, eye);
+        eye_open(&place, eye);
+        for (int k = 0; k < 3; k++)
+            eye[k] += chance(-4, 4) * digit;
+        beside = place.eye[0];
+        clusters += plain_cluster(eye) != cluster;
+        cluster = eye_cluster(&place, eye);
+        is_open = eye_open(&place, eye);
+        wrong += cluster != plain_cluster(eye) || is_open != plain_open(0, eye);
+        kept += beside == place.eye[0];
+        open += is_open;
+    }
+    printf("%d %d %d %d\n", wrong, kept, clusters, open);
+}
+
 int main(int argc, char **argv)
 {
-    static real_plane3d planes[] = { { { 0, 1, 0 }, 5 }, { { 1, 0, 0 }, 0 } };
-    static struct bsp3d_node nodes[] = { { 0, { 1, LEAF(0) } }, { 1, { NONE, LEAF(1) } } };
-    static struct collision_bsp bsp = { { nodes, planes } };
+    collision.bsp3d.nodes = nodes;
+    collision.bsp3d.planes = planes;
+    structure.leaves = leaves;
+    if (argc == 1)
+    {
+        /* (beside the origin a step may be shorter than a distance's last digit) */
+        struct eye_place place = {0};
+        float eye[3] = {0, 0, 0};
 
+        planes[0] = (real_plane3d){ { 1, 0, 0 }, -(NEAR_REACH - 0x1p-27f) };
+        nodes[0] = (struct bsp3d_node){ 0, { NONE, LEAF(0) } };
+        eye_cluster(&place, eye);
+        eye_open(&place, eye);
+        eye[0] = 0x1.4p-28f;
+        eye_cluster(&place, eye);
+        if (eye_open(&place, eye) != plain_open(0, eye))
+            return 1;
+        go(0.f, .01f);
+        go(100.f, .1f);
+        go(16384.f, .003f);
+        step_beside(100.f);
+        step_beside(16384.f);
+        return 0;
+    }
+    /* a wall at x = 0 up to y = 5, open air past it */
+    planes[0] = (real_plane3d){ { 0, 1, 0 }, 5 };
+    planes[1] = (real_plane3d){ { 1, 0, 0 }, 0 };
+    nodes[0] = (struct bsp3d_node){ 0, { 1, LEAF(0) } };
+    nodes[1] = (struct bsp3d_node){ 1, { NONE, LEAF(1) } };
     for (int i = 1; i + 1 < argc; i += 2)
     {
         float point[3] = { atof(argv[i]), atof(argv[i + 1]), 0 };
+        struct eye_place place = {0};
 
-        printf("%d", open_about(&bsp, point, NEAR_REACH));
+        eye_cluster(&place, point);
+        printf("%d", eye_open(&place, point));
     }
     return 0;
 }
@@ -610,20 +793,43 @@ int main(int argc, char **argv)
 
 @NEEDS_COMPILER
 class EyeTests(unittest.TestCase):
-    def test_an_eye_in_open_air(self):
-        """the table is asked only for an eye that has open air around it as far
-        as the near plane's corners reach (open_about)"""
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
         game, source = "port/n64/game/n64_render_game.c", EYES
         for name, text in (("node", between("source/physics/bsp3d.h", "struct bsp3d_node\n{\n\tlong", "};", 2)),
+                           ("place", between(game, "static struct eye_place\n", "MAXIMUM_WINDOWS];", 17)),
                            ("reach", between(game, "#define NEAR_REACH", "\n", 1)),
-                           ("open", between(game, "static boolean open_about(", "\n}", 2))):
+                           ("open", between(game, "static inline float eye_room(", "static void render_frame_begin("))):
             source = source.replace(f"@{name}@", text)
+        (Path(cls.folder.name) / "eyes.c").write_text(source, encoding="latin-1")
+        subprocess.run([os.environ.get("CC", "cc"), "-O1", "-w", "-ffp-contract=off", "-o", f"{cls.folder.name}/eyes",
+                        f"{cls.folder.name}/eyes.c", "-lm"], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def run_it(self, *values):
+        return subprocess.run([f"{self.folder.name}/eyes", *map(str, values)], check=True, capture_output=True, text=True).stdout
+
+    def test_an_eye_in_open_air(self):
+        """the table is asked only for an eye that has open air around it as far
+        as the near plane's corners reach (eye_open)"""
         places = [(x, y) for x in (-3, -0.1, 0.05, 0.1, 0.12, 2) for y in (0, 4.85, 4.95, 5.05, 5.15, 9)]
-        with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "eyes.c").write_text(source, encoding="latin-1")
-            subprocess.run([os.environ.get("CC", "cc"), "-w", "-o", f"{folder}/eyes", f"{folder}/eyes.c"], check=True)
-            made = subprocess.run([f"{folder}/eyes", *(str(v) for place in places for v in place)], check=True, capture_output=True, text=True)
-        self.assertEqual(made.stdout, "".join(str(int(y > 5.11 or x > 0.11)) for x, y in places))
+        made = self.run_it(*(value for place in places for value in place))
+        self.assertEqual(made, "".join(str(int(y > 5.11 or x > 0.11)) for x, y in places))
+
+    def test_the_answers_that_are_kept(self):
+        """an eye's cluster and whether it stands free are kept while it is near
+        (eye_places): they are the ones of a walk from the top at each step, also
+        far from the origin, where a distance has few digits"""
+        for line in self.run_it().splitlines():
+            wrong, kept, clusters, is_open = map(int, line.split())
+            self.assertEqual(wrong, 0)
+            self.assertGreater(kept, 60000)
+            self.assertGreater(clusters, 100)
+            self.assertGreater(is_open, 1000)
 
 
 @NEEDS_COMPILER
@@ -639,7 +845,8 @@ class GameReaderTests(unittest.TestCase):
                 ("sight", between(render, "struct level_sight\n", "};", 2) + between(render, "struct sight_objects\n", "static inline")),
                 ("parts", between(render, "static inline int sight_words(", "/* A packed row")),
                 ("reader", between(render, "static __attribute__((cold)) void sight_unpack(", "/* (a slot an object")),
-                ("row", between(render, "static const uint8_t *level_sight_row(", "\n}", 2))):
+                ("place", between(render, "struct sight_place {", ";\n", 1).replace("\n", " ")),
+                ("row", between(render, "static __attribute__((cold, noinline)) void find_sight_rows(", "/* whether a row has"))):
             source = source.replace(f"@{name}@", text)
         (Path(cls.folder.name) / "reader.c").write_text(source, encoding="latin-1")
         subprocess.run([os.environ.get("CC", "cc"), "-w", "-fno-strict-aliasing", "-o", f"{cls.folder.name}/reader",
@@ -668,6 +875,13 @@ class GameReaderTests(unittest.TestCase):
         cells = struct.unpack_from(">3H", whole, 36)
         origin, per_unit, chance = struct.unpack_from(">3f", whole, 12), struct.unpack_from(">3f", whole, 24), random.Random(8)
         eyes = []
+        # (four views that go about in small steps, two pictures of each in turn)
+        walkers = [[chance.uniform(0, count) for count in cells] for _ in range(4)]
+        for _ in range(500):
+            for walker in walkers:
+                for _ in range(2):
+                    walker[:] = [min(max(value + chance.uniform(-0.3, 0.3), -0.5), count + 0.5) for value, count in zip(walker, cells)]
+                    eyes.append(([origin[k] + walker[k] / per_unit[k] for k in range(3)], 1))
         for cell in itertools.product(*(range(-1, count + 1) for count in cells)):
             eye = [origin[k] + (cell[k] + chance.uniform(0.01, 0.99)) / per_unit[k] for k in range(3)]
             eyes += [(eye, 1), (eye, chance.random() < 0.9)]
