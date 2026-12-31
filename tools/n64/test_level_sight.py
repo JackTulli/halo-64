@@ -1,23 +1,30 @@
 """The sight tables' tool (level_sight/sight_table.c) on made-up levels: two
 rooms with a thick wall between them, with and without a door; a room with a
 thin deck in it."""
+import contextlib
+import io
 import itertools
 import math
 import os
 import random
+import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
+from . import level_sight
 from .level import (MATERIAL_ALPHA_TEST, MATERIAL_DOUBLE, MATERIAL_FALLS, MATERIAL_MIST, MATERIAL_SLIDE,
                     MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_WATER)
-from .level_sight import (AT_REST, MODEL_SCALE, NO_GROUND, PACKED_STEPS, Level, air_batches, boxes_about, build_tool,
-                          cover_flags, cropped, fits, ground_squares, item_box, model_boxes, objects_part, packed, packed_rows,
-                          piece_box, table_end)
+from .level_sight import (AT_REST, MODEL_SCALE, NO_GROUND, PACKED_STEPS, TOOL, Level, air_batches, boxes_about, build_tool,
+                          carried, cover_flags, cropped, fits, ground_squares, is_whole, item_box, model_boxes, objects_part,
+                          packed, packed_rows, piece_box, run_tool, table_end)
 from .models import transform_point
 
 ROOM_A, WALL_A, ROOM_B = range(3)
@@ -723,12 +730,241 @@ class GameReaderTests(unittest.TestCase):
                 self.assertIsNone(self.read(data, table_here(whole, damage))[1])
 
 
+DISTANCE = """
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static int voxel_count[3];
+static void *allocate(size_t size) { return calloc(size + 16, 1); }
+%s
+/* the larger of the axes' ways to the nearest 0, looked for one after the other */
+static int slow(const uint8_t *field, int x, int y, int z)
+{
+	int best = 250;
+
+	for (int a = 0, i = 0; a < voxel_count[0]; a++)
+		for (int b = 0; b < voxel_count[1]; b++)
+			for (int c = 0; c < voxel_count[2]; c++, i++)
+			{
+				int far = abs(a - x) > abs(b - y) ? abs(a - x) : abs(b - y);
+
+				far = far > abs(c - z) ? far : abs(c - z);
+				if (!field[i] && far < best)
+					best = far;
+			}
+	return best;
+}
+int main(void)
+{
+	long places = 0, wrong = 0;
+	unsigned random = 1;
+
+	for (int n = 0; n < 200; n++)
+	{
+		int shape = n %% 3, few = 1 + n %% 7 * 40;
+		uint8_t *field, *made;
+
+		for (int k = 0; k < 3; k++)
+			voxel_count[k] = 1 + (random = random * 1103515245 + 12345) / 65536 %% (shape == k ? 300 : n %% 2 ? 2 : 6);
+		field = allocate(voxel_count[0] * voxel_count[1] * voxel_count[2]);
+		made = allocate(voxel_count[0] * voxel_count[1] * voxel_count[2]);
+		for (int i = 0; i < voxel_count[0] * voxel_count[1] * voxel_count[2]; i++)
+			made[i] = field[i] = (random = random * 1103515245 + 12345) / 65536 %% few ? 255 : 0;
+		spread_distance(made);
+		for (int x = 0, i = 0; x < voxel_count[0]; x++)
+			for (int y = 0; y < voxel_count[1]; y++)
+				for (int z = 0; z < voxel_count[2]; z++, i++, places++)
+					wrong += made[i] != slow(field, x, y, z);
+		free(field);
+		free(made);
+	}
+	/* lines far longer than the most that is looked for, a 0 at one end */
+	for (int n = 0; n < 6; n++)
+	{
+		uint8_t *field = allocate(2400), *made = allocate(2400);
+
+		for (int k = 0; k < 3; k++)
+			voxel_count[k] = k == n / 2 ? 600 : 2;
+		memset(field, 255, 2400);
+		field[n %% 2 ? 2399 : 0] = 0;
+		memcpy(made, field, 2400);
+		spread_distance(made);
+		for (int x = 0, i = 0; x < voxel_count[0]; x++)
+			for (int y = 0; y < voxel_count[1]; y++)
+				for (int z = 0; z < voxel_count[2]; z++, i++)
+					wrong += made[i] != slow(field, x, y, z);
+		free(field);
+		free(made);
+	}
+	printf("%%d %%ld", places > 50000, wrong);
+	return 0;
+}
+"""
+
+
+@NEEDS_COMPILER
+class DistanceTests(unittest.TestCase):
+    def test_the_distance_to_the_nearest(self):
+        source = TOOL.read_text()
+        first = source.index("static void spread_line(")
+        last = source.index("\n}\n", source.index("static void spread_distance(")) + 3
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "distance.c").write_text(DISTANCE % source[first:last])
+            subprocess.run([os.environ.get("CC", "cc"), "-O2", "-w", "-o", f"{folder}/distance", f"{folder}/distance.c"], check=True)
+            made = subprocess.run([f"{folder}/distance"], check=True, capture_output=True, text=True)
+        self.assertEqual(made.stdout, "1 0")
+
+
+def level_of(batches):
+    """a converted level: (its material's flags, its triangles) by batch"""
+    records, vertices, strips = b"", b"", b""
+    for i, (_, triangles) in enumerate(batches):
+        records += struct.pack(">HBBII6h", i, 3 * len(triangles), len(triangles), len(vertices) // 32, len(strips), *[0] * 6)
+        points = [point for triangle in triangles for point in triangle]
+        for a, b in zip(points[::2], points[1::2] + [(0, 0, 0)]):
+            vertices += struct.pack(">3hH3hH16x", *a, 0, *b, 0)
+        for k in range(len(triangles)):
+            strips += struct.pack(">HHI4H", 3, k + 1 < len(triangles), 0, 3 * k, 3 * k + 1, 3 * k + 2, 0)
+    materials = b"".join(struct.pack(">hH", 0, flags) for flags, _ in batches)
+    at = [68, 68 + len(materials)]
+    at += [at[1] + len(records), at[1] + len(records) + len(vertices)]
+    return Level(struct.pack(">4sIf4H8I16x", b"H64L", 4, 1 / 64, 0, len(batches), 0, len(batches), 68, at[0], 68, at[1], at[2],
+                             len(vertices), at[3], len(strips)) + materials + records + vertices + strips)
+
+
+class CarryTests(unittest.TestCase):
+    """a table for the same level cut into other batches"""
+    OPAQUE, GLASS = 0, MATERIAL_TRANSPARENT
+
+    def triangle(self, number, turn=0):
+        points = [(number, 0, 0), (number, 640, 0), (number, 0, 640)]
+        return points[turn:] + points[:turn]
+
+    # (the head, one cell in the words, its place, its row; no pieces, no ground)
+    OBJECTS = struct.pack(">4H3f2B6xIHB", 0, 0, 1, 1, 0, 0, 1, 0, 0, 1 << 30, 0, 0x80)
+
+    def table(self, level, *rows, part=b""):
+        """by cell the batches that are seen from it"""
+        size = (level.batch_count + 7) // 8
+        out = struct.pack(">4s2HI6f3H2H2x", b"H64V", 2 if part else 1, level.batch_count, level.check(), *[0.0] * 3, *[0.5] * 3,
+                          len(rows) + 1, 1, 1, len(rows), size) + bytes([0, *range(1, len(rows) + 1)])
+        for seen in rows:
+            out += sum(1 << size * 8 - 1 - batch for batch in seen).to_bytes(size, "big")
+        return out + (bytes(-len(out) % 4) + part if part else b"")
+
+    def rows(self, table):
+        size, = struct.unpack_from(">H", table, 44)
+        first = 48 + struct.unpack_from(">H", table, 36)[0]
+        return [{b for b in range(size * 8) if table[at + b // 8] & 0x80 >> b % 8} for at in range(first, table_end(table), size)]
+
+    def setUp(self):
+        t = self.triangle
+        self.batches = [(self.OPAQUE, [t(0), t(1)]), (self.OPAQUE, [t(2), t(3)]), (self.GLASS, [t(4), t(5)])] + \
+            [(self.OPAQUE, [t(10 + i)]) for i in range(6)]
+        self.old = level_of(self.batches)
+        self.made = self.table(self.old, {0, 4}, {1, 2, 8}, part=self.OBJECTS)
+
+    def test_the_same_level_has_the_same_table(self):
+        self.assertEqual(carried(self.made, self.old, self.old)[0], self.made)
+        # (one triangle in two batches, of which only one is seen)
+        for flags in self.OPAQUE, self.GLASS:
+            level = level_of([*self.batches, (flags, [self.triangle(0), self.triangle(20)])])
+            for seen in {0}, {9}:
+                made = self.table(level, seen)
+                self.assertEqual(carried(made, level, level)[0], made)
+
+    def test_a_batch_is_seen_where_a_triangle_of_it_is(self):
+        t = self.triangle
+        new = level_of([(self.OPAQUE, [t(3, 1), t(10, 2)]), (self.OPAQUE, [t(2), t(0)]), (self.OPAQUE, [t(1)]),
+                        (self.OPAQUE, [t(11), t(12), t(13), t(14)]), (self.GLASS, [t(5)]), (self.GLASS, [t(4)]),
+                        (self.OPAQUE, [t(15)])] + [(self.GLASS, [t(5)])] * 3)
+        table, sources = carried(self.made, self.old, new)
+        self.assertEqual(self.rows(table), [{1, 2, 3}, {0, 1, 4, 5, 6, 7, 8, 9}])
+        self.assertEqual(sources, [[1, 3], [0, 1], [0], [4, 5, 6, 7], [2], [2], [8], [2], [2], [2]])
+        self.assertTrue(fits(table, new) and not fits(table, self.old))
+        self.assertEqual(table[12:44] + table[48:51], self.made[12:44] + self.made[48:51])
+        self.assertEqual((table_end(table) % 4 != 0, table[(table_end(table) + 3) & ~3:]), (True, self.OBJECTS))
+
+    def test_a_triangle_of_two_batches_is_seen_where_one_is(self):
+        t = self.triangle
+        level = level_of([*self.batches, (self.OPAQUE, [t(0), t(20)])])
+        new = level_of([(self.OPAQUE, [t(1)]), (self.OPAQUE, [t(0)]), (self.OPAQUE, [t(20), t(0)]), *self.batches[1:]])
+        self.assertEqual(self.rows(carried(self.table(level, {0}, {9}, {4}), level, new)[0]), [{0, 1}, {1, 2}, {6}])
+
+    def test_a_table_that_is_cut_off_is_not_carried(self):
+        for table in self.made, self.table(self.old, {0}, {1}):
+            self.assertEqual([length for length in range(len(table) + 1) if is_whole(table[:length])], [len(table)])
+            with self.assertRaisesRegex(ValueError, "cut off"):
+                carried(table[:-1], self.old, self.old)
+
+    def test_what_is_new_is_drawn(self):
+        t = self.triangle
+        for more in t(30), [t(4)[0], t(4)[2], t(4)[1]], [(4, 0, 1), *t(4)[1:]]:
+            new = level_of([*self.batches[:2], (self.GLASS, [t(4), t(5), more]), *self.batches[3:]])
+            table, sources = carried(self.table(self.old, {0}), self.old, new)
+            self.assertEqual((self.rows(table), sources[2]), ([{0, 2}], None))
+
+    def test_a_cover_that_is_not_there_refuses(self):
+        t = self.triangle
+        for changed, said in (([t(0)], "gone"), ([t(0), t(1), t(1)[::-1]], None), ([t(0), t(1)[::-1]], "gone"),
+                              ([t(0), [(1, 0, 1), *t(1)[1:]]], "gone")):
+            new = level_of([(self.OPAQUE, changed), *self.batches[1:]])
+            with self.assertRaisesRegex(ValueError, said) if said else contextlib.nullcontext():
+                carried(self.made, self.old, new)
+        # (glass hid nothing)
+        carried(self.made, self.old, level_of([*self.batches[:2], (self.GLASS, [t(4)]), *self.batches[3:]]))
+
+    def test_another_kind_of_material_refuses(self):
+        for batch, flags, refused in ((0, MATERIAL_TRANSPARENT, True), (0, MATERIAL_TWO_SIDED, True), (0, MATERIAL_ALPHA_TEST, True),
+                                      (2, 0, True), (2, MATERIAL_TRANSPARENT | MATERIAL_WATER, True), (0, MATERIAL_MIST, True),
+                                      (0, MATERIAL_DOUBLE, False), (0, 64, False), (0, MATERIAL_SLIDE, False)):
+            changed = list(self.batches)
+            changed[batch] = flags, changed[batch][1]
+            with self.subTest(batch=batch, flags=flags), \
+                    self.assertRaisesRegex(ValueError, "another kind") if refused else contextlib.nullcontext():
+                carried(self.made, self.old, level_of(changed))
+
+    def test_only_its_own_level_s_table(self):
+        with self.assertRaisesRegex(ValueError, "another conversion"):
+            carried(self.made, level_of(self.batches[1:]), self.old)
+
+    def test_the_flags_are_those_that_the_proof_reads(self):
+        text = TOOL.read_text()
+        numbers, = re.findall(r"FLAGS_NOT_COVER = ([\d| ]+)", text)
+        self.assertEqual(level_sight.NOT_COVER, sum(map(int, numbers.split("|"))))
+        # (an overlay is no cover)
+        self.assertEqual(sorted(set(re.findall(r"batch_flags\[[^&]*& (\w+)", text))), ["FLAGS_NOT_COVER", "FLAG_OVERLAY", "FLAG_TWO_SIDED"])
+        self.assertEqual(level_sight.PROOF_FLAGS, level_sight.NOT_COVER | int(*re.findall(r"FLAG_TWO_SIDED = (\d+)", text)))
+
+    def test_the_command(self):
+        with tempfile.TemporaryDirectory() as folder:
+            old, new, tables, out = (Path(folder, name) for name in ("old", "new", "tables", "out"))
+            moved = level_of([(self.OPAQUE, [self.triangle(40)]), *self.batches[1:]])
+            for tree, levels in (old, {"a": self.old, "b": self.old}), (new, {"a": level_of(self.batches[::-1]), "b": moved}):
+                (tree / "levels").mkdir(parents=True)
+                for name, level in levels.items():
+                    (tree / "levels" / f"{name}.lvl").write_bytes(level.data)
+            tables.mkdir()
+            for name in "abc":
+                (tables / f"{name}.vis").write_bytes(self.made)
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertFalse(level_sight.carry(old, new, tables, out))
+                (tables / "b.vis").unlink()
+                self.assertTrue(level_sight.carry(old, new, tables, out))
+            self.assertEqual([path.name for path in out.iterdir()], ["a.vis"])
+            self.assertEqual(self.rows((out / "a.vis").read_bytes()), [{8, 4}, {7, 6, 0}])
+            self.assertRegex(said.getvalue(), "b: 2 triangles that hide something moved or are gone")
+            self.assertIn("c: no level", said.getvalue())
+
+
 @NEEDS_COMPILER
 class SightTableTests(RowsTests):
     @classmethod
     def setUpClass(cls):
         cls.folder = tempfile.TemporaryDirectory()
-        cls.program = build_tool(cls.folder.name)
+        cls.programs = {}
+        cls.program = cls.built()
 
     @classmethod
     def tearDownClass(cls):
@@ -938,6 +1174,339 @@ class SightTableTests(RowsTests):
         self.assertEqual({seen for x, seen in above if x > 4}, {True})
         # (but not from farther back)
         self.assertIn(False, {seen for x, seen in above if x < 4})
+
+    def kept(self, data, keep, key="key", rows="255", threads="2"):
+        """the table made with a file of kept cells, and what the tool said"""
+        source, made = Path(self.folder.name) / "in", Path(self.folder.name) / "out"
+        source.write_bytes(data)
+        said = subprocess.run([str(self.program), "--keep", str(keep), key, str(source), str(made), "4", "2", rows, threads],
+                              check=True, capture_output=True, text=True)
+        return made.read_bytes(), said.stderr
+
+    def test_kept_cells(self):
+        """after a stop anywhere the whole records are taken and the table is
+        the same; none are taken with another key, nor a damaged one"""
+        data, keep, record = level(door=True), Path(self.folder.name) / "cells", 4 + 1 + 3 + 4
+        self.rows(data)
+        table = (Path(self.folder.name) / "out.vis").read_bytes()
+        keep.unlink(missing_ok=True)
+        self.assertEqual(self.kept(data, keep), (table, ""))
+        whole = keep.read_bytes()
+        count = (len(whole) - 4) // record
+        self.assertGreater(count, 6)
+        self.assertEqual(len(whole), 4 + count * record)
+        for length, cells in ((0, None), (2, None), (4, 0), (4 + record - 1, 0), (4 + 3 * record, 3), (4 + 5 * record + 7, 5),
+                              (len(whole) - 1, count - 1), (len(whole), count)):
+            for threads in "1", "3":
+                keep.write_bytes(whole[:length])
+                said = "" if cells is None else f"sight_table: goes on from {cells} of {count} cells\n"
+                self.assertEqual(self.kept(data, keep, threads=threads), (table, said))
+                self.assertEqual(sorted(keep.read_bytes()[at:at + record] for at in range(4, len(whole), record)),
+                                 sorted(whole[at:at + record] for at in range(4, len(whole), record)))
+                self.assertEqual(len(keep.read_bytes()), len(whole))
+        keep.write_bytes(whole[:4 + 3 * record + 6] + bytes([whole[4 + 3 * record + 6] ^ 1]) + whole[4 + 3 * record + 7:])
+        self.assertEqual(self.kept(data, keep), (table, f"sight_table: goes on from 3 of {count} cells\n"))
+        self.assertEqual(self.kept(data, keep, key="yek"), (table, ""))
+        self.assertEqual(keep.read_bytes()[:4], b"yek\n")
+        # (the rows' number is no part of a cell)
+        one = self.kept(data, keep, key="yek", rows="1")
+        self.assertIn(f"from {count} of {count} cells", one[1])
+        self.rows(data, limit=1)
+        self.assertEqual(one[0], (Path(self.folder.name) / "out.vis").read_bytes())
+        # (the kept rows are what the table is made from: whole records of the
+        # right key with everything seen make another one)
+        seen = whole[:4]
+        for at in range(4, len(whole), record):
+            row = whole[at:at + 5] + bytes([1, 1, 1])
+            total = 2166136261
+            for byte in row:
+                total = (total ^ byte) * 16777619 & 0xFFFFFFFF
+            seen += row + struct.pack("<I", total)
+        keep.write_bytes(seen)
+        self.assertNotEqual(self.kept(data, keep)[0], table)
+
+    def run_on(self, data, *options, program=None, cell="4", fails=False, stop=False):
+        """a table of the made-up level, or what the tool said if it fails"""
+        source, made = Path(self.folder.name) / "in", Path(self.folder.name) / "made.vis"
+        source.write_bytes(data)
+        with subprocess.Popen([str(program or self.program), *map(str, options), str(source), str(made), cell, "2", "255", "2"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as tool:
+            if stop:
+                # (it has read the table)
+                while "cells from" not in tool.stderr.readline():
+                    self.assertIsNone(tool.poll())
+                tool.send_signal(signal.SIGTERM)
+            self.said, said = tool.communicate()
+        self.assertEqual(tool.returncode != 0, fails, said)
+        return said if fails else made.read_bytes()
+
+    def hidden(self, table):
+        """by cell with a row, its batches that are not drawn"""
+        batches, (count, size) = struct.unpack_from(">H", table, 6)[0], struct.unpack_from(">2H", table, 42)
+        total = math.prod(struct.unpack_from(">3H", table, 36))
+        self.assertEqual(len(table), 48 + total + count * size)
+        return {cell: {b for b in range(batches) if not table[48 + total + (row - 1) * size + b // 8] & 0x80 >> b % 8}
+                for cell, row in enumerate(table[48:48 + total]) if row}
+
+    @classmethod
+    def built(cls, *options):
+        """the tool with these options, built once for all tests"""
+        key = level_sight.TOOL_FLAGS, options
+        if key not in cls.programs:
+            cls.programs[key] = build_tool(tempfile.mkdtemp(dir=cls.folder.name), *options)
+        return cls.programs[key]
+
+    def refining(self):
+        """two rooms and a door, boxes of air in both; the table of a tool with
+        large parts, that shows more than the usual one's"""
+        air = [(x, y, z, x + 1, y + 1, z + 1) for x in (2, 13, 22, 33) for y in range(0, 16, 3) for z in (0, 2, 4)]
+        data = level(door=True, air=air)
+        rough = self.run_on(data, program=self.built("-DSMALLEST=2.f"))
+        path = Path(self.folder.name) / "rough.vis"
+        path.write_bytes(rough)
+        return data, air, rough, path
+
+    def test_a_refined_table_hides_more_and_nothing_that_is_seen(self):
+        data, air, rough, path = self.refining()
+        self.assertEqual(self.run_on(data, "--from", path, "--refine", 0), rough)
+        fine = self.run_on(data, "--from", path, "--refine", 1)
+        self.assertEqual(fine[:12], rough[:12])
+        before, after = self.hidden(rough), self.hidden(fine)
+        self.assertEqual(before.keys(), after.keys())
+        self.assertTrue(all(before[cell] <= after[cell] for cell in before))
+        self.assertGreater(sum(map(len, after.values())), sum(map(len, before.values())) * 1.1)
+        # (the way from one room into the other is through the door or in the wall)
+        chance, found = random.Random(1), 0
+        origin, per_unit = struct.unpack_from(">3f", rough, 12), struct.unpack_from(">3f", rough, 24)
+        cells, first = struct.unpack_from(">3H", rough, 36), struct.unpack_from(">H", rough, 6)[0] - len(air)
+        for cell, hidden in after.items():
+            place = cell // cells[2] // cells[1], cell // cells[2] % cells[1], cell % cells[2]
+            for b in range(first, first + len(air)):
+                for _ in range(60):
+                    eye = [origin[k] + (place[k] + chance.random()) / per_unit[k] for k in range(3)]
+                    to = [chance.uniform(air[b - first][k], air[b - first][3 + k]) for k in range(3)]
+                    if not (0 < eye[0] < 16 or 20 < eye[0] < 36) or not 0 < eye[1] < 16 or not 0 < eye[2] < 6:
+                        continue
+                    if (eye[0] < 18) != (to[0] < 18):
+                        ends = [[eye[k] + (to[k] - eye[k]) * (x - eye[0]) / (to[0] - eye[0]) for k in (1, 2)] for x in (16, 20)]
+                        if not all(6 < y < 10 and z < 4 for y, z in ends):
+                            continue
+                    found += b in hidden
+        self.assertEqual(found, 0)
+
+    def test_a_refined_table_goes_on(self):
+        """refined cells are kept: a start again without time has them, and a
+        start without --refine does not take them"""
+        data, _, rough, path = self.refining()
+        keep, other = (Path(self.folder.name) / name for name in ("refined", "other"))
+        for file in keep, other:
+            file.unlink(missing_ok=True)
+        options = "--keep", keep, "key", "--from", path, "--refine"
+        self.assertEqual(self.run_on(data, *options, 0), rough)
+        # (stopped at once and not after 20 minutes: a whole table all the same)
+        early, before = (self.hidden(table) for table in (self.run_on(data, *options, 20, stop=True), rough))
+        self.assertLessEqual(int(re.search(r"(\d+) cells refined", self.said).group(1)), len(before) // 2, self.said)
+        self.assertEqual(early.keys(), before.keys())
+        self.assertTrue(all(before[cell] <= early[cell] for cell in before))
+        # (when nothing gains enough)
+        self.assertEqual(self.run_on(data, "--from", path, "--least", 1e9, "--refine", 0), rough)
+        few = self.run_on(data, "--from", path, "--least", 1e9, "--refine", 1)
+        fine = self.run_on(data, *options, 1)
+        count = [sum(map(len, self.hidden(table).values())) for table in (rough, few, fine)]
+        self.assertEqual(count, sorted(set(count)))
+        self.assertEqual(self.run_on(data, *options, 0), fine)
+        self.assertEqual(self.run_on(data, "--keep", keep, "key"), self.run_on(data))
+        # (what is hidden in the table, and what was proven for a kept cell)
+        path.write_bytes(fine)
+        self.assertEqual(self.run_on(data, "--keep", other, "key", "--from", path, "--refine", 0), fine)
+
+    def test_what_a_table_hides_is_not_kept_as_proven(self):
+        """a wrong table was refined, then the right one with the same folder"""
+        data, _, rough, path = self.refining()
+        keep = Path(self.folder.name) / "wrong"
+        keep.unlink(missing_ok=True)
+        count, size = struct.unpack_from(">2H", rough, 42)
+        path.write_bytes(rough[:-count * size] + bytes(count * size))
+        options = "--keep", keep, "key", "--from", path, "--refine", 0
+        self.assertTrue(all(len(hidden) == struct.unpack_from(">H", rough, 6)[0]
+                            for hidden in self.hidden(self.run_on(data, *options)).values()))
+        path.write_bytes(rough)
+        self.assertEqual(self.run_on(data, *options), rough)
+        # (what a ray saw in an earlier run is drawn, whatever the table says)
+        keep.unlink()
+        self.run_on(data, *options)
+        path.write_bytes(rough[:-count * size] + bytes(count * size))
+        self.assertTrue(all(len(hidden) < struct.unpack_from(">H", rough, 6)[0]
+                            for hidden in self.hidden(self.run_on(data, *options)).values()))
+        # (a cell that was kept as without open air has nothing proven)
+        kept, batches = keep.read_bytes(), struct.unpack_from(">H", rough, 6)[0]
+        closed = b"key\n"
+        for at in range(4, len(kept), 9 + batches):
+            record, check = kept[at:at + 4] + bytes(1 + batches), 2166136261
+            for byte in record:
+                check = (check ^ byte) * 16777619 & 0xFFFFFFFF
+            closed += record + struct.pack("=I", check)
+        keep.write_bytes(closed)
+        path.write_bytes(rough)
+        self.assertEqual(self.run_on(data, *options), rough)
+
+    def joined(self, data, kinds):
+        """four kinds of rows, two for the cells that an eye is in and two for
+        those above, and room for three: by cell (whether it is above, the
+        batches of its kind, those that are drawn from it in the end)"""
+        table = bytearray(self.run_on(data))
+        cells, batches = struct.unpack_from(">3H", table, 36), struct.unpack_from(">H", table, 6)[0]
+        size, total = (batches + 7) // 8, math.prod(cells)
+        path = Path(self.folder.name) / "four.vis"
+        for i in range(total):
+            if table[48 + i]:
+                table[48 + i] = 1 + i % cells[2] * 2 + i // cells[2] % 2
+        table[48 + total:] = b"".join(sum(1 << size * 8 - 1 - b for b in kind).to_bytes(size, "big") for kind in kinds)
+        struct.pack_into(">H", table, 42, 4)
+        path.write_bytes(table)
+        source, made = Path(self.folder.name) / "in", Path(self.folder.name) / "made.vis"
+        self.said = subprocess.run([str(self.program), "--from", str(path), str(source), str(made), "4", "2", "3", "2"], check=True,
+                                   capture_output=True, text=True).stderr
+        made = made.read_bytes()
+        self.assertEqual(struct.unpack_from(">H", made, 42)[0], 3)
+        cells = [(cell % cells[2], kinds[cell % cells[2] * 2 + cell // cells[2] % 2], set(range(batches)) - hidden)
+                 for cell, hidden in self.hidden(made).items()]
+        self.assertEqual({above for above, _, _ in cells}, {0, 1})
+        self.assertTrue(all(kind <= drawn for _, kind, drawn in cells))
+        return cells
+
+    def test_what_no_eye_sees_is_joined_first(self):
+        """though fewer triangles are between the rows of the cells below"""
+        for above, kind, drawn in self.joined(level(door=True), [{ROOM_A, WALL_A, ROOM_B}, {ROOM_A, ROOM_B}, {ROOM_A}, {ROOM_B}]):
+            if not above:
+                self.assertEqual(drawn, kind)
+
+    def test_no_cell_costs_much_more_than_before(self):
+        """the rows above would cost twice as much: those below are joined"""
+        air = [(x, 2, 2, x + 1, 3, 3) for x in range(2, 14)]
+        everything = set(range(3 + len(air)))
+        for above, kind, drawn in self.joined(level(door=True, air=air), [everything, everything - {5}, {ROOM_A}, {ROOM_B}]):
+            self.assertEqual(drawn, kind if above else everything)
+        self.assertNotIn("too few rows", self.said)
+        # (every two would: the number of rows counts more)
+        for above, kind, drawn in self.joined(level(door=True, air=air), [{ROOM_A}, {ROOM_B}, {WALL_A, 3, 4}, {5, 6, 7}]):
+            self.assertEqual(drawn, {WALL_A, 3, 4, 5, 6, 7} if above else kind)
+        self.assertIn("too few rows: 1 joined", self.said)
+
+    def test_a_table_of_another_level_is_not_refined(self):
+        data, _, rough, path = self.refining()
+        for table, said in ((rough[:8] + bytes(4) + rough[12:], "another level"), (rough[:6] + b"\0\3" + rough[8:], "another level"),
+                            (rough[:12] + struct.pack(">f", -8) + rough[16:], "other cells"), (rough[:-1], "cut off"),
+                            (rough[:40], "no table")):
+            path.write_bytes(table)
+            self.assertIn(said, self.run_on(data, "--from", path, "--refine", 0, fails=True))
+        path.write_bytes(rough)
+        self.assertIn("other cells", self.run_on(data, "--from", path, "--refine", 0, cell="8", fails=True))
+
+    def test_a_key_stands_for_level_tool_and_settings(self):
+        """each has a file of its own, so that none is written over; and the
+        key is of the tool that runs, not of the text as it is by then"""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            source, made, keep, text, compiler, version = (folder / name for name in ("in", "out", "keep", "tool.c", "cc", "version"))
+            text.write_bytes(TOOL.read_bytes())
+            version.write_text("1")
+            compiler.write_text(f'#!/bin/sh\n[ "$1" = --version ] && exec cat "{version}"\nexec {os.environ.get("CC", "cc")} "$@"\n')
+            compiler.chmod(0o755)
+
+            def new(program, data, cell=(4, 2), rows=255, threads=2, *more):
+                """how many files a run adds; its own has the file's whole key"""
+                before = set(keep.glob("*")) if keep.exists() else set()
+                source.write_bytes(data)
+                run_tool(program, source, made, cell, rows, threads, *more, keep=keep, name="level")
+                for path in keep.glob("*"):
+                    self.assertEqual(path.name, f"level-{path.read_bytes()[:16].decode()}.cells")
+                return len(set(keep.glob("*")) - before)
+
+            with mock.patch.object(level_sight, "TOOL", text), mock.patch.dict(os.environ, CC=str(compiler)):
+                program, shut, door = build_tool(folder), level(door=False), level(door=True)
+                self.assertEqual(new(program, shut), 1)
+                self.assertEqual(new(program, shut, rows=1, threads=1), 0)
+                self.assertEqual([new(program, door), new(program, shut, (8, 2)), new(program, shut, (4, 2), 255, 2, 7)], [1, 1, 1])
+                text.write_bytes(TOOL.read_bytes() + b"/* changed */\n")
+                self.assertEqual(new(program, shut), 0)
+                self.assertEqual(new(build_tool(folder), shut), 1)
+                version.write_text("2")
+                self.assertEqual(new(build_tool(folder), shut), 1)
+                self.assertEqual(new(build_tool(folder, "-DVOXEL=.25f"), shut), 1)
+                with mock.patch.object(level_sight, "TOOL_FLAGS", ("-O2", "-ffp-contract=off")):
+                    self.assertEqual(new(build_tool(folder), shut), 1)
+
+    def test_a_maps_tables_with_kept_cells(self):
+        """make and add_objects: the same tables with and without them, whole
+        or cut, and each level and part has a file of its own"""
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "levels").mkdir()
+            data = {"m": level(door=True), "m-low": level(door=False)}
+            for name in data:
+                (folder / "levels" / f"{name}.lvl").write_text(name)
+            made = SimpleNamespace(name="m")
+
+            class Made:
+                """a level's file that has only its name"""
+                version, batch_count, check, triangles = 1, 3, (lambda self: 0x1234), (lambda self: ())
+
+                def __init__(self, data):
+                    self.name = data.decode()
+
+            def write_input(xmap, definitions, level, path):
+                Path(path).write_bytes(level if isinstance(level, bytes) else data[level.name])
+                return (4, 2)
+
+            boxes = [(1, 1, 1, 2, 2, 2), (30, 1, 1, 31, 2, 2)]
+            with mock.patch.multiple(level_sight, Level=Made, write_input=write_input, model_boxes=mock.DEFAULT,
+                                     build_tool=lambda folder, *options: self.built(*options),
+                                     pieces=lambda *_: boxes, item_places=lambda *_: [],
+                                     ObjectsLevel=lambda data, targets: level(door=data == b"m", air=[box for _, box, _ in targets])), \
+                    mock.patch("tools.n64.convert.open_map", lambda path: made), mock.patch("tools.n64.tagdefs.TagDefinitions"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                def tables(keep, **options):
+                    out = Path(tempfile.mkdtemp(dir=folder))
+                    level_sight.make("m.map", folder, out, threads=2, keep=keep, **options)
+                    for low in False, True:
+                        level_sight.add_objects("m.map", folder, out, low=low, threads=2, still=True, keep=keep)
+                    return [(out / f"{name}.vis").read_bytes() for name in data]
+
+                want, keep = tables(None), folder / "keep"
+                self.assertNotEqual(*want)
+                self.assertEqual(tables(keep), want)
+                files = sorted(keep.glob("*"))
+                self.assertEqual(sorted(path.name[:-len("-0123456789abcdef.cells")] for path in files), ["m", "m-low", "m-low-objects", "m-objects"])
+                for path in files:
+                    path.write_bytes(path.read_bytes()[:-20])
+                self.assertEqual(tables(keep), want)
+                self.assertEqual(sorted(keep.glob("*")), files)
+
+                # refined: the objects' part stays as it is
+                out = Path(tempfile.mkdtemp(dir=folder))
+                with mock.patch.object(level_sight, "TOOL_FLAGS", (*level_sight.TOOL_FLAGS, "-DSMALLEST=8.f")):
+                    level_sight.make("m.map", folder, out, threads=2)
+                    for low in False, True:
+                        level_sight.add_objects("m.map", folder, out, low=low, threads=2, still=True)
+                rough = [(out / f"{name}.vis").read_bytes() for name in data]
+                for low in False, True:
+                    level_sight.refine("m.map", folder, out, 0, low=low, threads=2)
+                self.assertEqual([(out / f"{name}.vis").read_bytes() for name in data], rough)
+                self.assertNotEqual(rough[0], want[0])
+                level_sight.refine("m.map", folder, out, 1, threads=2, keep=keep, least=0)
+                fine = (out / "m.vis").read_bytes()
+                self.assertNotEqual(fine, rough[0])
+                self.assertTrue(fits(fine, Made(b"m")))
+                end = [table_end(table) + 3 & ~3 for table in (rough[0], fine)]
+                self.assertEqual((fine[4:6], fine[end[1]:]), (rough[0][4:6], rough[0][end[0]:]))
+                (out / "m.vis").write_bytes(rough[0])
+                level_sight.refine("m.map", folder, out, 0, threads=2, keep=keep)
+                self.assertEqual((out / "m.vis").read_bytes(), fine)
+                for other in packed(rough[0]), rough[0][:8] + b"\1" + rough[0][9:]:
+                    (out / "m.vis").write_bytes(other)
+                    with self.assertRaisesRegex(ValueError, "another conversion"):
+                        level_sight.refine("m.map", folder, out, 0)
 
 
 if __name__ == "__main__":

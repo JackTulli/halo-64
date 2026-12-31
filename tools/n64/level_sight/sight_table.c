@@ -5,7 +5,8 @@ Which batches of a level can be seen from where people get to: a bit a batch
 for each cell (8 x 8 units wide, 2 high) of the level, for load_level_sight
 (port/n64/src/n64_render.c). Made and read by tools/n64/level_sight.py.
 
-	sight_table <in> <out> <cell xy> <cell z> <rows> <threads> [seed [targets]]
+	sight_table [--keep <file> <key>] [--from <table>] [--refine <minutes>] [--least <cost>]
+		<in> <out> <cell xy> <cell z> <rows> <threads> [seed [targets]]
 
 A batch is left out of a cell only when it is PROVEN hidden:
 
@@ -31,15 +32,36 @@ With targets, the level's last so many batches are boxes of air
 (level_sight.py ObjectsLevel): only they are looked for, and <out> is then
 no table but, by cell, the bits of those that are not proven hidden
 (write_targets).
+
+With --keep each finished cell goes to <file>, and a start again with the same
+<key> goes on from there. A cell's row depends on nothing but the level and
+the settings (make_row has its own random numbers), so the table is the same
+whether the work was stopped or not. The key stands for all of that: the
+caller makes it (level_sight.py run_tool).
+
+With --refine what is neither seen nor proven is tried again with smaller
+parts (refine_cell), for so many minutes, the cells first where that costs a
+player the most: such batches x how much of the cell's floor people get to.
+Nothing else is taken out of a row, so the table is right whenever the time is
+up. It ends sooner on SIGTERM or SIGINT, after the cells it is at, and with
+--least when the last LAST_CELLS cells gained less than that on average
+(triangles and 11 for each batch: not_proven_cost). With --from it begins with
+a table that was made from the same level and cells: what that one hides stays
+hidden, and no cell of it is proven anew. The kept cells have only what this
+tool proved or saw, not what came from that table (TAKEN). The rows are joined
+again, so a cell that shares one can draw more than before, up to MORE of its
+cost (join_rows).
 */
 
 #include <float.h>
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define COVER .06
 #define SLACK .07f
@@ -51,7 +73,20 @@ no table but, by cell, the bits of those that are not proven hidden
 #define RAYS 64
 #define EYES 2048
 /* the smallest part of a cell and of a triangle */
+#ifndef SMALLEST
 #define SMALLEST .25f
+#endif
+/* how often a refined cell halves that, at most (as long as it gains) */
+#define FINEST 3
+/* the chance looks before a refined proof */
+#define PROBES 300
+/* ... and its steps: twice this the first time, twice as many each time after */
+#define REFINE_STEPS 10000L
+#define LAST_CELLS 20
+/* so many times what a cell cost in the table of --from it costs at most when
+the rows are joined again, as long as that leaves few enough rows. Without this one place of Damnation in 400 went
+from 19 to 37 ms, and the mean gained only 4 % more */
+#define MORE 1.2
 /* the exact box test (solid_box) for parts up to this half size */
 #define EXACT_SIZE .51f
 /* steps of the proof for a group of batches, a batch's first try, and its
@@ -64,6 +99,14 @@ jump with a camera behind) */
 #define FLOOR_STEP .5f
 #define AIR_LOW .25f
 #define AIR_HIGH 2.6f
+/* of this air where the eye is when it stands, and from crouched (0.35) to the
+top of a jump (0.62 + 0.69, by the biped's jump velocity and the gravity): what
+a cell without these costs is hardly ever drawn (cell_use). A ladder, a lift, a
+teleporter's exit or a push can take an eye higher: the row there is a safe one
+too, it only hides less */
+#define EYE .62f
+#define EYE_LOW .3f
+#define EYE_HIGH 1.4f
 #define CLIMB 1.f
 
 enum
@@ -78,7 +121,9 @@ enum
 {
 	HIDDEN,
 	SEEN,
-	NOT_PROVEN
+	NOT_PROVEN,
+	/* hidden only because the table of --from says so */
+	TAKEN
 };
 
 /* the input (tools/n64/level_sight.py write_input) */
@@ -506,6 +551,46 @@ static size_t voxel_index(
 	return ((size_t)x * voxel_count[1] + y) * voxel_count[2] + z;
 }
 
+/* in a line: each place's smallest, over all places j, of the larger of
+in[j] and the way to j. Forward, then back: from a place to the next it grows
+by one at most, and it stays where a place with such a value lies near
+enough. last: by value, the last place with it */
+static void spread_line(
+	uint8_t *line,
+	uint8_t *in,
+	size_t step,
+	int count)
+{
+	for (int k = 0; k < count; k++)
+		in[k] = line[step * k] < 250 ? line[step * k] : 250;
+	for (int back = 0; back < 2; back++)
+	{
+		int last[252], best = 250, near = -1000;
+
+		for (int v = 0; v < 252; v++)
+			last[v] = -1000;
+		for (int k = 0; k < count; k++)
+		{
+			int at = back ? count - 1 - k : k, value = in[at];
+
+			/* (near: the last place whose value is best or less) */
+			if (best < 250 && k - near > best)
+			{
+				best++;
+				near = last[best] > near ? last[best] : near;
+			}
+			if (value <= best)
+			{
+				best = value;
+				near = k;
+			}
+			last[value] = k;
+			if (!back || best < line[step * at])
+				line[step * at] = best;
+		}
+	}
+}
+
 /* 0 at a set, 255 elsewhere -> the distance to it, 250 at most */
 static void spread_distance(
 	uint8_t *field)
@@ -514,36 +599,13 @@ static void spread_distance(
 
 	for (int axis = 2; axis >= 0; axis--)
 	{
-		int count = voxel_count[axis], a = (axis + 1) % 3, b = (axis + 2) % 3;
-		uint8_t *in = allocate(count), *out = allocate(count);
+		int a = (axis + 1) % 3, b = (axis + 2) % 3;
+		uint8_t *in = allocate(voxel_count[axis]);
 
 		for (int i = 0; i < voxel_count[a]; i++)
-		{
 			for (int j = 0; j < voxel_count[b]; j++)
-			{
-				uint8_t *line = field + step[a] * i + step[b] * j;
-
-				for (int k = 0; k < count; k++)
-					in[k] = line[step[axis] * k];
-				for (int k = 0; k < count; k++)
-				{
-					int best = in[k] < 250 || axis != 2 ? in[k] : 250;
-
-					for (int q = 1; q < best; q++)
-					{
-						if (k - q >= 0)
-							best = in[k - q] > q ? (in[k - q] < best ? in[k - q] : best) : q < best ? q : best;
-						if (k + q < count)
-							best = in[k + q] > q ? (in[k + q] < best ? in[k + q] : best) : q < best ? q : best;
-					}
-					out[k] = best;
-				}
-				for (int k = 0; k < count; k++)
-					line[step[axis] * k] = out[k];
-			}
-		}
+				spread_line(field + step[a] * i + step[b] * j, in, step[axis], voxel_count[axis]);
 		free(in);
-		free(out);
 	}
 }
 
@@ -1461,7 +1523,12 @@ static int behind(
 }
 
 /* a part of the batches' tree, or a piece of one triangle, proven hidden from
-a cell's part; both are halved, *steps times at most */
+a cell's part; both are halved, *steps times at most. With probing it goes on
+with one of the halves alone, by chance: a 0 then is a 0 of the whole too, found
+long before the whole search comes to it */
+static _Thread_local float smallest = SMALLEST;
+static _Thread_local struct random *probing;
+
 static int prove(
 	const float *centre,
 	const float *half,
@@ -1504,9 +1571,9 @@ static int prove(
 	if (solid_blocks(centre, half, to, to_half, fmaxf(cell_size, part_size) <= EXACT_SIZE) ||
 		plane_covers(centre, half, to, to_half))
 		return 1;
-	if (cell_size <= SMALLEST && part_size <= SMALLEST)
+	if (cell_size <= smallest && part_size <= smallest)
 		return 0;
-	if ((cell_size > part_size && cell_size > SMALLEST) || part_size <= SMALLEST)
+	if ((cell_size > part_size && cell_size > smallest) || part_size <= smallest)
 	{
 		float c[3] = {centre[0], centre[1], centre[2]}, h[3] = {half[0], half[1], half[2]};
 		int axis = 0;
@@ -1515,12 +1582,19 @@ static int prove(
 			if (half[k] > half[axis])
 				axis = k;
 		h[axis] *= .5f;
+		if (probing)
+		{
+			c[axis] = centre[axis] + (random_bits(probing) >> 20 & 1 ? h[axis] : -h[axis]);
+			return prove(c, h, part_index, whole, back, steps);
+		}
 		c[axis] = centre[axis] + h[axis];
 		if (!prove(c, h, part_index, whole, back, steps))
 			return 0;
 		c[axis] = centre[axis] - h[axis];
 		return prove(c, h, part_index, whole, back, steps);
 	}
+	if (!triangle && probing)
+		return prove(centre, half, random_bits(probing) >> 20 & 1 ? part->a : part->b, NULL, 0, steps);
 	if (!triangle)
 		return prove(centre, half, part->a, NULL, 0, steps) && prove(centre, half, part->b, NULL, 0, steps);
 	{
@@ -1551,6 +1625,8 @@ static int prove(
 		memcpy(b, triangle, sizeof(b));
 		memcpy(a + next * 3, middle, sizeof(middle));
 		memcpy(b + edge * 3, middle, sizeof(middle));
+		if (probing)
+			return prove(centre, half, 0, random_bits(probing) >> 20 & 1 ? a : b, back, steps);
 		return prove(centre, half, 0, a, back, steps) && prove(centre, half, 0, b, back, steps);
 	}
 }
@@ -1561,6 +1637,8 @@ static float cell_origin[3], cell_size[3];
 static int cell_count[3];
 /* by cell: the floors that people get to with this cell's air above them */
 static int32_t *cell_floors;
+/* how much of the time people look from it: by the floors under it */
+static double *cell_use;
 static uint8_t *cell_rows, *cell_open;
 static int *cell_list, cells_listed, next_cell;
 static uint64_t seed = 1;
@@ -1702,6 +1780,7 @@ static void find_reached(
 		}
 	}
 	cell_floors = allocate(total * sizeof(*cell_floors));
+	cell_use = allocate(total * sizeof(*cell_use));
 	for (int k = 0; k < floors.count; k++)
 	{
 		int x = (floors.column[k] / floors.depth) / (int)(cell_size[0] / FLOOR_STEP);
@@ -1712,7 +1791,13 @@ static void find_reached(
 		if (!reached[k])
 			continue;
 		for (int z = low < 0 ? 0 : low; z <= high && z < cell_count[2]; z++)
-			cell_floors[(x * cell_count[1] + y) * cell_count[2] + z]++;
+		{
+			int cell = (x * cell_count[1] + y) * cell_count[2] + z;
+			float under = cell_origin[2] + z * cell_size[2] - floors.height[k], over = under + cell_size[2];
+
+			cell_floors[cell]++;
+			cell_use[cell] += under <= EYE && over > EYE ? 1. : under < EYE_HIGH && over > EYE_LOW ? .1 : .01;
+		}
 	}
 	cell_list = allocate(total * sizeof(int));
 	for (int i = 0; i < total; i++)
@@ -1828,18 +1913,19 @@ static void prove_batches(
 	prove_batches(centre, half, part->b, row, random, eyes, eye_count, 0);
 }
 
-static void make_row(
-	int cell)
+/* a cell's middle, half its size and up to EYES places of its open air; how
+many */
+static int cell_eyes(
+	int cell,
+	struct random *random,
+	float *centre,
+	float *half,
+	double (*eyes)[3])
 {
 	int at[3] = {cell / (cell_count[1] * cell_count[2]), cell / cell_count[2] % cell_count[1], cell % cell_count[2]};
-	struct random random = {seed * 1000003 + cell * 7919ULL + 1};
-	uint8_t *row = cell_rows + (size_t)cell * batch_count;
-	double (*eyes)[3] = allocate(EYES * sizeof(*eyes));
-	float low[3], centre[3], half[3];
+	float low[3];
 	int eye_count = 0;
 
-	for (int i = 0; i < 4; i++)
-		random_bits(&random);
 	for (int k = 0; k < 3; k++)
 	{
 		low[k] = cell_origin[k] + at[k] * cell_size[k];
@@ -1853,10 +1939,25 @@ static void make_row(
 		float point[3];
 
 		for (int k = 0; k < 3; k++)
-			point[k] = eye[k] = low[k] + random_unit(&random) * cell_size[k];
+			point[k] = eye[k] = low[k] + random_unit(random) * cell_size[k];
 		if (!in_solid(point))
 			memcpy(eyes[eye_count++], eye, sizeof(eye));
 	}
+	return eye_count;
+}
+
+static void make_row(
+	int cell)
+{
+	struct random random = {seed * 1000003 + cell * 7919ULL + 1};
+	uint8_t *row = cell_rows + (size_t)cell * batch_count;
+	double (*eyes)[3] = allocate(EYES * sizeof(*eyes));
+	float centre[3], half[3];
+	int eye_count;
+
+	for (int i = 0; i < 4; i++)
+		random_bits(&random);
+	eye_count = cell_eyes(cell, &random, centre, half, eyes);
 	if (eye_count)
 	{
 		cell_open[cell] = 1;
@@ -1875,24 +1976,408 @@ static void make_row(
 	free(eyes);
 }
 
+/* ---------- the finished cells in a file: a line with the key, then for each
+its number, whether it is open + 2 x cell_refined, its row and a
+sum of these. What a stop cut off, and all after it, is written anew. A cell's
+last record counts; those refined only with --refine */
+
+#define COUNT_SECONDS 30
+
+static FILE *keep;
+static uint8_t *cell_done;
+static int cells_done;
+/* --refine: how often each cell went through refine_cell, and what the next
+time is worth (-1: not known yet) */
+static uint8_t *cell_refined;
+static double *cell_worth, refine_seconds = -1;
+/* --from: what each cell may cost once the rows are joined */
+static double *cell_most;
+static time_t count_said;
+
+static uint32_t record_sum(
+	const uint8_t *record)
+{
+	uint32_t sum = 2166136261u;
+
+	for (int i = 0; i < 5 + batch_count; i++)
+		sum = (sum ^ record[i]) * 16777619u;
+	return sum;
+}
+
+static void open_keep(
+	const char *path,
+	const char *key,
+	size_t total)
+{
+	size_t size = 4 + 1 + batch_count + 4, length = strlen(key) + 1;
+	uint8_t *record = allocate(size > length ? size : length);
+	long good = length;
+
+	keep = fopen(path, "r+b");
+	if (keep && fread(record, 1, length, keep) == length && !memcmp(record, key, length - 1) && record[length - 1] == '\n')
+	{
+		while (fread(record, 1, size, keep) == size)
+		{
+			int32_t cell;
+			uint32_t sum;
+
+			memcpy(&cell, record, 4);
+			memcpy(&sum, record + 5 + batch_count, 4);
+			if (sum != record_sum(record) || cell < 0 || (size_t)cell >= total)
+				break;
+			good += size;
+			if (record[4] > 1 && refine_seconds < 0)
+				continue;
+			/* (what an earlier run took from its table is not proven: this
+			run's may be another one, made because that one was wrong) */
+			for (int b = 0; b < batch_count; b++)
+				if (record[5 + b] == TAKEN)
+					record[5 + b] = NOT_PROVEN;
+			cells_done += !cell_done[cell];
+			cell_done[cell] = 1;
+			cell_open[cell] = record[4] & 1;
+			cell_refined[cell] = record[4] >> 1;
+			memcpy(cell_rows + (size_t)cell * batch_count, record + 5, batch_count);
+		}
+		fprintf(stderr, "sight_table: goes on from %d of %d cells\n", cells_done, cells_listed);
+	}
+	else
+	{
+		if (keep)
+			fclose(keep);
+		keep = fopen(path, "wb");
+		if (keep)
+			fprintf(keep, "%s\n", key);
+	}
+	if (!keep || fflush(keep) || fseek(keep, good, SEEK_SET))
+	{
+		perror(path);
+		exit(1);
+	}
+	free(record);
+}
+
+/* (under next_lock) */
+static void keep_cell(
+	int cell)
+{
+	if (keep)
+	{
+		size_t size = 4 + 1 + batch_count + 4;
+		uint8_t *record = allocate(size);
+		int32_t number = cell;
+		uint32_t sum;
+
+		memcpy(record, &number, 4);
+		record[4] = cell_open[cell] | cell_refined[cell] << 1;
+		memcpy(record + 5, cell_rows + (size_t)cell * batch_count, batch_count);
+		sum = record_sum(record);
+		memcpy(record + 5 + batch_count, &sum, 4);
+		if (fwrite(record, 1, size, keep) != size || fflush(keep))
+		{
+			perror("sight_table: no more cells are kept");
+			fclose(keep);
+			keep = NULL;
+		}
+		free(record);
+	}
+}
+
+/* (under next_lock) */
+static void finish_cell(
+	int cell)
+{
+	time_t now = time(NULL);
+
+	keep_cell(cell);
+	cells_done++;
+	if (now - count_said >= COUNT_SECONDS)
+	{
+		fprintf(stderr, "sight_table: %d of %d cells\n", cells_done, cells_listed);
+		count_said = now;
+	}
+}
+
 static void *make_rows(
 	void *unused)
 {
+	int cell = -1;
+
 	for (;;)
 	{
-		int next;
-
 		pthread_mutex_lock(&next_lock);
-		next = next_cell++;
+		if (cell >= 0)
+			finish_cell(cell);
+		while (next_cell < cells_listed && cell_done[cell_list[next_cell]])
+			next_cell++;
+		cell = next_cell < cells_listed ? cell_list[next_cell++] : -1;
 		pthread_mutex_unlock(&next_lock);
-		if (next >= cells_listed)
+		if (cell < 0)
 			return unused;
-		make_row(cell_list[next]);
+		make_row(cell);
 	}
 }
 
 /* ---------- the file: at most so many rows, the most alike ones joined
 (a joined row draws what either did) */
+
+/* ---------- --from and --refine */
+
+static uint32_t get_bits(
+	const uint8_t *from,
+	int bytes)
+{
+	uint32_t value = 0;
+
+	while (bytes--)
+		value = value << 8 | *from++;
+	return value;
+}
+
+/* the rows of a table that write_table made from the same level and grid: what
+it draws is not proven */
+static void read_table(
+	const char *path)
+{
+	int total = cell_count[0] * cell_count[1] * cell_count[2], row_bytes = (batch_count + 7) / 8, rows, taken = 0;
+	FILE *file = fopen(path, "rb");
+	uint8_t head[48], *data;
+	size_t size;
+
+	if (!file || fread(head, 1, sizeof(head), file) != sizeof(head))
+	{
+		fprintf(stderr, "sight_table: %s: no table\n", path);
+		exit(1);
+	}
+	rows = get_bits(head + 42, 2);
+	size = total + (size_t)rows * row_bytes;
+	data = allocate(size);
+	if (memcmp(head, "H64V", 4) || get_bits(head + 6, 2) != (uint32_t)batch_count || get_bits(head + 8, 4) != level_check ||
+		get_bits(head + 44, 2) != (uint32_t)row_bytes)
+	{
+		fprintf(stderr, "sight_table: %s: made from another level\n", path);
+		exit(1);
+	}
+	for (int k = 0; k < 3; k++)
+	{
+		uint32_t origin, per_unit;
+		float own = 1 / cell_size[k];
+
+		memcpy(&origin, &cell_origin[k], 4);
+		memcpy(&per_unit, &own, 4);
+		if (get_bits(head + 12 + k * 4, 4) != origin || get_bits(head + 24 + k * 4, 4) != per_unit ||
+			get_bits(head + 36 + k * 2, 2) != (uint32_t)cell_count[k])
+		{
+			fprintf(stderr, "sight_table: %s: made with other cells\n", path);
+			exit(1);
+		}
+	}
+	if (fread(data, 1, size, file) != size)
+	{
+		fprintf(stderr, "sight_table: %s: cut off\n", path);
+		exit(1);
+	}
+	fclose(file);
+	for (int i = 0; i < cells_listed; i++)
+	{
+		int cell = cell_list[i], row = data[cell] - 1;
+
+		if (row < 0 || row >= rows)
+			continue;
+		/* (a kept cell has what was proven and what a ray saw; one that was
+		kept as without open air has nothing) */
+		for (int b = 0; b < batch_count; b++)
+		{
+			uint8_t *state = &cell_rows[(size_t)cell * batch_count + b];
+
+			if (!cell_open[cell])
+				*state = NOT_PROVEN;
+			if (*state == NOT_PROVEN && !(data[total + (size_t)row * row_bytes + (b >> 3)] & 0x80 >> (b & 7)))
+				*state = TAKEN;
+		}
+		cell_most[cell] = 0;
+		for (int b = 0; b < batch_count; b++)
+			if (data[total + (size_t)row * row_bytes + (b >> 3)] & 0x80 >> (b & 7))
+				cell_most[cell] += (batch_size[b] + 11) * MORE;
+		cells_done += !cell_done[cell];
+		cell_open[cell] = cell_done[cell] = 1;
+		taken++;
+	}
+	free(data);
+	fprintf(stderr, "sight_table: %d of %d cells from %s\n", taken, cells_listed, path);
+}
+
+/* what the batches that are not proven cost in a cell: about their triangles,
+and 11 for each batch (join_rows' measure) */
+static double not_proven_cost(
+	int cell)
+{
+	const uint8_t *row = cell_rows + (size_t)cell * batch_count;
+	double cost = 0;
+
+	for (int b = 0; b < batch_count; b++)
+		if (row[b] == NOT_PROVEN && !batch_follows[b])
+			cost += batch_size[b] + 11;
+	return cost;
+}
+
+/* prove, but with PROBES looks first at what stops it most of the time */
+static int prove_refined(
+	const float *centre,
+	const float *half,
+	int part_index,
+	struct random *random,
+	long steps)
+{
+	int found = 1;
+
+	probing = random;
+	for (int i = 0; i < PROBES && found; i++)
+	{
+		long few = steps;
+
+		found = prove(centre, half, part_index, NULL, 0, &few);
+	}
+	probing = NULL;
+	return found && prove(centre, half, part_index, NULL, 0, &steps);
+}
+
+/* a cell's batches that are not proven once more: the first time those that
+rays find are seen (--from says only what is hidden); then the others are
+proven again, each time with parts of half the size. The cost of those that it
+hides (not_proven_cost's) */
+static double refine_cell(
+	int cell)
+{
+	struct random random = {seed * 1000003 + cell * 7919ULL + 1 + (cell_refined[cell] + 1) * 104729ULL};
+	uint8_t *row = cell_rows + (size_t)cell * batch_count;
+	double (*eyes)[3] = allocate(EYES * sizeof(*eyes));
+	float centre[3], half[3];
+	double hidden = 0;
+	int eye_count;
+
+	for (int i = 0; i < 4; i++)
+		random_bits(&random);
+	eye_count = cell_eyes(cell, &random, centre, half, eyes);
+	smallest = SMALLEST / (1 << cell_refined[cell]);
+	for (int b = 0; b < batch_count && eye_count; b++)
+	{
+		if (row[b] != NOT_PROVEN || batch_follows[b])
+			continue;
+		if (cell_refined[cell] && prove_refined(centre, half, batch_part[b], &random, REFINE_STEPS << cell_refined[cell]))
+		{
+			row[b] = HIDDEN;
+			hidden += batch_size[b] + 11;
+		}
+		for (int i = 0; i < RAYS && row[b] == NOT_PROVEN; i++)
+			if (ray_sees(&random, eyes[random_bits(&random) % eye_count], b))
+				row[b] = SEEN;
+	}
+	for (int b = 1; b < batch_count; b++)
+		if (batch_follows[b] == 1)
+			row[b] = row[b - 1];
+	smallest = SMALLEST;
+	cell_refined[cell]++;
+	free(eyes);
+	return hidden;
+}
+
+static time_t refine_end;
+static int refined_cells, look_cell;
+static double refined_cost, least_cost, last_costs[LAST_CELLS];
+static long refinings;
+static volatile sig_atomic_t stopped;
+
+static void stop(
+	int unused)
+{
+	(void)unused;
+	stopped = 1;
+}
+
+/* the first time of the cells that had none */
+static void *look_rows(
+	void *unused)
+{
+	for (;;)
+	{
+		int cell = -1;
+
+		pthread_mutex_lock(&next_lock);
+		if (look_cell < cells_listed && !stopped)
+			cell = cell_list[look_cell++];
+		pthread_mutex_unlock(&next_lock);
+		if (cell < 0)
+			return unused;
+		if (!cell_open[cell] || cell_refined[cell])
+			continue;
+		refine_cell(cell);
+		pthread_mutex_lock(&next_lock);
+		keep_cell(cell);
+		pthread_mutex_unlock(&next_lock);
+	}
+}
+
+/* then always the cell that is worth the most, till the time is up; none is
+worth anything after a time without a gain */
+static void *refine_rows(
+	void *unused)
+{
+	/* (what a cell gained in an earlier run is not kept: about so much of
+	what is not proven comes with each time) */
+	static const double again[4] = {1, .3, .05, .02};
+
+	for (;;)
+	{
+		int cell = -1;
+		double gain;
+
+		pthread_mutex_lock(&next_lock);
+		if (time(NULL) < refine_end && !stopped)
+		{
+			for (int i = 0; i < cells_listed; i++)
+			{
+				int other = cell_list[i];
+
+				if (cell_worth[other] < 0)
+					cell_worth[other] = cell_open[other] ? not_proven_cost(other) * cell_use[other] * again[cell_refined[other] < 3 ? cell_refined[other] : 3] : 0;
+				if (cell_worth[other] > 0 && (cell < 0 || cell_worth[other] > cell_worth[cell]))
+					cell = other;
+			}
+		}
+		if (cell >= 0)
+			cell_worth[cell] = 0;
+		pthread_mutex_unlock(&next_lock);
+		if (cell < 0)
+			return unused;
+		gain = refine_cell(cell);
+		pthread_mutex_lock(&next_lock);
+		refined_cells += cell_refined[cell] == 2;
+		refined_cost += gain;
+		last_costs[refinings++ % LAST_CELLS] = gain;
+		if (refinings >= LAST_CELLS)
+		{
+			double last = 0;
+
+			for (int i = 0; i < LAST_CELLS; i++)
+				last += last_costs[i];
+			if (last < least_cost * LAST_CELLS)
+				stopped = 1;
+		}
+		keep_cell(cell);
+		/* (as much again, at most: what the smaller parts gave this time) */
+		if (cell_refined[cell] <= FINEST)
+			cell_worth[cell] = fmin(gain, not_proven_cost(cell)) * cell_use[cell];
+		if (time(NULL) - count_said >= COUNT_SECONDS)
+		{
+			fprintf(stderr, "sight_table: %d cells refined, cost hidden %.0f\n", refined_cells, refined_cost);
+			count_said = time(NULL);
+		}
+		pthread_mutex_unlock(&next_lock);
+	}
+}
+
+/* ---------- the rows joined */
 
 static int row_width;
 
@@ -1903,15 +2388,17 @@ static int by_row(
 	return memcmp(*(uint8_t *const *)a, *(uint8_t *const *)b, row_width);
 }
 
-/* the triangles that joining two rows adds, by how much each row is used */
+/* the triangles that joining two rows adds, by how much each row is used; no
+end of them if the joined row costs more than most */
 static double joining_cost(
 	const uint8_t *a,
 	const uint8_t *b,
 	double weight_a,
 	double weight_b,
+	double most,
 	const double *batch_cost)
 {
-	double added_a = 0, added_b = 0;
+	double added_a = 0, added_b = 0, both = 0;
 
 	for (int i = 0; i < batch_count; i++)
 	{
@@ -1919,8 +2406,10 @@ static double joining_cost(
 			added_a += batch_cost[i];
 		else if (a[i] && !b[i])
 			added_b += batch_cost[i];
+		else if (a[i])
+			both += batch_cost[i];
 	}
-	return weight_a * added_a + weight_b * added_b;
+	return both + added_a + added_b > most ? INFINITY : weight_a * added_a + weight_b * added_b;
 }
 
 /* sorts out equal rows, joins the rest down to limit; row_of: each listed
@@ -1932,7 +2421,9 @@ static int join_rows(
 {
 	uint8_t **sorted = allocate(cells_listed * sizeof(*sorted));
 	double *weight = allocate(cells_listed * sizeof(double)), *cost, *batch_cost = allocate(batch_count * sizeof(double));
-	int *joined = allocate(cells_listed * sizeof(int)), count = 0, alive, kept = 0;
+	double *most = allocate(cells_listed * sizeof(double)), *own = allocate(cells_listed * sizeof(double));
+	int *joined = allocate(cells_listed * sizeof(int)), count = 0, alive, kept = 0, passed = 0;
+	double worst = 0;
 
 	for (int b = 0; b < batch_count; b++)
 		batch_cost[b] = batch_size[b] + 11;
@@ -1942,6 +2433,8 @@ static int join_rows(
 	for (int i = 0; i < cells_listed; i++)
 		if (!count || memcmp(sorted[count - 1], sorted[i], batch_count))
 			sorted[count++] = sorted[i];
+	for (int i = 0; i < count; i++)
+		most[i] = INFINITY;
 	for (int i = 0; i < cells_listed; i++)
 	{
 		int low = 0, high = count - 1;
@@ -1956,7 +2449,8 @@ static int join_rows(
 				high = middle;
 		}
 		row_of[i] = low;
-		weight[low] += cell_floors[cell_list[i]] + .5;
+		weight[low] += cell_use[cell_list[i]];
+		most[low] = own[low] = fmin(most[low], cell_most[cell_list[i]]);
 	}
 	/* (copies: the cells' own rows stay) */
 	for (int i = 0; i < count; i++)
@@ -1971,7 +2465,7 @@ static int join_rows(
 	for (int i = 0; i < count; i++)
 		for (int j = 0; j < count; j++)
 			cost[(size_t)i * count + j] = i == j ? INFINITY :
-				joining_cost(sorted[i], sorted[j], weight[i], weight[j], batch_cost);
+				joining_cost(sorted[i], sorted[j], weight[i], weight[j], fmin(most[i], most[j]), batch_cost);
 	for (alive = count; alive > limit; alive--)
 	{
 		size_t best = 0;
@@ -1982,9 +2476,37 @@ static int join_rows(
 				best = i;
 		a = best / count;
 		b = best % count;
+		if (isinf(cost[best]))
+		{
+			/* (each two cost too much, and the rows' number counts more: one
+			pair by weight alone, and the limit stays for the others) */
+			double least = INFINITY, both = 0;
+
+			for (int i = 0; i < count; i++)
+				for (int j = i + 1; j < count; j++)
+				{
+					double added = joined[i] == i && joined[j] == j ?
+						joining_cost(sorted[i], sorted[j], weight[i], weight[j], INFINITY, batch_cost) : INFINITY;
+
+					if (added < least)
+					{
+						least = added;
+						a = i;
+						b = j;
+					}
+				}
+			for (int i = 0; i < batch_count; i++)
+				if (sorted[a][i] || sorted[b][i])
+					both += batch_cost[i];
+			worst = fmax(worst, both / fmin(own[a], own[b]) * MORE);
+			most[a] = most[b] = both;
+			passed++;
+		}
 		for (int i = 0; i < batch_count; i++)
 			sorted[a][i] |= sorted[b][i];
 		weight[a] += weight[b];
+		most[a] = fmin(most[a], most[b]);
+		own[a] = fmin(own[a], own[b]);
 		for (int i = 0; i < count; i++)
 		{
 			if (joined[i] == b)
@@ -1994,7 +2516,7 @@ static int join_rows(
 		for (int i = 0; i < count; i++)
 			if (i != a && joined[i] == i)
 				cost[(size_t)a * count + i] = cost[(size_t)i * count + a] =
-					joining_cost(sorted[a], sorted[i], weight[a], weight[i], batch_cost);
+					joining_cost(sorted[a], sorted[i], weight[a], weight[i], fmin(most[a], most[i]), batch_cost);
 	}
 	for (int i = 0; i < count; i++)
 	{
@@ -2009,8 +2531,12 @@ static int join_rows(
 	}
 	for (int c = 0; c < cells_listed; c++)
 		row_of[c] = -1 - row_of[c];
+	if (passed)
+		fprintf(stderr, "sight_table: too few rows: %d joined that cost more than %.1f times what they did, up to %.2f\n", passed, MORE, worst);
 	free(cost);
 	free(weight);
+	free(most);
+	free(own);
 	free(joined);
 	free(sorted);
 	free(batch_cost);
@@ -2055,7 +2581,7 @@ static void write_table(
 	{
 		list[i] = cell_rows + (size_t)cell_list[i] * batch_count;
 		for (int b = 0; b < batch_count; b++)
-			list[i][b] = list[i][b] != HIDDEN;
+			list[i][b] = list[i][b] != HIDDEN && list[i][b] != TAKEN;
 	}
 	rows = join_rows(list, row_of, limit);
 	for (int i = 0; i < count; i++)
@@ -2187,12 +2713,36 @@ int main(
 {
 	pthread_t threads[16];
 	int limit, thread_count;
+	const char *keep_path = NULL, *key = NULL, *from_path = NULL;
 	size_t total;
 
+	for (int taken; argument_count > 3 && !strncmp(arguments[1], "--", 2); argument_count -= taken, arguments += taken)
+	{
+		taken = 2;
+		if (!strcmp(arguments[1], "--keep"))
+		{
+			keep_path = arguments[2];
+			key = arguments[3];
+			taken = 3;
+		}
+		else if (!strcmp(arguments[1], "--from"))
+			from_path = arguments[2];
+		else if (!strcmp(arguments[1], "--refine"))
+			refine_seconds = fmax(atof(arguments[2]), 0) * 60;
+		else if (!strcmp(arguments[1], "--least"))
+			least_cost = atof(arguments[2]);
+		else
+			argument_count = 0;
+	}
 	if (argument_count < 7)
 	{
-		fprintf(stderr, "usage: sight_table <in> <out> <cell xy> <cell z> <rows> <threads> [seed [targets]]\n");
+		fprintf(stderr, "usage: sight_table [--keep <file> <key>] [--from <table>] [--refine <minutes>] [--least <cost>] <in> <out> <cell xy> <cell z> <rows> <threads> [seed [targets]]\n");
 		return 2;
+	}
+	if (refine_seconds >= 0)
+	{
+		signal(SIGTERM, stop);
+		signal(SIGINT, stop);
 	}
 	cell_size[0] = cell_size[1] = atof(arguments[3]);
 	cell_size[2] = atof(arguments[4]);
@@ -2217,10 +2767,39 @@ int main(
 	total = (size_t)cell_count[0] * cell_count[1] * cell_count[2];
 	cell_rows = allocate(total * batch_count);
 	cell_open = allocate(total);
+	cell_done = allocate(total);
+	cell_refined = allocate(total);
+	cell_worth = allocate(total * sizeof(double));
+	cell_most = allocate(total * sizeof(double));
+	for (size_t i = 0; i < total; i++)
+		cell_most[i] = INFINITY;
+	if (keep_path)
+		open_keep(keep_path, key, total);
+	count_said = time(NULL);
+	if (from_path)
+		read_table(from_path);
 	for (int i = 0; i < thread_count; i++)
 		pthread_create(&threads[i], NULL, make_rows, NULL);
 	for (int i = 0; i < thread_count; i++)
 		pthread_join(threads[i], NULL);
+	if (refine_seconds >= 0)
+	{
+		double left = 0;
+
+		for (int i = 0; i < cells_listed; i++)
+			cell_worth[cell_list[i]] = cell_refined[cell_list[i]] > FINEST ? 0 : -1;
+		for (int k = 0; k < 2; k++)
+		{
+			refine_end = time(NULL) + (time_t)refine_seconds;
+			for (int i = 0; i < thread_count; i++)
+				pthread_create(&threads[i], NULL, k ? refine_rows : look_rows, NULL);
+			for (int i = 0; i < thread_count; i++)
+				pthread_join(threads[i], NULL);
+		}
+		for (int i = 0; i < cells_listed; i++)
+			left += not_proven_cost(cell_list[i]);
+		printf("%d cells refined, cost hidden %.0f, not proven %.0f; ", refined_cells, refined_cost, left);
+	}
 	{
 		long hidden = 0, not_proven = 0, all = 0;
 
@@ -2233,7 +2812,7 @@ int main(
 				if (batch_follows[b] || !cell_open[cell_list[i]] || (b < first_target && first_target < batch_count))
 					continue;
 				all++;
-				hidden += state == HIDDEN;
+				hidden += state == HIDDEN || state == TAKEN;
 				not_proven += state == NOT_PROVEN;
 			}
 		}

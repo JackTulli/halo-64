@@ -3,7 +3,7 @@ that the game (load_level_sight, port/n64/src/n64_render.c) leaves out those
 that the level itself hides.
 
     python -m tools.n64.level_sight make <map file> <file tree> <tables>
-        [--rows N] [--low-rows N] [--threads N] [--fine]
+        [--rows N] [--low-rows N] [--threads N] [--fine] [--keep <folder>]
 
 makes <tables>/<map>.vis and <map>-low.vis for the converted levels
 <file tree>/levels/<map>.lvl and <map>-low.lvl. Needs a C compiler: the work
@@ -27,26 +27,64 @@ small rooms with doorways, where a cell reaches into the next room; on an open
 one it leaves out hardly more.
 
     python -m tools.n64.level_sight objects <map file> <file tree> <tables>
-        [--low] [--still] [--threads N]
+        [--low] [--still] [--threads N] [--keep <folder>]
 
 adds to the map's table what the level hides of the objects on it
 (object_hidden there): a bit for the box about each piece of its scenery and
 about each place where a weapon or other item lies until it is taken; and one
 for each GROUND x GROUND units of its ground with the air over it, for what
 moves (not with --still). The same tool proves them hidden, as if they were
-batches of the level that hide nothing themselves."""
+batches of the level that hide nothing themselves.
+
+    python -m tools.n64.level_sight refine <map file> <file tree> <tables> <minutes>
+        [--least <cost>] [--rows N] [--low] [--threads N] [--keep <folder>]
+
+makes the map's table hide more, for so many minutes: what a cell draws though
+no ray sees it is tried again with smaller parts, the cells first where that
+costs a player the most. The objects' part stays as it is. A cell that hides
+more needs a row of its own; when there are more than --rows, the most alike
+are joined again, those first where people's eyes hardly get, and such a cell
+can draw more than before: up to a fifth more than in the table that the run
+began with, as long as that leaves few enough rows (the tool says so if not).
+It writes over its table: keep a copy of `make`'s one, and go on another time
+from that with the same --keep, else a fifth can come to each fifth. It ends
+sooner when the last 20 cells gained less than <cost> on average (300: a batch
+costs its triangles and 11), or on Ctrl-C. With --keep the next run goes on
+from there: only what this tool proved is kept, not what the table had.
+
+    python -m tools.n64.level_sight carry <old file tree> <file tree> <tables> <new tables>
+
+takes the tables of the old tree's levels over to the levels of the new one, in
+seconds, where a converter only cut a level's triangles into other batches: a
+new batch is left out of a cell if each of its triangles is hidden there. Two
+rules say which are: a batch that is unchanged as a whole keeps its own bits;
+for any other, a triangle that several old batches have (an overlay's, a twin)
+is hidden only where all of these are. No proof is made, so a level whose
+triangles moved, or hide what they did not or the other way about, needs `make`
+again, and says so. The objects' part goes with the rows: the level hides them,
+and that is the same.
+
+A large open level takes hours. With --keep each finished cell goes to a file
+in <folder> (a few MB a level at most), and the same command goes on from there
+after a stop, with `make` and `objects` to the same table byte for byte. Cells
+of another level, tool or setting are not taken. The files stay until somebody
+removes the folder. With or without it, while it proves the cells, the tool
+says how many are done, at most every 30 seconds."""
 
 import argparse
+import hashlib
 import itertools
 import math
 import os
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
 from pathlib import Path
 
-from .level import MATERIAL_FALLS, MATERIAL_OVERLAY, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_WATER, is_mist
+from .level import (MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_FALLS, MATERIAL_OVERLAY, MATERIAL_TRANSPARENT,
+                    MATERIAL_TWO_SIDED, MATERIAL_WATER, is_mist)
 
 # the cells (world units: sideways, up)
 CELL = (8, 2)
@@ -73,6 +111,11 @@ PALETTE_ENTRY = 48
 MOST_PIECES = 252
 MODEL_SCALE = 1024
 SKY = -1
+# what the proof reads of a material's flags: what is no cover (sight_table.c
+# FLAGS_NOT_COVER), and what has no back
+NOT_COVER = (MATERIAL_ALPHA_TEST | MATERIAL_TRANSPARENT | MATERIAL_OVERLAY | MATERIAL_WATER | MATERIAL_BLEND |
+             MATERIAL_FALLS)
+PROOF_FLAGS = NOT_COVER | MATERIAL_TWO_SIDED
 # a packed row is made from at most so many others, one from the next
 PACKED_STEPS = 8
 
@@ -205,15 +248,41 @@ def write_input(xmap, definitions, level, path):
     return SMALL_CELL if width < SMALL_LEVEL else CELL
 
 
+TOOL = Path(__file__).parent / "level_sight" / "sight_table.c"
+TOOL_FLAGS = ("-O3", "-ffp-contract=off")
+
+
 def build_tool(folder, *options):
-    source = Path(__file__).parent / "level_sight" / "sight_table.c"
-    made = Path(folder) / "sight_table"
-    subprocess.run([os.environ.get("CC", "cc"), "-O3", "-ffp-contract=off", *options, "-o", str(made), str(source),
-                    "-lm", "-lpthread"], check=True)
+    """the tool, made in the folder from a copy of its text; beside it, in
+    sight_table.key, what it was made from and with (run_tool): the text may
+    change while the tool works"""
+    compiler, made = os.environ.get("CC", "cc"), Path(folder) / "sight_table"
+    source, text = made.with_suffix(".c"), TOOL.read_bytes()
+    source.write_bytes(text)
+    subprocess.run([compiler, *TOOL_FLAGS, *options, "-o", str(made), str(source), "-lm", "-lpthread"], check=True)
+    version = subprocess.run([compiler, "--version"], check=True, capture_output=True).stdout
+    made.with_suffix(".key").write_bytes(repr((compiler, TOOL_FLAGS, options, version)).encode() + text)
     return made
 
 
-def make(map_path, filesystem, tables, rows=255, low_rows=255, threads=3, fine=False):
+def run_tool(program, source, made, cell, rows, threads, *more, keep=None, name=None, options=()):
+    """build_tool's program on the file source; with keep its finished cells go
+    to <keep>/<name>-<key>.cells, and it goes on from those that are there. The
+    key is all that a cell's row depends on, so not the rows' number nor the
+    threads' nor the options (--from, --refine); it is in the file's name so
+    that no two levels, tools or settings write into one file"""
+    command = [str(program), *map(str, options)]
+    if keep:
+        Path(keep).mkdir(parents=True, exist_ok=True)
+        key = hashlib.sha256(repr((*cell, *more)).encode())
+        for path in (Path(program).with_suffix(".key"), Path(source)):
+            key.update(hashlib.sha256(path.read_bytes()).digest())
+        key = key.hexdigest()
+        command += ["--keep", str(Path(keep) / f"{name}-{key[:16]}.cells"), key]
+    subprocess.run([*command, *map(str, (source, made, *cell, rows, threads, *more))], check=True)
+
+
+def make(map_path, filesystem, tables, rows=255, low_rows=255, threads=3, fine=False, keep=None):
     from .convert import open_map
     from .tagdefs import TagDefinitions
     xmap, definitions = open_map(map_path), TagDefinitions()
@@ -233,8 +302,7 @@ def make(map_path, filesystem, tables, rows=255, low_rows=255, threads=3, fine=F
             cell = FINE_CELL if fine else cell
             made = Path(work) / f"{name}.vis"
             print(f"{name}: ", end="", flush=True)
-            subprocess.run([str(program), str(Path(work) / "level"), str(made), str(cell[0]), str(cell[1]), str(limit),
-                            str(threads)], check=True)
+            run_tool(program, Path(work) / "level", made, cell, limit, threads, keep=keep, name=name)
             shutil.move(made, tables / made.name)
 
 
@@ -614,7 +682,21 @@ def table_end(table):
     return 48 + cells[0] * cells[1] * cells[2] + rows * row_bytes
 
 
-def add_objects(map_path, filesystem, tables, low=False, threads=3, still=False):
+def is_whole(table):
+    """whether nothing of a table's file is missing, its objects' part with it"""
+    if len(table) < 48 or len(table) < table_end(table):
+        return False
+    if struct.unpack_from(">H", table, 4)[0] != 2:
+        return True
+    first = (table_end(table) + 3) & ~3
+    if len(table) < first + 28:
+        return False
+    pieces, _, rows, row_bytes, *_, x, y = struct.unpack_from(">4H3f2B", table, first)
+    words = (math.prod(struct.unpack_from(">3H", table, 36)) + 31) // 32
+    return len(table) >= first + 28 + words * 6 + pieces * 12 + x * y * 6 + rows * row_bytes
+
+
+def add_objects(map_path, filesystem, tables, low=False, threads=3, still=False, keep=None):
     from .convert import open_map
     from .tagdefs import TagDefinitions
     xmap, definitions = open_map(map_path), TagDefinitions()
@@ -637,12 +719,123 @@ def add_objects(map_path, filesystem, tables, low=False, threads=3, still=False)
     with tempfile.TemporaryDirectory() as work:
         write_input(xmap, definitions, ObjectsLevel(data, targets), Path(work) / "level")
         print(f"{name}: ", end="", flush=True)
-        subprocess.run([str(build_tool(work)), str(Path(work) / "level"), str(Path(work) / "rows"), str(cell[0]), str(cell[1]),
-                        "1", str(threads), "1", str(len(targets))], check=True)
+        run_tool(build_tool(work), Path(work) / "level", Path(work) / "rows", cell, 1, threads, 1, len(targets), keep=keep,
+                 name=f"{name}-objects")
         part = objects_part((Path(work) / "rows").read_bytes(), table, boxes, origin, count, ground)
     table = table[:4] + struct.pack(">H", 2) + table[6:]
     path.write_bytes(table + bytes(-len(table) % 4) + part)
     print(f"{name}: {len(boxes)} pieces, {len(ground)} squares, {len(part)} bytes")
+
+
+def refine(map_path, filesystem, tables, minutes, low=False, threads=3, keep=None, least=300, rows=255):
+    from .convert import open_map
+    from .tagdefs import TagDefinitions
+    xmap, definitions = open_map(map_path), TagDefinitions()
+    name = f"{xmap.name}{'-low' if low else ''}"
+    path = Path(tables) / f"{name}.vis"
+    table, level = path.read_bytes(), Level((Path(filesystem) / "levels" / f"{name}.lvl").read_bytes())
+    if not fits(table, level):
+        raise ValueError(f"{name}: its sight table was made from another conversion")
+    end, objects = table_end(table), struct.unpack_from(">H", table, 4)[0] == 2
+    cell = tuple(round(1 / per_unit) for per_unit in struct.unpack_from(">2f", table, 28))
+    with tempfile.TemporaryDirectory() as work:
+        source, made, before = (Path(work) / file for file in ("level", "made", "before"))
+        before.write_bytes(table[:4] + struct.pack(">H", 1) + table[6:end])
+        write_input(xmap, definitions, level, source)
+        program = build_tool(work, *([f"-DVOXEL={FINE_VOXEL}f"] if cell == FINE_CELL else []))
+        print(f"{name}: ", end="", flush=True)
+        # (Ctrl-C is the tool's: it ends the cells it is at and writes the table)
+        interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            run_tool(program, source, made, cell, rows, threads, keep=keep, name=f"{name}-refined",
+                     options=("--from", before, "--refine", minutes, "--least", least))
+        finally:
+            signal.signal(signal.SIGINT, interrupt)
+        new = made.read_bytes()
+        if objects:
+            # (its rows are by the cell's number: they need no row of the table)
+            new = new[:4] + struct.pack(">H", 2) + new[6:]
+            new += bytes(-len(new) % 4) + table[(end + 3) & ~3:]
+        # (in one step: a stop here leaves the one or the other)
+        beside = path.with_suffix(".new")
+        beside.write_bytes(new)
+        os.replace(beside, path)
+
+
+def placed_triangles(level):
+    """by batch of a level the triangles as the proof sees them: ((the corners
+    in their order round, from the least), the flags that it reads)"""
+    for flags, _, faces in level.triangles():
+        corners = [[tuple(point) for point in face] for face in faces]
+        yield [(min((*face[k:], *face[:k]) for k in range(3)), flags & PROOF_FLAGS) for face in corners]
+
+
+def carried(table, old, new):
+    """(the table of a level for the same level cut into other batches, by new
+    batch the old ones that have its triangles). A cell's row says of an old
+    batch that no triangle of it is seen from there: so none of a new batch is
+    whose triangles all come from such ones. That holds as long as what hid them
+    is all there still: a cover that is gone, or that hides now what it did not,
+    refuses. A new batch without an old one's triangles, or with one more, is
+    drawn (None)"""
+    if not is_whole(table):
+        raise ValueError("its sight table is cut off")
+    if not fits(table, old):
+        raise ValueError("its sight table was made from another conversion")
+    owners, whole, there = {}, {}, set()
+    for batch, triangles in enumerate(placed_triangles(old)):
+        whole.setdefault(tuple(sorted(triangles)), set()).add(batch)
+        for triangle in triangles:
+            owners.setdefault(triangle, set()).add(batch)
+    sources = []
+    for triangles in placed_triangles(new):
+        there.update(triangles)
+        same = whole.get(tuple(sorted(triangles)))
+        known = [same] if same else [owners.get(triangle) for triangle in triangles]
+        sources.append(sorted(set().union(*known)) if all(known) else None)
+    changed = {corners for corners, _ in there ^ owners.keys()}
+    changed &= {corners for corners, _ in there} & {corners for corners, _ in owners}
+    if changed:
+        raise ValueError(f"{len(changed)} triangles have a material of another kind: it needs a new sight table")
+    gone = sum(not flags & NOT_COVER for _, flags in owners.keys() - there)
+    if gone:
+        raise ValueError(f"{gone} triangles that hide something moved or are gone: it needs a new sight table")
+    cells, (rows, row_bytes) = struct.unpack_from(">3H", table, 36), struct.unpack_from(">2H", table, 42)
+    first, end = 48 + cells[0] * cells[1] * cells[2], table_end(table)
+    new_bytes = (new.batch_count + 7) // 8
+    out = bytearray(table[:6] + struct.pack(">HI", new.batch_count, new.check()) + table[12:44] +
+                    struct.pack(">H", new_bytes) + table[46:first])
+    for at in range(first, end, row_bytes):
+        row = bytearray(new_bytes)
+        for batch, from_ones in enumerate(sources):
+            if from_ones is None or any(table[at + i // 8] & 0x80 >> i % 8 for i in from_ones):
+                row[batch // 8] |= 0x80 >> batch % 8
+        out += row
+    if len(table) > end:
+        out += bytes(-len(out) % 4) + table[(end + 3) & ~3:]
+    return bytes(out), sources
+
+
+def carry(old_filesystem, filesystem, tables, new_tables):
+    """carried for each table of a folder; whether none was refused"""
+    done = True
+    Path(new_tables).mkdir(parents=True, exist_ok=True)
+    for path in sorted(Path(tables).glob("*.vis")):
+        old, new = (Path(tree) / "levels" / f"{path.stem}.lvl" for tree in (old_filesystem, filesystem))
+        if not old.is_file() or not new.is_file():
+            print(f"{path.stem}: no level of this name in both file trees: left out")
+            continue
+        old, new = Level(old.read_bytes()), Level(new.read_bytes())
+        try:
+            table, sources = carried(path.read_bytes(), old, new)
+        except ValueError as error:
+            print(f"{path.stem}: {error}")
+            done = False
+            continue
+        (Path(new_tables) / path.name).write_bytes(table)
+        print(f"{path.stem}: {old.batch_count} batches, now {new.batch_count}; with triangles that are new (always drawn) "
+              f"{sources.count(None)}")
+    return done
 
 
 def main():
@@ -655,6 +848,7 @@ def main():
     command.add_argument("--rows", type=int, default=255, help="1 to 255; 0: no table")
     command.add_argument("--low-rows", type=int, default=255, help="the lighter level's (3 and 4 players)")
     command.add_argument("--threads", type=int, default=3)
+    command.add_argument("--keep", type=Path, help="a folder for the finished cells: a start again goes on from there")
     command.add_argument("--fine", action="store_true", help="small cells: more hidden, more bytes")
     command = commands.add_parser("objects")
     command.add_argument("map", type=Path)
@@ -663,11 +857,31 @@ def main():
     command.add_argument("--low", action="store_true", help="to the lighter level's table")
     command.add_argument("--still", action="store_true", help="no squares of ground: bodies, vehicles and projectiles are never hidden")
     command.add_argument("--threads", type=int, default=3)
+    command.add_argument("--keep", type=Path, help="a folder for the finished cells: a start again goes on from there")
+    command = commands.add_parser("refine")
+    command.add_argument("map", type=Path)
+    command.add_argument("filesystem", type=Path)
+    command.add_argument("tables", type=Path)
+    command.add_argument("minutes", type=float, help="0: only what --keep has")
+    command.add_argument("--least", type=float, default=300, help="it ends when the last 20 cells gained less cost than this on average")
+    command.add_argument("--rows", type=int, default=255, help="1 to 255, as with make")
+    command.add_argument("--low", action="store_true", help="the lighter level's table")
+    command.add_argument("--threads", type=int, default=3)
+    command.add_argument("--keep", type=Path, help="a folder for the refined cells: a start again goes on from there")
+    command = commands.add_parser("carry")
+    command.add_argument("old_filesystem", type=Path, help="the file tree whose levels the tables were made from")
+    command.add_argument("filesystem", type=Path)
+    command.add_argument("tables", type=Path)
+    command.add_argument("new_tables", type=Path)
     args = parser.parse_args()
-    if args.command == "objects":
-        add_objects(args.map, args.filesystem, args.tables, args.low, args.threads, args.still)
+    if args.command == "carry":
+        raise SystemExit(not carry(args.old_filesystem, args.filesystem, args.tables, args.new_tables))
+    if args.command == "refine":
+        refine(args.map, args.filesystem, args.tables, args.minutes, args.low, args.threads, args.keep, args.least, args.rows)
+    elif args.command == "objects":
+        add_objects(args.map, args.filesystem, args.tables, args.low, args.threads, args.still, args.keep)
     else:
-        make(args.map, args.filesystem, args.tables, args.rows, args.low_rows, args.threads, args.fine)
+        make(args.map, args.filesystem, args.tables, args.rows, args.low_rows, args.threads, args.fine, args.keep)
 
 
 if __name__ == "__main__":

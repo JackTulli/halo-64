@@ -82,7 +82,16 @@ both is out: that nightly is the candidate.
    ```
 
    Then convert the maps: `convert.py` says "left out" for each table that does
-   not fit any more. Make those again, in `sight_tables`.
+   not fit any more. If those levels are only cut into other batches, `carry`
+   takes their tables over in seconds, else it refuses. It needs the levels as
+   the named commit makes them: convert the maps in a worktree of that one too.
+
+   ```sh
+   python3 -m tools.n64.level_sight carry <that worktree>/build/n64/filesystem \
+       build/n64/filesystem build/named-tables sight_tables
+   ```
+
+   Make those that it refuses again, in `sight_tables`.
 
    The tables go on a release page of their own. It is a pre-release, so "Latest"
    stays as it is. Make it once, before the first zip:

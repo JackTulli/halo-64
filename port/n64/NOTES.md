@@ -698,6 +698,40 @@ frustum, far limit and clusters work as before.
   release 0.9.0 (measured with 1, 2 and 4 views through the eyes of bots, the
   table on for two seconds and off for two, in one game). A map without a table
   is no error.
+- `refine <map file> build/n64/filesystem sight_tables <minutes>` makes a finished
+  table hide more: what a cell draws though no ray sees it is tried again with
+  parts of 1/8, 1/16 and 1/32 unit (`make` stops at 1/4), the cells first where
+  that costs a player the most (triangles and 11 a batch, x the floor in the
+  cell). What it leaves out is proven as `make`'s is, so the table is right
+  whenever it stops: when the time is up, on Ctrl-C, or when the last 20 cells
+  gained little (`--least`). A refined cell needs a row of its own: with more than
+  `--rows` (give the number that the table was made with) the most alike are
+  joined again, and a cell where people's eyes hardly get can draw up to a fifth
+  more than in the table that the run began with (`MORE`). It writes over its
+  table: keep a copy of `make`'s one, and go on another time from that with the
+  same `--keep <folder>`, because a run on a refined table can add a fifth to the
+  fifth. The objects' part stays as it is.
+- `carry <old file tree> build/n64/filesystem <old tables> sight_tables` takes
+  tables over to the same levels cut into other batches, in seconds: the proof
+  is of triangles, not of batches. A new batch is left out where each of its
+  triangles was; the objects' part goes along as it is. It compares the corners'
+  places, their order round and what the proof reads of a material's flags
+  (`PROOF_FLAGS`). A triangle that the old level has not is drawn, with its
+  batch, from everywhere. A triangle that stands in several old batches counts
+  as seen where one of these is; only a batch that is unchanged as a whole keeps
+  its own bits, so the same level gets the same table. A cover that moved or is
+  gone, or a material of another kind, refuses. The old levels' files must be there still. So, when a
+  converter changed: light, a texture or its place on the ground (without other
+  batches), or the horizon alone: nothing to do; other batches: `carry`; places
+  or materials' kinds: `make`.
+- Pictures of the running game with and without a table are the last check. Let
+  the player stand still (the `autotest` player shoots on a real-time clock, so
+  its marks land elsewhere in each run) and wait some 20 pictures at each eye
+  (the terrain's big tiles are read two a picture). Then look at each pixel that
+  still differs. Two kinds are no fault of the table, some 20 pixels in 1,300
+  pictures: a hidden triangle seen edge-on, that the RDP draws through the wall
+  in front (at a partly covered pixel its depth test allows the triangle's own
+  step), and a crack between two drawn walls, that shows what lies behind.
 - Options that paid (December 2026): Damnation `make --fine --low-rows 0`, and
   its lighter level `make --rows 0`, without `--fine`; both levels of Hang 'Em
   High and Rat Race, `--rows 128 --low-rows 128`; the others `make` as it is.
