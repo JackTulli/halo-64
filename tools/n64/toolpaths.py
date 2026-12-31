@@ -27,12 +27,20 @@ def run(command, **options):
     slashes on Windows, and no console window of its own (the ROM
     builder's window has no console: each tool's run made one -- a flash
     on the screen, slow, and now and then one failed to start,
-    0xC0000142)"""
+    0xC0000142). A tool that does not start or fails is named, with what it
+    said: neither Windows' own words nor subprocess's have both"""
     if sys.platform == "win32":
         command = [part.replace("\\", "/") if isinstance(part, str) else part for part in command]
         options.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)
         options.setdefault("stdin", subprocess.DEVNULL)
-    return subprocess.run(command, **options)
+    try:
+        return subprocess.run(command, **options)
+    except OSError as error:
+        raise OSError(error.errno, f"{command[0]} did not start: {error}") from error
+    except subprocess.CalledProcessError as error:
+        said = b"\n".join(part for part in (error.stdout, error.stderr) if part)
+        print(f"{Path(str(command[0])).name} said: {said.decode('utf-8', 'replace').strip()[-1500:]}")
+        raise
 
 
 def replace_shared(made, shared):

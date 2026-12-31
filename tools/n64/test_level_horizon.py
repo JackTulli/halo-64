@@ -480,7 +480,8 @@ class FileTests(unittest.TestCase):
         with mock.patch.object(level_horizon, "c_compiler", lambda: [os.path.join(os.sep, "no", "compiler")]), \
                 mock.patch.dict(os.environ):
             os.environ.pop("N64_TOOLS", None)
-            self.assertRaisesRegex(NoHorizon, "did not start", mesh_program, "")
+            # (named once, with the system's words)
+            self.assertRaisesRegex(NoHorizon, r"^\S*compiler did not start: (?!.*did not start).*compiler", mesh_program, "")
 
 
 if __name__ == "__main__":

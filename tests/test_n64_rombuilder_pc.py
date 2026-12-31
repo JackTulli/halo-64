@@ -75,7 +75,8 @@ class RecordingBuilder(rb.RomBuilder):
             (folder / "title.wav64").write_bytes(bytes(1000))
 
     def run_tool(self, text, command):
-        self.calls.append(("tool", list(command)))
+        command = [Path(command[0]).name, *command[1:]]
+        self.calls.append(("tool", command))
         if "--output" in command:
             parts = command[command.index("--align") + 2:]
             Path(command[command.index("--output") + 1]).write_bytes(
@@ -115,12 +116,15 @@ class BuilderTests(unittest.TestCase):
         self.tools.mkdir()
         for name in [*("invader-" + tool for tool in invader_tools.INVADER_TOOLS), "ogg2wav"]:
             (self.tools / (name + invader_tools.SUFFIXES[0])).write_bytes(b"trusted tool fixture, never executed")
-        self.mkasset = self.root / "mkasset.exe"
-        self.mkasset.write_bytes(b"trusted tool fixture, never executed")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for name in rb.TOOLS:
+            (self.bin / name).write_bytes(b"trusted tool fixture, never executed")
+        self.mkasset = self.bin / "mkasset"
         self.addCleanup(patch.stopall)
         patch.object(rb, "port_config", return_value=CONFIG).start()
         patch.object(rb, "elf_files", return_value=(self.elf, self.elf)).start()
-        patch.object(rb, "tool", side_effect=lambda name: str(self.mkasset) if name == "mkasset" else name).start()
+        patch.object(rb, "tool", side_effect=lambda name: str(self.bin / name)).start()
         patch.object(rb, "halo_font", return_value=None).start()
 
     def builder(self, selections, **kwargs):
@@ -397,7 +401,7 @@ class BuilderTests(unittest.TestCase):
         original_tool, fractions = builder.run_tool, []
         builder.report = lambda fraction, step: fractions.append(fraction)
         def run_tool(text, command):
-            if command[0] == "mkdfs":
+            if Path(command[0]).name == "mkdfs":
                 tree = Path(command[-1])
                 kept[Path(command[-1]).name] = {p.relative_to(tree).as_posix() for p in tree.rglob("*") if p.is_file()}
             original_tool(text, command)
@@ -491,7 +495,7 @@ class BuilderTests(unittest.TestCase):
         original_tool = builder.run_tool
         def short(text, command):
             original_tool(text, command)
-            if command[0] == which:
+            if Path(command[0]).name == which:
                 made = Path(command[1] if which == "mkdfs" else command[command.index("--output") + 1])
                 with made.open("r+b") as stream:
                     stream.truncate(max(0, made.stat().st_size - lost))
@@ -583,6 +587,38 @@ class BuilderTests(unittest.TestCase):
                                (packed / fx_pool.BANK_PATH).read_bytes(), name)
         self.assertEqual((packed / "levels" / "keep.bin").read_bytes(), b"unchanged non-FX payload")
         self.assertFalse(any(p.name.endswith((".json", ".stamp")) for p in packed.iterdir()))
+
+    def test_a_missing_tool_is_named_before_conversion(self):
+        # (Windows says only "The system cannot find the file specified", and
+        # mkdfs and n64tool first run after all the maps)
+        for name in rb.TOOLS:
+            (self.bin / name).rename(self.root / "away")
+            builder = self.builder(["multiplayer"])
+            with self.subTest(name), self.assertRaisesRegex(rb.BuildError, f"missing {name} "):
+                builder.run()
+            self.assertEqual(builder.calls, [])
+            (self.root / "away").rename(self.bin / name)
+
+    def test_a_tool_that_does_not_start_is_named(self):
+        builder = self.builder(["multiplayer"])
+        gone = str(self.root / "gone" / "mkdfs.exe")
+        for capture in (True, False):
+            with self.assertRaisesRegex(rb.BuildError, r"mkdfs\.exe did not start"):
+                builder.start([gone], capture=capture)
+
+    def test_a_folder_that_takes_no_file_is_told_before_conversion(self):
+        builder = self.builder(["multiplayer"])
+        with patch.object(rb.Path, "write_bytes", side_effect=PermissionError(13, "Access is denied")), \
+                self.assertRaisesRegex(rb.BuildError, "nothing can be written in .*out.*Access is denied"):
+            builder.run()
+        self.assertEqual(builder.calls, [])
+
+    def test_the_font_is_said_to_be_optional(self):
+        said = []
+        builder = self.builder(["multiplayer"])
+        builder.log = said.append
+        builder.run()
+        self.assertIn("The build does not need it", next(line for line in said if "Halo.ttf" in line))
 
     def test_pc_missing_mkasset_fails_before_conversion(self):
         self.mkasset.unlink()

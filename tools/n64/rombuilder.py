@@ -802,9 +802,12 @@ class RomBuilder:
             raise BuildError("conversion jobs must be a positive integer")
         if not self.cartridges or any(c not in CARTRIDGES for c in self.cartridges):
             raise BuildError("choose at least one supported cartridge")
-        # (every cartridge's maps are compressed: compress_map.py)
-        if not Path(tool("mkasset")).is_file():
-            raise BuildError("compressing the maps needs libdragon's mkasset tool; include it in N64_TOOLS")
+        # (now, not after the first maps or at the build's end)
+        gone = [path for path in map(Path, map(tool, TOOLS)) if not path.is_file()]
+        if gone:
+            raise BuildError(f"the builder is missing {', '.join(path.name for path in gone)} (in {gone[0].parent}). " +
+                             ("An antivirus program may have removed it: allow it there, or unpack the download again."
+                              if payload_root() else "They are libdragon's tools: include them in N64_TOOLS."))
         if "sd_maps" in self.cartridges and "map_packs" not in self.config:
             raise BuildError("this builder cannot put the maps on an SD card")
         if any(self.with_pc(c) for c in self.cartridges):
@@ -943,6 +946,15 @@ class RomBuilder:
         started = time.time()
         self.check()
         self.output.mkdir(parents=True, exist_ok=True)
+        # (the ROM is written there at the build's end: a folder that takes no
+        # file, a protected one of Windows' say, is told before the conversions)
+        # (not by tempfile: before Python 3.13.6 it tries names there for ever)
+        trial = self.output / f".halo64-{os.getpid()}.tmp"
+        try:
+            trial.write_bytes(b"")
+            trial.unlink()
+        except OSError as error:
+            raise BuildError(f"nothing can be written in {self.output}: choose another folder for the ROMs ({error})") from error
         self.total = 0
         for cartridge in self.cartridges:
             # (the online cartridge with the multiplayer one: their files once)
@@ -964,7 +976,7 @@ class RomBuilder:
             self.total += WEIGHTS["disc"]
         self.log(f"{self.source.describe()}; {self.jobs} conversion(s) at a time; work folder {self.work}")
         if not self.font:
-            self.log("(no Halo.ttf font installed: the menu's logo is drawn without its 64)")
+            self.log("(the Halo.ttf font is not installed. The build does not need it: only the 64 in the menu's logo is left out)")
         made = []
         # (before this build has a folder: where the system only imitates such a
         # lock, NFS, a second look at a file of one's own opens it. A disk that
@@ -1605,9 +1617,13 @@ class RomBuilder:
         (a worker writes its own log)"""
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         cwd = None if getattr(sys, "frozen", False) else str(REPO)
-        process = subprocess.Popen(command, cwd=cwd, env=worker_environment(self.font),
-                                   stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=flags)
+        try:
+            process = subprocess.Popen(command, cwd=cwd, env=worker_environment(self.font),
+                                       stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=flags)
+        except OSError as error:
+            # (Windows' own words do not say which program)
+            raise BuildError(f"{command[0]} did not start: {error}") from error
         with self.lock:
             self.processes.add(process)
         return process
