@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """HUD STYLE 64: the data the game draws the HUD with.
 
-    python3 -B tools/n64/hud64/hud64_gen.py --fs assets --header port/n64/src/n64_hud64_data.h \
-        --sheet tools/n64/hud_reticle_art.py
+    python3 -B tools/n64/hud64/hud64_gen.py --fs assets --header port/n64/src/n64_hud64_data.h
 
 It imports the design, hud64_design.py beside it (every texture, glyph and
 meter shape, made by code: no image file is read), applies the changes
@@ -14,11 +13,9 @@ below to it (the overrides), and writes:
             them into the ROM's file system);
   --header  port/n64/src/n64_hud64_data.h: the C tables -- colours, faces and
             glyph cells, icon cells, each set's texture references, meters and
-            the layout's distances in pixels (n64_hud64.c draws from them);
-  --sheet   tools/n64/hud_reticle_art.py: the reticles for the sheets of
-            Halo's own HUD (tools/n64/hud_reticles.py).
+            the layout's distances in pixels (n64_hud64.c draws from them).
 
-The first two carry the same tables id (HUD64_TABLES_ID), and the game refuses a
+Both carry the same tables id (HUD64_TABLES_ID), and the game refuses a
 texture file whose id is not its tables': write both from one run. A
 different design can replace this one by writing the same tables; the C
 code holds no position of its own. Needs numpy and Pillow (not the ROM
@@ -792,8 +789,9 @@ def badge_overrides(m):
 def load_design(design):
     sys.path.insert(0, str(Path(design).resolve()))
     import hud64_design as make  # noqa: E402  (the design, read only)
-    import hud64_reticles  # noqa: E402  (its reticles)
-    make.reticles = hud64_reticles
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hudzoom"))
+    import hud_zoom_art  # noqa: E402  (its reticles: the zoomed views')
+    make.reticles = hud_zoom_art
     text_and_grid_overrides(make)
     numeral_glyph_overrides(make)
     label_and_panel_overrides(make)
@@ -2087,44 +2085,6 @@ def dump_json(data, path):
     Path(path).write_text(json.dumps(out, indent=1, default=lambda o: o if not isinstance(o, np.integer) else int(o)))
 
 
-# the drawings that are no reticle of a sheet: the zoom labels and the overheat dots
-SHEET_LEAVES_OUT = ("dots", "label_2x", "label_10x")
-
-
-def sheet_lines(art):
-    """hud_reticle_art.py: each reticle at half size and in WIDESCREEN, and at half of either for split screen: its
-    alphas (of 255), each with its rows, a row's leftmost pixel its lowest bit"""
-    L = ['"""The reticles for the HUD\'s own sheets (hud_reticles.py), written by',
-         'tools/n64/hud64/hud64_gen.py --sheet from the drawings of hud64_reticles.py',
-         'beside it: do not edit. ART[name][pixels a native texel, across]: (the aim',
-         "pixel's column, its row, ((alpha of 255, the rows, each pixel's column its",
-         'bit, in hex), ...)), the faint parts first."""', "", "ART = {"]
-    for name in (*(n for n in art.ART if n not in SHEET_LEAVES_OUT), *art.SHEET_R):
-        L.append(f'    "{name}": {{')
-        for across, setname in ((0.5, "full"), (0.375, "full_ws"), (0.25, "split"), (0.1875, "split_ws")):
-            if across < 0.375 and name in art.NOT_HALVED:
-                continue
-            pixels = art.sheet_art(name, setname)
-            left, top = min(x for x, _ in pixels), min(y for _, y in pixels)
-            bottom = max(y for _, y in pixels)
-            layers = []
-            for alpha in sorted(set(pixels.values())):
-                rows = [sum(1 << x - left for x, y in pixels if y == row and pixels[x, y] == alpha)
-                        for row in range(top, bottom + 1)]
-                layers.append(f'({round(alpha * 255)}, "{" ".join(f"{r:x}" for r in rows)}")')
-            text = f"        {across}: ({-left}, {-top}, ({', '.join(layers)},)),"
-            while len(text) > 116:
-                cut = text.rindex(" ", 0, 115) + 1
-                quoted = text[:cut].count('"') % 2
-                L.append(text[:cut] + ('"' if quoted else ""))
-                text = " " * 13 + ('"' if quoted else "") + text[cut:]
-                if not quoted:
-                    L[-1] = L[-1].rstrip()
-            L.append(text)
-        L.append("    },")
-    return L + ["}"]
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--design", default=str(Path(__file__).resolve().parent),
@@ -2132,7 +2092,6 @@ def main():
     ap.add_argument("--fs")
     ap.add_argument("--header")
     ap.add_argument("--json")
-    ap.add_argument("--sheet")
     a = ap.parse_args()
     data = Data(a.design)
     lines = header_lines(data)
@@ -2146,8 +2105,6 @@ def main():
         print("header:", a.header)
     if a.json:
         dump_json(data, a.json)
-    if a.sheet:
-        Path(a.sheet).write_text("\n".join(sheet_lines(data.make.reticles)) + "\n")
     print(f"{len(data.textures)} textures, {len(data.faces)} faces, tables id 0x{data.tables_id:04X}")
 
 

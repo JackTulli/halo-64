@@ -15,7 +15,7 @@ A module (rom:/report.dso, tools/n64_build.py): loaded when the report
 first shows, given back with the map (n64_hud_game.c n64_hud_carnage_report,
 n64_hud_carnage_release), so that a game keeps none of its code. The small
 table helpers are copies of n64_hud_game.c's: imported, the program would
-keep a standalone copy of each besides its own (n64_hud64_imports.h).
+keep a standalone copy of each besides its own (n64_module_imports.h).
 */
 
 #include "cseries.h"

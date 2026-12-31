@@ -589,6 +589,11 @@ def main(argv=None):
         for texture_file in sorted(Path("assets/hud64").glob("c*.bin")):
             n.build(posix(fsdir / "hud64" / texture_file.name), "copy", posix(texture_file))
             fs_files.append(posix(fsdir / "hud64" / texture_file.name))
+        # (and the zoomed views' textures, beside their module, rom:/hudzoom.dso: assets/hudzoom, written by
+        # tools/n64/hudzoom/hud_zoom_gen.py with port/n64/src/n64_hud_zoom_data.h)
+        for texture_file in sorted(Path("assets/hudzoom").glob("*.bin")):
+            n.build(posix(fsdir / "hudzoom" / texture_file.name), "copy", posix(texture_file))
+            fs_files.append(posix(fsdir / "hudzoom" / texture_file.name))
         for name in maps:
             out_map = fsdir / "maps" / f"{name}.map"
             outputs = [posix(out_map), posix(fsdir / "levels" / f"{name}.lvl"), posix(fsdir / "maps" / f"{name}.anims"),

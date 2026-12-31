@@ -26,7 +26,7 @@ class PackageTests(unittest.TestCase):
         self.output = self.root / "output"
         for folder in [self.tools, self.elf / "campaign", self.ce_tools, self.pc_elf,
                        self.repo / "tools" / "n64" / "invader_lite", self.repo / "assets" / "paintball",
-                       self.repo / "assets" / "hud64", self.repo / "assets" / "gametype",
+                       self.repo / "assets" / "hud64", self.repo / "assets" / "hudzoom", self.repo / "assets" / "gametype",
                        self.repo / "port" / "n64", self.invader / "src" / "tag" / "hek" / "definition",
                        self.invader / "include" / "invader" / "hek", self.invader / "src" / "bitmap" / "p8"]:
             folder.mkdir(parents=True, exist_ok=True)
@@ -44,6 +44,8 @@ class PackageTests(unittest.TestCase):
         (self.repo / "assets" / "paintball" / "paint-splatter-original.png").write_bytes(b"original art fixture")
         # (HUD STYLE 64's textures, which the package carries: assets/hud64)
         (self.repo / "assets" / "hud64" / "c000.bin").write_bytes(b"hud64 texture fixture")
+        # (the zoomed views' textures, which the package carries: assets/hudzoom)
+        (self.repo / "assets" / "hudzoom" / "zoom00.bin").write_bytes(b"scope texture fixture")
         # (SCREEN CHEAT's game type picture, which the package carries: assets/gametype)
         (self.repo / "assets" / "gametype" / "screen-cheat.png").write_bytes(b"game type picture fixture")
         (self.repo / "port" / "n64" / "port.json").write_text("{}")
@@ -107,6 +109,7 @@ class PackageTests(unittest.TestCase):
         self.assertFalse(any(k.startswith("ce-tools/") or "pc-expansion" in k for k in self.payload))
         self.assertIn("art/paint-splatter-original.png", self.payload)
         self.assertIn("art/gametype/screen-cheat.png", self.payload)
+        self.assertIn("art/hudzoom/zoom00.bin", self.payload)
         # (the programs' version, which the ROM builder on macOS and Linux checks)
         from tools.n64.version import VERSION
         self.assertEqual(self.payload["version.txt"], VERSION.encode() + b"\n")

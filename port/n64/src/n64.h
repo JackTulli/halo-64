@@ -1637,12 +1637,12 @@ pixel art from tables, the game's HUD code handing over its values
 (port/n64/game/n64_hud64_game.c). 0 ORIGINAL (the game's own HUD), 1 64 */
 void n64_hud_set_style(int style);
 int n64_hud_style(void);
-/* ZOOM SHADE (Settings; HUD STYLE 64's zoomed views: what is outside the
-scope): the setting's values, as the settings keep them. AUTO: BLEND where
-the RDP runs fast, else the slow choice (n64_hud64_stub.c), from the measure
-made once, as the first game starts, from the latest second of frames
-(n64_render.c). DITHER: an ordered stipple, written without reading the
-picture; BLEND: darkened by the blender, which reads every pixel */
+/* ZOOM SHADE (Settings; a zoomed view: what is outside the scope): the
+setting's values, as the settings keep them. AUTO: BLEND where the RDP runs
+fast, else the slow choice (n64_hud_zoom_stub.c), from the measure made once,
+as the first game starts, from the latest second of frames (n64_render.c).
+DITHER: an ordered stipple, written without reading the picture; BLEND:
+darkened by the blender, which reads every pixel */
 enum { N64_ZOOM_SHADE_AUTO, N64_ZOOM_SHADE_DITHER, N64_ZOOM_SHADE_BLEND };
 void n64_hud_set_zoom_shade(int shade);
 /* the look drawn: DITHER or BLEND (AUTO's choice made); AUTO's choice */

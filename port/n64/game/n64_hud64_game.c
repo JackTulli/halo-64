@@ -13,7 +13,7 @@ n64_render_game.c then draws the view's 64 HUD from what was handed over
 (n64_hud64_game_end).
 */
 
-#include "n64_hud64_imports.h"
+#include "n64_module_imports.h"
 
 #include "cseries.h"
 

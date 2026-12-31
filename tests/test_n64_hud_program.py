@@ -211,7 +211,7 @@ static unsigned long n64_weapon_details_bytes(void) { return displays ? 17 * 102
 static void n64_weapon_details_release(void) { n64_weapon_details_give_back(); }
 static int main_get_window_count(void) { return 1; }
 static int player_control_get_zoom_level(short player) { return zoomed ? 0 : NONE; }
-static int n64_hud64_scope_frames, n64_hud_zoom_on, ready, refused;
+static int n64_hud_zoom_frames, n64_hud_zoom_on, ready, refused;
 static void *module;
 static const struct n64_hud_zoom_entries *entry;
 static unsigned long module_bytes;

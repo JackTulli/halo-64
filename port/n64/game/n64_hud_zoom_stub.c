@@ -11,7 +11,7 @@ that zooms, only into room that leaves N64_HUD_SPARE_MARGIN free -- else
 the view zooms as before, without the picture: no model is dropped for it --
 and given back with the map, when HUD STYLE 64 takes the HUD, or where a
 model or a HUD image finds the heap short (n64_hud.c
-n64_hud_give_back_spare).
+n64_hud_give_back_spare). And ZOOM SHADE's setting, for both styles.
 */
 
 #include "cseries.h"
@@ -33,15 +33,15 @@ n64_hud_give_back_spare).
 /* (main.c's, libdragon's) */
 extern short main_get_window_count(void);
 extern void rspq_wait(void);
-/* (n64_hud64_stub.c's: the sniper's side frames stand for the weapon HUD's
-angle ticks, hud_weapon.c) */
-extern int n64_hud64_scope_frames;
 /* (n64_hud.c's) */
 extern int n64_hud_sprite_redrawn(int number);
 
 /* this view's scope drawn: hud_weapon.c gives its crosshairs to
 n64_hud_zoom_crosshair first */
 int n64_hud_zoom_on;
+/* this view's scope is the sniper's window (either style's), whose side
+frames stand for the weapon HUD's angle ticks: hud_weapon.c leaves those out */
+int n64_hud_zoom_frames;
 
 static void *module;
 static const struct n64_hud_zoom_entries *entry;
@@ -50,6 +50,41 @@ static unsigned long module_bytes;
 /* the view may draw its scope; the views (a bit each) whose zoom began
 without the room */
 static int ready, refused;
+
+/* ---------- the setting (Settings: ZOOM SHADE; n64_menu.c) */
+
+/* ZOOM SHADE AUTO's choice where the RDP blends slowly: one place, so that
+another look can take it */
+#define ZOOM_SHADE_SLOW N64_ZOOM_SHADE_DITHER
+
+static int zoom_shade = N64_ZOOM_SHADE_AUTO;
+
+/* (Settings: ZOOM SHADE, n64_menu.c; applied as a game starts) */
+void n64_hud_set_zoom_shade(
+	int shade)
+{
+	zoom_shade = shade >= N64_ZOOM_SHADE_AUTO && shade <= N64_ZOOM_SHADE_BLEND ? shade : N64_ZOOM_SHADE_AUTO;
+	return;
+}
+
+/* AUTO's look: BLEND or the slow choice, by the system's speed
+(n64_render_slow: the measure of the latest second of frames before the
+first game; the menu shows it once made), made now if not yet */
+int n64_hud_zoom_shade_auto(
+	void)
+{
+	return n64_render_slow() ? ZOOM_SHADE_SLOW : N64_ZOOM_SHADE_BLEND;
+}
+
+/* (the module's, at each zoomed view) the setting, AUTO made its look: the
+same all game */
+int n64_hud_zoom_shade(
+	void)
+{
+	return zoom_shade != N64_ZOOM_SHADE_AUTO ? zoom_shade : n64_hud_zoom_shade_auto();
+}
+
+/* ---------- the module */
 
 /* the module and its textures given back (the map's end, HUD STYLE 64) */
 void n64_hud_zoom_release(
@@ -96,7 +131,7 @@ void n64_hud_zoom_prepare(
 	unsigned long before;
 	void *address;
 
-	n64_hud_zoom_on = n64_hud64_scope_frames = ready = 0;
+	n64_hud_zoom_on = n64_hud_zoom_frames = ready = 0;
 	if (player_control_get_zoom_level(local_player_index) == NONE)
 	{
 		refused &= ~view;
@@ -129,7 +164,7 @@ void n64_hud_zoom_scope(
 	int drawn = ready ? entry->scope(tag_get_name(mask_tag), local_player_count() > 1) : 0;
 
 	n64_hud_zoom_on = drawn != 0;
-	n64_hud64_scope_frames = drawn == 2;
+	n64_hud_zoom_frames = drawn == 2;
 	return;
 }
 

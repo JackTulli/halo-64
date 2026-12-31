@@ -757,7 +757,7 @@ __function_order = .;
 *(.text.n64_render_level_has_sight)
 . = MAX(., __function_order + 0x86620); *(.text.structure_clusters_in_sphere_recursive.lto_priv.*)
 *(.text.unlikely.mist_feet_record)
-*(.text.n64_hud64_import_tag)
+*(.text.n64_import_tag)
 . = MAX(., __function_order + 0x87160); *(.text.frustum_planes_inside)
 *(.text.rompak_get_header.part.*)
 . = MAX(., __function_order + 0x873c0); *(.text.stick)

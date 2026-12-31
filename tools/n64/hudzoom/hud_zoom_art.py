@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""HUD STYLE 64's reticles: Halo's crosshairs redrawn as 1-bit pixel art for
-the N64's 320x240 grid, made by this code alone (no image file is read).
-tools/n64/hud64/hud64_gen.py imports it and stores the art with the rest of
-the design's textures.
+"""A zoomed view's reticles and scopes: Halo's crosshairs redrawn as 1-bit
+pixel art for the N64's 320x240 grid, made by this code alone (no image file
+is read). hud_zoom_gen.py beside it stores the art for the module that draws
+it (port/n64/src/n64_hud_zoom.c).
 
 Why redrawn: Halo's reticle art is drawn for 640x480. The converter halves it
 with a 2x2 mean, so a 1-texel line becomes a half-transparent one, the art
@@ -22,11 +22,10 @@ corner is the view's projection centre. Sets:
 HUD RESOLUTION HIGH DETAIL draws the 320 art 2x across; the 480-line modes
 2x both ways.
 
-HUD STYLE ORIGINAL shows the same drawings: a zoomed view from the same
-textures (n64_hud_zoom.c), one that is not zoomed from the HUD's own sheets,
-where the converter puts them (tools/n64/hud_reticles.py, from the table
-hud_reticle_art.py, which hud64_gen.py writes), so that nothing jumps when a
-player zooms.
+The view that is not zoomed shows the same drawings, so that nothing jumps
+when a player zooms: the converter puts them into the HUD's own sheets
+(tools/n64/hud_reticles.py, from the table hud_reticle_art.py, which
+hud_zoom_gen.py writes).
 """
 import math
 import sys
@@ -38,8 +37,7 @@ sys.dont_write_bytecode = True
 WS = 0.75
 SETS = ("full", "split", "full_ws", "split_ws")
 
-# the zoom labels: HUD 64's 7-row face (hud64_design.py FONT7's "2", "1", "0")
-# and a 5-row "x"
+# the zoom labels: digits 7 rows high and a 5-row "x"
 GLYPHS = {
     "2": [".####.", "##..##", "....##", "...##.", "..##..", ".##...", "######"],
     "1": [".##", "###", ".##", ".##", ".##", ".##", ".##"],
@@ -183,9 +181,9 @@ R = {
 ART = tuple(R)
 
 # What only the HUD's own sheets hold (tools/n64/hud_reticles.py: their sprites
-# have tones, HUD STYLE 64's atlas has not, and nobody zooms with these): a
-# reticle that style leaves to Halo's sheet, and the reticles' faint parts,
-# (alpha, the drawing), as strong as Halo's texels.
+# have tones, the zoomed views' atlas has not, and nobody zooms with these):
+# a reticle no zoomed view draws, and the reticles' faint parts, (alpha, the
+# drawing), as strong as Halo's texels.
 # the Covenant gun turret: three wedges pointing in, and inside them a ring of
 # faint ticks. Its middle is 2 pixels above the aim pixel, as in Halo's image
 SHEET_R = {

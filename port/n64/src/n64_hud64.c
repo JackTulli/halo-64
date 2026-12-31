@@ -48,9 +48,9 @@ whose order is within the value, so a meter needs no texture of its own.
 /* (the program's: this frame shows Halo's own small range label --
 n64_hud64_stub.c) */
 extern int n64_hud64_label_halo;
-/* (the program's: the view's sniper window drawn, its side frames standing
-for the weapon HUD's angle ticks -- n64_hud64_scope) */
-extern int n64_hud64_scope_frames;
+/* (the program's, n64_hud_zoom_stub.c: the view's sniper window drawn, its
+side frames standing for the weapon HUD's angle ticks -- n64_hud64_scope) */
+extern int n64_hud_zoom_frames;
 
 #define HUD64_MAXIMUM_TOKENS 24
 #define HUD64_MAXIMUM_LINES 6
@@ -2328,7 +2328,7 @@ static struct
 void n64_hud64_reticle_view(void)
 {
 	ret.scope = -1;
-	n64_hud64_scope_frames = 0;
+	n64_hud_zoom_frames = 0;
 }
 
 /* a bitmap tag's kind (HUD64_RETB_*), from its name's hash (32-bit FNV-1a,
@@ -2535,7 +2535,7 @@ void n64_hud64_scope(int bitmap, int split)
 			(2 * z->top + 1) * z->step);
 	}
 	ret.scope = bitmap;
-	n64_hud64_scope_frames = !circle;
+	n64_hud_zoom_frames = !circle;
 	n64_hud_state_lost();
 }
 

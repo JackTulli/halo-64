@@ -122,19 +122,19 @@ class ReticleTest(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "no numpy")
     def test_the_drawings_are_the_zoomed_views(self):
         with tempfile.TemporaryDirectory() as out:
-            subprocess.run([sys.executable, "-B", ROOT / "tools/n64/hud64/hud64_gen.py", "--fs", out,
+            subprocess.run([sys.executable, "-B", ROOT / "tools/n64/hudzoom/hud_zoom_gen.py", "--fs", out,
                             "--header", f"{out}/header.h", "--sheet", f"{out}/art.py"], check=True, capture_output=True)
-            files = sorted(path.name for path in Path(out, "hud64").iterdir())
-            self.assertEqual(files, sorted(path.name for path in (ROOT / "assets/hud64").iterdir()))
-            for made, kept in ((f"{out}/header.h", "port/n64/src/n64_hud64_data.h"),
+            files = sorted(path.name for path in Path(out, "hudzoom").iterdir())
+            self.assertEqual(files, sorted(path.name for path in (ROOT / "assets/hudzoom").iterdir()))
+            for made, kept in ((f"{out}/header.h", "port/n64/src/n64_hud_zoom_data.h"),
                                (f"{out}/art.py", "tools/n64/hud_reticle_art.py"),
-                               *((f"{out}/hud64/{name}", f"assets/hud64/{name}") for name in files)):
+                               *((f"{out}/hudzoom/{name}", f"assets/hudzoom/{name}") for name in files)):
                 self.assertEqual(Path(made).read_bytes(), (ROOT / kept).read_bytes(), kept)
 
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "no numpy")
     def test_nothing_jumps_when_a_view_zooms(self):
         """each reticle at the place the zoomed view gives it: its tag's offset halved, and the drawing's own rows"""
-        spec = importlib.util.spec_from_file_location("hud64_reticles", ROOT / "tools/n64/hud64/hud64_reticles.py")
+        spec = importlib.util.spec_from_file_location("hud_zoom_art", ROOT / "tools/n64/hudzoom/hud_zoom_art.py")
         spec.loader.exec_module(art := importlib.util.module_from_spec(spec))
         places = {(bitmap, sequence): (name, x - math.trunc(at[0] / 2), y - math.trunc(at[1] / 2))
                   for bitmap, sequence, _, _, at, name, (x, y) in art.ITEMS if not name.startswith("label")}

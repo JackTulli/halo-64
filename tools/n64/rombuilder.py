@@ -358,6 +358,14 @@ def hud64_textures():
     return root / "art" / "hud64" if root else REPO / "assets" / "hud64"
 
 
+def hud_zoom_textures():
+    """the zoomed views' scopes and reticles (rom:/hudzoom/*.bin):
+    assets/hudzoom, written by tools/n64/hudzoom/hud_zoom_gen.py;
+    project-original art, no Halo data"""
+    root = payload_root()
+    return root / "art" / "hudzoom" if root else REPO / "assets" / "hudzoom"
+
+
 def worker_environment(font=None):
     env = dict(os.environ)
     root = payload_root()
@@ -997,8 +1005,8 @@ class RomBuilder:
 
     def add_modules(self, folder, cartridge):
         """the modules' files in a cartridge's tree, before it is packed: the
-        modules of the cartridge's program (MODULES) and HUD STYLE 64's
-        textures. True if the tree's modules changed"""
+        modules of the cartridge's program (MODULES), HUD STYLE 64's textures
+        and the zoomed views'. True if the tree's modules changed"""
         files = module_files(cartridge)
         modules = files[0] if files else []
         changed = False
@@ -1019,6 +1027,10 @@ class RomBuilder:
                 (folder / "hud64").mkdir(exist_ok=True)
                 for texture in sorted(hud64_textures().glob("c*.bin")):
                     shutil.copy2(texture, folder / "hud64" / texture.name)
+            if name == "hudzoom.dso":
+                (folder / "hudzoom").mkdir(exist_ok=True)
+                for texture in sorted(hud_zoom_textures().glob("*.bin")):
+                    shutil.copy2(texture, folder / "hudzoom" / texture.name)
         return changed
 
     def write_online_kit(self, maps):

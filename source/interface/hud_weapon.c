@@ -453,10 +453,10 @@ only the zoom parts -- the elements that follow the zoom level (the
 sniper's angle ticks) and the numbers shown only when zoomed (its range
 readouts) -- as ORIGINAL draws them. Where the style drew the sniper's
 window, whose side frames stand for the angle ticks, it leaves out the
-stock angle ticks only (n64_hud64_scope_frames, n64_hud64.c
+stock angle ticks only (n64_hud_zoom_frames, n64_hud64.c
 n64_hud64_scope): a map's own zoom elements keep Halo's drawing */
 static boolean weapon_hud_zoom_parts_only;
-extern int n64_hud64_scope_frames;
+extern int n64_hud_zoom_frames;
 
 enum
 {
@@ -2049,7 +2049,7 @@ static void render_weapon_hud(
 #ifdef HALO_N64
 			zoom_part = hud_multitexture_overlays_follow_zoom(&element->static_element.multitexture_overlays);
 			if ((weapon_hud_zoom_parts_only && !zoom_part) ||
-				(zoom_part && n64_hud64_scope_frames && weapon_hud_angle_ticks(&element->static_element)))
+				(zoom_part && n64_hud_zoom_frames && weapon_hud_angle_ticks(&element->static_element)))
 				continue;
 			if (zoom_part)
 				zoom_parts_window(&render.camera.window_bounds);

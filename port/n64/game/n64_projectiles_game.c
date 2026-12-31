@@ -20,7 +20,7 @@ index, found again where two definitions share a place and after each load
 of the module. Visual only.
 */
 
-#include "n64_hud64_imports.h"
+#include "n64_module_imports.h"
 
 #include "cseries.h"
 

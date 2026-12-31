@@ -56,10 +56,6 @@ int n64_hud64_active = 0;
 with no clear place for the 64 style's; set by the module's prepare, read by
 hud_unit.c before it cuts the label out of Halo's tracker) */
 int n64_hud64_label_halo = 0;
-/* (the view's sniper window drawn by the style, whose side frames stand
-for the weapon HUD's angle ticks; set by the module's scope, read by
-hud_weapon.c, which then leaves the ticks out) */
-int n64_hud64_scope_frames = 0;
 
 static int hud_style;
 /* the module's memory, its entry points; a load tried in this map */
@@ -90,54 +86,6 @@ int n64_hud_style(
 		flag = n64_debug_text("debug_hud_style", text, sizeof(text)) ? atoi(text) == 64 : -1;
 	}
 	return flag >= 0 ? flag : hud_style;
-}
-
-/* ZOOM SHADE AUTO's choice where the RDP blends slowly: one place, so that
-another look can take it */
-#define ZOOM_SHADE_SLOW N64_ZOOM_SHADE_DITHER
-
-static int zoom_shade = N64_ZOOM_SHADE_AUTO;
-
-/* (Settings: ZOOM SHADE, n64_menu.c; applied as a game starts) */
-void n64_hud_set_zoom_shade(
-	int shade)
-{
-	zoom_shade = shade >= N64_ZOOM_SHADE_AUTO && shade <= N64_ZOOM_SHADE_BLEND ? shade : N64_ZOOM_SHADE_AUTO;
-	return;
-}
-
-/* AUTO's look: BLEND or the slow choice, by the system's speed
-(n64_render_slow: the measure of the latest second of frames before the
-first game; the menu shows it once made), made now if not yet */
-int n64_hud_zoom_shade_auto(
-	void)
-{
-	return n64_render_slow() ? ZOOM_SHADE_SLOW : N64_ZOOM_SHADE_BLEND;
-}
-
-/* (the module's, at each zoomed view) the setting, AUTO made its look: the
-same all game */
-int n64_hud_zoom_shade(
-	void)
-{
-	return zoom_shade != N64_ZOOM_SHADE_AUTO ? zoom_shade : n64_hud_zoom_shade_auto();
-}
-
-/* ---------- the game's functions the module calls (n64_hud64_imports.h) */
-
-void *n64_hud64_import_object(long object_index, unsigned long valid_type_flags)
-{
-	return object_get_and_verify_type(object_index, valid_type_flags);
-}
-
-void *n64_hud64_import_tag(long group_tag, long tag_index)
-{
-	return tag_get(group_tag, tag_index);
-}
-
-char *n64_hud64_import_tag_name(long tag_index)
-{
-	return tag_get_name(tag_index);
 }
 
 /* ---------- the module */

@@ -660,7 +660,7 @@ __function_order = .;
 . = MAX(., __function_order + 0x6f360); *(.text.real_seed_random_range)
 *(.text.n64_render_screen_width)
 . = MAX(., __function_order + 0x6f3c0); *(.text.n64_pill_cache_add_leaf)
-*(.text.n64_hud64_import_tag_name)
+*(.text.n64_import_tag_name)
 *(.text.n64_paint_enabled)
 . = MAX(., __function_order + 0x6f480); *(.text.object_translate)
 *(.text.rspq_overlay_get_command_count.part.*)
