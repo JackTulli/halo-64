@@ -3906,6 +3906,11 @@ static short bot_grenade_wish(
 		!bot_in_hill(&object_get(bot->unit_index)->object.bounding_sphere_center, &edge) ? 2 : 1;
 }
 
+/* a bot that goes for the ball and is this near to it (world units: across,
+and in height) looks for no weapon */
+#define BALL_NEAR 7.f
+#define BALL_NEAR_HEIGHT 3.f
+
 /* how far it may search for a better weapon: near its way while it goes
 for an objective; none with a flag or the ball in hand (a swap drops what
 is in hand: players.c) */
@@ -3917,8 +3922,24 @@ static real bot_weapon_range(
 	case _bot_role_attack:
 	case _bot_role_escort:
 	case _bot_role_race:
-	case _bot_role_ball:
 		return 6.f;
+	case _bot_role_ball:
+	{
+		/* (one that goes for it, near it: none -- it can fire none with the
+		ball in hand, and it walks straight to a weapon, off the walkway or
+		the roof that the ball lies on; but not one that gave its way up for
+		a while, nor one on a floor far below or above) */
+		if (bot->role_rank == 0 && bot->role_pause <= 0 && objectives.flag[0] != NONE && unit_alive(bot->unit_index))
+		{
+			real_point3d const *position = &object_get(bot->unit_index)->object.position;
+			real_point3d ball;
+
+			item_get_position_even_if_in_inventory(objectives.flag[0], &ball);
+			if (horizontal_distance(position, &ball) < BALL_NEAR && fabsf(ball.z - position->z) < BALL_NEAR_HEIGHT)
+				return 0.f;
+		}
+		return 6.f;
+	}
 	case _bot_role_carry:
 		return 0.f;
 	case _bot_role_hill:
@@ -4212,6 +4233,19 @@ static void bot_hold(
 		move->j = dy / d;
 		*moving = TRUE;
 	}
+}
+
+/* whether it has stopped on its way: 1 s neither a unit nearer nor 2 units
+on; on its path, and less than a unit moved too. To the ball half a unit: over
+Prisoner's roof the way bends back, there a bot that never stood still came
+out at about a unit, and the jump of a stopped one led over the edge */
+static boolean bot_stopped(
+	struct bot const *bot,
+	real_point3d const *position,
+	boolean pathed)
+{
+	return bot->side_timer <= 0 && bot->role_still >= TICKS_PER_SECOND &&
+		(!pathed || horizontal_distance(position, &bot->role_from) < (bot->role == _bot_role_ball ? 0.5f : 1.f));
 }
 
 /* the walk to its role's goal (a point by a path over the level, or the
@@ -4536,8 +4570,7 @@ static short bot_walk_objective(
 		bot->jump_timer = 1;
 		bot->keep_timer = TICKS_PER_SECOND;
 	}
-	/* (stopped -- 1 s neither a unit nearer nor 2 units on; on its path, and
-	less than a unit moved too: a jump, as over a sill, and 2 s -- on its
+	/* (stopped, bot_stopped: a jump, as over a sill, and 2 s -- on its
 	path, the free way nearest its own of eight (round a rock); walking
 	straight, or with no free way, along the wall to one side, leaning in
 	(out of a room or past a crate the level's path data does not hold), the
@@ -4551,8 +4584,7 @@ static short bot_walk_objective(
 		/* (on a link: only that) */
 		if (bot->link_phase != _bot_link_none)
 			bot->side_timer = 0;
-		else if (d > 0.01f && (bot->unstick_timer > 0 || (bot->side_timer <= 0 && bot->role_still >= TICKS_PER_SECOND &&
-			(!pathed || horizontal_distance(position, &bot->role_from) < 1.f))))
+		else if (d > 0.01f && (bot->unstick_timer > 0 || bot_stopped(bot, position, pathed)))
 		{
 			bot->unstick_timer = 0;
 			bot->jump_timer = 1;
