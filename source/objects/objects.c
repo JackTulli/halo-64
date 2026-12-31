@@ -234,10 +234,19 @@ boolean debug_objects_position_velocity = FALSE;
 
 /* ---------- public code */
 
+#ifdef HALO_N64
+/* TRUE while objects_in_sphere asks: it has made the links that it needs */
+static boolean n64_projectile_links_may_wait;
+#endif
+
 long cluster_get_first_noncollideable_object(
 	long *reference_index,
 	short cluster_index)
 {
+#ifdef HALO_N64
+	if (!n64_projectile_links_may_wait)
+		n64_projectile_links_make();
+#endif
 	return cluster_partition_get_first_datum(
 		&noncollideable_object_cluster_partition,
 		reference_index,
@@ -1391,7 +1400,7 @@ void objects_initialize_for_new_map(
 	object_globals->active_garbage_object_count = 0;
 	object_globals->last_garbage_warn_time = 0;
 #ifdef HALO_N64
-	n64_clustered_projectiles_forget();
+	n64_projectile_links_forget();
 #endif
 
 	return;
@@ -1621,6 +1630,8 @@ void n64_object_translate_in_place(
 		!csmemcmp(&n64_still_objects[still_index].center, &object->object.bounding_sphere_center, sizeof(real_point3d)) &&
 		!csmemcmp(&n64_still_objects[still_index].radius, &object->object.bounding_sphere_radius, sizeof(real)))
 	{
+		if (partition == &noncollideable_object_cluster_partition)
+			n64_projectile_links_make();
 		n64_cluster_partition_refresh(partition, object_index, object->object.first_cluster_reference_index);
 		/* (as object_disconnect_from_map and object_reconnect_to_map) */
 		if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
@@ -1650,6 +1661,94 @@ void n64_object_translate_in_place(
 
 	return;
 }
+
+/* The links of a projectile that has a model, in the clusters' lists of
+noncollideable objects: they follow it on every tick of its flight, and few
+read them (an explosion near it, a view that does not see its own cluster). So
+a move notes only where the projectile was linked, and its links are made when
+they are read. The last note of each stays until n64_projectile_links_make makes
+the links of all, in the order of the notes: each list is as it would be. */
+static struct n64_projectile_link
+{
+	long object_index; /* NONE: no note */
+	short cluster_index;
+	unsigned char note;
+	boolean made; /* its links are where the note says, their order not */
+	real_point3d center;
+	real radius;
+} n64_projectile_links[64];
+static unsigned char n64_projectile_link_notes[250];
+static short n64_projectile_link_note_count;
+static short n64_projectile_links_waiting; /* the objects that have a note */
+
+/* the note of an object (wanted: the object), or a free place for it (NONE):
+one of four places. NULL: there is none */
+static struct n64_projectile_link *n64_projectile_link_find(
+	long object_index,
+	long wanted)
+{
+	long place = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+	short tries;
+
+	for (tries = 0; tries < 4; tries++, place += 21)
+	{
+		struct n64_projectile_link *link = &n64_projectile_links[place % NUMBEROF(n64_projectile_links)];
+
+		if (link->object_index == wanted)
+			return link;
+	}
+
+	return NULL;
+}
+
+static void n64_projectile_link_make(struct n64_projectile_link const *link);
+
+void n64_projectile_links_forget(
+	void)
+{
+	csmemset(n64_projectile_links, NONE, sizeof(n64_projectile_links));
+	n64_projectile_link_note_count = 0;
+	n64_projectile_links_waiting = 0;
+	/* (a loaded game may be in another structure BSP) */
+	n64_clustered_projectiles_forget();
+
+	return;
+}
+
+static void n64_projectile_links_make_in_sphere(real_point3d const *center, real radius);
+
+static void n64_projectile_link_later(
+	long object_index,
+	struct object_datum const *object)
+{
+	struct n64_projectile_link *link = n64_projectile_link_find(object_index, object_index);
+
+	struct data_array const *references = noncollideable_object_cluster_partition.cluster_reference_data;
+
+	if (!link)
+		link = n64_projectile_link_find(object_index, NONE);
+	if (!link || n64_projectile_link_note_count == NUMBEROF(n64_projectile_link_notes))
+	{
+		n64_projectile_links_make();
+		link = n64_projectile_link_find(object_index, NONE);
+	}
+	if (link->object_index == NONE)
+		n64_projectile_links_waiting++;
+	link->object_index = object_index;
+	link->cluster_index = object->object.location.cluster_index;
+	link->center = object->object.bounding_sphere_center;
+	link->radius = object->object.bounding_sphere_radius;
+	link->note = (unsigned char)n64_projectile_link_note_count;
+	link->made = FALSE;
+	n64_projectile_link_notes[n64_projectile_link_note_count++] = (unsigned char)(link - n64_projectile_links);
+	/* (a full pool leaves clusters out, and which ones depends on when the
+	links are made. So links wait only while the pool has room for all of them,
+	even if each touched every cluster) */
+	if (references->actual_count + n64_projectile_links_waiting * global_structure_bsp_get()->clusters.count > references->maximum_count)
+		n64_projectile_links_make();
+
+	return;
+}
 #endif
 
 void object_disconnect_from_map(
@@ -1674,6 +1773,16 @@ void object_disconnect_from_map(
 	{
 #ifdef HALO_N64
 		/* (object_get(object_index) is object: not looked up again) */
+		if (header->type == _object_type_projectile)
+		{
+			struct n64_projectile_link *link = n64_projectile_link_find(object_index, object_index);
+
+			if (link)
+			{
+				link->object_index = NONE;
+				n64_projectile_links_waiting--;
+			}
+		}
 		if (!n64_object_unpartitioned(header))
 		cluster_partition_disconnect(
 			(TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ?
@@ -1713,6 +1822,17 @@ short object_get_first_cluster(
 	iterator->cluster_partition = TEST_FLAG(object_get(ultimate_parent_index)->object.flags, _object_has_collision_model_bit) ?
 		&collideable_object_cluster_partition :
 		&noncollideable_object_cluster_partition;
+#ifdef HALO_N64
+	{
+		struct n64_projectile_link *link = n64_projectile_link_find(ultimate_parent_index, ultimate_parent_index);
+
+		if (link && !link->made)
+		{
+			n64_projectile_link_make(link);
+			link->made = TRUE;
+		}
+	}
+#endif
 
 	return cluster_partition_get_first_cluster(
 		iterator->cluster_partition,
@@ -2367,17 +2487,27 @@ void object_reconnect_to_map(
 
 #ifdef HALO_N64
 		/* (object_get(object_index) is object: not looked up again) */
-		if (!n64_object_unpartitioned(header))
-		cluster_partition_reconnect(
-			(TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ?
-				&collideable_object_cluster_partition :
-				&noncollideable_object_cluster_partition
-			),
-			object_index,
-			&object->object.first_cluster_reference_index,
-			&object->object.bounding_sphere_center,
-			object->object.bounding_sphere_radius,
-			&object->object.location);
+		if (header->type == _object_type_projectile &&
+			!TEST_FLAG(object->object.flags, _object_has_collision_model_bit))
+		{
+			if (!n64_object_unpartitioned(header))
+				n64_projectile_link_later(object_index, object);
+		}
+		else
+		{
+			if (!TEST_FLAG(object->object.flags, _object_has_collision_model_bit))
+				n64_projectile_links_make();
+			cluster_partition_reconnect(
+				(TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ?
+					&collideable_object_cluster_partition :
+					&noncollideable_object_cluster_partition
+				),
+				object_index,
+				&object->object.first_cluster_reference_index,
+				&object->object.bounding_sphere_center,
+				object->object.bounding_sphere_radius,
+				&object->object.location);
+		}
 #else
 		cluster_partition_reconnect(
 			(TEST_FLAG(object_get(object_index)->object.flags, _object_has_collision_model_bit) ?
@@ -2756,12 +2886,20 @@ short objects_in_sphere(
 		radius,
 		NUMBEROF(cluster_indices),
 		cluster_indices);
+#ifdef HALO_N64
+	if (TEST_FLAG(type_flags, _object_type_projectile))
+		n64_projectile_links_make_in_sphere(center, radius);
+	n64_projectile_links_may_wait = TRUE;
+#endif
 	object_count_in_clusters = objects_in_clusters_by_indices(
 		class_flags,
 		cluster_count,
 		cluster_indices,
 		NUMBEROF(temporary_object_indices),
 		temporary_object_indices);
+#ifdef HALO_N64
+	n64_projectile_links_may_wait = FALSE;
+#endif
 	for (object_index = 0; object_index<object_count_in_clusters && result<maximum_count; ++object_index)
 	{
 		struct object_datum *object = object_get(temporary_object_indices[object_index]);
@@ -2785,6 +2923,7 @@ void objects_reconnect_to_structure_bsp(
 
 #ifdef HALO_N64
 	n64_still_objects_forget();
+	n64_projectile_links_forget();
 #endif
 	object_iterator_new(&iterator, _object_mask_all, 0);
 	
@@ -4228,11 +4367,126 @@ static void n64_clustered_projectiles_forget(
 	return;
 }
 
-/* object_translate for a projectile whose clusters stay the same:
-object_disconnect_from_map and object_reconnect_to_map without the portal
-walk (while it is away from the portals) and without new references. A
-needle did both on every tick of its flight. FALSE, and nothing changed:
-translate it as before. */
+/* the links of a projectile: without the portal walk while it is away from the
+portals, and without new references while its clusters stay the same */
+static void n64_projectile_link_make(
+	struct n64_projectile_link const *link)
+{
+	long const object_index = link->object_index;
+	struct object_datum *object = object_get(object_index);
+	struct n64_clustered_projectile *clustered = &n64_clustered_projectiles[
+		DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) % NUMBEROF(n64_clustered_projectiles)];
+	struct location location;
+	short cluster_indices[8];
+	short cluster_count = 1;
+	boolean away_from_portals = FALSE;
+
+	location.leaf_index = NONE;
+	location.cluster_index = link->cluster_index;
+	if (object->object.first_cluster_reference_index != NONE && link->cluster_index != NONE && link->radius > 0.f)
+	{
+		cluster_indices[0] = link->cluster_index;
+		if (clustered->object_index == object_index &&
+			clustered->cluster_index == link->cluster_index)
+		{
+			real const reach = clustered->portal_distance - link->radius;
+
+			away_from_portals = reach > 0.f && distance_squared3d(&link->center, &clustered->center) < reach*reach;
+		}
+		if (!away_from_portals)
+		{
+			clustered->object_index = object_index;
+			clustered->cluster_index = link->cluster_index;
+			clustered->center = link->center;
+			/* (less a margin for the rounding of the distances) */
+			clustered->portal_distance = n64_cluster_portal_distance(link->cluster_index, &link->center, link->radius) - 0.0078125f;
+			if (clustered->portal_distance <= link->radius)
+			{
+				cluster_count = structure_clusters_in_sphere(
+					link->cluster_index,
+					&link->center,
+					link->radius,
+					NUMBEROF(cluster_indices),
+					cluster_indices);
+			}
+		}
+		if (cluster_count <= NUMBEROF(cluster_indices) &&
+			n64_cluster_partition_reconnect_in_place(
+				&noncollideable_object_cluster_partition,
+				object_index,
+				object->object.first_cluster_reference_index,
+				cluster_indices,
+				cluster_count))
+		{
+			return;
+		}
+	}
+	cluster_partition_disconnect(
+		&noncollideable_object_cluster_partition,
+		object_index,
+		&object->object.first_cluster_reference_index);
+	cluster_partition_reconnect(
+		&noncollideable_object_cluster_partition,
+		object_index,
+		&object->object.first_cluster_reference_index,
+		&link->center,
+		link->radius,
+		&location);
+
+	return;
+}
+
+/* the links that objects_in_sphere needs: it leaves out an object whose bounding
+sphere this one does not reach, wherever it is linked */
+static void n64_projectile_links_make_in_sphere(
+	real_point3d const *center,
+	real radius)
+{
+	short note;
+
+	for (note = 0; note < n64_projectile_link_note_count; note++)
+	{
+		struct n64_projectile_link *link = &n64_projectile_links[n64_projectile_link_notes[note]];
+
+		if (link->object_index != NONE && link->note == note)
+		{
+			struct object_datum const *object = object_get(link->object_index);
+
+			if (point_in_sphere(center, &object->object.bounding_sphere_center, object->object.bounding_sphere_radius + radius))
+			{
+				n64_projectile_link_make(link);
+				link->made = TRUE;
+			}
+		}
+	}
+
+	return;
+}
+
+void n64_projectile_links_make(
+	void)
+{
+	short note;
+
+	for (note = 0; note < n64_projectile_link_note_count; note++)
+	{
+		struct n64_projectile_link *link = &n64_projectile_links[n64_projectile_link_notes[note]];
+
+		if (link->object_index != NONE && link->note == note)
+		{
+			n64_projectile_link_make(link);
+			link->object_index = NONE;
+		}
+	}
+	n64_projectile_link_note_count = 0;
+	n64_projectile_links_waiting = 0;
+
+	return;
+}
+
+/* object_translate for a projectile that is in the clusters' lists:
+object_disconnect_from_map and object_reconnect_to_map, its links later.
+FALSE, and nothing changed: translate it as before. */
 static boolean n64_projectile_translate_in_clusters(
 	long object_index,
 	real_point3d const *new_position,
@@ -4240,71 +4494,26 @@ static boolean n64_projectile_translate_in_clusters(
 {
 	struct object_header_datum *header = object_header_get(object_index);
 	struct object_datum *object = header->datum;
-	struct n64_clustered_projectile *clustered = &n64_clustered_projectiles[
-		DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) % NUMBEROF(n64_clustered_projectiles)];
-	real_point3d const *center = &object->object.bounding_sphere_center;
-	real const radius = object->object.bounding_sphere_radius;
-	short cluster_indices[8];
-	short cluster_count = 1;
-	boolean away_from_portals = FALSE;
 
 	/* (a bullet or a plasma bolt is in no cluster's list:
 	n64_object_unpartitioned) */
-	if (object->object.first_cluster_reference_index == NONE ||
+	if ((object->object.first_cluster_reference_index == NONE &&
+			!n64_projectile_link_find(object_index, object_index)) ||
 		!new_location ||
 		new_location->cluster_index == NONE ||
 		object->object.parent_object_index != NONE ||
+		TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ||
 		!TEST_FLAG(object->object.flags, _object_connected_to_map_bit))
 	{
 		return FALSE;
 	}
 
-	cluster_indices[0] = new_location->cluster_index;
-	if (clustered->object_index == object_index &&
-		clustered->cluster_index == new_location->cluster_index)
-	{
-		real const reach = clustered->portal_distance - radius;
-
-		away_from_portals = reach > 0.f && distance_squared3d(center, &clustered->center) < reach*reach;
-	}
-	if (!away_from_portals)
-	{
-		if (TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ||
-			!(radius > 0.f))
-		{
-			return FALSE;
-		}
-		clustered->object_index = object_index;
-		clustered->cluster_index = new_location->cluster_index;
-		clustered->center = *center;
-		/* (less a margin for the rounding of the distances) */
-		clustered->portal_distance = n64_cluster_portal_distance(new_location->cluster_index, center, radius) - 0.0078125f;
-		if (clustered->portal_distance <= radius)
-		{
-			cluster_count = structure_clusters_in_sphere(
-				new_location->cluster_index,
-				center,
-				radius,
-				NUMBEROF(cluster_indices),
-				cluster_indices);
-			if (cluster_count > NUMBEROF(cluster_indices))
-				return FALSE;
-		}
-	}
-	if (!n64_cluster_partition_reconnect_in_place(
-		&noncollideable_object_cluster_partition,
-		object_index,
-		object->object.first_cluster_reference_index,
-		cluster_indices,
-		cluster_count))
-	{
-		return FALSE;
-	}
-
+	n64_object_map_connections += 2;
 	object->object.position = *new_position;
 	object->object.location = *new_location;
 	header->cluster_index = object->object.location.cluster_index;
 	SET_FLAG(object->object.flags, _object_outside_of_map_bit, FALSE);
+	n64_projectile_link_later(object_index, object);
 	if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
 	{
 		object_deactivate(object_index);

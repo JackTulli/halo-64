@@ -184,6 +184,7 @@ static game_state_before_save_proc before_save_procs[] =
 {
 	dummy,
 #ifdef HALO_N64
+	n64_projectile_links_make,
 	n64_rider_poses_make,
 #endif
 };
@@ -191,6 +192,9 @@ static game_state_before_save_proc before_save_procs[] =
 static game_state_before_load_proc before_load_procs[] =
 {
 	game_sound_clear,
+#ifdef HALO_N64
+	n64_projectile_links_forget,
+#endif
 };
 
 static game_state_after_load_proc after_load_procs[] =

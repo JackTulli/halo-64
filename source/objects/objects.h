@@ -497,6 +497,9 @@ void n64_still_objects_forget(void);
 /* counts every connect and disconnect of an object (damage.c: has one been
 made, removed or moved since) */
 extern unsigned long n64_object_map_connections;
+/* before a cluster's whole list of noncollideable objects is read */
+void n64_projectile_links_make(void);
+void n64_projectile_links_forget(void);
 #endif
 long object_new(struct object_placement_data *data);
 void object_attach_to_node(long parent_object_index, long child_object_index, short parent_node_index);
