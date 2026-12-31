@@ -7,7 +7,7 @@ a release: [`port/n64/docs/RELEASING.md`](../../port/n64/docs/RELEASING.md).
 
 | | When | What it makes |
 |---|---|---|
-| **Nightly** | every night (09:23 UTC) if `main` changed, or by hand | a pre-release; "Latest" stays the last stable version |
+| **Nightly** | every night (planned for 03:07 UTC, often hours later) if `main` changed, or by hand | a pre-release; "Latest" stays the last stable version |
 | **Stable** | by hand | a draft release of `VERSION`, to edit and publish |
 | **Trial** | either by hand, with **Publish it** off | the package and its notes, kept with the run for 7 days |
 | **Pull request** that changes the build of a release | on each push | the same as a trial |

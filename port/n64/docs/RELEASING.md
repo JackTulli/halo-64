@@ -6,9 +6,10 @@ players with the next one, if it builds and its tests pass.
 ## The three kinds
 
 - **Nightly**, `0.9.0-nightly.20261228`: the next stable number and the day
-  (UTC). It is made at night (09:23 UTC), only when `main` has changed. Code
-  builds and tests it; nobody has played it. On GitHub it is a pre-release, so
-  "Latest" stays the stable version. A second one on the same day ends in `.2`.
+  (UTC). It is made at night, only when `main` has changed: planned for 03:07
+  UTC, but GitHub may start it hours later. Code builds and tests it; nobody
+  has played it. On GitHub it is a pre-release, so "Latest" stays the stable
+  version. A second one on the same day ends in `.2`.
 - **Stable**, `0.9.0`: a nightly that has proven itself. It is the same code
   with the stable number. A nightly has proven itself when
   1. a test round on an N64 has passed,
