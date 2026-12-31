@@ -278,6 +278,12 @@ class N64Policy(Policy):
                 return compact_block_from_map(self.map, BLOCK_NAMES[field], count, pointer)
         return None
 
+    def struct_done(self, tag, name, image, offset):
+        """the ball around each BSP of an object's collision model"""
+        if self.savings and name == "ModelCollisionGeometryBSP" and tag.group_name == "coll":
+            from .collision_ball import write_ball
+            write_ball(image.data, offset)
+
     def override_bytes(self, tag, struct_name, field_name, address):
         # the reticles' sprite rectangles (tools/n64/hud_reticles.py)
         if self.hud is not None and (address, field_name) in self.hud.changed:

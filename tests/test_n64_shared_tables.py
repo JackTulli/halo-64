@@ -131,6 +131,36 @@ class SharedTableTests(unittest.TestCase):
                     self.assertEqual(at % 4, 0)
                     self.assertEqual(bytes(repacker.image.data[at:at + size * count]), bytes([i + 1]) * (size * count))
 
+    def test_each_struct_is_told_when_it_is_finished(self):
+        """its fields and its tables: the policy may write in it (the ball around an object's BSP)"""
+        class Marks(Sharing):
+            told = []
+            def struct_done(self, tag, name, image, offset):
+                number = struct.unpack_from(">I", image.data, offset)[0]
+                if name != "Leaf":
+                    count, at = struct.unpack_from(">iI", image.data, offset + 4)
+                    assert at + 4 * count <= len(image.data), "its table is not there yet"
+                    image.put_u32(offset + 12, 0xBA110000 + number)
+                self.told.append((tag.index, name, number))
+        game = Map()
+        tags = [SimpleNamespace(index=i, group=0, group_name="test", name=str(i), address=game.root(*t)) for i, t in enumerate(TAGS)]
+        policy = Marks(())
+        with mock.patch("tools.n64.repack.Walker"):
+            repacker = Repacker(game, policy, Defs())
+            roots = repacker.repack(tags)
+        want = []
+        for i, (number, rows) in enumerate(TAGS):
+            for value, leaves in rows:
+                want += [(i, "Leaf", leaf) for leaf in leaves] + [(i, "Row", value)]
+            want.append((i, "Root", number))
+        self.assertEqual(policy.told, want)
+        for i, (number, rows) in enumerate(TAGS):
+            words = struct.unpack_from(">4I", repacker.image.data, roots[i])
+            self.assertEqual(words[3], 0xBA110000 + number)
+            self.assertEqual([struct.unpack_from(">I", repacker.image.data, words[2] + 16 * n + 12)[0] for n in range(len(rows))],
+                             [0xBA110000 + value for value, _ in rows])
+
+
 
 # The tables of a map that the game writes while it runs, and where. A write
 # to a table that two tags have would change both. Found by a build of the
