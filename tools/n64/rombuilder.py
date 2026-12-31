@@ -111,6 +111,54 @@ class Cancelled(Exception):
     pass
 
 
+def new_name(path):
+    """an empty file with a name of its own beside this one: nobody else's
+    file is written over or deleted"""
+    with tempfile.NamedTemporaryFile(prefix=path.stem + "-", suffix=".tmp", dir=path.parent, delete=False) as reserved:
+        return Path(reserved.name)
+
+
+def replace_together(new, gone):
+    """files that belong together get their names, all or none of them: new,
+    {path: its finished copy}; gone, the paths that go. One that cannot be
+    replaced (open in another program) leaves every file as it was"""
+    aside, placed = {}, []
+    path = None
+    try:
+        for path in (*gone, *new):
+            if path.exists():
+                keep = new_name(path)
+                try:
+                    os.replace(path, keep)
+                except BaseException:
+                    keep.unlink(missing_ok=True)
+                    raise
+                aside[path] = keep
+            if path in new:
+                os.replace(new[path], path)
+                placed.append(path)
+    except BaseException as error:
+        lost = []
+        for back in dict.fromkeys((*placed, *aside)):
+            try:
+                if back in aside:
+                    os.replace(aside[back], back)
+                else:
+                    back.unlink()
+            except OSError:
+                lost.append(f"the earlier {back.name} is {aside[back]} now" if back in aside else f"{back} is of this build")
+        if not isinstance(error, OSError):
+            raise
+        state = "The earlier ROM and its files are as they were" if not lost else f"Now {', '.join(lost)}"
+        raise BuildError(f"{path.name} cannot be replaced ({error.strerror or error}). It may be open in another program. "
+                         f"{state}. Close that program and build again.") from error
+    for keep in aside.values():
+        try:
+            keep.unlink()
+        except OSError:
+            pass
+
+
 # ---------- are the packed files whole? mkdfs and n64tool do not look whether
 # what they write arrives: on a full disk both report success and leave a file
 # without its end. The list of the cartridge's files is at the end, so the game
@@ -1128,28 +1176,27 @@ class RomBuilder:
 
     def make_sd_rom(self, made, dfs, label):
         """the ROM and beside it the maps' files. They get their names when
-        all of them and the ROM are there: after a build that failed or was
-        cancelled the earlier ROM still has its own files. A map's file of an
-        earlier build that this one has not goes: the ROM would not take it"""
+        all of them and the ROM are there, all or none: after a build that
+        failed or was cancelled the earlier ROM still has its own files. A
+        map's file of an earlier build that this one has not goes: the ROM
+        would not take it"""
         from .pc_input import PC_MAPS
         folder = self.output / SD_FOLDER
         folder.mkdir(exist_ok=True)
         files = sorted(made.glob("*.h64"))
-        copies = {f: folder / f"{f.name}.new" for f in files}
+        gone = [folder / f"{name}.h64" for name in sorted({*self.config["maps"], *PC_MAPS} - {f.stem for f in files})]
+        copies = {}
         try:
-            for f, copy in copies.items():
+            for f in files:
                 self.check_cancel()
-                shutil.copyfile(f, copy)
+                copy = copies[folder / f.name] = new_name(folder / f.name)
+                shutil.copy(f, copy)
                 if not filecmp.cmp(f, copy, shallow=False):
                     raise self.cut_short(copy, f.name)
-            rom = self.make_rom("sd_maps", dfs, label)
-            for f, copy in copies.items():
-                os.replace(copy, folder / f.name)
+            rom = self.make_rom("sd_maps", dfs, label, lambda file, name: replace_together({**copies, name: file}, gone))
         finally:
             for copy in copies.values():
                 copy.unlink(missing_ok=True)
-        for name in {*self.config["maps"], *PC_MAPS} - {f.stem for f in files}:
-            (folder / f"{name}.h64").unlink(missing_ok=True)
         size = sum(f.stat().st_size for f in files)
         self.log(f"{folder}: {len(files)} maps, {size / (1 << 20):.1f} MB")
         self.notes.append(f"Copy {CARTRIDGES['sd_maps']['rom']} and the folder {SD_FOLDER} to the SD card together; {SD_FOLDER} "
@@ -1189,9 +1236,10 @@ class RomBuilder:
                           f"probably full. {free / (1 << 20):.0f} MB are free for {made.parent}. Make room there and "
                           "build again.")
 
-    def make_rom(self, cartridge, dfs, label):
+    def make_rom(self, cartridge, dfs, label, publish=os.replace):
         """the ROM: the cartridge's program, its symbols, (HUD STYLE 64) the
-        program's symbols for the module, the files"""
+        program's symbols for the module, the files; publish(its finished
+        file, its name) puts it in its place"""
         config = self.config.get("map_packs" if cartridge == "sd_maps" else cartridge, self.config)
         elf, symbols = elf_files(cartridge)
         files = module_files(cartridge)
@@ -1213,7 +1261,7 @@ class RomBuilder:
             size = temporary.stat().st_size
             if size > MAX_ROM_BYTES:
                 raise TooLarge(f"{rom.name} would be {size / (1 << 20):.2f} MiB; maximum ROM size is 64 MiB")
-            os.replace(temporary, rom)
+            publish(temporary, rom)
         finally:
             temporary.unlink(missing_ok=True)
         self.step(WEIGHTS["rom"], f"{rom.name} made")

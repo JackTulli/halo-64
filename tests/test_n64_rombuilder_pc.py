@@ -275,6 +275,61 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(len(there()), 20)
         self.assertFalse(set(there().values()) & set(before.values()))
 
+    def test_a_file_in_use_leaves_the_earlier_rom_and_its_files(self):
+        """a file that another program holds, whichever it is: no file of the new build under an earlier one's name"""
+        def build(**more):
+            return self.builder(["sd_maps"], **more)
+        build(pc_source=self.pc, ce_tools=self.tools).run()
+        out = self.root / "out"
+        (out / "halo-sd.z64").write_bytes(b"the ROM of the build before")
+        for f in (out / "HALO64").iterdir():
+            f.write_bytes(b"a file of the build before: " + f.name.encode())
+        # (files with names of nobody's: a player's own)
+        (out / "HALO64" / f"{BASE[0]}.h64.new").write_bytes(b"a player's")
+        (out / "HALO64" / f"{BASE[0]}-.tmp").write_bytes(b"a player's, too")
+        def there():
+            return {str(p.relative_to(out)): p.read_bytes() for p in out.rglob("*") if p.is_file() and p.suffix != ".log"
+                    and "receipts" not in p.parts}
+        before = there()
+        replace = rb.os.replace
+        # (fewer maps than before: the six that go are held in turn, too)
+        for held in [f"HALO64/{m}.h64" for m in (*PC_MAPS, *BASE)] + ["halo-sd.z64"]:
+            for moment in ("aside", "in its place"):
+                def busy(source, target):
+                    if Path(source if moment == "aside" else target) == out / held and not busy.done:
+                        busy.done = True
+                        raise PermissionError(13, "The process cannot access the file")
+                    replace(source, target)
+                busy.done = False
+                with patch.object(rb.os, "replace", side_effect=busy):
+                    if moment != "aside" and Path(held).stem in PC_MAPS:
+                        continue
+                    with self.assertRaisesRegex(rb.BuildError, f"{Path(held).name} cannot be replaced .*are as they were"):
+                        build().run()
+                self.assertTrue(busy.done)
+                self.assertEqual(there(), before, (held, moment))
+        # (and one that cannot even be put back: its name now is told)
+        def worse(source, target):
+            if Path(target) == out / "halo-sd.z64" or (Path(target).name == f"{BASE[1]}.h64" and worse.rom_failed):
+                worse.rom_failed = True
+                raise PermissionError(13, "The process cannot access the file")
+            replace(source, target)
+        worse.rom_failed = False
+        with patch.object(rb.os, "replace", side_effect=worse):
+            with self.assertRaises(rb.BuildError) as said:
+                build().run()
+        for name in ("halo-sd.z64", f"HALO64/{BASE[1]}.h64"):
+            path = out / name
+            (kept,) = [f for f in path.parent.glob(f"{path.stem}-*.tmp") if f.name != f"{BASE[0]}-.tmp"]
+            self.assertIn(f"the earlier {path.name} is {kept} now", str(said.exception))
+            self.assertEqual(kept.read_bytes(), before[name])
+            replace(kept, path)
+        self.assertEqual(there(), before)
+        build().run()
+        now = there()
+        self.assertEqual({k for k in now if now[k] == before.get(k)}, {f"HALO64/{BASE[0]}.h64.new", f"HALO64/{BASE[0]}-.tmp"})
+        self.assertEqual({Path(k).stem for k in now if k.endswith(".h64")}, set(BASE))
+
     def test_combined_selection_keeps_main_and_campaign_pc_free(self):
         builder = self.builder(["multiplayer", "campaign", "pc_expansion"], pc_source=self.pc, ce_tools=self.tools)
         outputs = builder.run()
