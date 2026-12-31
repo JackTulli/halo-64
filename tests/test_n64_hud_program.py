@@ -22,7 +22,8 @@ HUD, HEADER, INPUT, PAD, FONT, MENU_MEMORY, PARTICLES, RENDER = (
     for name in ("n64_hud.c", "n64.h", "n64_input.c", "xdk_input.c", "n64_font.c", "n64_menu_memory.c", "n64_particles.c", "n64_render.c"))
 MESSAGING = (ROOT / "source/interface/hud_messaging.c").read_text(encoding="utf-8")
 COLLISIONS = (ROOT / "source/physics/collisions.c").read_text(encoding="utf-8")
-ZOOM, GAME = ((ROOT / "port/n64/game" / name).read_text(encoding="utf-8") for name in ("n64_hud_zoom_stub.c", "n64_hud_game.c"))
+ZOOM, GAME, SCORE = ((ROOT / "port/n64/game" / name).read_text(encoding="utf-8")
+                     for name in ("n64_hud_zoom_stub.c", "n64_hud_game.c", "n64_live_score_stub.c"))
 
 COMMON = r"""
 #include <math.h>
@@ -152,6 +153,12 @@ static void load_seconds(void)
 	hud.sprites[255] = hud.sprites[1] = &hud, seconds = 2, heap -= 4 * 1024;
 	upload_count = 3, blocks = 2, uploads[0].block = uploads[2].block = &hud;
 }
+/* (the live score's module and letters, 9 KB, and its recordings, 3 KB) */
+static int score, score_wait;
+static void load_score(void) { score = 1, heap -= 12 * 1024; }
+static int n64_live_score_give_back(void) { return score ? score = 0, heap += 12 * 1024, 1 : 0; }
+static void n64_live_score_release(void) { n64_live_score_give_back(); }
+static unsigned long n64_live_score_bytes(void) { return score * 12 * 1024; }
 struct n64_font { int bytes; };
 static struct n64_font a_face;
 static struct n64_font *text_face;
@@ -159,6 +166,10 @@ static int text_face_is = -1;
 static unsigned long text_face_bytes;
 static long n64_heap_free(void) { return heap; }
 static int n64_heap_has(unsigned long size) { return heap >= (long)size; }
+#define TRY_VIEWS 120
+#define FALSE 0
+""" + define(HEADER, "N64_HUD_SPARE_MARGIN") + define(SCORE, "SCORE_ROOM") +
+            functions(SCORE, "n64_live_score_give_way").replace("module", "score").replace("wait", "score_wait") + r"""
 static void n64_hud_forget_recordings(void) { dropped++; }
 static void rspq_wait(void) {}
 static int tried, no_file;
@@ -206,10 +217,10 @@ static const struct n64_hud_zoom_entries *entry;
 static unsigned long module_bytes;
 #define ZOOM_MODULE "zoom"
 #define N64_HUD_ZOOM_ENTRIES "entries"
-""" + define(ZOOM, "ZOOM_ROOM") + define(HEADER, "N64_HUD_SPARE_MARGIN") + functions(ZOOM, "n64_hud_zoom_release", "n64_hud_zoom_give_back", "n64_hud_zoom_bytes") +
+""" + define(ZOOM, "ZOOM_ROOM") + functions(ZOOM, "n64_hud_zoom_release", "n64_hud_zoom_give_back", "n64_hud_zoom_bytes") +
             define(HUD, "TEXT_FACE_ROOM") + between(HUD, "#define SPARE_GIVEN_BACK_VIEWS", "static __attribute__((cold)) void free_text_face") +
             functions(HUD, "free_text_face", "free_split_sprites", "give_back_own_spare", "n64_hud_give_back_spare", "n64_hud_spare_bytes",
-                      "n64_hud_set_text_face", "n64_hud_release_spare") +
+                      "spare_room", "n64_hud_give_back_score", "n64_hud_set_text_face", "n64_hud_release_spare") +
             functions(ZOOM, "n64_hud_zoom_prepare") + r"""
 static void *projectile_module, *projectile_full_module;
 static const void *n64_projectiles_entry, *n64_projectiles_full_entry;
@@ -281,26 +292,32 @@ int main(void)
 	EXPECT(faces == 1 && modules == 1 && ready);
 	/* (the projectiles' module goes in the same call; the hold is longer) */
 	projectile_module = &projectiles, projectiles = 1, heap -= 7 * 1024;
-	/* (split screen's second sprites too, what was made from them first; not
-	while a view's HUD is recorded) */
-	load_seconds(), dropped = 0;
+	/* (split screen's second sprites too, what was made from them first, and the
+	live score; not while a view's HUD is recorded) */
+	load_seconds(), load_score(), dropped = 0;
 	hud.recording = 1;
 	EXPECT(!n64_hud_give_back_spare() && seconds == 2 && spare_asked && n64_hud_spare_bytes() == whole - heap - 7 * 1024);
 	/* (the displays on the weapons count with them, and wait for no HUD) */
 	displays = 1, heap -= 17 * 1024;
 	EXPECT(n64_hud_spare_bytes() == whole - heap - 7 * 1024 && n64_hud_give_back_spare() && !displays && seconds == 2);
 	hud.recording = -1, spare_asked = 0;
-	EXPECT(n64_projectiles_give_back() && !projectiles && !faces && !modules && !seconds && dropped && heap == whole);
+	EXPECT(n64_projectiles_give_back() && !projectiles && !faces && !modules && !seconds && !score && dropped && heap == whole);
 	EXPECT(!upload_count && !hud.split_loaded && !hud.sprites[1] && !hud.sprites[255] && hud.sprites[8]);
 	EXPECT(n64_hud_spare_hold == 2 * SPARE_GIVEN_BACK_VIEWS);
 	EXPECT(!n64_projectiles_give_back());
+	/* (the live score alone, for a display; not while a view's HUD is recorded) */
+	load_score(), hud.recording = 1;
+	EXPECT(!n64_hud_give_back_score() && score);
+	hud.recording = -1;
+	EXPECT(n64_hud_give_back_score() && !score && score_wait == TRY_VIEWS && heap == whole && !n64_hud_give_back_score());
+	EXPECT(n64_hud_spare_hold == 2 * SPARE_GIVEN_BACK_VIEWS);
 	/* (the displays alone: the others' hold is as it was) */
 	displays = 1, heap -= 17 * 1024;
 	EXPECT(n64_projectiles_give_back() && heap == whole && n64_hud_spare_hold == 2 * SPARE_GIVEN_BACK_VIEWS);
 	displays = 1, heap -= 17 * 1024;
 	/* (another map: at once; a heap at the margin: none, and none is dropped) */
-	load_seconds(), n64_hud_release_spare();
-	EXPECT(!seconds && heap == whole && !n64_hud_spare_hold);
+	load_seconds(), load_score(), n64_hud_release_spare();
+	EXPECT(!seconds && !score && heap == whole && !n64_hud_spare_hold);
 	view();
 	EXPECT(faces == 1 && modules == 1);
 	style64 = 1, view();
@@ -315,6 +332,30 @@ int main(void)
 	for (int i = 0; i < 3 * SPARE_GIVEN_BACK_VIEWS; i++)
 		view();
 	EXPECT(faces == 0 && modules == 0 && heap == N64_HUD_SPARE_MARGIN + 1024);
+	/* (the live score in memory before the face or before the zoom: the face, the scope and a second sprite of 2 KB
+	get what they get without it, in every heap; it stays where they fit beside it) */
+	int kept = 0, gone = 0;
+	for (long room = N64_HUD_SPARE_MARGIN - 1024; room < N64_HUD_SPARE_MARGIN + 48 * 1024; room += 256)
+	{
+		int got[3][3];
+
+		for (int with = 0; with < 3; with++)
+		{
+			n64_hud_release_spare(), heap = room, score_wait = zoomed = 0;
+			for (int step = 1; step < 4; step++)
+			{
+				if (step == with && !n64_hud_spare_hold && heap >= 12 * 1024 + N64_HUD_SPARE_MARGIN)
+					load_score();
+				zoomed = step > 1;
+				if (step < 3)
+					view();
+			}
+			got[with][0] = faces, got[with][1] = modules && ready, got[with][2] = spare_room(2 * 1024);
+			EXPECT(!memcmp(got[0], got[with], sizeof(got[0])));
+			kept += score, gone += score_wait == TRY_VIEWS;
+		}
+	}
+	EXPECT(kept && gone);
 	return 0;
 }
 """)
@@ -357,18 +398,24 @@ enum { N64_TIER_FIRST_PERSON, N64_TIER_ACTOR, N64_TIER_ITEM, N64_TIER_OBSTACLE }
 the scope in it (spare), the displays on the weapons (displays), the module of
 the projectiles (tracers) */
 static long heap, piece, need_texture;
-static int spare, displays, tracers, holds, refusals, not_tried, dropped, loading_lowest, loading_far;
+static int spare, displays, score, tracers, holds, refusals, not_tried, dropped, loading_lowest, loading_far;
 #define SPARE (21 * 1024)
 #define TRACERS (12 * 1024)
 #define DISPLAYS (17 * 1024)
+#define SCORE (10 * 1024)
 static unsigned long n64_heap_free(void) { return heap; }
 static int n64_heap_has(unsigned long size) { return heap >= (long)size && piece >= (long)size; }
 static int n64_weapon_details_give_back(void)
 {
 	return displays ? heap += DISPLAYS, piece += DISPLAYS, displays = 0, 1 : 0;
 }
+static int n64_hud_give_back_score(void)
+{
+	return score ? heap += SCORE, piece += SCORE, score = 0, 1 : 0;
+}
 static int n64_hud_give_back_spare(void)
 {
+	n64_hud_give_back_score();
 	if (!spare)
 		return n64_weapon_details_give_back();
 	n64_weapon_details_give_back();
@@ -439,7 +486,7 @@ static int load_beside(int tier, long under, long largest, int beside)
 	heap = model_allocation(&model, MODEL_HEAP_MARGIN + (loading_lowest ? PROJECTILE_MODEL_MARGIN : 0) +
 		(loading_far ? FAR_MODEL_MARGIN : 0)) - under;
 	piece = largest ? largest : heap;
-	spare = 1, displays = beside, tracers = holds = refusals = not_tried = 0;
+	spare = 1, displays = beside & 1, score = beside >> 1, tracers = holds = refusals = not_tried = 0;
 	return load_model(0, tier < 0 ? N64_TIER_OBSTACLE : tier, 0);
 }
 static int load(int tier, long under, long largest) { return load_beside(tier, under, largest, 0); }
@@ -463,6 +510,12 @@ int main(void)
 		EXPECT(load_beside(tier, DISPLAYS, 0, 1) == 1 && spare && !displays && !refusals);
 		EXPECT(load_beside(tier, DISPLAYS + 1, 0, 1) == 1 && !spare && !displays && !refusals);
 		EXPECT(load_beside(tier, DISPLAYS + SPARE + 1, 0, 1) == 0 && !spare && !displays && refusals == 1);
+		/* (the live score before the displays, alone where it is enough) */
+		EXPECT(load_beside(tier, 0, 0, 3) == 1 && spare && displays && score);
+		EXPECT(load_beside(tier, 1, 0, 3) == 1 && spare && displays && !score && !refusals);
+		EXPECT(load_beside(tier, SCORE, 0, 3) == 1 && spare && displays && !score && !refusals);
+		EXPECT(load_beside(tier, SCORE + 1, 0, 3) == 1 && spare && !displays && !score && !refusals);
+		EXPECT(load_beside(tier, SCORE + DISPLAYS + 1, 0, 3) == 1 && !spare && !displays && !score && !refusals);
 		/* (the total has the room, no piece has) */
 		EXPECT(load(tier, 0, 20 * 1024) == 1 && !spare && !refusals);
 		/* (the model's own room, not its texture's) */

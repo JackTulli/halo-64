@@ -378,14 +378,18 @@ running notebook. Paths are relative to `source/`.
   with the next view if the HUD asks for it in a recording: the RSP cannot be
   waited for in one. While it is out nothing is drawn (the glass of the rifle
   is then empty) but a dot of 3 to 6 pixels for a plasma grenade, in its
-  light's colour. To a model it gives way first and alone; to all else with
-  HUD STYLE ORIGINAL's text face, scope and split screen reticles
+  light's colour. To a model it gives way first and alone, LIVE SCORE alone
+  before it (n64_hud_give_back_score); to all else with HUD STYLE ORIGINAL's
+  text face, scope, live score and split screen reticles
   (n64_hud_give_back_spare; its bytes count with theirs as free,
-  n64_hud_spare_bytes). To the module those three are free in their turn:
+  n64_hud_spare_bytes). To the module those four are free in their turn:
   where its room is there, 96 KB besides, or at the heap's end, only with
-  them, they go. It comes back once 96 KB stay free besides it again, at the
-  earliest 10 seconds after a player saw it go, 20, 40 and 80 the next times:
-  it does not come and go.
+  them, they go, the live score first and alone. The score goes as a try,
+  since only that shows what joins the heap's end; if it was no use, the
+  score is in again in the same view, and the next try comes after a minute,
+  then 2, 4 and 8. The module comes back once 96 KB stay free besides it
+  again, at the earliest 10 seconds after a player saw it go, 20, 40 and 80
+  the next times: it does not come and go.
   The cartridge is read once a frame (the module, its file's list, a display's
   pictures).
 - The module and the displays' data lie at the end of the heap (n64_main.c

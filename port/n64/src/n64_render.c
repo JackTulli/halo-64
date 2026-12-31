@@ -4877,11 +4877,12 @@ static __attribute__((cold, noinline)) int texture_give_way(int texture, int tri
 n64_particles.c, then the teammates' markers' sprite, n64_hud.c. Nothing gives
 way to a projectile's model or to one past the game's range but HUD STYLE
 ORIGINAL's text face and scope, which rank below every model, and the displays
-on the weapons. Those go first and alone (n64_weapon_details_stub.c): the
-model is tried again before anything else goes */
+on the weapons. Those go first and alone (n64_weapon_details_stub.c), the
+live score alone before them: the model is tried again before anything else
+goes */
 static __attribute__((cold, noinline)) int model_give_way(unsigned long size)
 {
-	if (n64_weapon_details_give_back())
+	if (n64_hud_give_back_score() || n64_weapon_details_give_back())
 		return 1;
 	if (loading_lowest || loading_far)
 		return n64_hud_give_back_spare();

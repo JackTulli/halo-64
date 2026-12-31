@@ -523,7 +523,7 @@ static int file_read(void *to, uint32_t at, uint32_t size, int shared)
 	return 1;
 }
 /* (its end is the end of a page, past which nothing may be read) */
-static void *n64_heap_end_take(unsigned long size)
+static void *n64_weapon_details_take(unsigned long size)
 {
 	static char *pages;
 	const uint32_t room = 65536;
@@ -689,7 +689,7 @@ struct n64_particle_view { int first_person; };
 """ + shown[shown.index("struct n64_weapon_glow\n"):shown.index("/* 1: taken (a view holds N64_WEAPON_GLOWS)")] + shown[
             shown.index("extern struct n64_weapon_display\n"):shown.index("} n64_weapon_display;\n")] + """} n64_weapon_display;
 static unsigned long now, room = 1 << 20;
-static unsigned long spare, end = 1 << 20, there;
+static unsigned long spare, score, end = 1 << 20, there;
 static int recording, loads, frees, made = 1, whole;
 static int memory;
 static unsigned long get_ticks_ms(void) { return now; }
@@ -697,10 +697,14 @@ static int rspq_block_is_recording(void) { return recording; }
 static void n64_heap_end_give(void) { frees++, room += whole; }
 static unsigned long n64_heap_end_taken(void) { return whole; }
 static unsigned long n64_heap_free(void) { return room; }
-/* (HUD STYLE ORIGINAL's text face, scope and split screen's reticles) */
-static unsigned long n64_hud_spare_bytes(void) { return spare; }
+/* (HUD STYLE ORIGINAL's text face, scope and split screen's reticles, and the live score, at the heap's end) */
+static unsigned long n64_hud_spare_bytes(void) { return spare + score; }
+static unsigned long n64_live_score_bytes(void) { return score; }
+static int n64_hud_give_back_score(void) { return score ? room += score, end += score, score = 0, 1 : 0; }
+static void n64_live_score_return(void) { }
+static void *n64_heap_end_take(unsigned long bytes) { return NULL; }
 /* (there: how much of them lies at the heap's end) */
-static int n64_hud_give_back_spare(void) { room += spare, end += there, spare = there = 0; return 1; }
+static int n64_hud_give_back_spare(void) { n64_hud_give_back_score(), room += spare, end += there, spare = there = 0; return 1; }
 static unsigned long n64_heap_end_room(void) { return end; }
 static void *load(void **address);
 static void *n64_module_load_end(const char *path, const char *name, unsigned long margin, void **address)
@@ -743,6 +747,8 @@ int main(void)
 		if (what == 'r') room = value;
 		if (what == 'u') spare = there = value;
 		if (what == 'n') end = value;
+		if (what == 'l') score = value;
+		if (what == 'p') printf("%lu ", score);
 		/* a view's grenades (a), its charging weapons (w): how many it takes */
 		if (what == 'a' || what == 'w')
 		{
@@ -795,6 +801,20 @@ int main(void)
             with self.subTest(free=free, spare=spare):
                 self.assertEqual(self.run_stub(f"r {free} u {spare} h 1 b 0")[2:],
                                  [f"{loads} 0", f"{loads * (self.room - 96 * 1024)} {left} {loads} 0"])
+
+    def test_the_live_score_goes_first_and_alone(self):
+        """it is the last of the HUD's spare: the others stay where its room is
+        enough, in all and at the heap's end; none goes where all would not do,
+        but the score, where the end alone is short: what is free beside it may
+        join the end with it"""
+        need = self.room - 96 * 1024
+        for short, loads, left, score in ((0, 1, 7000, 5000), (1, 1, 7000, 0), (5000, 1, 7000, 0), (5001, 1, 0, 0),
+                                          (12000, 1, 0, 0), (12001, 0, 7000, 5000)):
+            for what, room in (("r", self.room), ("n", need)):
+                with self.subTest(short=short, what=what):
+                    self.assertEqual(self.run_stub(f"{what} {room - short} u 7000 l 5000 h 1 b 0 p 0")[3:],
+                                     [f"{loads} 0", f"{loads * need} {left} {loads} 0",
+                                      f"{score if what == 'r' or loads else 0} {loads} 0"])
 
     def test_given_back_at_once_and_away_for_a_while(self):
         # (after 10 seconds, 305 frames here, then 20, 40, 80 and 80)
@@ -945,7 +965,7 @@ int main(void)
         own blocks at the end go back in their order"""
         users = sorted(p.name for p in (ROOT / "port/n64").rglob("*.c") if "n64_heap_end_take(" in p.read_text(encoding="latin-1") or
                        "n64_module_load_end(" in p.read_text(encoding="latin-1"))
-        self.assertEqual(users, ["n64_main.c", "n64_module.c", "n64_weapon_details.c", "n64_weapon_details_stub.c"])
+        self.assertEqual(users, ["n64_main.c", "n64_module.c", "n64_weapon_details_stub.c"])
         source = (ROOT / "port/n64/src/n64_render.c").read_text()
         body = source[source.index("void game_display_close(void)\n{"):]
         self.assertLess(body.index("n64_weapon_details_give_back();"), body.index("n64_heap_end_part();"))
@@ -966,10 +986,11 @@ class GiveWayTests(unittest.TestCase):
         return self.source[i:self.source.index("\n}\n", i)]
 
     def test_every_model(self):
-        """first and alone; a model that nothing else gives way to is refused
-        after them (test_n64_hud_program.py runs it)"""
+        """first and alone, but for the live score alone before them; a model
+        that nothing else gives way to is refused after them
+        (test_n64_hud_program.py runs it)"""
         give = self.body("static __attribute__((cold, noinline)) int model_give_way(unsigned long size)\n{")
-        self.assertRegex(give, r"\{\s*if \(n64_weapon_details_give_back\(\)\)\s*return 1;\s*if \(loading_lowest")
+        self.assertRegex(give, r"\{\s*if \(n64_hud_give_back_score\(\) \|\| n64_weapon_details_give_back\(\)\)\s*return 1;\s*if \(loading_lowest")
         body = self.body("static int load_model(int index, int tier, int gun_first)\n{")
         room = body.index("if (short_of_heap && model_give_way(")
         self.assertLess(room, body.index("if (loading_lowest || loading_far)\n", room))

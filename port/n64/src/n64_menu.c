@@ -323,6 +323,8 @@ static struct
 	/* MOTION TRACKER off (n64_menu_choice.no_tracker at a game's start;
 	CONTENT OPTIONS; saved) */
 	int no_tracker;
+	/* LIVE SCORE off (n64_live_score_on; CONTENT OPTIONS; saved) */
+	int no_live_score;
 	/* HIGH DETAIL VIDEO STANDARD; 0, SAFE, the default (a temporary
 	workaround: n64_render_set_standard_video) */
 	int standard_video;
@@ -1177,7 +1179,7 @@ enum { ROW_GAME_TYPE, ROW_MAP, ROW_SCORE, ROW_BOTS, ROW_OPTIONS, ROW_START, ROW_
 RULES, the match's own; UI, what the players' screens show of it, kept with
 the settings; EXTRAS, the optional modifiers */
 enum { CONTENT_WEAPONS, CONTENT_VEHICLES, CONTENT_SHIELDS, CONTENT_MARKERS, CONTENT_TRACKER,
-	CONTENT_FEEDBACK, CONTENT_BIG_HEAD, CONTENT_PAINTBALL, CONTENT_BACK, CONTENT_COUNT };
+	CONTENT_SCORE, CONTENT_FEEDBACK, CONTENT_BIG_HEAD, CONTENT_PAINTBALL, CONTENT_BACK, CONTENT_COUNT };
 static const char *const weapon_sets[] = {"MAP DEFAULT", "PISTOL + AR",
 #ifdef HALO_N64_PC_EXPANSION
 	"FUEL ROD + PISTOL", "FLAME + PISTOL", "EXTRA PICKUPS",
@@ -1442,6 +1444,8 @@ static __attribute__((cold)) void settings_pack(unsigned char *bytes)
 	only the colours' bits) */
 	if (TRACKER_ROW)
 		bytes[46] |= (unsigned char)((menu.no_tracker != 0) << 4);
+	/* (and its bit 5: LIVE SCORE off) */
+	bytes[46] |= (unsigned char)((menu.no_live_score != 0) << 5);
 	bytes[SAVED_BYTES - 1] = saved_checksum(bytes, SAVED_BYTES);
 }
 
@@ -1499,6 +1503,7 @@ static __attribute__((cold)) int settings_unpack(const unsigned char *bytes)
 	menu.standard_video = (bytes[14] >> 6) & 1;
 	menu.no_markers = bytes[14] >> 7;
 	menu.no_tracker = TRACKER_ROW && ((bytes[46] >> 4) & 1);
+	menu.no_live_score = (bytes[46] >> 5) & 1;
 	menu.no_decals = bytes[15] & 1;
 	menu.antialias = (bytes[15] >> 1) & 1;
 	menu.dedither = (bytes[15] >> 2) & 1;
@@ -2398,6 +2403,7 @@ static __attribute__((cold, noinline)) int content_text(const void *context, int
 		snprintf(value, size, "%s", screen_cheat_chosen(c) || (r == CONTENT_MARKERS ? menu.no_markers : menu.no_tracker) ?
 			"OFF" : "ON");
 		return screen_cheat_chosen(c) ? GROUP_FIXED : GROUP_ROW;
+	case CONTENT_SCORE: *label = "LIVE SCORE"; text = menu.no_live_score ? "OFF" : "ON"; break;
 	case CONTENT_FEEDBACK:
 		*label = "IMPACT FX";
 		text = c->enhanced_fx == N64_IMPACT_FX_ENHANCED ? "ENHANCED" : "ORIGINAL";
@@ -2436,7 +2442,7 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 
 	page("CONTENT OPTIONS", "MULTIPLAYER");
 	box(68, 80, 572, 362);
-	group_list(80, 560, 84, 356, 18, 23, content_groups, (int)(sizeof(content_groups) / sizeof(content_groups[0])),
+	group_list(80, 560, 84, 356, 18, 20, content_groups, (int)(sizeof(content_groups) / sizeof(content_groups[0])),
 		CONTENT_COUNT, item, content_text, c);
 	box(68, 372, 572, 424);
 	help = item == CONTENT_WEAPONS ?
@@ -2451,6 +2457,7 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 		item == CONTENT_MARKERS || item == CONTENT_TRACKER ? screen_cheat_chosen(c) ?
 			"SCREEN CHEAT HAS NO MOTION TRACKER AND NO MARKERS" : item == CONTENT_TRACKER ?
 			"THE MOTION TRACKER, FOR EVERY PLAYER AND BOT" : "A GREEN TRIANGLE OVER EACH TEAMMATE IN TEAM GAMES" :
+		item == CONTENT_SCORE ? "YOUR SCORE AND THE BEST OTHER'S, LOWER RIGHT" :
 		item == CONTENT_FEEDBACK ? c->enhanced_fx == N64_IMPACT_FX_ENHANCED ?
 			"MORE WEAPON, GRENADE AND IMPACT FEEDBACK" : "HALO'S OWN WEAPON, GRENADE AND IMPACT FEEDBACK" :
 		item == CONTENT_BIG_HEAD ? "LARGER HEADS; ORIGINAL HIT DETECTION" :
@@ -2463,6 +2470,8 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 		note = "HALO'S FRIEND INDICATORS; SAVED WITH THE SETTINGS";
 	else if (item == CONTENT_TRACKER)
 		note = "HALO'S OTHER PLAYERS ON RADAR; SAVED WITH THE SETTINGS";
+	else if (item == CONTENT_SCORE)
+		note = "SAVED WITH THE SETTINGS";
 	else if (item == CONTENT_FEEDBACK)
 		note = "NO PARTICLES AT ALL: PARTICLES OFF IN SETTINGS";
 #ifdef HALO_N64_PC_EXPANSION
@@ -3360,6 +3369,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 				if (step && content == CONTENT_SHIELDS) c->no_shields = !c->no_shields;
 				if (step && content == CONTENT_MARKERS && !screen_cheat_chosen(c)) menu.no_markers = !menu.no_markers;
 				if (step && content == CONTENT_TRACKER && !screen_cheat_chosen(c)) menu.no_tracker = !menu.no_tracker;
+				if (step && content == CONTENT_SCORE) menu.no_live_score = !menu.no_live_score;
 				if (step && content == CONTENT_BIG_HEAD) c->big_head = !c->big_head;
 				if (step && content == CONTENT_PAINTBALL) c->paintball = !c->paintball;
 				if (pad->pressed.b || pad->pressed.start || (pad->pressed.a && content == CONTENT_BACK)) screen = SCREEN_SETUP;
@@ -3695,6 +3705,9 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			TEAMMATE MARKERS on, as they keep their shields) */
 			n64_render_set_markers(c->firefight || !menu.no_markers);
 			c->no_tracker = TRACKER_ROW && menu.no_tracker;
+			/* (no such row on the online cartridge: HUD STYLE 64's readout is
+			there as it was) */
+			n64_live_score_on = ONLINE_CARTRIDGE || !menu.no_live_score;
 			n64_projectiles_set_mode(menu.projectiles);
 			n64_render_set_shield_flare(menu.shield_flare);
 			n64_paint_set_decals(!menu.no_decals);

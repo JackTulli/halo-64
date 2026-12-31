@@ -335,6 +335,12 @@ def main(argv=None):
     module_sources["port/n64/game/n64_report.c"] = "report"
     module_exports["report"] = "n64_report_entries"
 
+    # (and LIVE SCORE, rom:/score.dso, loaded in a game played to a score: the
+    # program keeps a stub, port/n64/game/n64_live_score_stub.c; the campaign
+    # and online cartridges have none)
+    module_sources["port/n64/src/n64_live_score.c"] = module_sources["port/n64/game/n64_live_score_game.c"] = "score"
+    module_exports["score"] = "n64_live_score_entries"
+
     def module_flags(cflags):
         flags = [f for f in cflags.split(" ") if f not in ("-flto", "-ffat-lto-objects") and not re.fullmatch(r"-G\d+", f)]
         # (the module compiled for size, -Os: its image is memory a map gives HUD STYLE 64 while it plays; its few
@@ -458,6 +464,9 @@ def main(argv=None):
             # (the carnage report's module: not on the campaign and online cartridges, where no game comes to it)
             if source.name == "n64_report.c" and (campaign or "HALO_N64_ONLINE" in extra_defines):
                 continue
+            # (LIVE SCORE's module: not there, nor on the online cartridge, whose games' scores are the Link's)
+            if source.name == "n64_live_score_game.c" and (campaign or "HALO_N64_ONLINE" in extra_defines):
+                continue
             extra_flags = " -std=gnu99" if source.name in {"n64_golden.c", "n64_modifiers.c", "n64_render_game.c"} else ""
             if source.name in {"n64_golden.c", "n64_modifiers.c"}:
                 extra_flags += " -Werror=implicit-function-declaration -Werror=int-conversion"
@@ -487,8 +496,10 @@ def main(argv=None):
         platform_cflags = " ".join([platform_opt, *[f for f in PLATFORM_FLAGS if f], f"-I{PORT_DIR.as_posix()}/src", f"-I{PORT_DIR.as_posix()}/include",
                                     q(f"-I{TINY3D}/src"), *(f"-D{d}" for d in extra_defines)])
         for source in sorted((PORT_DIR / "src").glob("n64_*.c")):
-            # (SCREEN CHEAT's module: not on the campaign cartridge, as above)
+            # (SCREEN CHEAT's module and LIVE SCORE's: not where their other halves are not, above)
             if source.name == "n64_screen_cheat_draw.c" and campaign:
+                continue
+            if source.name == "n64_live_score.c" and (campaign or "HALO_N64_ONLINE" in extra_defines):
                 continue
             add(objects, obj_dir, source, platform_cflags)
         objects += musl_objects

@@ -18,7 +18,8 @@ project-original art, tools/n64/screen_cheat_emblem.py).
 The two fonts Halo's HUD uses are drawn as pixels of the HUD's display too
 (fonts/hud-<name>-<face>, export_hud_faces).
 
-With --carnage (the cartridges with multiplayer games), the carnage report's
+With --carnage (the cartridges with multiplayer games), LIVE SCORE's letters,
+from the large font (score/<n>.bin; score_face.py), and the carnage report's
 header (port/n64/src/n64_hud.c n64_hud_report_header_draw): the top of
 Halo's report background (ui\\shell\\bitmaps\\postgame_carnage_report) over
 black, as the report draws no world under it, for each display.
@@ -35,7 +36,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
-from . import font240, toolpaths
+from . import font240, score_face, toolpaths
 from .bitmaps import bitmap_images, decode
 from .level import MKSPRITE, MATERIAL_GLOW, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED
 from .models import MODEL_SCALE, ModelConverter, strip_triangles, transform_point
@@ -204,10 +205,11 @@ def rotation(yaw, pitch, roll):
     return forward, left, up
 
 
-def export_font(xmap, defs, tag, out):
+def export_font(xmap, defs, tag, out, score=False):
     """the font's glyphs (Halo's own 8-bit coverage) in one I8 atlas, and
     their places: 'H64F', ascent, descent, glyph count, then per glyph its
-    character, atlas x and y, width, height, origin x and y, advance"""
+    character, atlas x and y, width, height, origin x and y, advance.
+    score: LIVE SCORE's letters too, from the large one"""
     ascent, descent, glyphs = font_glyphs(xmap, defs, tag)
     # shelves 128 texels wide
     atlas_width = 128
@@ -244,6 +246,10 @@ def export_font(xmap, defs, tag, out):
                                  {code: (px, py, width, height, ox, oy, max(0, min(255, advance)))
                                   for (code, advance, width, height, ox, oy, data), (px, py) in zip(glyphs, places)},
                                  out, MKSPRITE)
+        if score:
+            score_face.make_score_faces(atlas, {code: (px, py, width, height, ox, oy, max(0, min(255, advance)))
+                                                for (code, advance, width, height, ox, oy, data), (px, py) in
+                                                zip(glyphs, places)}, out.parent / "score")
     return len(glyphs)
 
 
@@ -1283,7 +1289,8 @@ def main():
     args = parser.parse_args()
     xmap = XboxMap(args.map)
     defs = TagDefinitions()
-    fonts = [export_font(xmap, defs, t, args.filesystem / "fonts") for t in xmap.tags
+    # (the score: the cartridges with multiplayer games)
+    fonts = [export_font(xmap, defs, t, args.filesystem / "fonts", args.carnage) for t in xmap.tags
              if t.group_name == "font" and t.name in FONTS]
     for t in xmap.tags:
         if t.group_name == "font" and t.name in HUD_FONTS:

@@ -583,16 +583,19 @@ groups. RULES: the WEAPONS players and bots start with, the VEHICLES (map
 default, or none at all) and SHIELDS (on, or off: Halo's own no-shields
 option, in every game type; hits take health at once, only health packs
 heal, and the HUD shows the health alone). UI: TEAMMATE MARKERS (on, or
-off: no marker over a teammate) and MOTION TRACKER (on, or off: Halo's own
+off: no marker over a teammate), MOTION TRACKER (on, or off: Halo's own
 "other players on radar" option off; no player or bot shows on a tracker,
 and the menu's game types then draw no tracker; the bots lose their
-tracker sense too). EXTRAS: IMPACT FX (enhanced or original; PARTICLES
+tracker sense too) and LIVE SCORE (on, or off: your score and the best
+other's at the lower right, each over a bar that fills to the score to
+win). EXTRAS: IMPACT FX (enhanced or original; PARTICLES
 OFF in SETTINGS turns every particle off), BIG HEAD and PAINTBALL. The UI
 group is saved with the settings. The RULES and EXTRAS groups stay as
 chosen for the session: a new session starts with shields on. Firefight
 has no content options: its games keep the shields, the motion tracker
-and the teammates' markers. The online cartridge has TEAMMATE MARKERS in
-its SETTINGS and no MOTION TRACKER row.
+and the teammates' markers, and have no live score. The online cartridge
+has TEAMMATE MARKERS in its SETTINGS, no MOTION TRACKER row and no LIVE
+SCORE row.
 
 ## Editing the campaign level
 
