@@ -26,7 +26,8 @@ as the model's own under its node's matrix, with one picture of 16 colours and,
 for each of 32 values, a palette with those that are lit: a gauge costs the same
 at every value, one pass over its pixels. The PC maps' flamethrower has a bar of
 heat, made so too, and three digits of its fuel, whose ten values are palettes
-as well; small, they stand upright as the rifle's do.
+as well; small, they stand upright as the rifle's do. The PC maps' fuel rod gun's
+two bars, battery and heat, whose maps Halo slides, are two gauges of one mesh.
 
 The glow of a charged plasma pistol: in Halo a light attached to the weapon
 (weapons\plasma rifle\overcharge) whose lens flare, a green star with a white
@@ -206,10 +207,12 @@ struct display_file
 		uint8_t kind, pad;
 		/* the small and the large pictures' data: its file or its place */
 		uint32_t at[2], size[2];
-	} entries[5];
+	} entries[6];
 };
 enum { RIFLE, SNIPER, GAUGE };
 #define DISPLAYS ((int)(sizeof(((struct display_file *)0)->entries) / sizeof(struct display_entry)))
+/* (a map's file has room for five, or as many as it has) */
+#define DISPLAYS_ROOM 5
 /* (more than any display's data has) */
 #define DATA_MOST (16 * 1024)
 
@@ -273,7 +276,7 @@ struct gauge
 	uint8_t nearer, pad[7];
 	T3DVertPacked pairs[];
 };
-typedef char verify_display_data[sizeof(struct display_file) == 116 && sizeof(struct rifle) == 464 &&
+typedef char verify_display_data[sizeof(struct display_file) == 136 && sizeof(struct rifle) == 464 &&
 	sizeof(struct sniper) == 376 && sizeof(struct gauge) == 48 ? 1 : -1];
 
 static struct display_file file;
@@ -718,6 +721,18 @@ static int gauge_whole(const struct gauge *gauge, uint32_t size)
 	return 1;
 }
 
+/* the map's list of displays; none: a file of another version of the converter */
+static void list_read(void)
+{
+	const uint32_t room = offsetof(struct display_file, entries[DISPLAYS_ROOM]);
+
+	if (!file_read(&file, 0, room, 0) || memcmp(file.magic, "N64W", 4) ||
+		(file.version != FILE_VERSION && file.version != FILE_VERSION - 1) || file.count > DISPLAYS ||
+		(file.count > DISPLAYS_ROOM && !file_read(&file.entries[DISPLAYS_ROOM], room,
+			(file.count - DISPLAYS_ROOM) * sizeof(file.entries[0]), 0)))
+		file.count = 0;
+}
+
 /* a display's data read; 0: there is none (a file cut short, or gauges of an
 older converter), -1: no memory for it now */
 static int display_read(struct shown *shown, const struct display_entry *entry, int large)
@@ -754,10 +769,7 @@ static int display(const struct n64_particle_view *view, int *reads)
 			return -1;
 		--*reads;
 		looked = 1;
-		/* (a file of another version of the converter: none) */
-		if (!file_read(&file, 0, sizeof(file), 0) || memcmp(file.magic, "N64W", 4) ||
-			(file.version != FILE_VERSION && file.version != FILE_VERSION - 1) || file.count > DISPLAYS)
-			file.count = 0;
+		list_read();
 	}
 	while (i < file.count && entry->model != n64_weapon_display.model)
 		i++, entry++, shown++;

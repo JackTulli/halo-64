@@ -353,6 +353,20 @@ running notebook. Paths are relative to `source/`.
   Halo's numeric shaders hold their counts.
   The bars are drawn 14 of tiny3d's depth steps before the gun, for the glass
   is not quite flat in the N64's model.
+- The PC maps' fuel rod gun has two bars whose maps Halo slides and adds to the
+  weapon's light: the battery's, green, goes back to the left with the weapon's
+  age, and the heat's comes from the right, blue to red. They were static glows
+  of the model: the battery always full, the heat always dark. Now they are two
+  meters of one mesh (9 and 12 triangles of Halo's, 5 and 8 here) and one
+  picture. The battery takes two palettes, 30 colours: it has a white middle
+  and a green edge. A texel without light at a value is open there. The bars
+  lie in a hollow of the housing. The N64's housing has fewer triangles, which
+  go across the hollow in front of them, so they are drawn 60 steps of depth
+  nearer (4 to 5 mm on the gun). With 45 and more nothing lit was hidden in
+  the full model, with 55 in the smallest one of split screen. The PC
+  Expansion's maps, and most Custom Edition maps, have this gun, so the list
+  of a map's displays may have a sixth entry, and is 20 bytes longer then. A
+  map without the gun, with five displays or fewer, keeps its files.
 - A charged plasma pistol's glow is a lens flare of a light attached to
   the weapon in Halo, which the N64 has no lights for: a star drawn at the
   light's marker, as large as Halo's, on the player's own weapon without
