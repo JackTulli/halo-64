@@ -90,7 +90,7 @@ class BuildGraphTests(unittest.TestCase):
         edge = next(line for line in s.splitlines() if ': convert_map ' in line)
         for name in ('rombuilder.py', 'rombuilder_gui.py', 'rombuilder_main.py',
                      'package_rombuilder.py', 'pc_input.py', 'pc_prepare.py', 'invader_tools.py', 'xiso.py', 'fx_pool.py',
-                     'test_buildgraph.py', 'test_portable_assets.py'):
+                     'program_modules.py', 'test_buildgraph.py', 'test_portable_assets.py'):
             self.assertNotIn('tools/n64/' + name, edge)
         for name in ('convert.py', 'bitmaps.py', 'tagdefs.py', 'toolpaths.py',
                      'paint_masks.py', 'decal_bank.py', 'pc_thumbnails.py'):
@@ -108,7 +108,7 @@ class BuildGraphTests(unittest.TestCase):
                 continue
             reached.add(name)
             self.assertFalse(name.startswith(('rombuilder', 'test_')))
-            self.assertNotIn(name, {'package_rombuilder', 'pc_input', 'pc_prepare', 'xiso'})
+            self.assertNotIn(name, {'package_rombuilder', 'pc_input', 'pc_prepare', 'program_modules', 'xiso'})
             for node in ast.walk(ast.parse(modules[name].read_text(encoding='utf-8'))):
                 if isinstance(node, ast.ImportFrom):
                     if node.level == 1:
