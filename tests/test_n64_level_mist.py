@@ -538,11 +538,13 @@ class WriteTests(unittest.TestCase):
             plain, without, _ = self.write(None, split_depth=depth, surfaces=[floor, wall], clusters=clusters)
             data, stats, _ = self.write(MIST, split_depth=depth, surfaces=[floor, wall], clusters=clusters)
             self.assertNotIn("triangles in the mist", without)
-            # (its textures begin right after a header of 64 bytes)
-            self.assertEqual([struct.unpack_from(">I", d, 20)[0] for d in (plain, data)], [64, 68])
+            # (its textures begin right after a header of 68 bytes, of which the
+            # last three are the mist's)
+            self.assertEqual([struct.unpack_from(">I", d, 20)[0] for d in (plain, data)], [68, 68])
+            self.assertEqual(tuple(plain[65:68]), (0, 0, 0))
             self.assertEqual(list(self.vertices(plain)), [(0, 0)])
             self.assertEqual({c[3] for _, c, _ in self.vertices(plain)[0, 0]}, {255})
-            self.assertEqual(tuple(data[64:68]), (0, 51, 153, 255))
+            self.assertEqual(tuple(data[65:68]), (51, 153, 255))
             found = self.vertices(data)
             on_floor = found.pop((1, level.MATERIAL_FALLS | level.MATERIAL_SLIDE))
             # (light 0.5 of Halo's 0.4, by the grain's 0.6)
@@ -578,7 +580,7 @@ class WriteTests(unittest.TestCase):
             materials, cluster_count, batches = struct.unpack_from(">3H", data, 14)
             _, material_at, cluster_at, batch_at = struct.unpack_from(">4I", data, 20)
             self.assertEqual([struct.unpack_from(">hH", data, material_at + 4 * i) for i in range(materials)],
-                             [(-1, level.MATERIAL_MIST), (0, 0)])
+                             [(-1, level.MATERIAL_MIST), (0, 0), (0, level.MATERIAL_COARSE_UV)])
             order = []
             for c in range(cluster_count):
                 *box, first, count, _, _ = struct.unpack_from(">6f4H", data, cluster_at + 32 * c)
@@ -749,6 +751,7 @@ static int debug_untextured, debug_fog_test, debug_cull_front, terrain_detail;
 enum { TERRAIN_FULL, TERRAIN_HIGH, TERRAIN_MEDIUM, TERRAIN_LOW };
 #define MIST_FLOOR(m) 0
 #define material_tiled(m) 0
+#define material_tile_shift(m) 1
 #define record_mist_floor(m)
 #define record_overlay(m)
 #define rdpq_sync_pipe()
