@@ -221,7 +221,7 @@ Everything except the repository lives in `~/n64` (none of it needs root):
 | What | Where | How |
 |---|---|---|
 | libdragon's MIPS toolchain | `~/n64/toolchain` (`N64_INST`) | the `gcc-toolchain-mips64-x86_64.deb` from libdragon's [`toolchain-continuous-prerelease`](https://github.com/DragonMinded/libdragon/releases/tag/toolchain-continuous-prerelease) release, unpacked with `dpkg-deb -x` and its `opt/libdragon` moved to `~/n64/toolchain` |
-| libdragon, `preview` branch | `~/n64/libdragon` | with this repository's `port/n64/devtools/libdragon-rspq-buffer.patch` applied (`git apply`: the RSP queue's buffer size becomes a variable the game sets; stock libdragon works, only slower), then `make -j install tools-install` |
+| libdragon, `preview` branch | `~/n64/libdragon` | with this repository's two patches applied (`git apply`, below), then `make -j install tools-install`. `libdragon-rspq-buffer.patch` makes the RSP queue's buffer size a variable that the game sets. `pc-expansion-libdragon-stability.patch` keeps a recording's memory small: without it the HUD's recordings ask for 32 KB at a time, and a full match can end with "Out of memory" |
 | tiny3d | `~/n64/tiny3d` (`TINY3D`) | `make -j` (the build links `build/libt3d.a`) |
 | Invader | `~/n64/invader` | only its tag definitions are read (`src/tag/hek/definition/*.json`); a shallow clone is enough |
 | The Xbox game's maps | `build/xbox/disc/maps/` in this repository | from your own disc: the 13 multiplayer maps, `ui.map` (the menu) and `a30.map` (the Covenant for Firefight) |
@@ -246,6 +246,7 @@ dpkg-deb -x gcc-toolchain-mips64-x86_64.deb toolchain-deb && mv toolchain-deb/op
 git clone -b preview https://github.com/DragonMinded/libdragon
 cd libdragon
 git apply ~/halo-64/port/n64/devtools/libdragon-rspq-buffer.patch
+git apply ~/halo-64/port/n64/devtools/pc-expansion-libdragon-stability.patch
 make -j install tools-install
 cd ..
 

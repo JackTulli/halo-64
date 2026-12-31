@@ -25,7 +25,7 @@ import check_package  # noqa: E402
 import notes  # noqa: E402
 import sight_tables  # noqa: E402
 import versions  # noqa: E402
-from tools.n64 import level_sight  # noqa: E402
+from tools.n64 import level_sight, rombuilder_unix  # noqa: E402
 
 VERSION_PY = (REPO / "tools" / "n64" / "version.py").read_bytes().decode("utf-8")
 
@@ -489,6 +489,33 @@ class ProgramsTests(unittest.TestCase):
         for rule in ("convert_map", "loading_image", "z64", "mkdfs"):
             self.assertNotIn(f": {rule} ", graph)
         self.assertEqual(graph.count(": program "), 6)
+
+    @unittest.skipIf(sys.platform == "win32", "programs.sh runs on Linux")
+    def test_libdragon_has_all_its_patches(self):
+        """each libdragon patch here is the programs' (tools/release/programs.sh) or the converter's tools'; and the
+        programs' are in the README's steps, and GitHub makes its kept libdragon again when one changes"""
+        folder = REPO / "port" / "n64" / "devtools"
+        script, tools = (REPO / "tools" / "release" / "programs.sh").read_text("utf-8"), rombuilder_unix.LIBDRAGON_PATCHES
+        line = re.search(r"^PATCHES=.*$", script, re.M).group()
+        programs = [Path(name) for name in subprocess.run(["bash", "-euc", line + '; printf "%s\\n" "${PATCHES[@]}"'], cwd=REPO,
+                                                          check=True, capture_output=True, text=True).stdout.splitlines()]
+        self.assertEqual(sorted([path.name for path in programs] + [name.rpartition("/")[2] for name in tools]),
+                         sorted(path.name for path in folder.glob("*libdragon*.patch")))
+        self.assertTrue(all(path.is_file() for path in programs))
+        self.assertIn('git -C "$SDK/libdragon" apply "${PATCHES[@]}"\n', script)
+        self.assertRegex(script, r'\nFROM=".*\$\(cat "\$\{PATCHES\[@\]\}" \| sha256sum\)"\n')
+        # (what programs.sh looks for in each finished program)
+        mark = re.search(r'grep -aq (\w+) "\$OUT/\$cartridge/halo\.elf" \|\| \{ .*exit 1; \}\n', script).group(1)
+        self.assertEqual([path.name for path in programs if mark in path.read_text("utf-8")], ["pc-expansion-libdragon-stability.patch"])
+        self.assertFalse([path for path in (REPO / "port" / "n64").glob("[gs]*/**/*.[ch]") if mark in path.read_text("utf-8", "replace")])
+        readme = (REPO / "README.md").read_text("utf-8")
+        named = re.findall(r"^git apply ~/halo-64/(\S+)$", readme, re.M)
+        self.assertEqual(named, [str(path.relative_to(REPO)) for path in programs])
+        workflow = (REPO / ".github" / "workflows" / "release.yml").read_text("utf-8")
+        key = re.search(r"^ +key: sdk-\$\{\{ hashFiles\((.*)\) \}\}$", workflow, re.M).group(1).replace("'", "").split(", ")
+        for path in programs:
+            for patterns in (key, re.findall(r"^      - (port/n64/devtools/\S+)$", workflow, re.M)):
+                self.assertTrue(any(path.relative_to(REPO).match(pattern) for pattern in patterns), path.name)
 
 
 def made_up(seed, objects=False, batches=20):
