@@ -332,6 +332,8 @@ static struct
 
 /* the light of a charged plasma pistol in this map (charge_glow), or NONE */
 static long n64_charge_light = NONE;
+/* its charged shot (n64_projectiles_module.h) */
+long n64_charged_shot = NONE;
 /* this map's plasma grenades (projectiles), and the colours of their stars
 (find_grenades) */
 #define MAXIMUM_GRENADES 4
@@ -373,6 +375,7 @@ void render_initialize_for_new_map(
 	n64_particles_load(n64_loaded_map_name());
 	n64_debug_starting_weapon();
 	n64_charge_light = tag_loaded('ligh', "weapons\\plasma rifle\\overcharge");
+	n64_charged_shot = tag_loaded('proj', "weapons\\plasma rifle\\charged bolt");
 	find_grenades();
 	n64_loading_step(N64_LOAD_SETUP_PROGRESS);
 	return;
@@ -1250,6 +1253,35 @@ static void render_widgets_for_view(
 		widgets_render(view_widget_objects[i], &lighting, &animation);
 		n64_dynamic_motion(NULL, 0);
 	}
+}
+
+/* the dots of the charged plasma shots in flight, as n64_projectile_dot_next: a
+shot has no model, so it is none of the frame's objects, and while the
+projectiles' module does not draw it nothing else shows it (a map author's with
+a model: that, or its dot) */
+int n64_charged_shot_next(
+	int *cursor,
+	float position[3],
+	unsigned long *color)
+{
+	struct object_iterator iterator;
+	struct object_datum const *object;
+
+	if (n64_charged_shot == NONE || projectile_definition_get(n64_charged_shot)->object.model.index != NONE)
+		return 0;
+	object_iterator_new(&iterator, _object_mask_projectile, 0);
+	iterator.absolute_index = (short)*cursor;
+	while ((object = (struct object_datum const *)object_iterator_next(&iterator)) != NULL)
+		if (object->definition_index == n64_charged_shot)
+		{
+			*cursor = iterator.absolute_index;
+			position[0] = object->object.position.x;
+			position[1] = object->object.position.y;
+			position[2] = object->object.position.z;
+			*color = n64_projectile_dot_color(n64_charged_shot) | N64_DOT_LARGE;
+			return 1;
+		}
+	return 0;
 }
 
 /* the view's dots, for n64_particles.c (n64.h): every projectile of this

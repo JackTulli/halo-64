@@ -32,9 +32,9 @@ struct n64_projectiles_entries
 	the round is a tracer */
 	void (*moved)(long projectile_index, long definition_index, long owner_player_index, int tracer,
 		const float *from, const float *to);
-	/* a frame of dt seconds: the segments one frame older, the trails' life
-	from the frame time */
-	void (*update)(float dt, float frame_time);
+	/* a frame of dt seconds: the segments one frame older where it ticked, the
+	trails' life from the frame time */
+	void (*update)(float dt, float frame_time, int ticked);
 	/* a view's segments: views the frame's views; *mode the RDP's mode set
 	(the program's dots may have set it) */
 	void (*draw)(const struct n64_particle_view *view, int views, int *mode);
@@ -43,12 +43,20 @@ struct n64_projectiles_entries
 /* the module's entry points while it is loaded, else NULL (n64_particles.c) */
 extern const struct n64_projectiles_entries *n64_projectiles_entry;
 
+/* this map's charged plasma shot (a projectile definition), or NONE
+(n64_render_game.c; while the module does not draw it: a dot) */
+extern long n64_charged_shot;
 
 /* the glows' texture (n64_particles.c): a soft round falloff, the top left
 quarter of 16x16 I4, mirrored in S and T where it is used; in the program,
 so the RDP never reads it from a module given back while a frame is in
 flight */
 extern const unsigned char n64_projectile_glow_texels[32];
+
+/* the charged shot's trail (n64_particles.c, the program's, as the glows'):
+the upper half of a 32x16 IA8 picture, mirrored in T (how white, and how much of
+it is laid on) */
+extern const unsigned char n64_projectiles_charged_texels[256];
 
 /* the sniper ribbon's I4 mask (n64_particles.c, the program's): the long
 trails' too */
@@ -58,8 +66,10 @@ extern unsigned char n64_sniper_mask[32];
 map's mode, 1 LIGHT, 2 HEAVY, 3 FULL) */
 extern int n64_projectiles_map_mode;
 void n64_projectiles_segment_record(const float *from, const float *to, unsigned long color, int radius, int opacity,
-	int key);
+	int key, int charged);
 void n64_projectiles_looks_clear(void);
+/* a charged plasma shot's move, for its trail (key: as a segment's) */
+void n64_projectiles_charged_moved(const float *from, const float *to, int key);
 int n64_projectiles_hides_model(long projectile_index, long definition_index);
 void n64_projectiles_segment_still(const float *at, unsigned long color, int radius, int opacity, int key);
 int n64_projectiles_model_glow(void);

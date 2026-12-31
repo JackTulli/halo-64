@@ -353,6 +353,22 @@ running notebook. Paths are relative to `source/`.
   when it lies still, with a light and no contrail -- so custom maps' are found
   too, blue where a map's light is. A player it sticks to does not see it in
   the first-person view.
+- A charged plasma shot is another projectile than a bolt: a ball about three
+  times as wide, 15 units a second against 25, with a lens flare of radius
+  half a unit and a contrail (half a unit wide at the shot, gone after 1.1 to
+  1.3 s). The projectiles' module (src/n64_projectiles.c) draws the ball at
+  its true size in its shooter's own view too (8 to 22 pixels of the picture;
+  other views: 13 to 22, as before), the flare as a faint square around it,
+  and the contrail as one ribbon of 6 triangles along its last second's way,
+  sent as a strip; it is known by the tag's name. The ribbon fades within 2.5
+  units of the eye: its shooter sees the ball, everybody else the trail. Eight
+  shots have one at a time: a ninth in flight has none until one is free.
+  The star at the muzzle (above) and the shot follow each other without a gap
+  and are never in one picture: the tick that makes the shot ends the charge
+  and moves the shot already (objects_update's second pass). The shot has no
+  model, as in Halo: a view draws it past its share of glows, and where the
+  module is out, or came in after the last tick, a dot of 3 to 6 pixels in its
+  green stands for it (n64_charged_shot_next).
 - They are a module, rom:/weapons.dso (src/n64_weapon_details.c), loaded when
   a view first shows such a weapon in its player's hands, or a glow, only if
   96 KB stay free besides, and given back 300 frames after the last one was
