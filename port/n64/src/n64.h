@@ -1495,6 +1495,14 @@ int n64_hud_digit_pitch(int width);
 moves right with the half-size set, and the sprite in its image's place, or
 -1 (n64_hud.c; n64_hud_game.c n64_hud_game_place) */
 int n64_hud_place(int x, int y, int *sprite);
+/* split screen's ammunition and grenade cards (n64_hud.c): the part, + 1, that
+is drawn for image number at a place in its HUD tag (-1 -1: a picture behind
+the counts), 0 none; that part drawn from the pixels of the ammunition card's
+anchor (place, digit: a count's), 0 without its sprite; the least width of a
+view's window for them and the shield's, 0 on a map without them */
+int n64_hud_card(int number, int x, int y);
+int n64_hud_card_draw(int card, float left, float top, int place, int digit, unsigned long color);
+int n64_hud_cards_width(void);
 /* the HUD's text in Halo's own HUD font, made for the HUD's display: the
 large (0) or small (1) face in memory before a view's HUD, or none (-1); it,
 NULL where the text is the N64's; text in it, its line's top at y,

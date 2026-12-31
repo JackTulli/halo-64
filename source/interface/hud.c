@@ -992,6 +992,7 @@ void hud_autosave(
 (n64_render_game.c) */
 extern void n64_render_frustum_needed(void);
 extern float n64_render_hud_squeeze(void);
+extern int n64_hud_cards_width(void);
 /* (N64) a pause screen covers this frame (n64_render.c) */
 extern int n64_render_pause_covered(void);
 /* (N64) 0 where a sphere is certainly not in the view (n64_render_game.c) */
@@ -1272,7 +1273,8 @@ the shield and health meters and the motion sensor
 (hud_unit_n64_load_meters_first), the digits of the ammo and grenade
 counts (hud_draw_n64_load_digits_first), the nav points that show the
 player the game's objectives (game_engine_n64_load_nav_points_first: one
-small sprite, asked for before all of the weapon's -- its meters and
+small sprite, and its distance's digits, which split screen's counts are not
+drawn from, asked for before all of the weapon's -- its meters and
 crosshair as well as its count's panels and type icons -- so that a tight
 heap leaves out a count's panel or a type icon before the way to the
 objective), and
@@ -1498,6 +1500,22 @@ void hud_draw_screen(
 				hud_render_weapon_interface(player);
 				hud_show_action_response(player_index);
 				hud_play_unit_sounds(player, hud_scripted_globals->show_hud);
+#ifdef HALO_N64
+				/* (split screen: the shield a line higher with the
+				ammunition's and the grenades' cards, tools/n64/hud_cards.py:
+				one top line, and clear of them in a narrow view) */
+				if (n64_hud_cards_width())
+				{
+					short right = render.camera.window_bounds.x1;
+
+					render.camera.window_bounds.y0 -= 2;
+					render.camera.window_bounds.x1 = MAX(right, render.camera.window_bounds.x0 + n64_hud_cards_width());
+					hud_render_unit_interface(player);
+					render.camera.window_bounds.y0 += 2;
+					render.camera.window_bounds.x1 = right;
+				}
+				else
+#endif
 				hud_render_unit_interface(player);
 				hud_render_nav_points(render.local_player_index);
 				hud_render_damage_indicators(render.local_player_index);

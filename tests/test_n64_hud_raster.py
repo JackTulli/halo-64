@@ -462,10 +462,48 @@ class SetTest(unittest.TestCase):
                 (sprites / f"{name}.sprite").write_bytes(b"x")
             for (kind, *_), name in zip(hud.SETS, names):
                 (sprites / f"a{kind}.list").write_text(f"#12\n{name}*\n")
-            (sprites / "a.list").write_text(f"#10\n{names[0]}\n{names[4]}*\n{names[5]}+\n{names[6]}/0\n")
+            (sprites / "a.list").write_text(f"#<1 -1 -1 0 0 8 8 0 0 0\n#10\n{names[0]}\n{names[4]}*\n{names[5]}+\n{names[6]}/0\n{names[7]}<\n")
             subprocess.run([sys.executable, "-m", "tools.n64.prune", folder, "a"], check=True, capture_output=True,
                            cwd=Path(__file__).resolve().parents[1])
-            self.assertEqual(sorted(p.stem for p in sprites.glob("*.sprite")), names[:7])
+            self.assertEqual(sorted(p.stem for p in sprites.glob("*.sprite")), names[:8])
+
+
+class RangeLabelTest(unittest.TestCase):
+    """the motion tracker's "15m" (range_label)"""
+
+    def test_the_label_replaces_halos_and_nothing_else(self):
+        for across, wide, columns in (1.0, 128, 22), (0.75, 96, 18), (0.5, 64, 12), (0.375, 48, 12), (0.5, 32, 12), (0.375, 24, 12):
+            with self.subTest(across=across, wide=wide):
+                # (Halo's own label: 9 of 32 columns of split screen's picture, 4 rows)
+                made = Image.new("RGBA", (wide, 32), (7, 8, 9, 40))
+                old = round(18 * across)
+                made.paste((0, 0, 0, 255), (0, 28, old, 32))
+                kept = made.copy()
+                label = hud_raster.range_label(made, across)
+                self.assertEqual(made.tobytes(), kept.tobytes())
+                far = 2 if across > 0.5 else 1
+                rest = (0, 0, wide, 26), (max(old, columns) + far, 0, wide, 32)
+                for box in rest:
+                    self.assertEqual(label.crop(box).tobytes(), made.crop(box).tobytes(), box)
+                light = {(x, y) for y in range(32) for x in range(wide) if label.getpixel((x, y)) == (255, 255, 255, 255)}
+                rows = hud_raster.RANGE[max(across, 0.5)].split()
+                self.assertEqual(light, {(x, 27 + y) for y, row in enumerate(rows) for x, c in enumerate(row) if c == "#"})
+                # a dark or a light texel wherever Halo's was; and a dark one beside every light one
+                for y in range(28, 32):
+                    for x in range(old):
+                        self.assertNotEqual(label.getpixel((x, y)), (0, 0, 0, 255))
+                for x, y in light:
+                    if x + 1 < wide and (x + 1, y) not in light:
+                        self.assertEqual(label.getpixel((x + 1, y)), (0, 0, 0, hud_raster.RANGE_EDGE[0]))
+
+    def test_the_m_has_three_legs_and_the_5_no_corner_of_a_6(self):
+        for across, art in hud_raster.RANGE.items():
+            rows = art.split()
+            self.assertEqual({len(row) for row in rows}, {len(rows[0])})
+            self.assertEqual([len(run) > 0 for run in rows[-1].split(".") if run].count(True), 5, across)
+            # (the 5: its left stroke above its middle, none below it)
+            left = rows[0].index("#", rows[0].index(".", rows[0].index("#")))
+            self.assertEqual([row[left] for row in rows], ["#", "#", "#", ".", "#"], across)
 
 
 if __name__ == "__main__":

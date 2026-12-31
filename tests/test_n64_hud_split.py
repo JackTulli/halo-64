@@ -434,7 +434,7 @@ int main(void)
 # replaced weapon's, 5 the first's second; then marks: 255's has no file, the others are none
 LIST = ("0" * 16, "1" * 16, "2" * 16, "3" * 16, "4" * 16, "5" * 16 + "/0", "g" * 16 + "/256", "6" * 16 + "/-1", "7" * 16 + "/",
         "8" * 16 + "/255", "9" * 16 + "/1junk", "a" * 16 + "/-4294967294", "b" * 16 + "/4294967299", "c" * 16 + "/ 5",
-        "d" * 16 + "/+6", "e" * 16 + "/0x7", "f" * 16 + "/00000000000001")
+        "d" * 16 + "/+6", "e" * 16 + "/0x7", "f" * 16 + "/" + "0" * 50 + "1")
 # the last line's mark, without a line's end after it: a sprite of its own list
 LAST = "0" * 16 + "\n" + "5" * 16 + "/0"
 SIZES = {0: 32, 1: 64, 2: 64, 3: 120, 5: 16}

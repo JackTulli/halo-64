@@ -1196,6 +1196,7 @@ pixel32 get_flash_color(
 /* (N64) a panel's part, a count or a type glyph, drawn where 320 pixels
 across have room for it (n64_hud_game.c) */
 extern void n64_hud_game_place(point2d const *offset);
+extern void n64_hud_game_digit(short place, short digit);
 #endif
 
 void hud_draw_weapon_overlays(
@@ -1870,18 +1871,39 @@ void hud_draw_meter(
 critical sprites, before the rest (hud_n64_load_critical_first) */
 extern int n64_hud_ensure_sprite(int number);
 extern int n64_hud_ensure_sprite_at(int number, float s, float t);
+extern int n64_hud_sprite_at(int number, int at, float s, float t);
 
-void hud_draw_n64_load_digits_first(
+/* (the digits' image, NONE without one) */
+static long digits_image(
 	void)
 {
 	long hud_number_index = interface_get_tag_index(_interface_hud_digits);
 	struct bitmap_data *bitmap;
 
 	if (hud_number_index == NONE || hud_number_definition_get(hud_number_index)->number_bitmap.index == NONE)
-		return;
+		return NONE;
 	bitmap = bitmap_group_get_bitmap_from_sequence(hud_number_definition_get(hud_number_index)->number_bitmap.index, 0, 0);
-	if (bitmap && bitmap->pixels_offset > 0)
-		n64_hud_ensure_sprite(bitmap->pixels_offset - 1);
+	return bitmap && bitmap->pixels_offset > 0 ? (long)bitmap->pixels_offset - 1 : NONE;
+}
+
+void hud_draw_n64_load_digits_first(
+	void)
+{
+	long image = digits_image();
+
+	if (image != NONE)
+		n64_hud_ensure_sprite(image);
+}
+
+/* (N64) the sprite of Halo's own digits, NONE without one: the nav points'
+distances are drawn from it also where split screen's counts are drawn from
+the cards' (tools/n64/hud_cards.py) */
+short hud_draw_n64_digits_sprite(
+	void)
+{
+	long image = digits_image();
+
+	return image != NONE ? (short)n64_hud_sprite_at(image, 0, 0.f, 0.f) : NONE;
 }
 
 /* (N64) the sprite a bitmap's sequence is drawn from -- where the converter
@@ -2240,6 +2262,9 @@ void hud_draw_numbers(
 					point.y = origin.y;
 					number_bitmap = NULL;
 					clip = NULL;
+#ifdef HALO_N64
+					n64_hud_game_digit(numbers->digits - 1 - digit_index, digit);
+#endif
 					hud_retrieve_bitmap_and_bounding_rect(
 						hud_number->number_bitmap.index,
 						0,

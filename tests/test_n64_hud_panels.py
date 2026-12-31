@@ -12,7 +12,7 @@ from unittest import mock
 
 from PIL import Image
 
-from tools.n64 import hud, hud_panels, hud_raster
+from tools.n64 import hud, hud_cards, hud_panels, hud_raster
 
 HALF, WIDESCREEN = 0.5, 0.375
 
@@ -101,24 +101,48 @@ class PanelTest(unittest.TestCase):
         parts = {"count": ((107, 3), None), "frag": ((90, 4), None), "loaded": ((25, 3), None), "times": ((36, 4), (9, 1))}
         self.assertEqual(hud_panels.lines(parts, HALF, lambda image: 200), "#>90 4 -1 -1\n#>36 4 0 200\n")
         self.assertEqual(hud_panels.lines(parts, WIDESCREEN, lambda image: 200), "#>107 3 2 -1\n#>25 3 1 -1\n#>36 4 0 200\n")
-        # (n64_hud.c read_list: lines of 32 bytes, at most MAXIMUM_PLACES of them)
+        # (n64_hud.c read_list: lines of 64 bytes, at most MAXIMUM_PLACES of them)
         for across in (HALF, WIDESCREEN):
             lines = hud_panels.lines({part: ((-1000, -1000), (9, 1)) for part in parts}, across, lambda image: 255)
             self.assertLessEqual(len(lines.splitlines()), 4)
-            self.assertLess(max(map(len, lines.splitlines())), 31)
+            self.assertLess(max(map(len, lines.splitlines())), 63)
+
+
+def FACE(stem):
+    """a picture behind a count"""
+    return ((stem + "anchor offset", 4, None), *SCALES(stem), (stem + "interface bitmap", 16, None),
+            (stem + "sequence index", 2, None))
+
+
+def SCALES(stem=""):
+    return (stem + "width scale", 4, None), (stem + "height scale", 4, None)
+
+
+def COUNT(stem=""):
+    return ((stem + "anchor offset", 4, None), (stem + "maximum number of digits", 1, None),
+            (stem + "number of fractional digits", 1, None), (stem + "flags", 1, None))
 
 
 # the fields of the HUD's tags that find reads, by struct: (name, bytes, the block's struct)
 LAYOUT = {
     "HUDNumber": (("digits bitmap", 16, None),),
-    "GrenadeHUDInterface": (("anchor", 2, None), ("total grenades numbers anchor offset", 4, None),
-                            ("total grenades numbers maximum number of digits", 1, None),
-                            ("total grenades overlay bitmap", 16, None), ("total grenades overlays", 12, "Item")),
-    "WeaponHUDInterface": (("anchor", 2, None), ("number elements", 12, "Number"), ("overlay elements", 12, "Overlay")),
-    "Number": (("allowed view type", 2, None), ("anchor offset", 4, None), ("maximum number of digits", 1, None)),
-    "Overlay": (("allowed view type", 2, None), ("overlay bitmap", 16, None), ("overlays", 12, "Item")),
-    "Item": (("anchor offset", 4, None), ("sequence index", 2, None)),
+    "GrenadeHUDInterface": (("anchor", 2, None), *FACE("background "), *FACE("total grenades background "),
+                            *COUNT("total grenades numbers "), ("total grenades overlay bitmap", 16, None),
+                            ("total grenades overlays", 12, "Item")),
+    "WeaponHUDInterface": (("anchor", 2, None), ("static elements", 12, "Static"), ("number elements", 12, "Number"),
+                           ("overlay elements", 12, "Overlay")),
+    "Static": (("allowed view type", 2, None), *FACE("")),
+    "Number": (("state attached to", 2, None), ("allowed view type", 2, None), *COUNT()),
+    "Overlay": (("state attached to", 2, None), ("allowed view type", 2, None), ("overlay bitmap", 16, None),
+                ("overlays", 12, "Item")),
+    "Item": (("anchor offset", 4, None), *SCALES(), ("sequence index", 2, None)),
+    "UnitHUDInterface": (*FACE("shield panel background "), ("auxiliary overlays", 12, "Extra")),
+    "Extra": FACE(""),
 }
+
+
+# (a field that names no bitmap)
+NO_BITMAP = 0xFFFFFFFF
 
 
 class Tags:
@@ -133,7 +157,7 @@ class Tags:
     def fields(self, name):
         offset = 0
         for field, size, entry in LAYOUT[name]:
-            yield offset, SimpleNamespace(name=field, struct=entry)
+            yield offset, SimpleNamespace(name=field, struct=entry, kind="TagReflexive" if entry else "prim")
             offset += size
 
     def size(self, name):
@@ -142,7 +166,7 @@ class Tags:
     def pack(self, name, values):
         out = b""
         for field, size, entry in LAYOUT[name]:
-            v = values.get(field, 0)
+            v = values.get(field, () if entry else (0, 0) if size == 4 else NO_BITMAP if field.endswith("bitmap") else 0)
             if entry:
                 data = b"".join(self.pack(entry, e) for e in v)
                 out += struct.pack("<iII", len(v), len(self.memory), 0)
@@ -169,8 +193,9 @@ class Tags:
 
 
 class FindTest(unittest.TestCase):
-    def find(self, change=lambda tags, bitmaps: None, scales=None):
-        """find's answer for Halo's tags as change leaves them"""
+    def find(self, change=lambda tags, bitmaps: None, scales=None, cards=False):
+        """find's answer for Halo's tags as change leaves them, without split screen's cards: with them (cards) the
+        rounds need no places of their own"""
         bitmaps = [[hud_panels.ROUNDS, "unused", hud_panels.FRAG, hud_panels.PLASMA], [hud_panels.DIGITS]]
 
         def item(x, y, sequence):
@@ -188,6 +213,14 @@ class FindTest(unittest.TestCase):
                         for view, place, count in ((1, (29, 3), 3), (2, (25, 3), 2), (2, (65, 3), 2))],
                     "overlay elements": [{"allowed view type": view, "overlay bitmap": 0, "overlays": [item(x, 4, 0)]}
                                          for view, x in ((1, 53), (2, 36))]})]
+        if cards:
+            # (Halo's panels and frames behind them: without them no cards)
+            bitmaps.append([hud_cards.FACES[name][1] for name in ("panel", "frame", "grenades' panel", "grenades' frame")])
+            tags[3][2]["static elements"] = [
+                {"allowed view type": 2, "anchor offset": (12, 1), "interface bitmap": 2, "sequence index": k} for k in (0, 1)]
+            for _, _, grenade in tags[1:3]:
+                for k, stem in enumerate(("background ", "total grenades background ")):
+                    grenade |= {stem + "anchor offset": (82, 1), stem + "interface bitmap": 2, stem + "sequence index": 2 + k}
         change(tags, bitmaps)
         world = Tags(tags, bitmaps)
         # (an image's texels stand for its picture's name)
@@ -197,7 +230,46 @@ class FindTest(unittest.TestCase):
                     convert=lambda mode: SimpleNamespace(tobytes=lambda: image.picture, picture=image.picture))), \
                 mock.patch.object(hud_panels, "zlib", SimpleNamespace(
                     crc32=lambda name: int(name, 16) if name != "unused" else 0)):
-            return hud_panels.find(world, world.bitmaps, scales or {})
+            *found, seen = hud_panels.find(world, world.bitmaps, scales or {})
+            self.assertEqual(bool(seen), cards)
+            return (*found, seen) if cards else tuple(found)
+
+    def test_split_screens_cards(self):
+        sprites, parts, unknown, seen = self.find(cards=True)
+        self.assertEqual((unknown, set(parts)), ([], {"count", "frag", "plasma"}))
+        self.assertEqual({at: glyph[0] for at, glyph in sprites.items()}, {(0, 2): "frag", (0, 3): "plasma"})
+        self.assertEqual(seen, {"loaded": (1, 0), "magazines": (1, 0), "count": (1, 0), "times": (0, 0), "frag": (0, 2),
+                                "plasma": (0, 3), "panel": (2, 0), "frame": (2, 1), "grenades' panel": (2, 2),
+                                "grenades' frame": (2, 3)})
+
+    def test_no_cards_for_an_element_drawn_in_another_way(self):
+        """a scale, a point, an "m" or a zoomed count, a panel in a unit's HUD: what the cards' one sprite cannot draw"""
+        def changed(tag, path, **fields):
+            def change(tags, bitmaps):
+                at = tags[tag][2]
+                for step in path:
+                    at = at[step]
+                at |= {name.replace("_", " "): value for name, value in fields.items()}
+            return change
+
+        def unit(**fields):
+            return lambda tags, bitmaps: tags.append(("unhi", "UnitHUDInterface", {
+                name.replace("_", " "): value for name, value in fields.items()}))
+
+        scale = struct.unpack("<2h", struct.pack("<f", 1.5))
+        count, sign, face = (3, ("number elements", 1)), (3, ("overlay elements", 1, "overlays", 0)), (3, ("static elements", 1))
+        for change in (changed(*count, number_of_fractional_digits=1), changed(*count, flags=2), changed(*count, flags=5),
+                       changed(*sign, width_scale=scale), changed(*face, height_scale=scale),
+                       changed(1, (), total_grenades_numbers_flags=4), changed(2, (), background_width_scale=scale),
+                       unit(shield_panel_background_interface_bitmap=2, shield_panel_background_sequence_index=1),
+                       unit(auxiliary_overlays=[{"interface bitmap": 2, "sequence index": 3}])):
+            with self.assertRaises(AssertionError):
+                self.find(change, cards=True)
+        # (what Halo's own have: a scale of one, the zeros in front, other pictures in a unit's HUD)
+        one = struct.unpack("<2h", struct.pack("<f", 1))
+        for change in (changed(*count, flags=1), changed(*sign, width_scale=one, height_scale=one),
+                       unit(shield_panel_background_interface_bitmap=0, shield_panel_background_sequence_index=1)):
+            self.find(change, cards=True)
 
     def test_halos_panels(self):
         sprites, parts, unknown = self.find()

@@ -78,6 +78,7 @@ def write_lists(folder, new, count):
 LISTS = r"""
 #define MAXIMUM_SPRITES 256
 #define MAXIMUM_PLACES 8
+#define MAXIMUM_CARD_PARTS 16
 #define MAXIMUM_PACKED_SPRITES 8
 static const char *folder;
 static float squeeze = 1.f;
@@ -89,6 +90,9 @@ static struct
 	unsigned long wide_bytes, blended[8], averaged[8], slots[8], higher[8];
 	unsigned char split_of[MAXIMUM_SPRITES];
 	struct { short x, y, across, sprite; } places[MAXIMUM_PLACES];
+	struct card_part { short image, x, y; unsigned char s, t, width, height; signed char across, down, pitch; }
+		cards[2][MAXIMUM_CARD_PARTS];
+	int card_count[2], card_sprite;
 	unsigned char sprite_wide[MAXIMUM_SPRITES], has_packed[MAXIMUM_SPRITES], whole[MAXIMUM_SPRITES];
 	struct { short image, sprite, s0, t0, s1, t1; } packed[MAXIMUM_PACKED_SPRITES];
 } hud;
