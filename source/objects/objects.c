@@ -42,6 +42,7 @@ OBJECTS.C
 #include "models/model_animation_definitions.h"
 #include "models/model_definitions.h"
 #include "models/models.h"
+#include "objects/scenery.h"
 #include "objects/widgets/widgets.h"
 #include "physics/collision_bsp.h"
 #include "physics/collision_model_definitions.h"
@@ -6877,6 +6878,54 @@ static boolean n64_object_idle(
 	return FALSE;
 }
 
+/* An object whose whole update (object_update) would change nothing: scenery that
+no script animates (scenery_update), or equipment -- a grenade, a health pack, a
+power-up -- that lies still (n64_item_stands); no shield, no die flag and no timer
+that runs (object_damage_update), no value to export and no function
+(object_export_function_values, object_compute_function_values), no scaled
+colour, no light to connect, no child, and its pose is the one of its place
+(n64_object_unmoved, which stays as it is). Most trees and rocks and all of the
+game's equipment are such; a weapon has functions, and is not looked at */
+static boolean n64_object_stands(
+	struct object_header_datum const *header,
+	short absolute_index)
+{
+	struct object_datum const *object = header->datum;
+	struct object_definition const *definition = object_definition_get(object->definition_index);
+	struct n64_last_pose const *last = &n64_last_poses[absolute_index & 255];
+
+	if (header->type == _object_type_scenery ?
+		((struct scenery_datum const *)object)->flags != 0 :
+		header->type != _object_type_equipment || !n64_item_stands((struct item_datum const *)object))
+	{
+		return FALSE;
+	}
+	return
+		!(object->object.flags &
+			(FLAG(_object_garbage_bit) | FLAG(_object_dynamic_lighting_recompute_bit) |
+				FLAG(_object_do_not_recompute_node_matrices_bit))) &&
+		object->object.maximum_shield_vitality <= 0.f &&
+		!(object->object.damage_flags &
+			(FLAG(_object_shield_charging_bit) | FLAG(_object_die_act_of_god_bit) |
+				FLAG(_object_die_act_of_god_silent_bit) | FLAG(_object_die_act_of_god_no_statistics_bit))) &&
+		object->object.body_damage_decay_timer == NONE &&
+		object->object.shield_damage_decay_timer == NONE &&
+		object->object.first_child_object_index == NONE &&
+		object->object.parent_object_index == NONE &&
+		!object->object.animation.interpolation_frame_count &&
+		object->object.animation.animation_graph_index == NONE &&
+		!definition->object.functions.count &&
+		!(definition->object.function_modes[0] | definition->object.function_modes[1] |
+			definition->object.function_modes[2] | definition->object.function_modes[3]) &&
+		!TEST_FLAG(definition->object.runtime_flags, _object_runtime_scaled_change_colors_bit) &&
+		definition->object.animation_graph.index == NONE &&
+		last->object_index == DATUM_INDEX_NEW(absolute_index, header->identifier) &&
+		last->scale == object->object.scale &&
+		n64_same_words(&last->position, &object->object.position, sizeof(real_point3d) / 4) &&
+		n64_same_words(&last->forward, &object->object.forward, sizeof(real_vector3d) / 4) &&
+		n64_same_words(&last->up, &object->object.up, sizeof(real_vector3d) / 4);
+}
+
 /* The list that objects_update holds lasts while the objects that share it take
 turns one after another, weapons and equipment (1) or projectiles (2): dropped
 before an object of another kind is updated. The kind of this one */
@@ -7023,7 +7072,7 @@ void objects_update(
 					{
 						object_type_update(object_index);
 					}
-					else
+					else if (!n64_object_stands(object_header, i))
 						object_update(object_index);
 					if (timed)
 					{

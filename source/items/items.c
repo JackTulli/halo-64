@@ -547,6 +547,34 @@ static void item_align_to_normal_and_point(
 	return;
 }
 
+#ifdef HALO_N64
+/* TRUE when item_update would change nothing: the item lies at rest, upright if
+it must be, on ground that cannot break and not on an object; it does not turn
+(item_adjust_for_angular_velocity_change has said so), no fuse burns and no unit
+has it */
+boolean n64_item_stands(
+	struct item_datum const *item)
+{
+	return TEST_FLAG(item->object.flags, _object_at_rest_bit) &&
+		!(item->item.flags &
+			(FLAG(_item_on_object_bit) | FLAG(_item_has_nonzero_angular_velocity_bit) | FLAG(_item_attached_to_unit_bit))) &&
+		item->item.detonation_ticks <= 0 &&
+		item->object.angular_velocity.i == 0.f &&
+		item->object.angular_velocity.j == 0.f &&
+		item->object.angular_velocity.k == 0.f &&
+		item->item.rotation_sine == 0.f && item->item.rotation_cosine == 1.f &&
+		(!TEST_FLAG(item_definition_get(item->definition_index)->item.flags, _item_definition_always_maintains_z_up_bit) ||
+			fabs(item->object.up.k - 1.f) < 0.0001f) &&
+		(!TEST_FLAG(item->item.flags, _item_on_structure_bit) ||
+			item->item.rested_surface_index == NONE ||
+			item->item.bsp_index != global_structure_bsp_index_get() ||
+			!TEST_FLAG(TAG_BLOCK_GET_ELEMENT(
+				&global_collision_bsp_get()->surfaces,
+				item->item.rested_surface_index,
+				struct collision_surface)->flags, _collision_surface_breakable_bit));
+}
+#endif
+
 boolean item_update(
 	long item_index)
 {
