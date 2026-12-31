@@ -24,6 +24,7 @@ units" everything here is drawn in), already lit.
 #include <t3d/t3dmath.h>
 
 #include "n64.h"
+#include "n64_glass.h"
 #include "n64_painted_sky.h"
 
 /* the screen: the game's 320x240, or the menu's 640x480 interlaced
@@ -5581,10 +5582,78 @@ static void matrices_many_free(void)
 static void mist_feet_free(void);
 #endif
 
+/* the level's panes of glass (n64_glass.h), loaded with a level that has some */
+static struct
+{
+	void *module;
+	const struct n64_glass_entries *entries;
+	const unsigned long *clusters;
+	int cluster_count;
+} glass;
+_Static_assert(N64_GLASS_FRAMES >= FRAMES_IN_FLIGHT, "n64_glass.h N64_GLASS_FRAMES");
+
+__attribute__((cold)) static void glass_unload(void)
+{
+	if (!glass.module)
+		return;
+	rspq_wait();
+	glass.entries->unload();
+	n64_module_free(glass.module);
+	glass.module = NULL;
+}
+
+/* (a level without glass, a map pack made before levels had theirs, or no
+room: the level is drawn as it was) */
+__attribute__((cold)) static void glass_load(const char *map_name)
+{
+	char path[64];
+	unsigned long before = n64_heap_free();
+	void *entries;
+	FILE *file;
+
+	glass_unload();
+	snprintf(path, sizeof(path), "rom:/levels/%s.glass", map_name);
+	file = fopen(path, "rb");
+	if (!file)
+		return;
+	glass.module = n64_module_load_spare(N64_GLASS_MODULE, N64_GLASS_ENTRIES, N64_GLASS_HEAP_FREE, &entries);
+	glass.entries = entries;
+	if (glass.module && !glass.entries->load(file))
+	{
+		n64_module_free(glass.module);
+		glass.module = NULL;
+	}
+	fclose(file);
+	debugf("n64: %s's glass: %s, %lu bytes\n", map_name, glass.module ? "loaded" : "none", before - n64_heap_free());
+}
+
+/* the panes in view, after the view's world (its projection attached, nothing
+queued) */
+static void glass_draw(void)
+{
+	struct n64_glass_view view;
+
+	if (!glass.module || !renderer.viewport)
+		return;
+	view.frustum = &renderer.viewport->viewFrustum;
+	for (int k = 0; k < 3; k++)
+		view.eye[k] = renderer.eye[k] * WORLD_SCALE;
+	view.fog_end = renderer.fog ? renderer.fog_end * WORLD_SCALE : 0.f;
+	view.frame = renderer.frame_index;
+	view.view = renderer.view_count;
+	view.views = renderer.view_total > renderer.view_count ? renderer.view_total : renderer.view_count;
+	view.clusters = glass.clusters;
+	view.cluster_count = glass.cluster_count;
+	/* (the panes fade in the fog, whatever drew before them) */
+	apply_fog();
+	glass.entries->draw(&view);
+}
+
 __attribute__((cold)) void n64_render_unload_level(void)
 {
 	matrices_many_free();
 	standin_unload();
+	glass_unload();
 	space_sky_unload();
 	space.pending[0] = 0;
 	if (level.data)
@@ -6570,6 +6639,7 @@ __attribute__((cold)) int n64_render_load_level(const char *map_name, int low)
 	if (!level.stream && !streamed) data_cache_hit_writeback(level.indices, level.header->indices_size);
 	debugf("n64: level strips ready, %lu KB of heap left\n", n64_heap_free() / 1024);
 	load_level_horizon(path);
+	glass_load(map_name);
 	level.sprites = calloc(level.header->texture_count ? level.header->texture_count : 1, sizeof(sprite_t *));
 	if (!level.sprites) n64_fatal("no memory for native level texture table");
 	for (int i = 0; i < level.header->texture_count; i++)
@@ -8719,6 +8789,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 		fog_eye[k] = (int)floorf(renderer.eye[k] * WORLD_SCALE + 0.5f);
 	fog_end_squared_units = renderer.fog_end * WORLD_SCALE * renderer.fog_end * WORLD_SCALE;
 	material_count = level.header->material_count;
+	glass.clusters = view->visible_clusters;
+	glass.cluster_count = view->cluster_count;
 	/* (about a painted sky's boxes past the view's far plane, which lies at
 	the fog's end: batch_before_sky) */
 	if (space.in_view)
@@ -9708,6 +9780,7 @@ void n64_render_view_particles(void)
 	{
 		long_objects_draw();
 		draw_particles(0);
+		glass_draw();
 		renderer.world_particles_drawn = 1;
 	}
 	else if (renderer.first_person)
@@ -9727,13 +9800,14 @@ void n64_render_first_person_begin(void)
 
 	if (!viewport)
 		return;
-	/* the world's objects first, with the world's projection, and its
-	particles */
+	/* the world's objects first, with the world's projection, its particles
+	and its glass */
 	flush_draws();
 	if (!renderer.world_particles_drawn)
 	{
 		long_objects_draw();
 		draw_particles(0);
+		glass_draw();
 		renderer.world_particles_drawn = 1;
 	}
 	/* the game's first-person near and far planes (rasterizer.c), and the

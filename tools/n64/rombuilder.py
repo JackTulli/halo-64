@@ -389,6 +389,9 @@ MODULES += ("report.dso",)
 # (and LIVE SCORE's)
 MODULES += ("score.dso",)
 
+# (and the panes of glass')
+MODULES += ("glass.dso",)
+
 # a module's other files: they go with it from the online cartridge, whose files are the multiplayer one's
 MODULE_FILES = {"report.dso": "ui/carnage*.sprite", "score.dso": "score/*.bin"}
 

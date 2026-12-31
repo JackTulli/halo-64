@@ -160,6 +160,35 @@ running notebook. Paths are relative to `source/`.
   past it each is a pixel or two, and a fight leaves dozens.
 - "debug_no_horizon": the level without its hills.
 
+## Panes of glass (December 2026)
+
+- `levels/<map>.glass` is a level's glass (`tools/n64/glass.py`, which has the
+  file's format). Of the Xbox multiplayer maps Derelict, Chill Out and Prisoner have
+  some; the campaign's levels have some that is not written and not drawn yet;
+  the level's own file leaves glass out as before, so it and its sight table are
+  the same with this file and without.
+- The code is a module, rom:/glass.dso (`port/n64/src/n64_glass.c`), loaded right
+  after the level's geometry where there is such a file and 256 KB of the heap are
+  free beside it (`N64_GLASS_HEAP_FREE`). Else the level is drawn as before. With its
+  file and its blocks it then takes 10 to 45 KB. (The least of the heap in Yoyorast's
+  games: 489 KB with it and 507 KB without, 1 player and 11 bots, the same models drawn.)
+- The maps of `LOOKS` in `glass.py` have Halo's tint and its reflection; any other
+  map's glass is thin panes in one colour. A reflecting pane is drawn alone, for its
+  texture coordinates follow the eye and the farthest must be first. Thin panes are
+  drawn up to 60 vertices at once, whichever way they face: Yoyorast's 380 triangles
+  are 16 batches.
+- Custom Edition maps draw signs and stripes with a glass shader too: what reflects
+  nothing and lies on a wall is left out (`without_signs`). H2 Zanzibar's grates stay,
+  as thin panes: they stop players.
+- They are the last of a view's world, after its particles: a body, an item, a shot
+  or a camouflaged player behind a pane is seen through it. What writes no depth
+  (smoke, a glow, a shot, a camouflaged player) is tinted before a pane too, as if it
+  were behind it. A pane's opacity goes with the view's fog (the shade's alpha), or it
+  would stand alone in the fog where the walls about it have faded.
+- A pane is drawn from the side that its triangles face, as in Halo: nothing shows from
+  behind Chill Out's window and a sixth of Yoyorast's glass. A shader's "two sided" flag
+  is not read, for the maps that have it have both sides' triangles (H2 Zanzibar).
+
 ## Simplified models (October 2026)
 
 - Each part of a model (one per shader: glove, hand, gun body...) is
