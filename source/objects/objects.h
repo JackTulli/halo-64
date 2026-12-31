@@ -481,6 +481,8 @@ void object_export_function_values(long object_index);
 void object_compute_node_matrices(long object_index);
 #ifdef HALO_N64
 void n64_object_poses_forget(void);
+void n64_rider_poses_make(void);
+void n64_object_node_asked(long object_index, short node_index);
 #endif
 void objects_scripting_detach(long parent_object_index, long child_object_index);
 void object_render_debug(long object_index);

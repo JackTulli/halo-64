@@ -183,6 +183,9 @@ typedef void (*game_state_before_save_proc)(void);
 static game_state_before_save_proc before_save_procs[] =
 {
 	dummy,
+#ifdef HALO_N64
+	n64_rider_poses_make,
+#endif
 };
 
 static game_state_before_load_proc before_load_procs[] =

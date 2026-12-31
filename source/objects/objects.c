@@ -171,6 +171,7 @@ static void object_compute_change_colors(long object_index);
 #ifdef HALO_N64
 static void n64_vehicle_pose_made(long object_index, struct object_datum const *object);
 static void n64_vehicle_pose_make(long object_index, struct object_datum *object);
+static void n64_rider_pose_asked(long object_index, struct object_datum *object);
 #endif
 
 /* ---------- globals */
@@ -205,11 +206,24 @@ struct cluster_partition noncollideable_object_cluster_partition;
 struct cluster_partition collideable_object_cluster_partition;
 #ifdef HALO_N64
 /* whether any device of this map ever left its pose for later
-(_device_n64_pose_waits_bit) */
+(_device_n64_pose_waits_bit), or a rider (n64_rider_pose_later) */
 int n64_object_poses_wait;
 /* the vehicle whose pose waits for the end of its update
 (n64_vehicle_set_position); NONE: no vehicle's does */
 static long n64_vehicle_pose_waits = NONE;
+/* the riders whose pose waits: a bit for each of n64_rider_poses */
+static unsigned long n64_rider_poses_wait;
+#ifdef HALO_N64_CAMPAIGN
+/* (no bots there: no pose of theirs waits, one empty place is left) */
+#define N64_RIDER_POSES_WAIT 0
+#define NUMBER_OF_N64_RIDER_POSES 1
+#else
+#define N64_RIDER_POSES_WAIT n64_rider_poses_wait
+#define NUMBER_OF_N64_RIDER_POSES 6
+#endif
+short n64_pose_nodes = MAXIMUM_NODES_PER_MODEL;
+/* (a pose of the first nodes: those that it makes the matrices of) */
+static unsigned long n64_pose_chain;
 #endif
 
 boolean debug_object_garbage_collection;
@@ -1730,6 +1744,10 @@ static void n64_device_pose_make(
 	{ \
 		n64_vehicle_pose_make((index), (struct object_datum *)(datum)); \
 	} \
+	else if (N64_RIDER_POSES_WAIT && (datum)->object.type == _object_type_biped) \
+	{ \
+		n64_rider_pose_asked((index), (struct object_datum *)(datum)); \
+	} \
 	else if (n64_object_poses_wait && \
 		TEST_FLAG(_object_mask_device, (datum)->object.type) && \
 		TEST_FLAG(((struct device_datum *)(datum))->device.flags, _device_n64_pose_waits_bit)) \
@@ -1955,6 +1973,11 @@ void object_offset_interpolation(
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 1546, !TEST_FLAG(_object_mask_cannot_interpolate, object->object.type));
 
+#ifdef HALO_N64
+	/* (a rider's pose that waits, from the blend as it is) */
+	if (N64_RIDER_POSES_WAIT && object->object.type == _object_type_biped)
+		n64_rider_pose_asked(object_index, object);
+#endif
 	if (object->object.animation.interpolation_frame_count)
 	{
 		real_orientation* orientation = (real_orientation *)object_header_block_get(
@@ -2525,6 +2548,11 @@ void object_detach(
 	struct object_datum *child_object = object_get(child_object_index);
 	struct object_datum *parent_object = object_get(child_object->object.parent_object_index);
 
+#ifdef HALO_N64
+	/* (a rider's pose that waits, while it has its vehicle) */
+	if (N64_RIDER_POSES_WAIT && child_object->object.type == _object_type_biped)
+		n64_rider_pose_asked(child_object_index, child_object);
+#endif
 	object_disconnect_from_map(child_object_index);
 	node_matrix = object_get_node_matrix(child_object->object.parent_object_index, child_object->object.parent_node_index);
 
@@ -2626,6 +2654,49 @@ real_matrix4x3 *object_get_world_matrix(
 	return matrix;
 }
 
+#ifdef HALO_N64
+static boolean n64_rider_hand_later(
+	long hand_object_index,
+	char *hand_marker_name,
+	long grip_object_index,
+	char *grip_marker_name);
+#endif
+
+static void object_hand_to_grip(
+	long hand_object_index,
+	struct object_marker const *hand_marker,
+	real_matrix4x3 const *grip_matrix,
+	real_matrix4x3 *node_matrices)
+{
+	real_matrix4x3 desired_hand_matrix;
+
+	struct object_datum *hand_object = object_get(hand_object_index);
+	struct object_definition *hand_object_definition = object_definition_get(hand_object->definition_index);
+	struct model *hand_model = model_definition_get(hand_object_definition->object.model.index);
+	
+	short hand_node_index = hand_marker->node_index;
+	short hand_parent_node_index = TAG_BLOCK_GET_ELEMENT(&hand_model->nodes, hand_node_index, struct model_node)->parent_node_index;
+	short desired_hand_index = NONE;
+
+	if (hand_parent_node_index!=NONE)
+	{
+		desired_hand_index = TAG_BLOCK_GET_ELEMENT(&hand_model->nodes, hand_parent_node_index, struct model_node)->parent_node_index;
+	}
+
+	if (desired_hand_index!=NONE)
+	{
+		matrix4x3_inverse(&hand_marker->node_matrix, &desired_hand_matrix);
+		matrix4x3_multiply(grip_matrix, &desired_hand_matrix, &desired_hand_matrix);
+		inverse_kinematics_adjust_matrices(
+			&desired_hand_matrix,
+			&node_matrices[desired_hand_index],
+			&node_matrices[hand_parent_node_index],
+			&node_matrices[hand_node_index]);
+	}
+
+	return;
+}
+
 void object_inverse_kinematics(
 	long hand_object_index,
 	char *hand_marker_name,
@@ -2635,34 +2706,18 @@ void object_inverse_kinematics(
 {
 	struct object_marker hand_marker;
 	struct object_marker grip_marker;
-	real_matrix4x3 desired_hand_matrix;
 
-	struct object_datum *hand_object = object_get(hand_object_index);
-	struct object_definition *hand_object_definition = object_definition_get(hand_object->definition_index);
-	struct model *hand_model = model_definition_get(hand_object_definition->object.model.index);
-	
-	if (object_get_marker_by_name(hand_object_index, hand_marker_name, &hand_marker, 1) && 
+#ifdef HALO_N64
+	if (N64_RIDER_POSES_WAIT &&
+		n64_rider_hand_later(hand_object_index, hand_marker_name, grip_object_index, grip_marker_name))
+	{
+		return;
+	}
+#endif
+	if (object_get_marker_by_name(hand_object_index, hand_marker_name, &hand_marker, 1) &&
 		object_get_marker_by_name(grip_object_index, grip_marker_name, &grip_marker, 1))
 	{
-		short hand_node_index = hand_marker.node_index;
-		short hand_parent_node_index = TAG_BLOCK_GET_ELEMENT(&hand_model->nodes, hand_node_index, struct model_node)->parent_node_index;
-		short desired_hand_index = NONE;
-
-		if (hand_parent_node_index!=NONE)
-		{
-			desired_hand_index = TAG_BLOCK_GET_ELEMENT(&hand_model->nodes, hand_parent_node_index, struct model_node)->parent_node_index;
-		}
-
-		if (desired_hand_index!=NONE)
-		{
-			matrix4x3_inverse(&hand_marker.node_matrix, &desired_hand_matrix);
-			matrix4x3_multiply(&grip_marker.matrix, &desired_hand_matrix, &desired_hand_matrix);
-			inverse_kinematics_adjust_matrices(
-				&desired_hand_matrix,
-				&node_matrices[desired_hand_index],
-				&node_matrices[hand_parent_node_index],
-				&node_matrices[hand_node_index]);
-		}
+		object_hand_to_grip(hand_object_index, &hand_marker, &grip_marker.matrix, node_matrices);
 	}
 
 	return;
@@ -3094,6 +3149,80 @@ static boolean n64_one_node_pose(
 
 	return TRUE;
 }
+/* The pose of a bot in a seat. It is made of its base animation, up to three
+laid over it for the vehicle's acceleration, those of its aim, and its hands
+put on the vehicle: the dearest pose of all, and in most ticks nobody asks for
+it. Such a tick gives it its root node, which its bounding sphere and all that
+the game asks of a body in a seat take, and keeps here what the rest is made
+from: whatever asks for its nodes gets the pose that the tick would have made
+(N64_POSE_ASKED), and one that nobody asked for before the next is not made. */
+#define NUMBER_OF_N64_RIDER_HANDS 2
+
+/* a marker found by its name (n64_marker_find): the next tick asks for the same
+one */
+struct n64_marker_found
+{
+	long model_index;
+	char const *name;
+	struct model_marker_instance const *instance;
+};
+
+static struct n64_rider_pose
+{
+	long object_index;
+	unsigned long nodes; /* (those that are made already) */
+	short hand_count;
+	real_matrix4x3 parent_matrix; /* (the vehicle's node that it sits on) */
+	real_point3d position;
+	real_vector3d forward, up;
+	real scale;
+	struct object_animation_state animation;
+	long player_index;
+	short current_weapon_index, emotion;
+	real_vector3d aiming, looking, seat_acceleration;
+	real mouth_aperture;
+	struct unit_animation unit_animation;
+	/* each hand's marker, the vehicle's that it goes to, and that one's node */
+	struct
+	{
+		struct n64_marker_found hand, grip;
+		real_matrix4x3 grip_node;
+	} hands[NUMBER_OF_N64_RIDER_HANDS];
+} n64_rider_poses[NUMBER_OF_N64_RIDER_POSES];
+
+/* TRUE while a pose that waited is made */
+static boolean n64_rider_pose_late;
+
+static struct n64_rider_pose *n64_rider_pose_get(
+	long object_index)
+{
+	short index;
+
+	for (index = 0; index < NUMBEROF(n64_rider_poses); index++)
+	{
+		if ((n64_rider_poses_wait & FLAG(index)) && n64_rider_poses[index].object_index == object_index)
+			return &n64_rider_poses[index];
+	}
+
+	return NULL;
+}
+
+/* (a new pose is made: the one that waited is not wanted) */
+static void n64_rider_pose_drop(
+	long object_index)
+{
+	struct n64_rider_pose *pose = n64_rider_pose_get(object_index);
+
+	if (pose)
+		n64_rider_poses_wait &= ~FLAG(pose - n64_rider_poses);
+
+	return;
+}
+
+static boolean n64_rider_pose_later(
+	long object_index,
+	struct object_datum *object,
+	struct object_definition const *object_definition);
 #endif
 
 void object_compute_node_matrices(
@@ -3121,10 +3250,12 @@ void object_compute_node_matrices(
 		cannot_interpolate_node_orientations_storage :
 		(real_orientation *)N64_OBJECT_BLOCK(object, node_orientations);
 
-	/* (this pose waits no longer) */
+	/* (a vehicle's or a rider's: this pose waits no longer) */
 	if (n64_vehicle_pose_waits == object_index)
 		n64_vehicle_pose_waits = NONE;
-	if (object->object.type == _object_type_biped)
+	if (N64_RIDER_POSES_WAIT && object->object.type == _object_type_biped && !n64_rider_pose_late)
+		n64_rider_pose_drop(object_index);
+	if (object->object.type == _object_type_biped && !n64_rider_pose_late)
 	{
 		/* (its last pose's matrices are still there: port/n64/game/n64_body_smooth.c) */
 		extern void n64_body_pose_made(long object_index, struct object_datum const *object, real_matrix4x3 const *nodes);
@@ -3288,7 +3419,7 @@ void object_compute_node_matrices(
 			match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 2777, !TEST_FLAG(_object_mask_cannot_interpolate, object->object.type));
 
 			interpolate_node_orientations(
-				model->nodes.count,
+				N64_POSE_NODES(model->nodes.count),
 				(real_orientation *)object_header_block_get(
 					object_index,
 					&object->object.original_node_orientations
@@ -3570,6 +3701,20 @@ void object_compute_node_matrices(
 					char *string = name2;
 					match_assert_valid_real_matrix4x3_internal("c:\\halo\\SOURCE\\objects\\objects.c", 2935, final_matrix, string);
 				}
+			}
+#endif
+
+#ifdef HALO_N64
+			if (n64_pose_nodes < model->nodes.count)
+			{
+				/* (the next of the few that are asked for: each comes after its
+				parent, n64_object_node_asked) */
+				while (node_index < n64_pose_nodes && !(n64_pose_chain & FLAG(node_index)))
+					node_index++;
+				if (node_index >= n64_pose_nodes)
+					break;
+				node_stack[node_index] = node_index;
+				continue;
 			}
 #endif
 
@@ -4701,9 +4846,7 @@ static struct n64_vehicle_pose *n64_vehicle_pose_get(
 	return make ? free_pose : NULL;
 }
 
-#define N64_ANIMATION_MOVES_ROOT(animation) \
-	((((animation)->nodes_with_translation_flags[0] | (animation)->nodes_with_rotation_flags[0] | \
-		(animation)->nodes_with_scale_flags[0]) & 1) != 0)
+#define N64_ANIMATION_MOVES_ROOT(animation) N64_ANIMATION_MOVES(animation, 1)
 
 /* (whether it looks about, unit_preprocess_node_orientations) */
 #define N64_VEHICLE_LOOKS(vehicle) \
@@ -4928,6 +5071,305 @@ static void n64_vehicle_pose_make(
 	return;
 }
 
+/* what a rider's pose is made from, its own: noted, or given back to it */
+static void n64_rider_pose_inputs(
+	struct n64_rider_pose *pose,
+	struct unit_datum *unit,
+	boolean give_back)
+{
+#define N64_POSE_INPUT(noted, input) \
+	{offsetof(struct n64_rider_pose, noted), offsetof(struct unit_datum, input), \
+		sizeof(((struct unit_datum *)NULL)->input)}
+	static struct { unsigned short noted, input, size; } const inputs[] =
+	{
+		N64_POSE_INPUT(position, object.position),
+		N64_POSE_INPUT(forward, object.forward),
+		N64_POSE_INPUT(up, object.up),
+		N64_POSE_INPUT(scale, object.scale),
+		N64_POSE_INPUT(animation, object.animation),
+		N64_POSE_INPUT(player_index, unit.player_index),
+		N64_POSE_INPUT(current_weapon_index, unit.current_weapon_index),
+		N64_POSE_INPUT(emotion, unit.override_emotion_animation_index),
+		N64_POSE_INPUT(aiming, unit.aiming_vector),
+		N64_POSE_INPUT(looking, unit.looking_vector),
+		N64_POSE_INPUT(seat_acceleration, unit.seat_acceleration),
+		N64_POSE_INPUT(mouth_aperture, unit.mouth_aperture),
+		N64_POSE_INPUT(unit_animation, unit.animation),
+	};
+#undef N64_POSE_INPUT
+	short index;
+
+	for (index = 0; index < NUMBEROF(inputs); index++)
+	{
+		byte *noted = (byte *)pose + inputs[index].noted;
+		byte *input = (byte *)unit + inputs[index].input;
+
+		csmemcpy(give_back ? input : noted, give_back ? noted : input, inputs[index].size);
+	}
+
+	return;
+}
+
+/* a bot in a seat, with nothing in its hands or on it: its root node now, the
+rest when it is asked for. FALSE: another object, or no place; its pose is made
+at once then */
+static boolean n64_rider_pose_later(
+	long object_index,
+	struct object_datum *object,
+	struct object_definition const *object_definition)
+{
+	struct unit_datum *unit = (struct unit_datum *)object;
+	struct n64_rider_pose *pose = NULL;
+	short index;
+
+#ifdef HALO_N64_CAMPAIGN
+	return FALSE;
+#endif
+	if (object->object.type != _object_type_biped ||
+		object->object.parent_object_index == NONE ||
+		object->object.first_child_object_index != NONE ||
+		unit->unit.player_index == NONE ||
+		player_get(unit->unit.player_index)->local_player_index != NONE ||
+		TEST_FLAG(object->object.flags, _object_animates_automatically_bit) ||
+		object_definition->object.model.index == NONE ||
+		object_definition->object.animation_graph.index == NONE ||
+		/* (these go by the time and by the functions) */
+		animation_graph_definition_get(object_definition->object.animation_graph.index)->object_overlays.count)
+	{
+		return FALSE;
+	}
+	for (index = 0; index < NUMBEROF(n64_rider_poses); index++)
+	{
+		if (!(n64_rider_poses_wait & FLAG(index)) || n64_rider_poses[index].object_index == object_index ||
+			/* (its rider is gone) */
+			!object_try_and_get(n64_rider_poses[index].object_index))
+		{
+			pose = &n64_rider_poses[index];
+			if (pose->object_index == object_index)
+				break;
+		}
+	}
+	if (!pose)
+		return FALSE;
+
+	/* (the vehicle's node first: its own pose, should that wait, is made whole) */
+	pose->object_index = object_index;
+	pose->parent_matrix = *object_get_node_matrix(object->object.parent_object_index, object->object.parent_node_index);
+	pose->hand_count = 0;
+	pose->nodes = FLAG(0);
+
+	n64_pose_nodes = 1;
+	object_compute_node_matrices(object_index);
+	n64_pose_nodes = MAXIMUM_NODES_PER_MODEL;
+
+	n64_rider_pose_inputs(pose, unit, FALSE);
+	n64_rider_poses_wait |= FLAG(pose - n64_rider_poses);
+	n64_object_poses_wait = TRUE;
+
+	return TRUE;
+}
+
+/* the pose that n64_rider_pose_later left, or its first nodes: from what the
+rider and its vehicle were then, but for the vehicle's place, where nothing else
+moves */
+static void n64_rider_pose_make(
+	struct n64_rider_pose *pose,
+	struct object_datum *object,
+	short node_count)
+{
+	struct n64_rider_pose now;
+	real_matrix4x3 *parent_node = object_get_node_matrix(object->object.parent_object_index, object->object.parent_node_index);
+	real_matrix4x3 const parent_matrix = *parent_node;
+	real_point3d const center = object->object.bounding_sphere_center;
+	real const radius = object->object.bounding_sphere_radius;
+
+	n64_rider_pose_inputs(&now, (struct unit_datum *)object, FALSE);
+	n64_rider_pose_inputs(pose, (struct unit_datum *)object, TRUE);
+	*parent_node = pose->parent_matrix;
+
+	n64_rider_pose_late = TRUE;
+	n64_pose_nodes = node_count;
+	object_compute_node_matrices(pose->object_index);
+	n64_pose_nodes = MAXIMUM_NODES_PER_MODEL;
+	n64_rider_pose_late = FALSE;
+
+	*parent_node = parent_matrix;
+	n64_rider_pose_inputs(&now, (struct unit_datum *)object, TRUE);
+	object->object.bounding_sphere_center = center;
+	object->object.bounding_sphere_radius = radius;
+
+	return;
+}
+
+static void n64_rider_pose_asked(
+	long object_index,
+	struct object_datum *object)
+{
+	struct n64_rider_pose *pose = n64_rider_pose_get(object_index);
+	short index;
+
+	if (!pose)
+		return;
+	n64_rider_poses_wait &= ~FLAG(pose - n64_rider_poses);
+	n64_rider_pose_make(pose, object, MAXIMUM_NODES_PER_MODEL);
+	for (index = 0; index < pose->hand_count; index++)
+	{
+		struct model_marker_instance const *grip = pose->hands[index].grip.instance;
+		struct object_marker hand_marker;
+		real_matrix4x3 grip_matrix;
+
+		/* (as model_get_marker_by_name has them) */
+		hand_marker.node_index = pose->hands[index].hand.instance->node_index;
+		matrix4x3_from_point_and_quaternion(&hand_marker.node_matrix,
+			&pose->hands[index].hand.instance->translation, &pose->hands[index].hand.instance->rotation);
+		matrix4x3_from_point_and_quaternion(&grip_matrix, &grip->translation, &grip->rotation);
+		matrix4x3_multiply(&pose->hands[index].grip_node, &grip_matrix, &grip_matrix);
+		object_hand_to_grip(object_index, &hand_marker, &grip_matrix,
+			(real_matrix4x3 *)N64_OBJECT_BLOCK(object, node_matrices));
+	}
+
+	return;
+}
+
+/* one node of an object is asked for. Of a rider whose pose waits, only that
+one and those that it hangs on are made, where they are among the first few and
+no hand's: each of its enemies looks where its body is, and the rest still
+waits */
+void n64_object_node_asked(
+	long object_index,
+	short node_index)
+{
+	struct object_datum *object = object_get(object_index);
+	struct n64_rider_pose *pose = N64_RIDER_POSES_WAIT ? n64_rider_pose_get(object_index) : NULL;
+
+	if (pose && node_index < 8)
+	{
+		struct tag_block const *model_nodes = &model_definition_get(
+			object_definition_get(object->definition_index)->object.model.index)->nodes;
+		unsigned long chain = FLAG(node_index), hands = 0;
+		short node, next, index;
+
+		if (pose->nodes & FLAG(node_index))
+			return;
+		for (index = 0; index < pose->hand_count; index++)
+		{
+			for (node = pose->hands[index].hand.instance->node_index, next = 0; next < 3 && node != NONE; next++)
+			{
+				if (node < 32)
+					hands |= FLAG(node);
+				node = TAG_BLOCK_GET_ELEMENT(model_nodes, node, struct model_node)->parent_node_index;
+			}
+		}
+		for (node = node_index; node > 0; node = next)
+		{
+			next = TAG_BLOCK_GET_ELEMENT(model_nodes, node, struct model_node)->parent_node_index;
+			if (next >= node || next == NONE)
+				break;
+			chain |= FLAG(next);
+		}
+		if (!node && !(chain & hands))
+		{
+			n64_pose_chain = chain;
+			n64_rider_pose_make(pose, object, node_index + 1);
+			pose->nodes |= chain;
+			return;
+		}
+	}
+	N64_POSE_ASKED(object_index, object);
+
+	return;
+}
+
+/* (before the game's state is saved: this table is no part of it) */
+void n64_rider_poses_make(
+	void)
+{
+	short index;
+
+	for (index = 0; index < NUMBEROF(n64_rider_poses); index++)
+	{
+		if ((N64_RIDER_POSES_WAIT & FLAG(index)) && object_try_and_get(n64_rider_poses[index].object_index))
+			n64_rider_pose_asked(n64_rider_poses[index].object_index, object_get(n64_rider_poses[index].object_index));
+	}
+
+	return;
+}
+
+/* the first marker of that name that an object shows (model_get_marker_by_name's
+first), or NULL; searched for once */
+static struct model_marker_instance const *n64_marker_find(
+	struct n64_marker_found *found,
+	struct object_datum const *object,
+	char const *name)
+{
+	long const model_index = object_definition_get(object->definition_index)->object.model.index;
+	byte const *region_permutations = object->object.region_permutations;
+	short marker_index, index;
+
+	if (found->name == name && found->model_index == model_index &&
+		region_permutations[found->instance->region_index] == found->instance->permutation_index)
+	{
+		return found->instance;
+	}
+	found->name = NULL;
+	marker_index = model_find_marker(model_index, name);
+	if (marker_index != NONE)
+	{
+		struct model_marker const *marker = TAG_BLOCK_GET_ELEMENT(
+			&model_definition_get(model_index)->markers, marker_index, struct model_marker);
+
+		for (index = 0; index < marker->instances.count; index++)
+		{
+			struct model_marker_instance const *instance = TAG_BLOCK_GET_ELEMENT(
+				&marker->instances, index, struct model_marker_instance);
+
+			if (region_permutations[instance->region_index] == instance->permutation_index)
+			{
+				/* (a later one is the first only until a region changes) */
+				found->name = index == 0 ? name : NULL;
+				found->model_index = model_index;
+				found->instance = instance;
+				return instance;
+			}
+		}
+	}
+
+	return NULL;
+}
+
+/* a hand of a rider whose pose waits: where it goes, noted for that pose.
+FALSE: no such rider, or a hand that is not kept; its pose is made then */
+static boolean n64_rider_hand_later(
+	long hand_object_index,
+	char *hand_marker_name,
+	long grip_object_index,
+	char *grip_marker_name)
+{
+	struct n64_rider_pose *pose = n64_rider_pose_get(hand_object_index);
+	struct object_datum const *grip_object = object_get(grip_object_index);
+	struct model_marker_instance const *grip;
+
+	if (!pose)
+		return FALSE;
+	/* (an empty name means the root node: object_get_marker_by_name) */
+	if (pose->hand_count == NUMBER_OF_N64_RIDER_HANDS || TEST_FLAG(grip_object->object.flags, _object_mirrored_bit) ||
+		!hand_marker_name[0] || !grip_marker_name[0])
+	{
+		n64_rider_pose_asked(hand_object_index, object_get(hand_object_index));
+		return FALSE;
+	}
+	if (n64_marker_find(&pose->hands[pose->hand_count].hand, object_get(hand_object_index), hand_marker_name) &&
+		(grip = n64_marker_find(&pose->hands[pose->hand_count].grip, grip_object, grip_marker_name)) != NULL)
+	{
+		pose->hands[pose->hand_count].grip_node = *object_get_node_matrix(grip_object_index, grip->node_index);
+		pose->hand_count++;
+		/* (it may move a node that was asked for before it) */
+		pose->nodes = FLAG(0);
+	}
+
+	return TRUE;
+}
+
 /* whether a part of it moves with the time alone */
 static boolean n64_vehicle_pose_runs(
 	struct object_datum const *object)
@@ -5146,6 +5588,8 @@ void n64_object_poses_forget(
 {
 	csmemset(n64_last_poses, NONE, sizeof(n64_last_poses));
 	csmemset(n64_vehicle_poses, 0, sizeof(n64_vehicle_poses));
+	csmemset(n64_rider_poses, 0, sizeof(n64_rider_poses));
+	n64_rider_poses_wait = 0;
 	n64_object_poses_wait = TRUE;
 	n64_vehicle_pose_waits = NONE;
 
@@ -5457,7 +5901,7 @@ static boolean object_update(
 					if (!n64_skipped)
 						n64_child_pose_made(object_index, object);
 				}
-				if (!n64_skipped)
+				if (!n64_skipped && !n64_rider_pose_later(object_index, object, object_definition))
 					object_compute_node_matrices(object_index);
 			}
 			N64_STAGE(2)
