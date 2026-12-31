@@ -30,8 +30,22 @@ static int zone_only;
 #define STACK_WORDS 12
 static int stack_chain;
 static uint32_t text_end;
-extern char __text_end[];
+extern char __text_start[], __text_end[];
 volatile int n64_profile_zone;
+
+/* does the code call a function with this instruction? jal, or jalr */
+static int is_call(uint32_t instruction)
+{
+	return instruction >> 26 == 3 || (instruction & 0xFC00003F) == 9;
+}
+
+/* is this word a return address into the code: is the instruction before its
+delay slot a call? The program's data lies among and below its code
+(halo64.ld), so an address in range can be a variable's or a string's */
+static int is_return_address(uint32_t word)
+{
+	return word >= (uint32_t)__text_start + 8 && word < text_end && (word & 3) == 0 && is_call(((uint32_t *)word)[-2]);
+}
 
 static void sample(void)
 {
@@ -51,8 +65,8 @@ static void sample(void)
 	/* and its return address (the low word of gpr[31]) */
 	if (zone_only || stack_chain)
 		samples[sample_count++] = *(uint32_t *)(frame + 32 + 31 * 8 + 4);
-	/* ("profile_stack": the first words on its stack that look like
-	return addresses into the code, the callers further up, roughly) */
+	/* ("profile_stack": the first return addresses on its stack, the
+	callers further up, roughly) */
 	if (stack_chain)
 	{
 		uint32_t sp = *(uint32_t *)(frame + 32 + 29 * 8 + 4);
@@ -64,8 +78,7 @@ static void sample(void)
 			uint32_t word = ((uint32_t *)sp)[i];
 
 			/* (a recursion's frames return to one place: once) */
-			if (word >= 0x80000400 && word < text_end && (word & 3) == 0 &&
-				(!found || samples[sample_count + found - 1] != word))
+			if (is_return_address(word) && (!found || samples[sample_count + found - 1] != word))
 				samples[sample_count + found++] = word;
 		}
 		while (found < STACK_WORDS - 2)

@@ -1121,6 +1121,7 @@ KB stay unused above it. */
 
 void *sbrk_top(int incr);
 
+/* (the size: up to the place where the game's first call begins) */
 static uint32_t *game_stack;
 static unsigned long game_stack_size = GAME_STACK_SIZE;
 
@@ -1251,15 +1252,15 @@ int main(void)
 		if (extra != (uint8_t *)-1 && extra + GAME_STACK_EXTRA == top - 64 * 1024 && here > top - 64 * 1024 &&
 			here <= top)
 		{
-			/* the pattern up to a little under this frame */
+			/* (its place, a little under this frame) */
+			uint8_t *start = (uint8_t *)((((unsigned long)here - 1024 - GAME_STACK_PLACE) & ~0x1FFFUL) + GAME_STACK_PLACE);
+
 			game_stack = (uint32_t *)extra;
-			game_stack_size = (unsigned long)((here - 1024 - extra) & ~15);
+			game_stack_size = (unsigned long)(start - extra);
 			for (unsigned long i = 0; i < game_stack_size / 4; i++)
 				game_stack[i] = GAME_STACK_FILL;
-			debugf("halo-n64: the game's stack is main's, %lu KB deep\n", (unsigned long)(here - extra) / 1024);
-			/* (from its place under the pattern's end) */
-			n64_call_on_stack(game_main,
-				(uint8_t *)((((unsigned long)here - 1024 - GAME_STACK_PLACE) & ~0x1FFFUL) + GAME_STACK_PLACE));
+			debugf("halo-n64: the game's stack is main's, %lu KB deep\n", game_stack_size / 1024);
+			n64_call_on_stack(game_main, start);
 			return 0;
 		}
 		if (extra != (uint8_t *)-1)
@@ -1272,10 +1273,10 @@ int main(void)
 		game_main();
 		return 0;
 	}
-	game_stack_size = GAME_STACK_SIZE;
-	for (unsigned long i = 0; i < GAME_STACK_SIZE / 4; i++)
-		game_stack[i] = GAME_STACK_FILL;
 	/* the top, less the argument area the ABI lets a callee use */
-	n64_call_on_stack(game_main, (uint8_t *)game_stack + GAME_STACK_SIZE - 64);
+	game_stack_size = GAME_STACK_SIZE - 64;
+	for (unsigned long i = 0; i < game_stack_size / 4; i++)
+		game_stack[i] = GAME_STACK_FILL;
+	n64_call_on_stack(game_main, (uint8_t *)game_stack + game_stack_size);
 	return 0;
 }
