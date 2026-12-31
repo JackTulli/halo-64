@@ -512,6 +512,10 @@ running notebook. Paths are relative to `source/`.
   converter cuts the sheet 0.03 inside the stone, by the map's own collision
   (tools/n64/teleporter_fields.py); the texture stays where it was. The other
   maps' sheets, and the fields that are part of a level, fit their frames.
+- A field, or a receiver's cone, is drawn without the fog's blend while all of
+  it is nearer than the fog begins (before_fog): the fog adds nothing there, but
+  with it the RDP takes two cycles a pixel, not one. It can cover the whole
+  view just there.
 - Debugging: "debug_spin=x y z [yaw]" stands the first view there, turning
   or facing yaw degrees. Without objects Wizard's centre draws at ~30 fps:
   the objects (first-person models included) are the larger cost.

@@ -845,6 +845,9 @@ static int fog, material_count, tiled, debug_untextured, terrain_detail;
 #define material_tiled(m) 0
 #define draw_material_batches(m, t, after)
 static void set_mist_fog(int misty) { fog = misty; }
+#define ENERGY_FIELD(flags) 0
+#define material_before_fog(m) 0
+#define rdpq_mode_fog(mode)
 static void set_material(int m) { printf("%d:%d ", level.materials[m].flags, fog); }
 """ + cut_from(source, "static __attribute__((cold, noinline)) void order_level_materials(void)\n{") + """
 static void draw(void)
