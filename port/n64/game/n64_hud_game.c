@@ -1327,9 +1327,19 @@ END_CODE void n64_hud_carnage_report(
 	}
 }
 
+/* whether the module, or the ending table in its place, shows from now on */
+END_CODE int n64_hud_carnage_settled(
+	void)
+{
+	return report_module || report_tries >= REPORT_TRIES;
+}
+
 END_CODE void n64_hud_carnage_release(
 	void)
 {
+	/* (its recording draws with the font and the picture) */
+	if (report_tries)
+		n64_hud_forget_recordings();
 	/* (the header picture first: its release waits for the RDP) */
 	n64_hud_report_header_release();
 	if (report_module)

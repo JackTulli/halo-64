@@ -1937,6 +1937,29 @@ static void n64_table_build(
 	table->count = (int)count;
 }
 
+/* the carnage report's prompt as Halo shows it: hidden in state 2, fading in
+over state 3's first second, 12 seconds after the end */
+static real n64_report_prompt(
+	void)
+{
+	return game_engine_globals.postgame_state == 3 ?
+		PIN(game_engine_globals.postgame_progress, 0.f, 1.f) : 0.f;
+}
+
+/* (n64_render_game.c) the scores and the prompt, there or not, in one number;
+0 while the prompt fades in, and before the report's module is in */
+long n64_game_engine_report_shown(
+	void)
+{
+	real prompt = n64_report_prompt();
+	long shown;
+
+	if (!game_engine || !n64_hud_carnage_settled() || (prompt > 0.f && prompt < 1.f))
+		return 0;
+	shown = n64_table_signature() * 2 + (prompt >= 1.f);
+	return shown ? shown : 1;
+}
+
 void n64_game_engine_score_table(
 	void)
 {
@@ -1976,12 +1999,7 @@ void n64_game_engine_score_table(
 	}
 	if (postgame)
 	{
-		/* (the carnage report's prompt as Halo shows it: hidden in state 2,
-		fading in over state 3's first second, 12 seconds after the end) */
-		real prompt = game_engine_globals.postgame_state == 3 ?
-			PIN(game_engine_globals.postgame_progress, 0.f, 1.f) : 0.f;
-
-		n64_hud_carnage_report(table, prompt);
+		n64_hud_carnage_report(table, n64_report_prompt());
 		return;
 	}
 	csmemset(title, 0, sizeof(title));

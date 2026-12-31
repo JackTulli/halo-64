@@ -237,6 +237,9 @@ static struct
 	views; one view's quads are logged at view 600 */
 	unsigned long begin_ticks, ticks, quad_ticks, meter_ticks, quads, views;
 	int dump;
+	/* (a frame without a world: what its view shows, 0 while that changes, and
+	what the last such frame showed: n64_hud_rest) */
+	long rest, rested;
 	/* what the last sprite quad left in TMEM (tile 0): its pixels and
 	rectangle; NULL when anything else has been loaded since */
 	const void *tmem_pixels;
@@ -2656,8 +2659,18 @@ void n64_hud_recording_limit(void)
 	n64_hud_state_lost();
 }
 
+/* (before n64_hud_begin, in a frame without a world: a game's end, its report)
+a number for what the view shows, the same as long as that rests; 0 while it
+changes */
+void n64_hud_rest(long shown)
+{
+	hud.rest = shown;
+}
+
 int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
 {
+	int live = 0;
+
 	n64_render_hud_phase();
 	/* (the view laid out in the 3D's pixels, its HUD in the display's) */
 	n64_render_hud_rect(&x0, &y0, &x1, &y1);
@@ -2674,11 +2687,29 @@ int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
 	if (view < 0 || view >= MAXIMUM_VIEWS)
 		return 0;
 	check_layout();
+	/* a frame without a world: recorded once when it comes to rest, and that
+	recording shown again until it changes. Recorded anew every second frame,
+	it asked so little of the RSP that libdragon freed the recordings replaced
+	later than new ones came: with 16 players seven of 47 KB each waited. What
+	changes with each frame (the prompt fading in) is drawn as it goes, and so
+	is what found no room for its recording */
+	if (n64_render_is_blank())
+	{
+		int same = hud.rest && hud.rest == hud.rested;
+
+		/* (the players' views' own, gone) */
+		(void)live_next_take(view);
+		if (same && hud.recordings[view])
+			return 0;
+		live = !hud.rest || same;
+		hud.rested = hud.rest;
+	}
 	/* with three or four views, each view's every sixth frame (the user's
 	choice: the HUD's code is ~5 ms a recording, and four views made one a
 	frame), the views' turns spread over the six (four views: frames 0, 1,
 	3 and 4 of each six, not four in a row); with two, each view's every
 	third */
+	else
 	{
 		int interval = n64_golden_selected(view) ? 1 : hud.view_count > 2 ? 6 : hud.view_count == 2 ? 3 : HUD_INTERVAL;
 		int turn = hud.view_count > 0 ? view * interval / hud.view_count : view;
@@ -2694,6 +2725,7 @@ int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
 			hud.recorded_covered[view] == covered)
 			return 0;
 		hud.recorded_covered[view] = (unsigned char)covered;
+		hud.rested = 0;
 	}
 	/* the view's last recording let go first (its memory back once the RSP
 	is past it), then room made for the new one: the model cache fills the
@@ -2736,10 +2768,7 @@ int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
 			hud.push_gave_up[sprite] = 1;
 		hud.push_need[view] = 0;
 	}
-	/* (a frame without a world, a game's end, is drawn as it goes: it asks
-	so little of the RSP that libdragon frees the recordings replaced later
-	than new ones come -- with 16 players seven of 47 KB each waited) */
-	if (n64_render_is_blank() || live_next_take(view))
+	if (live || live_next_take(view))
 		hud.live = 1;
 	else if (recording_room(view))
 	{
