@@ -52,7 +52,7 @@ on:
       - tools/n64/build_windows_tools.sh
       - tools/n64/invader_lite/**
       - tools/n64/level_horizon/**
-      - port/n64/devtools/libdragon-*.patch
+      - port/n64/devtools/*libdragon-*.patch
 
 permissions:
   contents: read
@@ -157,7 +157,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/release/sdk
-          key: sdk-${{ hashFiles('tools/release/sources.sh', 'tools/release/container.sh', 'tools/release/programs.sh', 'tools/n64/rombuilder_unix.py', 'port/n64/devtools/libdragon-rspq-buffer.patch') }}
+          key: sdk-${{ hashFiles('tools/release/sources.sh', 'tools/release/container.sh', 'tools/release/programs.sh', 'tools/n64/rombuilder_unix.py', 'port/n64/devtools/*libdragon-*.patch') }}
       - run: tools/release/container.sh programs build/release/programs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

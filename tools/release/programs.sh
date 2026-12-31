@@ -34,8 +34,11 @@ logged() {
 }
 
 # the toolchain, libdragon and tiny3d, kept for the next build
-LIBDRAGON=$(pinned LIBDRAGON_COMMIT) INVADER=$(pinned INVADER_COMMIT) PATCH=$PWD/port/n64/devtools/libdragon-rspq-buffer.patch
-FROM="$TOOLCHAIN_SHA256 $LIBDRAGON $TINY3D_COMMIT $INVADER $(sha256sum < "$PATCH")"
+# (without the second patch a HUD's recording asks for 32 KB at a time and can
+# end the game: "Out of memory" in __rdpq_block_next_buffer)
+LIBDRAGON=$(pinned LIBDRAGON_COMMIT) INVADER=$(pinned INVADER_COMMIT)
+PATCHES=("$PWD"/port/n64/devtools/{libdragon-rspq-buffer,pc-expansion-libdragon-stability}.patch)
+FROM="$TOOLCHAIN_SHA256 $LIBDRAGON $TINY3D_COMMIT $INVADER $(cat "${PATCHES[@]}" | sha256sum)"
 if [ "$(cat "$SDK/built-from" 2> /dev/null)" != "$FROM" ]; then
 	# (only a folder that this script has made is emptied)
 	[ -f "$SDK/built-from" ] || [ -z "$(ls -A "$SDK")" ] || { echo "$SDK has other files in it" >&2; exit 1; }
@@ -46,7 +49,7 @@ if [ "$(cat "$SDK/built-from" 2> /dev/null)" != "$FROM" ]; then
 	mv "$SDK/deb/opt/libdragon" "$SDK/toolchain"
 	echo "libdragon"
 	checkout "$(pinned LIBDRAGON_URL)" "$LIBDRAGON" "$SDK/libdragon"
-	git -C "$SDK/libdragon" apply "$PATCH"
+	git -C "$SDK/libdragon" apply "${PATCHES[@]}"
 	logged make -C "$SDK/libdragon" -j"$JOBS" install tools-install
 	echo "tiny3d"
 	checkout "$TINY3D_URL" "$TINY3D_COMMIT" "$TINY3D"
@@ -68,5 +71,7 @@ logged ninja -j"$JOBS" -f "$BUILD/build.ninja" online custom pc-expansion map-pa
 for cartridge in . campaign online custom pc-expansion map-packs; do
 	mkdir -p "$OUT/$cartridge"
 	/bin/cp "$BUILD/$cartridge"/halo.{elf,elf.stripped,elf.sym,msym} "$BUILD/$cartridge"/*.dso "$OUT/$cartridge/"
+	# (a name that only the second patch brings into a program)
+	grep -aq display_vi_owned "$OUT/$cartridge/halo.elf" || { echo "$cartridge: a libdragon without its patches" >&2; exit 1; }
 done
 (cd "$OUT" && find . -type f ! -name halo.elf | sort | xargs sha256sum)
