@@ -8859,6 +8859,10 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 #endif
 }
 
+/* the world's far plane in the depth of what the CPU places, world units: as
+good as none, as the RSP's (depth_from_w) */
+#define NO_FAR_PLANE 1.0e6f
+
 /* the current view as the particles and the paint project (n64_particles.c,
 n64_paint.c): the world's, or the first-person weapon's */
 static void particle_view(struct n64_particle_view *view, int first_person)
@@ -8883,7 +8887,8 @@ static void particle_view(struct n64_particle_view *view, int first_person)
 	view->center_x = (rect[0] + rect[2]) * 0.5f;
 	view->center_y = (rect[1] + rect[3]) * 0.5f;
 	view->z_near = first_person ? 0.01171875f : renderer.z_near;
-	view->z_far = first_person ? 16.f : renderer.z_far;
+	view->z_far = first_person ? 16.f : NO_FAR_PLANE;
+	view->z_most = first_person ? 16.f : renderer.z_far;
 	/* (a view's near plane without a scope) */
 	const float usual_near = 0.0625f;
 
@@ -8896,6 +8901,24 @@ static void particle_view(struct n64_particle_view *view, int first_person)
 	view->chunky = renderer.unstretched;
 	view->chunky_scale = renderer.unstretched ?
 		(float)chunky_width(rect[2] - rect[0]) / (float)(rect[2] - rect[0]) : 1.f;
+}
+
+/* The depth's row of the projection, with no far plane. With one (200 world
+units), clip z was w times 1.0006 less twice the near plane, and the RSP cut
+each term of that row's product with the camera to 1 / 65536: times a level
+corner's place in the world, thousands of N64 units, z was some tenths of a
+unit off against w. That moved the depth of the whole level by up to 13 steps
+at 4 to 7 world units, and more nearer, against the objects', which stand near
+their matrix's origin, and against what the CPU places: a boulder's foot was
+seen through the cliff's edge before it, a teleporter's field through the lip
+of its frame. Without a far plane the row is w's own, the RSP cuts z and w
+alike, and z / w keeps only the near plane's term. (A triangle wholly past the
+far plane was left out by the RSP. Now the CPU's culling alone says what is
+too far, a whole box at a time.) */
+static void depth_from_w(T3DViewport *viewport, float z_near)
+{
+	viewport->matProj.m[2][2] = viewport->matProj.m[2][3];
+	viewport->matProj.m[3][2] = -2.f * z_near;
 }
 
 /* The projection's range. The RSP multiplies the projection by the camera,
@@ -8921,10 +8944,10 @@ are the same in exact arithmetic, and the w normalisation
 RSP inverts is the one it was, up to the rounding of tiny3d's 16-bit gain.
 The fog, taken from this projection (apply_fog), keeps its band, but the
 RSP reads it from the integer part of clip z, so its steps grow by the
-factor. And each halving costs the product a bit of its fraction: the
-level's depth moves against the objects and against what is drawn with the
-CPU's depth (decals, particles), by several depth steps at the second zoom
-in a view the level was missing from before */
+factor. And each halving costs the product a bit of its fraction: a corner
+of the level is that much nearer or farther, by its place in the world, in z
+and w alike (depth_from_w) -- up to 6 depth steps at 4 to 7 units against an
+object there, in a view the level was missing from before */
 #define PROJECTION_RANGE 32766.f
 
 static void fit_projection(T3DViewport *viewport, const struct n64_view *view)
@@ -9069,6 +9092,7 @@ void n64_render_view(const struct n64_view *view)
 	}
 	/* (after the frustum: it and matCamProj keep the unscaled projection,
 	for the CPU's culling; matProj and the w normalisation carry the RSP's) */
+	depth_from_w(viewport, view->z_near * WORLD_SCALE);
 	fit_projection(viewport, view);
 	t3d_viewport_attach(viewport);
 	/* the vertex colours are the lighting: no lights, a white ambient --
@@ -9809,6 +9833,7 @@ static void long_viewport_attach(int shift)
 	{
 		t3d_viewport_set_perspective(&long_viewport, renderer.fov, renderer.aspect, renderer.z_near * scale,
 			renderer.z_far * scale);
+		depth_from_w(&long_viewport, renderer.z_near * scale);
 		for (int k = 0; k < 3; k++)
 			long_viewport.matCamera.m[3][k] = 0.f;
 	}

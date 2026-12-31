@@ -874,7 +874,9 @@ struct n64_particle_view
 	512x480, the anamorphic picture) */
 	float x_scale;
 	float x0, y0, x1, y1;
-	float z_near, z_far; /* world units, this pass's */
+	float z_near, z_far; /* world units, this pass's depth */
+	float z_most; /* farther than this no trail or beam is drawn, fog or none:
+	the level ends there too */
 	float z_least; /* nearer than this no effect is drawn; also where a scope's
 	view has its near plane farther off (what is before that has depth 0) */
 	float depth_pull; /* 0, or in such a view: how much nearer an effect's depth

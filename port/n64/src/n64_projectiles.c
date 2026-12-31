@@ -674,7 +674,7 @@ HOT static int trail(const struct n64_particle_view *view, const float start[3],
 	int most = *bars;
 
 	*bars = 0;
-	float p[2][3], z[2], s[2][2], range[2] = { 0.f, 1.f }, near = view->z_least * 1.01f, far = view->fog_end > 0.f ? view->fog_end : view->z_far;
+	float p[2][3], z[2], s[2][2], range[2] = { 0.f, 1.f }, near = view->z_least * 1.01f, far = view->fog_end > 0.f ? view->fog_end : view->z_most;
 
 	for (int i = 0; i < 2; i++)
 	{
