@@ -1443,6 +1443,33 @@ void *n64_map_given(unsigned long *size)
 	return n64_map.given ? n64_map.home + n64_map.home_size : NULL;
 }
 
+/* the home made size bytes where it is, nothing after it in use; 0 if a block
+is (last: said in the log). The uncached blocks' reserve is let go for it */
+static int map_home_grow(unsigned long size, int last)
+{
+	void *home = NULL;
+
+	n64_uncached_reserve_release();
+	if (n64_heap_grows_in_place(n64_map.home, size))
+		home = (realloc)(n64_map.home, size);
+	if (home)
+	{
+		n64_map.home = home;
+		n64_map.home_size = size;
+		n64_display_set_home(home, size);
+	}
+	else if (last)
+	{
+		char line[96];
+
+		snprintf(line, sizeof(line), "n64: %lu KB of the maps' home not taken back (a block after it)",
+			(size - n64_map.home_size) / 1024);
+		n64_log(line);
+	}
+	n64_uncached_reserve_take();
+	return home != NULL;
+}
+
 /* what was given to the heap taken back into the home at the game's end,
 the map's level, models and HUD sprites freed: the menu and the next map's
 load find the home as they did before the converter's savings (small blocks
@@ -1460,30 +1487,19 @@ was free, and the home must stay where boot made it, below the blocks a
 menu or a game leaves (n64_map_home_reserve) */
 void n64_map_take_back(int last)
 {
-	void *home = NULL;
-
-	if (!n64_map.given || n64_render_home_in_use())
-		return;
-	n64_uncached_reserve_release();
-	if (n64_heap_grows_in_place(n64_map.home, n64_map.home_size + n64_map.given))
-		home = (realloc)(n64_map.home, n64_map.home_size + n64_map.given);
-	if (home)
-	{
-		n64_map.home = home;
-		n64_map.home_size += n64_map.given;
+	if (n64_map.given && !n64_render_home_in_use() && map_home_grow(n64_map.home_size + n64_map.given, last))
 		n64_map.given = 0;
-		n64_display_set_home(home, n64_map.home_size);
-	}
-	else if (last)
-	{
-		char line[96];
-
-		snprintf(line, sizeof(line), "n64: %lu KB of the maps' home not taken back (a block after it)",
-			n64_map.given / 1024);
-		n64_log(line);
-	}
-	n64_uncached_reserve_take();
 }
+
+/* The maps' home between the games, and the least one of a game (never more
+than was reserved at boot, the largest image). The menu's is the larger: a
+block that the title leaves behind lies past it, out of the way of the next
+map's image. A game's is just over the multiplayer cartridge's largest image
+(Sidewinder's, 2,664.8 KB: there it is what was reserved, always): on a
+cartridge that has larger maps too, the smaller ones find the room for their
+display that they have there */
+#define MENU_HOME (3 * 1024 * 1024UL)
+#define MAP_HOME (2672 * 1024UL)
 
 void n64_map_boot_complete(void)
 {
@@ -1493,7 +1509,7 @@ void n64_map_boot_complete(void)
 	(3145 KB), the tail it would release is 73 KB, and the title left a
 	block in it, so the level could not grow the arena back ("no memory to
 	resize map arena: 3072 -> 3145 KB" on the user's console) */
-	unsigned long size = 3 * 1024 * 1024;
+	unsigned long size = MENU_HOME < n64_map.home_reserved ? MENU_HOME : n64_map.home_reserved;
 #ifdef HALO_N64_CAMPAIGN
 	if (0)
 #else
@@ -1505,6 +1521,9 @@ void n64_map_boot_complete(void)
 		n64_map.home_size = size;
 		n64_display_set_home(home, size);
 	}
+	/* (after a game whose home was smaller, before the menu's first block) */
+	else if (n64_map.home && n64_map.home_size < size && !n64_map.given)
+		map_home_grow(size, 1);
 }
 
 /* the loading screen's progress through a map's load (n64_loading.c): the
@@ -1557,11 +1576,11 @@ static void *n64_map_load(
 	n64_render_prepare_map_image();
 	/* The reclaimable RSP reserve may sit in the arena's released tail. */
 	n64_uncached_reserve_release();
-	/* 3 MB, or the image, but never past the span reserved at boot: the
+	/* MAP_HOME, or the image, but never past the span reserved at boot: the
 	multiplayer cartridge's largest image is 2.6 MB, and growing past it
 	needed whatever lay after the arena to be free ("no memory to resize
 	map arena: 2664 -> 3072 KB" at a game's start on the user's console) */
-	unsigned long arena_size = 3 * 1024 * 1024;
+	unsigned long arena_size = MAP_HOME;
 	if (arena_size > n64_map.home_reserved)
 		arena_size = n64_map.home_reserved;
 	if (arena_size < n64_map.header.image_size + n64_map.header.image_left_out)

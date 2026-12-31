@@ -554,10 +554,16 @@ running notebook. Paths are relative to `source/`.
   on the CPU and reads such files synchronously. With a few voices it was
   a quarter of the CPU in ares: `--wav-compress vadpcm,huffman=false`
   (12% bigger) streams plain frames by DMA for the RSP to decode.
-- DragonFS keeps a lookup table of every file in RAM (16 bytes each): a
-  thousand sound files would cost 16 KB, so they are one bank file read at
-  offsets (libdragon's `wav64_loadfd` takes an open file at its position;
+- libdragon's dfs_init keeps a lookup table of every file in RAM (16 bytes
+  each: 40 KB for the PC cartridge's 2,480 files); n64_romfs.c searches it
+  on the cartridge instead. A thousand sound files more would still make
+  each search longer, so they are one bank file read at offsets (libdragon's `wav64_loadfd` takes an open file at its position;
   declared in wav64_internal.h only).
+- The asset loader unpacks a map's image from reads of 128 bytes, each a DMA
+  that it waited for (15,000 for Infinity). n64_romfs.c reads the maps' files
+  ahead, 1 KB at a time in two blocks: Infinity's image in 1.73 s instead of
+  2.06 to 2.25 in the emulator (ares), for 2 KB of heap while the file is
+  open.
 - A stereo wav64 takes two mixer channels (the music: 0 and 1).
 - `mixer_ch_alloc` plans a voice: a free one, else the lowest priority,
   quietest, oldest; `mixer_ch_play` resets the priority, so set it after.

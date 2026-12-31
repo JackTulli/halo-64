@@ -1234,7 +1234,7 @@ int main(void)
 	/* USB debug writes to cartridge SDRAM. This content build has no reserved
 	USB scratch region; keep it offline until a bounded transport owns one. */
 	n64_exceptions_install();
-	dfs_init(DFS_DEFAULT_LOCATION);
+	n64_romfs_start();
 	if (n64_debug_flag("debug_dirty_memory"))
 		dirty_memory();
 	poison_freed = n64_debug_flag("debug_poison_free");
