@@ -36,6 +36,16 @@ for each GROUND x GROUND units of its ground with the air over it, for what
 moves (not with --still). The same tool proves them hidden, as if they were
 batches of the level that hide nothing themselves.
 
+    python -m tools.n64.level_sight refine <map file> <file tree> <tables> <minutes>
+        [--least <cost>] [--low] [--threads N] [--keep <folder>]
+
+makes the map's table hide more, for so many minutes: what a cell draws though
+no ray sees it is tried again with smaller parts, the cells first where that
+costs a player the most. Nothing that was hidden is drawn again, and the
+objects' part stays as it is. It ends sooner when 20 cells in a row gain less
+than <cost> each (300: a batch costs its triangles and 11), or on Ctrl-C. With
+--keep the next run goes on from there.
+
 A large open level takes hours. With --keep each finished cell goes to a file
 in <folder> (a few MB a level at most), and the same command goes on from
 there after a stop, to the same table byte for byte. Cells of another level,
@@ -49,6 +59,7 @@ import itertools
 import math
 import os
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
@@ -230,13 +241,13 @@ def build_tool(folder, *options):
     return made
 
 
-def run_tool(program, source, made, cell, rows, threads, *more, keep=None, name=None):
+def run_tool(program, source, made, cell, rows, threads, *more, keep=None, name=None, options=()):
     """build_tool's program on the file source; with keep its finished cells go
     to <keep>/<name>-<key>.cells, and it goes on from those that are there. The
     key is all that a cell's row depends on, so not the rows' number nor the
-    threads'; it is in the file's name so that no two levels, tools or settings
-    write into one file"""
-    command = [str(program)]
+    threads' nor the options (--from, --refine); it is in the file's name so
+    that no two levels, tools or settings write into one file"""
+    command = [str(program), *map(str, options)]
     if keep:
         Path(keep).mkdir(parents=True, exist_ok=True)
         key = hashlib.sha256(repr((*cell, *more)).encode())
@@ -678,6 +689,39 @@ def add_objects(map_path, filesystem, tables, low=False, threads=3, still=False,
     print(f"{name}: {len(boxes)} pieces, {len(ground)} squares, {len(part)} bytes")
 
 
+def refine(map_path, filesystem, tables, minutes, low=False, threads=3, keep=None, least=300):
+    from .convert import open_map
+    from .tagdefs import TagDefinitions
+    xmap, definitions = open_map(map_path), TagDefinitions()
+    name = f"{xmap.name}{'-low' if low else ''}"
+    path = Path(tables) / f"{name}.vis"
+    table, level = path.read_bytes(), Level((Path(filesystem) / "levels" / f"{name}.lvl").read_bytes())
+    if not fits(table, level):
+        raise ValueError(f"{name}: its sight table was made from another conversion")
+    end, objects = table_end(table), struct.unpack_from(">H", table, 4)[0] == 2
+    cell = tuple(round(1 / per_unit) for per_unit in struct.unpack_from(">2f", table, 28))
+    with tempfile.TemporaryDirectory() as work:
+        source, made, before = (Path(work) / file for file in ("level", "made", "before"))
+        before.write_bytes(table[:4] + struct.pack(">H", 1) + table[6:end])
+        write_input(xmap, definitions, level, source)
+        program = build_tool(work, *([f"-DVOXEL={FINE_VOXEL}f"] if cell == FINE_CELL else []))
+        print(f"{name}: ", end="", flush=True)
+        # (Ctrl-C is the tool's: it ends the cells it is at and writes the table)
+        interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            run_tool(program, source, made, cell, 255, threads, keep=keep, name=f"{name}-refined",
+                     options=("--from", before, "--refine", minutes, "--least", least))
+        finally:
+            signal.signal(signal.SIGINT, interrupt)
+        new = made.read_bytes()
+        if objects:
+            # (its rows are by the cell's number: they need no row of the table)
+            new = new[:4] + struct.pack(">H", 2) + new[6:]
+            new += bytes(-len(new) % 4) + table[(end + 3) & ~3:]
+        made.write_bytes(new)
+        shutil.move(made, path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -698,8 +742,19 @@ def main():
     command.add_argument("--still", action="store_true", help="no squares of ground: bodies, vehicles and projectiles are never hidden")
     command.add_argument("--threads", type=int, default=3)
     command.add_argument("--keep", type=Path, help="a folder for the finished cells: a start again goes on from there")
+    command = commands.add_parser("refine")
+    command.add_argument("map", type=Path)
+    command.add_argument("filesystem", type=Path)
+    command.add_argument("tables", type=Path)
+    command.add_argument("minutes", type=float, help="0: only what --keep has")
+    command.add_argument("--least", type=float, default=300, help="it ends when 20 cells in a row gain less cost than this each")
+    command.add_argument("--low", action="store_true", help="the lighter level's table")
+    command.add_argument("--threads", type=int, default=3)
+    command.add_argument("--keep", type=Path, help="a folder for the refined cells: a start again goes on from there")
     args = parser.parse_args()
-    if args.command == "objects":
+    if args.command == "refine":
+        refine(args.map, args.filesystem, args.tables, args.minutes, args.low, args.threads, args.keep, args.least)
+    elif args.command == "objects":
         add_objects(args.map, args.filesystem, args.tables, args.low, args.threads, args.still, args.keep)
     else:
         make(args.map, args.filesystem, args.tables, args.rows, args.low_rows, args.threads, args.fine, args.keep)

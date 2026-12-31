@@ -698,6 +698,14 @@ frustum, far limit and clusters work as before.
   release 0.9.0 (measured with 1, 2 and 4 views through the eyes of bots, the
   table on for two seconds and off for two, in one game). A map without a table
   is no error.
+- `refine <map file> build/n64/filesystem sight_tables <minutes>` makes a finished
+  table hide more: what a cell draws though no ray sees it is tried again with
+  parts of 1/8, 1/16 and 1/32 unit (`make` stops at 1/4), the cells first where
+  that costs a player the most (triangles and 11 a batch, x the floor in the
+  cell). It only takes bits out, each by the same proof, so the table is right
+  whenever it stops: when the time is up, on Ctrl-C, or when 20 cells in a row
+  gained little (`--least`). With `--keep <folder>` it goes on another time. The
+  objects' part stays as it is.
 - Options that paid (December 2026): Damnation `make --fine --low-rows 0`, and
   its lighter level `make --rows 0`, without `--fine`; both levels of Hang 'Em
   High and Rat Race, `--rows 128 --low-rows 128`; the others `make` as it is.
