@@ -202,7 +202,7 @@ static int piece_geometry(const struct n64_particle_view *view, const float star
 	float x[2], y[2], inv[2], w[2];
 	float px = view->pixels_per_unit * view->x_scale, py = view->pixels_per_unit;
 	float near = view->z_near * 1.01f;
-	float far = view->fog_end > near && view->fog_end < view->z_far ? view->fog_end : view->z_far;
+	float far = view->fog_end > near && view->fog_end < view->z_most ? view->fog_end : view->z_most;
 	int quick = px > 0.f && py > 0.f && near > 0.f;
 
 	*quick_out = 0;

@@ -227,6 +227,33 @@ running notebook. Paths are relative to `source/`.
   spike (one front corner for two), so that piece alone is the medium
   level's (unfold.py: 3 triangles more, in the lighter set too).
 
+## The level's depth against the objects' (December 2026)
+
+- The RSP multiplies the projection by the camera in 16.16 and cuts the low
+  bits. With a far plane the depth's row was the camera's times 1.0006, cut
+  apart from w's row; times a level corner's place in the world (up to 10,000
+  N64 units), the level's depth was up to 13 steps off at 4 to 7 units, by the
+  place and the look, while the objects, near their own origin, were right.
+  Decals and particles, placed by the CPU, were right too, so all of these
+  stood in the level or off it.
+- The world's projection now has no far plane (`depth_from_w`): both rows are
+  cut alike, and a corner of the level has the depth of an object at that place
+  (tests/test_n64_level_depth.py does the RSP's sums). With a projection made
+  smaller (`fit_projection`, a scope far from the map's middle) they are still
+  up to 6 steps apart at 4 to 7 units; it was 26. What the CPU places has the
+  same depth (`NO_FAR_PLANE`). The fog, the CPU's culling and the first-person
+  weapon are as before.
+- What stays, for the level and the objects: tiny3d multiplies w by a gain of
+  10 / 65536 and cuts it, so each vertex can be up to 5 steps too far at 5
+  units, 1 at 25. A panel 2 steps nearer than its wall (`NEARER_STEPS`) can
+  lose to it by that.
+- Depth no longer ends at 200 units: the RSP left out each triangle wholly past
+  that. Now the CPU's culling alone sets the limit, at 200 units or the fog's
+  end if that is nearer, and a box that crosses it is drawn whole. Of 20 places
+  on each map only Infinity's beam came in, seen from far off. Trails and beams
+  end at the CPU's limit too (`z_most` of the effects' view), so none shows
+  where the level does not.
+
 ## A scope's depth (December 2026)
 
 - tiny3d rounds each corner's depth to a whole step, distance^2 / (32768 x the

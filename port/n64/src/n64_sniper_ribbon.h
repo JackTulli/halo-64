@@ -84,7 +84,7 @@ static int sniper_ribbon_geometry(const struct n64_particle_view *view, const fl
 	   fog (a joined ribbon is up to ~375 units long; past the fog it would
 	   show unfogged, as nothing else does). */
 	float far_cut = before ? view->z_near * 1.01f :
-		view->fog_end > near && view->fog_end < view->z_far ? view->fog_end : view->z_far;
+		view->fog_end > near && view->fog_end < view->z_most ? view->fog_end : view->z_most;
 	for (int side = 0; side < 2; side++)
 	{
 		float depth = side ? far_cut : near;
