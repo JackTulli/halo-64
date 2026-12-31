@@ -12,6 +12,7 @@ import errno
 import io
 import itertools
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -1251,10 +1252,16 @@ class CommandLine(CardTest):
         self.assertIn("python3 -m tools.n64.sd_card", end)
         self.assertEqual(sd.kept_builds(self.root / "work"), [(self.folder, ["halo-sd.z64", "halo-n64.z64"])])
         (self.root / "pulled").rename(self.top)
-        with patch.object(sys, "argv", ["sd_card", str(self.folder), str(self.top)]), contextlib.redirect_stdout(io.StringIO()):
-            sd.main()
+        # (a player's folder with such a name and list is not the builder's: it stays)
+        backup = self.root / "kept-backup"
+        shutil.copytree(self.folder, backup)
+        for folder in (backup, self.folder):
+            with patch.object(sys, "argv", ["sd_card", str(folder), str(self.top)]), contextlib.redirect_stdout(io.StringIO()), \
+                    patch.object(sd, "default_work_folder", return_value=self.root / "work"):
+                sd.main()
         self.assertEqual(self.there(), self.new())
-        self.assertFalse(self.folder.exists())
+        self.assertEqual([sorted(p.name for p in backup.iterdir()), self.folder.exists()],
+                         [["HALO64", "halo-n64.z64", "halo-sd.z64", "roms.json"], False])
         # somebody is there: again, until it is right
         self.top.rename(self.root / "pulled")
         self.top.mkdir()
@@ -1417,6 +1424,8 @@ class CommandLine(CardTest):
         self.copy()
         path = self.top / "HALO64" / f"{A}.h64"
         path.write_bytes(path.read_bytes()[:-5])
+        # (a map's file that the ROM has not, of an earlier build in the same folder, is not copied)
+        shutil.copy(self.made / "HALO64" / f"{A}.h64", self.made / "HALO64" / f"{PC_MAPS[0]}.h64")
         done = subprocess.run([sys.executable, "-m", "tools.n64.sd_card", str(self.made), str(self.top)], cwd=rb.REPO,
                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
         self.assertEqual(done.returncode, 0, done.stderr)

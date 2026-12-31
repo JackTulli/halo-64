@@ -49,6 +49,7 @@ log file.
 """
 
 import argparse
+import contextlib
 import ctypes
 import filecmp
 import gc
@@ -124,15 +125,15 @@ def new_name(path):
         return Path(reserved.name)
 
 
-def replace_together(new, gone, again="Close that program and build again.", still=lambda: None):
+def replace_together(new, again="Close that program and build again.", still=lambda: None):
     """files that belong together get their names, all or none of them: new,
-    {path: its finished copy}; gone, the paths that go. One that cannot be
-    replaced (open in another program) leaves every file as it was. still():
-    an error when this is another disk by now: then nothing is put back"""
+    {path: its finished copy}. One that cannot be replaced (open in another
+    program) leaves every file as it was. still(): an error when this is
+    another disk by now: then nothing is put back"""
     aside, placed = {}, []
     path = None
     try:
-        for path in (*gone, *new):
+        for path in new:
             if path.exists():
                 keep = new_name(path)
                 try:
@@ -142,9 +143,8 @@ def replace_together(new, gone, again="Close that program and build again.", sti
                     keep.unlink(missing_ok=True)
                     raise
                 aside[path] = keep
-            if path in new:
-                os.replace(new[path], path)
-                placed.append(path)
+            os.replace(new[path], path)
+            placed.append(path)
     except BaseException as error:
         still()
         lost = []
@@ -1218,13 +1218,12 @@ class RomBuilder:
         """the ROM and beside it the maps' files. They get their names when
         all of them and the ROM are there, all or none: after a build that
         failed or was cancelled the earlier ROM still has its own files. A
-        map's file of an earlier build that this one has not goes: the ROM
-        would not take it"""
-        from .pc_input import PC_MAPS
+        map's file that this ROM has not stays, and the player reads its
+        name: another ROM may play it"""
+        from .sd_card import is_ours
         folder = self.output / SD_FOLDER
         folder.mkdir(exist_ok=True)
         files = sorted(made.glob("*.h64"))
-        gone = [folder / f"{name}.h64" for name in sorted({*self.config["maps"], *PC_MAPS} - {f.stem for f in files})]
         copies = {}
         try:
             for f in files:
@@ -1233,7 +1232,7 @@ class RomBuilder:
                 shutil.copy(f, copy)
                 if not filecmp.cmp(f, copy, shallow=False):
                     raise self.cut_short(copy, f.name)
-            rom = self.make_rom("sd_maps", dfs, label, lambda file, name: replace_together({**copies, name: file}, gone))
+            rom = self.make_rom("sd_maps", dfs, label, lambda file, name: replace_together({**copies, name: file}))
         finally:
             for copy in copies.values():
                 copy.unlink(missing_ok=True)
@@ -1244,6 +1243,12 @@ class RomBuilder:
                 f"is the card's folder {self.maps_folder or '(its top)'}"
             self.notes.append(f"Copy {CARTRIDGES['sd_maps']['rom']} and the folder {SD_FOLDER} to the SD card together; {SD_FOLDER} "
                               f"{place}. Copy both again after each new build. It was tried on a SummerCart64 only")
+        # (the build is finished: a file that cannot be read does not stop it)
+        with contextlib.suppress(OSError):
+            others = [p.stem for p in sorted(folder.glob("*.h64")) if p not in copies and is_ours(p)]
+            if others:
+                self.notes.append(f"{SD_FOLDER} also holds {len(others)} map{'s' * (len(others) > 1)} that this ROM does not use: "
+                                  f"{', '.join(others)}. Another Halo 64 ROM may use {'them' if len(others) > 1 else 'it'}")
         return rom
 
     def add_loading_image(self, fsdir):

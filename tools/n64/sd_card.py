@@ -803,7 +803,7 @@ class Card:
                 look.roms, look.complete = self.find_roms(cancel)
                 self.check_free(look, roms, new)
                 # (the ROM last: the pairs' order)
-                replace_together(dict(copies), [], again="Close that program and copy again.", still=self.check_there)
+                replace_together(dict(copies), again="Close that program and copy again.", still=self.check_there)
             except BaseException:
                 self.remove(copies.values(), reversed(made))
                 raise
@@ -1200,7 +1200,7 @@ def save_kept(folder, roms, output, progress=lambda fraction, text: None):
             target.parent.mkdir(parents=True, exist_ok=True)
             copies[target] = new_name(target)
             copy_and_compare(folder / name, copies[target], target.name, step)
-        replace_together(dict(copies), [], again="Close that program and save again.")
+        replace_together(dict(copies), again="Close that program and save again.")
     except OSError as error:
         raise BuildError(f"The ROMs could not be saved in {output} ({error.strerror or error})") from error
     finally:
@@ -1320,8 +1320,9 @@ def main():
         delete = look_and_ask(card, args.source, roms)
         for line in card.copy(args.source, roms, delete, log=lambda text: print("   ", text, flush=True)):
             print(line)
-        # (a build for the card alone: the card has it now)
-        drop_kept(args.source)
+        # (a build for the card alone, in the builder's own work folder: the card has it now)
+        if args.source.resolve().parent == default_work_folder().resolve():
+            drop_kept(args.source)
     except BuildError as error:
         print(f"error: {error}", file=sys.stderr)
         sys.exit(1)
