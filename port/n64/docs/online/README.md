@@ -46,7 +46,9 @@ cartridge too: tick **Online**. From your Xbox disc it writes
 else a Windows PC with a SummerCart64 needs: Halo 64 Link and a test server
 (static Linux programs that run in WSL 2: nothing to install in Ubuntu),
 the maps the Link plays (the very ones the cartridge was made from), the
-SummerCart64 bridge, launchers and the licences. Then:
+SummerCart64 bridge, launchers and the licences. The next build replaces
+only the files that `kit-files.txt` in that folder lists; your own files
+there stay. Then:
 
 1. Put `halo-online.z64` on the SummerCart64's SD card and start it from
    the flashcart menu (save type EEPROM 4 kbit, which its header asks for).

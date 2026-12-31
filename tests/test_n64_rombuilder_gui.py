@@ -6,6 +6,7 @@ builder that only writes files. Needs Tk and a display (else skipped):
 """
 
 import gc
+import io
 import os
 import time
 import unittest
@@ -33,19 +34,24 @@ class WindowTests(CardTest):
         super().setUp()
         self.settings, self.volumes, self.asked, self.answer, self.folder = {}, [], [], True, ""
         self.calls, self.boxes, self.words, self.work = [], [], [], self.root / "work"
+        self.looked, self.short = [], ""
         self.act = lambda box: box.close(False)
         test = self
 
         class Builder:
             """the ROMs without a build"""
             def __init__(self, source, output, cartridges, **more):
-                test.calls.append((output, list(cartridges), more))
-                self.output, self.notes = Path(output), []
+                self.call = (output, list(cartridges), more)
+                self.output, self.notes, self.source = Path(output), [], io.BytesIO()
 
-            def check_work_room(self):
-                pass
+            def short_of_room(self):
+                test.looked.append(self.call)
+                if isinstance(test.short, Exception):
+                    raise test.short
+                return test.short
 
             def run(self):
+                test.calls.append(self.call)
                 if test.fault:
                     raise rb.BuildError(test.fault)
                 test.write(self.output, test.new())
@@ -61,6 +67,7 @@ class WindowTests(CardTest):
         def said(kind):
             def one(title, text, **more):
                 test.asked.append((kind, text))
+                test.default = more.get("default")
                 return test.answer
             return one
 
@@ -269,6 +276,27 @@ class WindowTests(CardTest):
         self.assertEqual((self.there(), self.asked), ({}, []))
         self.assertFalse(self.work.exists())
 
+    def test_a_disk_that_may_be_too_full_is_a_question(self):
+        self.short, self.answer = "The disk may be too full: 3 GB", False
+        self.app.build()
+        self.assertEqual((self.app.busy(), self.calls), (False, []))
+        (kind, text), = self.asked
+        self.assertEqual((kind, text.split("\n\n")[0], self.default), ("askyesno", self.short, "no"))
+        ((output, cartridges, more),) = self.looked
+        self.assertEqual((output, cartridges, more["custom_maps"]), (str(self.root / "out"), ["multiplayer", "sd_maps"], None))
+        # (for a card alone the ROMs wait in the work folder)
+        self.answer = True
+        self.put_in()
+        self.only_card()
+        self.app.build()
+        self.assertIn("Your card is ready", self.done())
+        self.assertEqual((len(self.calls), self.looked[-1][0]), (1, self.work))
+        # (what is wrong with the maps is told by the build)
+        self.short, self.asked = rb.BuildError("no maps"), []
+        self.app.build()
+        self.done()
+        self.assertEqual((len(self.calls), self.asked), (2, []))
+
     def test_both_places(self):
         self.write(self.top, self.own)
         self.put_in()
@@ -465,7 +493,7 @@ class WindowTests(CardTest):
         run = self.gui.RomBuilder.run
 
         def told(builder):
-            self.write(self.made, {"halo-sd.z64": rom({A: "new", B: "new"}, self.calls[-1][2]["maps_folder"])})
+            self.write(self.made, {"halo-sd.z64": rom({A: "new", B: "new"}, builder.call[2]["maps_folder"])})
             return run(builder)
 
         def act(box):

@@ -98,12 +98,14 @@ converted once, then kept for the next) and writes `halo-n64.z64` and
 `halo-campaign.z64`. Its **Online** box makes the online cartridge,
 `halo-online.z64`, and a `Halo64Online` folder beside it with everything a
 PC needs to play online through a SummerCart64 ("The online cartridge"
-below). It needs about 3 GB of free memory and 3 GB of disk
-for its work folder (`%LOCALAPPDATA%\Halo64RomBuilder`). No pictures,
-sounds, models or maps of Halo come with it: it carries the game's program,
-built from this repository, and the tools that turn your maps into the
-cartridge's files. It can also carry sight tables: numbers calculated from
-the game's maps, which say what part of a level can be seen from where
+below). It needs about 3 GB of free memory and 2 GB of disk, most of it for
+its work folder (`%LOCALAPPDATA%\Halo64RomBuilder`); the PC maps, map packs
+and Custom Edition maps need more. If the disk may be too full, it says so
+before the build, with what each cartridge takes, and you decide. No
+pictures, sounds, models or maps of Halo come with it: it carries the game's
+program, built from this repository, and the tools that turn your maps into
+the cartridge's files. It can also carry sight tables: numbers calculated
+from the game's maps, which say what part of a level can be seen from where
 (`tools/n64/level_sight.py`).
 
 **Nightly builds.** The [releases](https://github.com/JackTulli/halo-64/releases)
@@ -212,7 +214,8 @@ invader-lite a few more), one compiler for each CPU at a time and at most
 two for invader-lite (`JOBS=1` in front of the command builds with one).
 `--tools <folder>` keeps the tools in two folders of their own inside it,
 for the next run. Everything else goes in a folder in `TMPDIR` (about
-2 GB), removed at the end, and on Ctrl-C; a failed build leaves its logs in
+2 GB; the builder says so if there may be too little room), removed at the
+end, and on Ctrl-C; a failed build leaves its logs in
 the output folder (with `--sd-only`, in the builder's work folder,
 `~/.cache/halo64-rombuilder`). Where `/tmp` is in memory (tmpfs), that folder
 takes memory too: `TMPDIR=~/halo-64-tmp` in front of the command (an existing
@@ -392,7 +395,9 @@ it writes a `Halo64Online` folder for a Windows PC with a SummerCart64:
 Halo 64 Link and a test server (Linux programs that run in WSL 2, with
 nothing to install in Ubuntu), the maps from your disc that the Link plays,
 the SummerCart64 bridge, the cartridge again and `play-sc64.bat`, which
-starts it all. Its `README.txt` says how to play.
+starts it all. Its `README.txt` says how to play. The next build replaces
+only the files that an earlier build wrote there (`kit-files.txt` lists
+them); your own files stay, and the builder names them.
 
 From the sources, once the build above works:
 

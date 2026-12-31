@@ -643,7 +643,6 @@ class UnixBuilderTests(unittest.TestCase):
 
             class Builder:
                 """the ROM without a build, at the end of the ROM builder's own command line"""
-                check_work_room = staticmethod(lambda: None)
                 notes = ()
 
                 def __init__(self, source, output, cartridges, **more):
