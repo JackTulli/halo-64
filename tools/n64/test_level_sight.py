@@ -46,10 +46,11 @@ def quad(axis, at, towards, low, high):
     return [(corners[0], corners[1], corners[2]), (corners[0], corners[2], corners[3])]
 
 
-def level(door, wall_flags=0, air=(), strip=None):
+def level(door, wall_flags=0, air=(), strip=None, slot=0):
     """sight_table.c's input: rooms of 16 x 16 x 6, x 0 to 16 and 20 to 36;
     air: boxes of it, batches of their own; strip: the first room's wall is of its
-    own batch, and the second batch only this quad"""
+    own batch, and the second batch only this quad; slot: so wide a closed one in
+    the wall, from x 17 on"""
     planes = [(1, 0, 0, 0), (1, 0, 0, 36), (0, 1, 0, 0), (0, 1, 0, 16), (0, 0, 1, 0), (0, 0, 1, 6), (1, 0, 0, 16),
               (1, 0, 0, 20), (0, 1, 0, 6), (0, 1, 0, 10), (0, 0, 1, 4)]
     nodes = [(0, SOLID, 1), (1, 2, SOLID), (2, SOLID, 3), (3, 4, SOLID), (4, SOLID, 5), (5, 6, SOLID), (6, AIR, 7),
@@ -67,6 +68,11 @@ def level(door, wall_flags=0, air=(), strip=None):
     if door:
         walls += [(ROOM_A, 1, 6, 1, (0, 16), (4, 20), 8), (ROOM_A, 1, 10, -1, (0, 16), (4, 20), 9),
                   (ROOM_A, 2, 0, 1, (16, 6), (20, 10), 4), (ROOM_A, 2, 4, -1, (16, 6), (20, 10), 10)]
+    if slot:
+        nodes[7] = (7, len(nodes), AIR + 1)
+        nodes += [(len(planes), SOLID, len(nodes) + 1), (len(planes) + 1, AIR + 2, SOLID)]
+        walls += [(WALL_A, 0, 17, 1, (0, 0), (16, 6), len(planes)), (WALL_A, 0, 17 + slot, -1, (0, 0), (16, 6), len(planes) + 1)]
+        planes += [(1, 0, 0, 17), (1, 0, 0, 17 + slot)]
     drawn = walls
     if strip:
         drawn = [(ROOM_A if batch == WALL_A else batch, *wall) for batch, *wall in walls] + [(WALL_A, *strip, 6)]
@@ -695,6 +701,74 @@ static int plain_open(int node, const float *eye)
     return (d <= -NEAR_REACH || plain_open(nodes[node].children[1], eye)) && (d >= NEAR_REACH || plain_open(nodes[node].children[0], eye));
 }
 
+/* the tool's own rule (sight_table.c), on the same level in its form */
+#define planes tool_planes
+#define nodes tool_nodes
+static float planes[2048][4];
+static int nodes[2048][3];
+@asked@
+#undef planes
+#undef nodes
+
+/* a solid leaf is within reach of the eye, by the planes of its way */
+static int within(int node, const float *eye, float reach)
+{
+    float d;
+
+    if (node < 0)
+        return node == NONE;
+    d = distance(node, eye);
+    return (d > -reach && within(nodes[node].children[1], eye, reach)) || (d < reach && within(nodes[node].children[0], eye, reach));
+}
+
+/* boxes at random places of random levels: eyes in a box that the tool leaves
+out and the game asks for (its corners and some within); points nearer than
+.107 to the solid that the tool does not leave out; the boxes left out */
+static void boxes(void)
+{
+    int wrong = 0, missed = 0, left_out = 0, points = 0;
+
+    for (int i = 0; i < 400000; i++)
+    {
+        float centre[3], half[3];
+
+        if (i % 2000 == 0)
+        {
+            node_count = leaf_count = 0;
+            make_node(10);
+            for (int n = 0; n < node_count; n++)
+            {
+                memcpy(tool_planes[n], &planes[n], sizeof(tool_planes[n]));
+                tool_nodes[n][0] = n;
+                tool_nodes[n][1] = nodes[n].children[0];
+                tool_nodes[n][2] = nodes[n].children[1];
+            }
+        }
+        for (int k = 0; k < 3; k++)
+        {
+            centre[k] = chance(-8, 8);
+            half[k] = i % 4 ? chance(0, .12f) : 0.f;
+        }
+        if (!not_asked(centre, half, 0))
+        {
+            missed += i % 4 == 0 && within(0, centre, .107f);
+            continue;
+        }
+        left_out += i % 4 != 0;
+        points += i % 4 == 0;
+        for (int n = 0; n < 24; n++)
+        {
+            struct eye_place place = {0};
+            float eye[3];
+
+            for (int k = 0; k < 3; k++)
+                eye[k] = centre[k] + half[k] * (n < 8 ? (n >> k & 1) * 2 - 1 : chance(-1, 1));
+            wrong += eye_open(&place, eye);
+        }
+    }
+    printf("%d %d %d %d\n", wrong, missed, left_out, points);
+}
+
 /* eyes that go through the level in small steps: with the answers that are kept,
 and without: how many are not the same, and how many of the walks were left out */
 static void go(float where, float step)
@@ -798,6 +872,11 @@ int main(int argc, char **argv)
         step_beside(16384.f);
         return 0;
     }
+    if (argc == 2)
+    {
+        boxes();
+        return 0;
+    }
     /* a wall at x = 0 up to y = 5, open air past it */
     planes[0] = (real_plane3d){ { 0, 1, 0 }, 5 };
     planes[1] = (real_plane3d){ { 1, 0, 0 }, 0 };
@@ -821,10 +900,12 @@ class EyeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.folder = tempfile.TemporaryDirectory()
-        game, source = "port/n64/game/n64_render_game.c", EYES
+        game, tool, source = "port/n64/game/n64_render_game.c", "tools/n64/level_sight/sight_table.c", EYES
         for name, text in (("node", between("source/physics/bsp3d.h", "struct bsp3d_node\n{\n\tlong", "};", 2)),
                            ("place", between(game, "static struct eye_place\n", "MAXIMUM_WINDOWS];", 17)),
                            ("reach", between(game, "#define NEAR_REACH", "\n", 1)),
+                           ("asked", between(tool, "#define NEAR_SOLID", "\n", 1) +
+                            between(tool, "static int not_asked(", "static void triangle_box(")),
                            ("open", between(game, "static inline float eye_room(", "static void render_frame_begin("))):
             source = source.replace(f"@{name}@", text)
         (Path(cls.folder.name) / "eyes.c").write_text(source, encoding="latin-1")
@@ -844,6 +925,15 @@ class EyeTests(unittest.TestCase):
         places = [(x, y) for x in (-3, -0.1, 0.05, 0.1, 0.12, 2) for y in (0, 4.85, 4.95, 5.05, 5.15, 9)]
         made = self.run_it(*(value for place in places for value in place))
         self.assertEqual(made, "".join(str(int(y > 5.11 or x > 0.11)) for x, y in places))
+
+    def test_a_place_that_the_tool_leaves_out(self):
+        """the tool's rule for a whole box (not_asked) against the game's for an
+        eye: it leaves out no box with an eye that the game asks for, and no
+        point near the solid stays in"""
+        wrong, missed, boxes, points = map(int, self.run_it("boxes").split())
+        self.assertEqual((wrong, missed), (0, 0))
+        self.assertGreater(boxes, 1000)
+        self.assertGreater(points, 1000)
 
     def test_the_answers_that_are_kept(self):
         """an eye's cluster and whether it stands free are kept while it is near
@@ -1507,6 +1597,19 @@ class SightTableTests(RowsTests):
         path = Path(self.folder.name) / "rough.vis"
         path.write_bytes(rough)
         return data, air, rough, path
+
+    def test_an_eye_that_the_game_does_not_ask_for_sees_nothing(self):
+        """one within NEAR_REACH of the solid (eye_open): so nothing counts that
+        is seen from a narrow slot, and from a wider one it does"""
+        limits = [float(re.search(rf"#define {name} (0?\.\d+)f", (TOOL.parents[3] / path).read_text(encoding="latin-1"))[1])
+                  for name, path in (("NEAR_SOLID", "tools/n64/level_sight/sight_table.c"),
+                                     ("NEAR_REACH", "port/n64/game/n64_render_game.c"))]
+        self.assertLessEqual(limits[0], limits[1] - 0.001)
+        self.assertGreater(limits[0], limits[1] - 0.005)
+        for slot, seen in ((0.1, False), (0.25, True), (0.5, True)):
+            data = level(door=False, slot=slot, strip=(0, 17 + slot, -1, (8, 2), (8.5, 2.5)))
+            table = self.run_on(data, program=self.built("-DSMALLEST=.05f"), cell="3")
+            self.assertEqual(any(WALL_A not in hidden for hidden in self.hidden(table).values()), seen, slot)
 
     def test_a_refined_table_hides_more_and_nothing_that_is_seen(self):
         data, air, rough, path = self.refining()

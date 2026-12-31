@@ -760,6 +760,8 @@ frustum, far limit and clusters work as before.
 - A level without a table, a cell that people do not get to, and an eye within
   0.11 unit of the level's solid (`eye_open`, n64_render_game.c: the near
   plane may cut through the wall there) draw everything.
+  The tool leaves those eyes out too (`NEAR_SOLID` in sight_table.c, a little
+  less for the rounding): what is seen from there alone is hidden.
 - Objects (`object_hidden`), in a table with the second part that
   `level_sight.py objects` adds (`struct sight_objects`): a bit for the box
   about each piece of the map's scenery, each of its lamps and each place where
@@ -780,9 +782,10 @@ frustum, far limit and clusters work as before.
 - Cells that see alike share a row; joining more of them saves bytes and only
   adds batches (`--rows`).
 - `make --fine` has cells of 2 x 2 x 2 units and proves with solids of half the
-  size, for a level of small rooms with doorways. It holds for both of a map's
-  levels, the lighter one of 3 and 4 players too; `--rows 0` or `--low-rows 0`
-  leaves one of the two out.
+  size, for a level of small rooms with doorways. On Chill Out a cell hides 38 %
+  of the level's batches on average, with the cells of 4 x 4 x 2 units 25 %. It
+  holds for both of a map's levels, the lighter one of 3 and 4 players too;
+  `--rows 0` or `--low-rows 0` leaves one of the two out.
 - `convert.py` packs a table with the second part: the rows (`packed`), each as
   what differs from a row before it, half the bytes in memory; and no edges of
   the grid where no cell has a row (`cropped`): people get to a small part of
@@ -841,8 +844,12 @@ frustum, far limit and clusters work as before.
 - Pictures of the running game with and without a table are the last check. Let
   the player stand still (the `autotest` player shoots on a real-time clock, so
   its marks land elsewhere in each run) and wait some 20 pictures at each eye
-  (the terrain's big tiles are read two a picture). Then look at each pixel that
-  still differs. Two kinds are no fault of the table, some 20 pixels in 1,300
+  (the terrain's big tiles are read two a picture). What the table hides asks
+  for no big tile, so where more are near than there is room for (`TILE_SLOTS`)
+  the two pictures can keep different ones: compare without big tiles there.
+  Then look at each pixel that still differs: name the batch that is left out,
+  and see whether it has pixels in the place. Two kinds are no fault of the
+  table, some 20 pixels in 1,300
   pictures: a hidden triangle seen edge-on, that the RDP draws through the wall
   in front (at a partly covered pixel its depth test allows the triangle's own
   step), and a crack between two drawn walls, that shows what lies behind.
