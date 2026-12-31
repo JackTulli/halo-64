@@ -1232,12 +1232,18 @@ static boolean physics_compute_vehicle_collision(
 
 	if (collision)
 	{
+#ifdef HALO_N64
+		n64_vehicle_moved_by_vehicle(instance0->object_index, instance1->object_index);
+#endif
 		add_vectors3d(&object0->vehicle.collision_force, &force0, &object0->vehicle.collision_force);
 		add_vectors3d(&object0->vehicle.collision_torque, &torque0, &object0->vehicle.collision_torque);
 		SET_FLAG(object0->object.flags, _object_at_rest_bit, FALSE);
 
 		if (!(instance1->physics->radius > 0.0f))
 		{
+#ifdef HALO_N64
+			n64_vehicle_moved_by_vehicle(instance1->object_index, instance0->object_index);
+#endif
 			add_vectors3d(&object1->vehicle.collision_force, &force1, &object1->vehicle.collision_force);
 			add_vectors3d(&object1->vehicle.collision_torque, &torque1, &object1->vehicle.collision_torque);
 			SET_FLAG(object1->object.flags, _object_at_rest_bit, FALSE);

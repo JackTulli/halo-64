@@ -9062,6 +9062,9 @@ void unit_cause_player_melee_damage(
 				acceleration.i = acceleration_scale * unit->unit.aiming_vector.i;
 				acceleration.j = acceleration_scale * unit->unit.aiming_vector.j;
 				acceleration.k = acceleration_scale * unit->unit.aiming_vector.k;
+#ifdef HALO_N64
+				n64_vehicle_moved_by(best_object_index, unit->unit.player_index);
+#endif
 				vehicle_accelerate(best_object_index, &acceleration);
 			}
 		}

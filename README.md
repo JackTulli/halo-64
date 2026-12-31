@@ -589,9 +589,11 @@ gamepad that has motors).
 
 A multiplayer game's **CONTENT OPTIONS** page (game setup) has three
 groups. RULES: the WEAPONS players and bots start with, the VEHICLES (map
-default, or none at all) and SHIELDS (on, or off: Halo's own no-shields
+default, or none at all), SHIELDS (on, or off: Halo's own no-shields
 option, in every game type; hits take health at once, only health packs
-heal, and the HUD shows the health alone). UI: TEAMMATE MARKERS (on, or
+heal, and the HUD shows the health alone) and FRIENDLY FIRE (on, or off:
+in a game with teams a teammate's shots, grenades, blows and vehicles take
+nothing; your own still hurt you). UI: TEAMMATE MARKERS (on, or
 off: no marker over a teammate), MOTION TRACKER (on, or off: Halo's own
 "other players on radar" option off; no player or bot shows on a tracker,
 and the menu's game types then draw no tracker; the bots lose their
@@ -600,8 +602,9 @@ other's at the lower right, each over a bar that fills to the score to
 win). EXTRAS: IMPACT FX (enhanced or original; PARTICLES
 OFF in SETTINGS turns every particle off), BIG HEAD and PAINTBALL. The UI
 group is saved with the settings. The RULES and EXTRAS groups stay as
-chosen for the session: a new session starts with shields on. Firefight
-has no content options: its games keep the shields, the motion tracker
+chosen for the session: a new session starts with shields and friendly
+fire on. Firefight has no content options: its games keep the shields,
+friendly fire (the players can hurt each other), the motion tracker
 and the teammates' markers, and have no live score. The online cartridge
 has TEAMMATE MARKERS in its SETTINGS, no MOTION TRACKER row and no LIVE
 SCORE row.
@@ -742,7 +745,8 @@ Builder carries, are built without them: `python3 tools/n64_build.py
   `debug_view_model=<0-3>`, `debug_no_counter` (no frames-a-second counter
   in a game `debug_map` starts), `debug_no_shields` (the session starts
   with SHIELDS OFF: games the menu starts and games `debug_map` starts),
-  `debug_no_tracker` (MOTION TRACKER OFF in a game `debug_map` starts).
+  `debug_no_tracker` (MOTION TRACKER OFF in a game `debug_map` starts),
+  `debug_no_friendly_fire` (FRIENDLY FIRE OFF, as `debug_no_shields`).
 - Drawing: `debug_chase` (view 1 follows its player), `debug_overview`,
   `debug_untextured`, `debug_no_level`, `debug_no_objects`,
   `debug_no_first_person`, `debug_no_hud` (a plain crosshair instead),

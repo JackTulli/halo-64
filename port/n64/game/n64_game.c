@@ -198,6 +198,12 @@ static void n64_game_start(
 	shield meter). Firefight keeps its shields */
 	if (!n64_choice.firefight && n64_choice.no_shields)
 		SET_FLAG(variant.universal_variant.flags, _game_variant_no_shields_bit, TRUE);
+	/* FRIENDLY FIRE OFF: the N64's own bit (damage.c: a teammate's hits take
+	nothing; nothing to do in a game without teams). Firefight, whose setup has
+	no such row, stays as it was. Always written: Team Oddball's variant leaves
+	the flags past Halo's undefined (game_engine.c) */
+	SET_FLAG(variant.universal_variant.flags, _game_variant_n64_no_friendly_fire_bit,
+		!n64_choice.firefight && n64_choice.no_friendly_fire);
 	/* MOTION TRACKER OFF: Halo's OTHER PLAYERS ON RADAR off (game_engine.c:
 	no player or bot on any tracker; the menu's game types then draw no
 	tracker at all, in either HUD STYLE; the bots sense none, n64_bots.c).
@@ -330,6 +336,8 @@ void n64_game_setup(
 	n64_choice.paintball = n64_debug_flag("debug_paintball");
 	/* (port.json flag "debug_no_shields": SHIELDS OFF) */
 	n64_choice.no_shields = n64_debug_flag("debug_no_shields");
+	/* (port.json flag "debug_no_friendly_fire": FRIENDLY FIRE OFF) */
+	n64_choice.no_friendly_fire = n64_debug_flag("debug_no_friendly_fire");
 	/* (port.json flag "debug_no_tracker": MOTION TRACKER OFF) */
 	n64_choice.no_tracker = n64_debug_flag("debug_no_tracker");
 	if (n64_debug_flag("debug_golden_style"))

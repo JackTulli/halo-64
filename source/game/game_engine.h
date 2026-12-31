@@ -26,6 +26,10 @@ enum
 	_game_variant_infinite_grenades_bit = 2,
 	_game_variant_no_shields_bit,
 	_game_variant_always_invisible_bit,
+#ifdef HALO_N64
+	/* (the N64's own, past Halo's: the menu's FRIENDLY FIRE OFF) */
+	_game_variant_n64_no_friendly_fire_bit = 16,
+#endif
 };
 
 enum game_engine_type
@@ -543,6 +547,10 @@ extern struct game_engine *game_engine;
 real game_engine_get_damage_multiplier(
 	long damaging_player_index,
 	long damaged_player_index);
+
+#ifdef HALO_N64
+boolean game_engine_no_friendly_fire(void);
+#endif
 
 #ifdef HALO_N64_CUSTOM_MAPS
 extern boolean game_engine_spawn_given_starting_weapons;

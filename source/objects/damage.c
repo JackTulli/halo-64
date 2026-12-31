@@ -352,6 +352,10 @@ typedef char object_damage_body_body_destroyed_threshold_offset_assert[
 
 static long get_player_index_from_object_or_parents(
 	long object_index);
+#ifdef HALO_N64
+static long damage_get_player_index(
+	struct damage_data const *damage);
+#endif
 
 boolean unit_unsuspecting(
 	long unit_index,
@@ -1133,6 +1137,9 @@ static void object_damage_aftermath(
 					}
 					else if (object->object.type == _object_type_vehicle)
 					{
+#ifdef HALO_N64
+						n64_vehicle_moved_by(object_index, damage_get_player_index(damage));
+#endif
 						if (TEST_FLAG(
 								damage_effect->damage.flags,
 								_damage_detonates_explosives_bit))
@@ -1431,6 +1438,127 @@ boolean n64_damage_is_fire(
 		definition->screen_flash.screen_flash_color.red > definition->screen_flash.screen_flash_color.green;
 }
 
+/* FRIENDLY FIRE OFF, below: the player whose shot goes off now (projectiles.c).
+Its explosion names the shooter's body, and nobody where that is gone */
+long n64_damage_shooter = NONE;
+
+static long damage_get_player_index(
+	struct damage_data const *damage)
+{
+	long player_index = damage->owner_player_index;
+
+	if (player_index == NONE)
+		player_index = get_player_index_from_object_or_parents(damage->owner_object_index);
+	if (player_index == NONE && damage->owner_object_index == NONE)
+		player_index = n64_damage_shooter;
+
+	return player_index;
+}
+
+/* FRIENDLY FIRE OFF (the menu's CONTENT OPTIONS): whether the hit is a
+teammate's, and the object a player's, on a player, or a vehicle with a player
+in it. A vehicle without a driver hits for the team that it is of: its last
+driver's (units.c), or the one that n64_vehicle_moved_by gave it. A player's
+own hits count, and the damage that is nobody's: a fall, the map's dangers */
+static boolean damage_is_teammates(
+	struct damage_data const *damage,
+	long object_index)
+{
+	long damaged_player_index, player_index, rider_index;
+	struct object_datum const *vehicle;
+	short team_index = NONE;
+
+	if (!game_engine_no_friendly_fire())
+		return FALSE;
+	player_index = damage_get_player_index(damage);
+	if (player_index != NONE)
+		team_index = (short)player_get(player_index)->team_index;
+	else if (object_try_and_get_and_verify_type(damage->owner_object_index, _object_mask_vehicle))
+		team_index = damage->owner_team_index;
+	if (team_index == NONE)
+		return FALSE;
+	damaged_player_index = get_player_index_from_object_or_parents(object_index);
+	if (damaged_player_index != NONE)
+		return player_index != damaged_player_index && team_index == player_get(damaged_player_index)->team_index;
+	/* (a blast throws the riders with the vehicle, and they die with one that
+	is destroyed: object_deplete_body) */
+	vehicle = (struct object_datum const *)object_try_and_get_and_verify_type(object_index, _object_mask_vehicle);
+	for (rider_index = vehicle ? vehicle->object.first_child_object_index : NONE; rider_index != NONE;
+		rider_index = object_get(rider_index)->object.next_object_index)
+	{
+		if (object_try_and_get_and_verify_type(rider_index, _object_mask_biped))
+		{
+			damaged_player_index = player_index_from_unit_index(rider_index);
+			if (damaged_player_index != NONE && player_index != damaged_player_index &&
+				team_index == player_get(damaged_player_index)->team_index)
+			{
+				return TRUE;
+			}
+		}
+	}
+
+	return FALSE;
+}
+
+/* FRIENDLY FIRE OFF: whether a projectile that sticks to the object is a
+teammate's */
+boolean n64_shot_is_teammates(
+	long projectile_index,
+	long object_index)
+{
+	struct object_datum const *projectile = object_get(projectile_index);
+	struct damage_data damage = {0};
+
+	damage.owner_object_index = projectile->object.owner_object_index;
+	damage.owner_player_index = projectile->object.owner_player_index;
+	return damage_is_teammates(&damage, object_index);
+}
+
+/* (no driver, and at rest as physics.c has it: no part of it moves a thirtieth
+of a unit a tick. What is faster can hurt, and push others) */
+static boolean vehicle_stands_empty(
+	struct unit_datum const *vehicle)
+{
+	return vehicle->unit.driver_object_index == NONE &&
+		magnitude3d(&vehicle->object.translational_velocity) +
+		magnitude3d(&vehicle->object.angular_velocity) * vehicle->object.bounding_sphere_radius < 0.033333334f;
+}
+
+/* FRIENDLY FIRE OFF: an empty vehicle that stands still and that a player
+pushes or turns over is of that player's team from then on, as it is of its
+last driver's: what it runs over is their doing */
+void n64_vehicle_moved_by(
+	long vehicle_index,
+	long player_index)
+{
+	if (player_index != NONE && game_engine_no_friendly_fire())
+	{
+		struct unit_datum *vehicle = unit_get(vehicle_index);
+
+		if (vehicle_stands_empty(vehicle))
+			vehicle->object.owner_team_index = (short)player_get(player_index)->team_index;
+	}
+
+	return;
+}
+
+/* FRIENDLY FIRE OFF: and one that another vehicle pushes is of that one's team */
+void n64_vehicle_moved_by_vehicle(
+	long vehicle_index,
+	long other_vehicle_index)
+{
+	if (game_engine_no_friendly_fire())
+	{
+		struct unit_datum *vehicle = unit_get(vehicle_index);
+		struct unit_datum const *other_vehicle = unit_get(other_vehicle_index);
+
+		if (vehicle_stands_empty(vehicle) && !vehicle_stands_empty(other_vehicle))
+			vehicle->object.owner_team_index = other_vehicle->object.owner_team_index;
+	}
+
+	return;
+}
+
 /* a player's own unit burns: fire took something from it, or a flame of the
 PC version's still sticks to it (which only keeps the edge that a loss began:
 a team mate's flame that takes nothing shows none) */
@@ -1499,6 +1627,23 @@ void object_cause_damage(
 	if (!network_damage_deals(damage, object_index, node_index, region_index, material_index, object_normal,
 		distributed_damage_authorized))
 	{
+		return;
+	}
+#endif
+
+#ifdef HALO_N64
+	/* (nothing taken, no push, no flash, nobody's kill: only the shot's own
+	impact shows, on the shield while there is one, as object_damage_shield's) */
+	if (damage_is_teammates(damage, object_index))
+	{
+		struct object_datum *object = object_get(object_index);
+
+		if (object->object.shield_vitality > 0.f)
+		{
+			damage->material_type = collision_model_definition_get(
+				object_definition_get(object->definition_index)->object.collision_model.index)->resistance.shield_material_type;
+			damage->material_effect_scale = object->object.shield_vitality;
+		}
 		return;
 	}
 #endif
