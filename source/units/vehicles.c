@@ -1818,6 +1818,10 @@ static void create_crashing_effects(
 						damage_data.origin = vehicle->object.bounding_sphere_center;
 						damage_data.direction = delta;
 
+#ifdef HALO_N64
+						/* (the vehicle's pose first, if it waits: objects.c, n64_vehicle_set_position) */
+						object_get_node_matrices(vehicle_index);
+#endif
 						object_cause_damage(&damage_data, vehicle_index, NONE, NONE, NONE, NULL);
 					}
 
@@ -2733,6 +2737,9 @@ boolean vehicle_update(
 		{
 			long child_index = vehicle->object.first_child_object_index;
 
+#ifdef HALO_N64
+			object_get_node_matrices(vehicle_index);
+#endif
 			while (child_index!=NONE)
 			{
 				struct object_datum *child = object_get(child_index);

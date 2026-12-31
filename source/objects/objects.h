@@ -481,10 +481,15 @@ void object_export_function_values(long object_index);
 void object_compute_node_matrices(long object_index);
 #ifdef HALO_N64
 void n64_object_poses_forget(void);
+void n64_rider_poses_make(void);
+void n64_object_node_asked(long object_index, short node_index);
 #endif
 void objects_scripting_detach(long parent_object_index, long child_object_index);
 void object_render_debug(long object_index);
 void object_set_position(long object_index, real_point3d const *position, real_vector3d const *forward, real_vector3d const *up);
+#ifdef HALO_N64
+void n64_vehicle_set_position(long object_index, real_point3d const *position, real_vector3d const *forward, real_vector3d const *up);
+#endif
 void object_translate(long object_index, real_point3d const *new_position, struct location const *new_location);
 #ifdef HALO_N64
 void n64_object_translate_in_place(long object_index);

@@ -3038,10 +3038,11 @@ it, without its search by name and the marker's whole matrix: every needle
 asks for its target's each tick of its flight. The marker's index is kept
 and its name read again each time. FALSE: no such marker. */
 static boolean n64_unit_body_marker_position(
-	struct object_datum const *object,
+	long unit_index,
 	real_point3d *position)
 {
 	static short body_marker_index = NONE;
+	struct object_datum const *object = object_get(unit_index);
 	long const model_index = object_definition_get(object->definition_index)->object.model.index;
 	struct model const *model;
 	struct model_marker const *marker = NULL;
@@ -3082,6 +3083,8 @@ static boolean n64_unit_body_marker_position(
 			real const y = instance->translation.y;
 			real const z = instance->translation.z;
 
+			/* (its pose first, if it waits: objects.c, n64_vehicle_set_position) */
+			n64_object_node_asked(unit_index, instance->node_index);
 			/* (matrix4x3_multiply's position, to the bit) */
 			position->x = (x * node_matrix->forward.i + y * node_matrix->left.i + z * node_matrix->up.i) *
 				node_matrix->scale + node_matrix->position.x;
@@ -3105,7 +3108,7 @@ void unit_get_center_of_mass(
 	struct object_marker body_marker;
 
 #ifdef HALO_N64
-	if (n64_unit_body_marker_position(object_get(unit_index), center_of_mass))
+	if (n64_unit_body_marker_position(unit_index, center_of_mass))
 		return;
 #endif
 	object_get_marker_by_name(unit_index, "body", &body_marker, 1);
@@ -10749,6 +10752,21 @@ static boolean unit_animation_set_state(
 done:
 	return result;
 }
+#ifdef HALO_N64
+/* (as unit_preprocess_node_orientations has them) */
+static void n64_unit_screen_bounds(
+	struct animation_aiming_screen_bounds const *screen,
+	real_rectangle2d *bounds)
+{
+	bounds->x0 = -(screen->negative_yaw_frame_count * screen->negative_yaw_delta);
+	bounds->x1 = screen->positive_yaw_frame_count * screen->positive_yaw_delta;
+	bounds->y0 = -(screen->negative_pitch_frame_count * screen->negative_pitch_delta);
+	bounds->y1 = screen->positive_pitch_frame_count * screen->positive_pitch_delta;
+
+	return;
+}
+#endif
+
 void unit_preprocess_node_orientations(
 	long unit_index,
 	struct real_orientation *node_orientations)
@@ -10918,6 +10936,33 @@ void unit_preprocess_node_orientations(
 					unit->unit.animation.weapon_index,
 					struct animation_graph_weapon_class);
 
+#ifdef HALO_N64
+			/* (a pose of its first nodes, which neither screen moves: not the
+			angles, only what the unit keeps of its screens) */
+			if ((unit->unit.animation.aiming_screen_index == NONE ||
+					N64_ANIMATION_NOT_IN_POSE(TAG_BLOCK_GET_ELEMENT(&animation_graph->animations,
+						unit->unit.animation.aiming_screen_index, struct animation))) &&
+				(unit->unit.animation.looking_screen_index == NONE ||
+					N64_ANIMATION_NOT_IN_POSE(TAG_BLOCK_GET_ELEMENT(&animation_graph->animations,
+						unit->unit.animation.looking_screen_index, struct animation))))
+			{
+				if (unit->unit.animation.aiming_screen_index != NONE)
+				{
+					unit->unit.animation.aiming_with_euler_screen = TRUE;
+					n64_unit_screen_bounds(&weapon_class->aiming_screen_bounds,
+						&unit->unit.animation.aiming_screen_bounds);
+				}
+				if ((unit->unit.current_weapon_index != NONE || unit->unit.player_index != NONE) &&
+					unit->unit.animation.looking_screen_index != NONE)
+				{
+					unit->unit.animation.looking_with_euler_screen = TRUE;
+					n64_unit_screen_bounds(&unit_seat->looking_screen_bounds,
+						&unit->unit.animation.looking_screen_bounds);
+				}
+
+				return;
+			}
+#endif
 			relative_aiming_angles = *global_zero_angles2d;
 
 			if (unit->unit.animation.aiming_screen_index != NONE)

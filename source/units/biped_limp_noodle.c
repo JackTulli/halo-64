@@ -715,10 +715,15 @@ boolean biped_limp_noodle_relax_nodes_onto_environment(
 	struct biped_definition *definition = biped_definition_get(biped->definition_index);
 	struct animation_graph *animation_graph = animation_graph_definition_get(
 		definition->object.animation_graph.index);
+#ifdef HALO_N64
+	/* (its pose first, if it waits: objects.c, N64_POSE_ASKED) */
+	real_matrix4x3 *node_matrices = object_get_node_matrices(biped_index);
+#else
 	struct object_datum *object = object_get(biped_index);
 	real_matrix4x3 *node_matrices = (real_matrix4x3 *)object_header_block_get(
 		biped_index,
 		&object->object.node_matrices);
+#endif
 	boolean relaxation_complete =
 		biped->biped.limp_body_current_relaxation_iterations >=
 		biped->biped.limp_body_max_relaxation_iterations;

@@ -270,6 +270,24 @@ short animation_update_internal(
 	struct animation_state *state,
 	long *sound_index);
 
+#ifdef HALO_N64
+/* the nodes that a pose is made for: the model's first ones, or all (objects.c,
+the pose of a bot in a seat). An animation gives those as ever, and leaves the
+others */
+extern short n64_pose_nodes;
+#define N64_POSE_NODES(count) ((count) < n64_pose_nodes ? (count) : n64_pose_nodes)
+
+/* whether an animation moves one of its model's first nodes (at most 31) */
+#define N64_ANIMATION_MOVES(animation, count) \
+	((((animation)->nodes_with_translation_flags[0] | (animation)->nodes_with_rotation_flags[0] | \
+		(animation)->nodes_with_scale_flags[0]) & (FLAG(count) - 1)) != 0)
+/* (it leaves all the nodes of this pose alone) */
+#define N64_ANIMATION_NOT_IN_POSE(animation) \
+	(n64_pose_nodes < 32 && !N64_ANIMATION_MOVES(animation, n64_pose_nodes))
+#else
+#define N64_POSE_NODES(count) (count)
+#endif
+
 void animation_get_node_orientations(
 	struct model const *model,
 	struct animation const *animation,

@@ -788,7 +788,12 @@ void animation_get_node_orientations(
 	{
 		boolean compressed = TEST_FLAG(animation->flags, _animation_compressed_bit) &&
 			(hs_model_animation_compression_enabled || !animation->compressed_data_offset);
+#ifdef HALO_N64
+		/* (the nodes that it leaves alone are in its default data) */
+		byte *data = N64_ANIMATION_NOT_IN_POSE(animation) ? NULL : animation_get_frame_data(animation, frame_index);
+#else
 		byte *data = animation_get_frame_data(animation, frame_index);
+#endif
 		byte *default_data = animation_get_default_data(animation);
 		long rotation_index = 0;
 		unsigned long rotation_flags;
@@ -797,8 +802,9 @@ void animation_get_node_orientations(
 		long scale_index = 0;
 		unsigned long scale_flags;
 		short node_index;
+		short const node_count = N64_POSE_NODES(animation->node_count);
 
-		for (node_index = 0; node_index<animation->node_count; node_index++)
+		for (node_index = 0; node_index<node_count; node_index++)
 		{
 			struct real_orientation *orientation = &node_orientations[node_index];
 
@@ -910,6 +916,10 @@ void replacement_animation_apply(
 	short frame_index,
 	struct real_orientation *node_orientations)
 {
+#ifdef HALO_N64
+	if (N64_ANIMATION_NOT_IN_POSE(animation))
+		return;
+#endif
 	if (animation->type==_animation_replacement && frame_index>=0 && frame_index<animation->frame_count)
 	{
 		boolean compressed = animation_is_compressed(animation);
@@ -921,8 +931,9 @@ void replacement_animation_apply(
 		long scale_index = 0;
 		unsigned long scale_flags;
 		short node_index;
+		short const node_count = N64_POSE_NODES(animation->node_count);
 
-		for (node_index = 0; node_index<animation->node_count; node_index++)
+		for (node_index = 0; node_index<node_count; node_index++)
 		{
 			struct real_orientation *orientation = &node_orientations[node_index];
 
@@ -992,6 +1003,10 @@ void overlay_animation_apply(
 	short frame_index,
 	struct real_orientation *node_orientations)
 {
+#ifdef HALO_N64
+	if (N64_ANIMATION_NOT_IN_POSE(animation))
+		return;
+#endif
 	if (animation->type==_animation_overlay && frame_index>=0 && frame_index<animation->frame_count)
 	{
 		boolean compressed = animation_is_compressed(animation);
@@ -1003,8 +1018,9 @@ void overlay_animation_apply(
 		long scale_index = 0;
 		unsigned long scale_flags;
 		short node_index;
+		short const node_count = N64_POSE_NODES(animation->node_count);
 
-		for (node_index = 0; node_index<animation->node_count; node_index++)
+		for (node_index = 0; node_index<node_count; node_index++)
 		{
 			struct real_orientation *orientation = &node_orientations[node_index];
 
@@ -1088,6 +1104,10 @@ void overlay_animation_apply_scaled(
 {
 	real inverse_animation_scale = 1.0f-animation_scale;
 
+#ifdef HALO_N64
+	if (N64_ANIMATION_NOT_IN_POSE(animation))
+		return;
+#endif
 	if (animation->type==_animation_overlay && frame_index>=0 && frame_index<animation->frame_count)
 	{
 		boolean compressed = animation_is_compressed(animation);
@@ -1099,8 +1119,9 @@ void overlay_animation_apply_scaled(
 		long scale_index = 0;
 		unsigned long scale_flags;
 		short node_index;
+		short const node_count = N64_POSE_NODES(animation->node_count);
 
-		for (node_index = 0; node_index<animation->node_count; node_index++)
+		for (node_index = 0; node_index<node_count; node_index++)
 		{
 			struct real_orientation *orientation = &node_orientations[node_index];
 
@@ -1185,6 +1206,10 @@ void overlay_animation_apply_continuous(
 	real fraction;
 	short frame_index;
 
+#ifdef HALO_N64
+	if (N64_ANIMATION_NOT_IN_POSE(animation))
+		return;
+#endif
 	fraction = N64_FRACTION(real_frame_index);
 	frame_index = (short)fast_ftol((real)N64_FLOOR(fabs(real_frame_index)));
 
@@ -1217,8 +1242,9 @@ void overlay_animation_apply_continuous(
 		long scale_index = 0;
 		unsigned long scale_flags;
 		short node_index;
+		short const node_count = N64_POSE_NODES(animation->node_count);
 
-		for (node_index = 0; node_index < animation->node_count; node_index++)
+		for (node_index = 0; node_index < node_count; node_index++)
 		{
 			struct real_orientation *orientation = &node_orientations[node_index];
 
@@ -1647,7 +1673,12 @@ void aiming_screen_apply(
 	unsigned long rotation_flags;
 	unsigned long translation_flags;
 	short node_index;
+	short const node_count = N64_POSE_NODES(animation->node_count);
 
+#ifdef HALO_N64
+	if (N64_ANIMATION_NOT_IN_POSE(animation))
+		return;
+#endif
 	if (animation->type!=_animation_overlay ||
 		animation->frame_count<grid_width*grid_height)
 	{
@@ -1737,7 +1768,7 @@ void aiming_screen_apply(
 	three frames; an identity rotation changes nothing */
 	if (yaw_fraction==0.0f && pitch_fraction==0.0f && !compressed)
 	{
-		for (node_index = 0; node_index<animation->node_count; node_index++)
+		for (node_index = 0; node_index<node_count; node_index++)
 		{
 			struct real_orientation *orientation = &node_orientations[node_index];
 
@@ -1780,7 +1811,7 @@ void aiming_screen_apply(
 	}
 #endif
 
-	for (node_index = 0; node_index<animation->node_count; node_index++)
+	for (node_index = 0; node_index<node_count; node_index++)
 	{
 		struct real_orientation *orientation = &node_orientations[node_index];
 
