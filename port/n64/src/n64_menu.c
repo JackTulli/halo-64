@@ -110,7 +110,11 @@ static int custom_maps(void)
 /* (Firefight's Covenant are imported into each of them: convert.py) */
 #define FIREFIGHT_MAP_COUNT MAP_COUNT
 #else
+#ifdef HALO_N64_PC_EXPANSION
+static struct /* (closed up over the maps the cartridge has not: cartridge_maps) */
+#else
 static const struct
+#endif
 {
 	const char *folder, *name;
 	int picture; /* in ui/mp_map_grafix's order */
@@ -143,8 +147,44 @@ static const struct
 #endif
 #endif
 };
-#define MAP_COUNT ((int)(sizeof(maps) / sizeof(maps[0])))
-#define FIREFIGHT_MAP_COUNT 13
+#define LISTED_MAP_COUNT ((int)(sizeof(maps) / sizeof(maps[0])))
+#define LISTED_XBOX_MAPS 13
+#ifdef HALO_N64_PC_EXPANSION
+/* the maps this cartridge has, and those of the Xbox game among them (the
+list's first; Firefight's Covenant are only in these). All 19 do not fit in
+a ROM's 64 MB: the ROM Builder leaves some of the Xbox game's out
+(tools/n64/rombuilder.py). First asked for at boot (n64_map_home_reserve) */
+static int map_count, xbox_map_count;
+
+static int cartridge_maps(void)
+{
+	if (map_count)
+		return map_count;
+	for (int i = 0; i < LISTED_MAP_COUNT; i++)
+	{
+		char path[32];
+
+		snprintf(path, sizeof(path), "maps/%s.map", maps[i].folder);
+		if (!dfs_rom_addr(path))
+			continue;
+		xbox_map_count += i < LISTED_XBOX_MAPS;
+		maps[map_count++] = maps[i];
+	}
+	if (!xbox_map_count)
+		n64_fatal("this cartridge has none of the Xbox game's maps");
+	return map_count;
+}
+#define MAP_COUNT cartridge_maps()
+#define FIREFIGHT_MAP_COUNT xbox_map_count
+#else
+#define MAP_COUNT LISTED_MAP_COUNT
+#define FIREFIGHT_MAP_COUNT LISTED_XBOX_MAPS
+#endif
+/* the maps' pictures (ui/map<number>.sprite: the list's numbers, whatever maps there are) */
+#define MAP_PICTURE_COUNT LISTED_MAP_COUNT
+#endif
+#ifndef MAP_PICTURE_COUNT
+#define MAP_PICTURE_COUNT MAP_COUNT
 #endif
 
 static const struct
@@ -397,7 +437,7 @@ static sprite_t *picture(struct shown_picture *shown, const char *kind, int numb
 	FILE *file;
 	int file_size, size, need = 0;
 
-	if (number < 0 || number >= (!strcmp(kind, "map") ? MAP_COUNT : 16))
+	if (number < 0 || number >= (!strcmp(kind, "map") ? MAP_PICTURE_COUNT : 16))
 		return NULL;
 	if (shown->shown == number + 1)
 		return shown->sprite;

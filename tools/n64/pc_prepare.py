@@ -14,15 +14,13 @@ from pathlib import Path
 import re
 import shutil
 import struct
-import subprocess
 import tempfile
 import zlib
 
+from .invader_tools import ToolsError, decoder_command, find_tools, run_tool, tool_command
 from .pc_input import PCMapSource
 
 EXTRAS = ("dangercanyon", "deathisland", "gephyrophobia", "icefields", "infinity", "timberland")
-TOOL_NAMES = tuple(f"invader-{name}.exe" for name in
-                   ("extract", "convert", "refactor", "bludgeon", "edit", "sound", "build")) + ("ffmpeg.exe",)
 UI_BITMAP = Path("ui/shell/bitmaps/mp_map_grafix.bitmap")
 # Halo PC's own versions of these HUD images are its HUD art drawn at twice
 # the size (the elements drawn from them carry "use high res scale", which
@@ -46,7 +44,7 @@ RECIPE = {
                   " in place of Halo PC's, where the Xbox image has every sequence the HUD uses",
     "hud": "clear use_high_res_scale and halve explicit width/height (zero defaults to one); "
            "keep width/height where the element is drawn from an Xbox image",
-    "audio": "embedded complete Vorbis streams -> ffmpeg pcm_s16le -> lossless Invader 16-bit_pcm, jobs=2",
+    "audio": "embedded complete Vorbis streams -> 16-bit PCM (ogg2wav, else ffmpeg) -> lossless Invader 16-bit_pcm, jobs=2",
     "build": ["-g", "xbox-ntsc", "-E", "-H"],
     "ui": str(UI_BITMAP).replace("\\", "/"),
 }
@@ -60,14 +58,11 @@ class PCPrepareError(ValueError):
 
 
 def validate_tools(tools):
-    """Validate the explicit trusted tool directory without running executables."""
-    if tools is None:
-        raise PCPrepareError("Select a trusted PC conversion tools directory containing Invader and ffmpeg.")
-    folder = Path(tools).expanduser().resolve()
-    missing = [name for name in TOOL_NAMES if not (folder / name).is_file()]
-    if missing:
-        raise PCPrepareError("Missing PC conversion tools in the selected trusted tools directory: " + ", ".join(missing))
-    return folder
+    """the tools of the explicit trusted directory (invader_tools.py), none of them run"""
+    try:
+        return find_tools(tools, "the PC maps")
+    except ToolsError as error:
+        raise PCPrepareError(str(error)) from error
 
 
 def check_recipe(maps):
@@ -327,7 +322,7 @@ def _xbox_hud_images(tags, staging, xbox_map, invoke, log):
     return frozenset(replaced)
 
 
-def _normalize_vorbis(tags, audio, invoke, run_ffmpeg):
+def _normalize_vorbis(tags, audio, invoke, decode):
     changed = []
     for path in _tag_files(tags, "sound"):
         if path.stat().st_size > _MAX_SOUND:
@@ -357,7 +352,7 @@ def _normalize_vorbis(tags, audio, invoke, run_ffmpeg):
             if not destination.resolve().is_relative_to(audio.resolve()):
                 raise PCPrepareError("Sound output escapes the work directory.")
             destination.parent.mkdir(parents=True, exist_ok=True)
-            run_ffmpeg(ogg, destination)
+            decode(ogg, destination)
         # These are converter intermediates: keep the decoded samples lossless
         # and bypass the external Xbox ADPCM encoder entirely.
         invoke("sound", "-t", tags, "-d", audio, "-F", "16-bit_pcm", "-j", "2", tag[:-6])
@@ -415,12 +410,14 @@ def prepare_pc_maps(maps, work, tools, log=print, xbox_maps=None):
 
     ``maps`` must be staged retail PC maps with all six expansion maps and ui.
     bitmaps.map and sounds.map, when available, remain beside them for Invader.
-    ``tools`` is the explicit trusted directory containing all TOOL_NAMES.
+    ``tools`` is the explicit trusted directory with Invader's tools and ogg2wav
+    or ffmpeg (invader_tools.py).
     ``xbox_maps``, when given, is the Xbox maps' folder: XBOX_HUD_SOURCE's
     HUD images replace Halo PC's (XBOX_HUD_IMAGES); it is only read.
     Failed workspaces are retained for diagnosis; no user directory is deleted.
     """
-    tools = validate_tools(tools)
+    found = validate_tools(tools)
+    tools = found["decoder"].parent
     maps, work = (Path(value).expanduser().resolve() for value in (maps, work))
     if not maps.is_dir():
         raise PCPrepareError("PC normalization requires a staged retail Maps directory.")
@@ -441,35 +438,28 @@ def prepare_pc_maps(maps, work, tools, log=print, xbox_maps=None):
     manifest_path = root / "manifest.json"
     manifest = {"recipe": RECIPE, "source": str(maps), "tools_directory": str(tools),
                 "inputs": [_digest(path) for path in sorted(maps.glob("*.map"))],
-                "tools": [_digest(tools / name) for name in TOOL_NAMES], "commands": [], "status": "running"}
+                "tools": [_digest(path) for name, path in found.items() if name != "decoder_kind"], "commands": [], "status": "running"}
     if xbox_map is not None:
         manifest["xbox_hud_source"] = _digest(xbox_map)
 
     def save():
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    def run(executable, args, data=None):
-        command = [str(tools / executable), *map(str, args)]
+    def run(command, data=None):
+        name = Path(command[0]).stem
         manifest["commands"].append(command)
-        options = {"capture_output": True, "cwd": str(root)}
-        if os.name == "nt":
-            options["creationflags"] = subprocess.CREATE_NO_WINDOW
-        if data is None:
-            options["stdin"] = subprocess.DEVNULL
-        else:
-            options["input"] = data
-        result = subprocess.run(command, **options)
+        result = run_tool(command, root, data)
         combined = result.stdout + result.stderr
-        (logs / f"{len(manifest['commands']):04d}-{Path(executable).stem}.log").write_bytes(combined)
+        (logs / f"{len(manifest['commands']):04d}-{name}.log").write_bytes(combined)
         if result.returncode:
-            raise PCPrepareError(f"{executable} failed (exit {result.returncode}): " + combined.decode(errors="replace")[-4000:])
+            raise PCPrepareError(f"{name} failed (exit {result.returncode}): " + combined.decode(errors="replace")[-4000:])
         return result.stdout.decode(errors="replace").strip()
 
     def invoke(tool, *args):
-        return run(f"invader-{tool}.exe", args)
+        return run(tool_command(found, tool, args))
 
-    def ffmpeg(ogg, destination):
-        run("ffmpeg.exe", ("-hide_banner", "-loglevel", "error", "-y", "-i", "pipe:0", "-acodec", "pcm_s16le", destination), ogg)
+    def decode(ogg, destination):
+        run(decoder_command(found, destination), ogg)
 
     save()
     try:
@@ -494,7 +484,7 @@ def prepare_pc_maps(maps, work, tools, log=print, xbox_maps=None):
             invoke("bludgeon", "-t", tags, "-T", kind, "-b", "*")
         invoke("edit", "-t", tags, "vehicles\\scorpion\\headlights scorpion.lens_flare", "-S", "reflections[0].bitmap_index", "0")
         manifest["hud_changes"] = _normalize_hud(tags, invoke, one_to_one)
-        manifest["sound_changes"] = _normalize_vorbis(tags, audio, invoke, ffmpeg)
+        manifest["sound_changes"] = _normalize_vorbis(tags, audio, invoke, decode)
         for name in EXTRAS:
             target = output / (name + ".map")
             # These exceed Xbox cache limits before N64 downsampling/pruning;
@@ -520,7 +510,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("maps", type=Path, help="staged retail PC Maps directory")
     parser.add_argument("--work", required=True, type=Path, help="directory for fresh derived workspaces")
-    parser.add_argument("--tools", required=True, type=Path, help="explicit trusted Invader/ffmpeg directory")
+    parser.add_argument("--tools", required=True, type=Path, help="trusted directory with Invader's tools and ogg2wav (or ffmpeg)")
     parser.add_argument("--xbox-maps", type=Path, default=XBOX_MAPS,
                         help=f"the Xbox maps' folder: {XBOX_HUD_SOURCE}.map's HUD images take the place of Halo PC's, "
                              "drawn at twice the size (default: build/xbox/disc/maps of this repository)")

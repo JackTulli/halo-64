@@ -13,6 +13,8 @@ import wave
 from unittest.mock import patch
 import zlib
 
+from tools.n64 import ce_prepare
+from tools.n64 import invader_tools
 from tools.n64 import pc_prepare as prepare
 
 
@@ -49,16 +51,16 @@ class FakeDefinitions:
 
 class FakeTools:
     def __init__(self, version=5, thumbnail=True, fail=None):
-        self.commands, self.ffmpeg_inputs = [], []
+        self.commands, self.ogg_streams = [], []
         self.version, self.thumbnail, self.fail = version, thumbnail, fail
 
     def __call__(self, command, **options):
         self.commands.append(command)
-        self_case = Path(command[0]).name
+        self_case = Path(command[0]).stem
         if self_case == self.fail:
             return subprocess.CompletedProcess(command, 3, b"conversion detail", b"tool failure")
         value = b""
-        if self_case == "invader-extract.exe":
+        if self_case == "invader-extract":
             tags = Path(command[command.index("-t") + 1])
             if "-s" in command:
                 if self.thumbnail:
@@ -68,7 +70,7 @@ class FakeTools:
             else:
                 (tags / "audio.sound").write_bytes(b"sound tag" + ogg_page())
                 (tags / "hud.unit_hud_interface").write_bytes(b"HUD tag")
-        elif self_case == "invader-edit.exe":
+        elif self_case == "invader-edit":
             if "-C" in command:
                 value = b"1"
             elif "-G" in command:
@@ -83,10 +85,10 @@ class FakeTools:
                     value = b"permutation"
                 elif field.endswith(".name"):
                     value = b"pitch"
-        elif self_case == "ffmpeg.exe":
-            self.ffmpeg_inputs.append(options["input"])
+        elif self_case in ("ogg2wav", "ffmpeg"):
+            self.ogg_streams.append(options["input"])
             Path(command[-1]).write_bytes(b"PCM fixture")
-        elif self_case == "invader-build.exe":
+        elif self_case == "invader-build":
             target = Path(command[command.index("-o") + 1])
             target.write_bytes(xbox_map(target.stem, self.version))
         return subprocess.CompletedProcess(command, 0, value, b"")
@@ -105,12 +107,17 @@ class PrepareTests(unittest.TestCase):
         # These are resource-cache files, deliberately not retail map headers.
         for name in ("bitmaps", "sounds"):
             (self.maps / (name + ".map")).write_bytes(b"resource cache fixture")
-        for name in prepare.TOOL_NAMES:
-            (self.tools / name).write_bytes(("trusted test binary " + name).encode())
+        self.make_tools()
+
+    def make_tools(self, decoders=("ogg2wav",), suffix=invader_tools.SUFFIXES[0]):
+        for path in self.tools.iterdir():
+            path.unlink()
+        for name in [*("invader-" + tool for tool in invader_tools.INVADER_TOOLS), *decoders]:
+            (self.tools / (name + suffix)).write_bytes(("trusted test binary " + name).encode())
 
     def run_prepare(self, fake=None):
         fake = fake or FakeTools()
-        with patch.object(prepare.subprocess, "run", fake), patch("tools.n64.tagdefs.TagDefinitions", FakeDefinitions):
+        with patch.object(invader_tools.subprocess, "run", fake), patch("tools.n64.tagdefs.TagDefinitions", FakeDefinitions):
             return prepare.prepare_pc_maps(self.maps, self.work, self.tools, log=lambda message: None)
 
     def test_working_recipe_argv_and_provenance(self):
@@ -118,31 +125,30 @@ class PrepareTests(unittest.TestCase):
         output = self.run_prepare(fake)
         self.assertEqual(output.name, "maps")
         self.assertEqual(output.parent.parent, self.work)
-        commands = [[Path(command[0]).name, *command[1:]] for command in fake.commands]
+        commands = [[Path(command[0]).stem, *command[1:]] for command in fake.commands]
         tags, audio = output.parent / "tags", output.parent / "sound-source"
-        self.assertEqual(commands[0], ["invader-extract.exe", "-O", "-m", str(self.maps), "-t", str(output.parent / "ui-tags"), "-s", "ui\\shell\\bitmaps\\mp_map_grafix.bitmap", str(self.maps / "ui.map")])
-        extracts = [c for c in commands if c[0] == "invader-extract.exe" and "-s" not in c]
+        self.assertEqual(commands[0], ["invader-extract", "-O", "-m", str(self.maps), "-t", str(output.parent / "ui-tags"), "-s", "ui\\shell\\bitmaps\\mp_map_grafix.bitmap", str(self.maps / "ui.map")])
+        extracts = [c for c in commands if c[0] == "invader-extract" and "-s" not in c]
         self.assertEqual([Path(c[-1]).stem for c in extracts], list(prepare.EXTRAS))
         for old, new in prepare.RECIPE["conversions"]:
-            self.assertIn(["invader-convert.exe", "-O", "-t", str(tags), "-g", old, new, "-b", "*." + old], commands)
-            self.assertIn(["invader-refactor.exe", "-t", str(tags), "-M", "no-move", "-g", old, new], commands)
+            self.assertIn(["invader-convert", "-O", "-t", str(tags), "-g", old, new, "-b", "*." + old], commands)
+            self.assertIn(["invader-refactor", "-t", str(tags), "-M", "no-move", "-g", old, new], commands)
         for kind in ("invalid-indices", "invalid-enums"):
-            self.assertIn(["invader-bludgeon.exe", "-t", str(tags), "-T", kind, "-b", "*"], commands)
-        self.assertIn(["invader-edit.exe", "-t", str(tags), "vehicles\\scorpion\\headlights scorpion.lens_flare", "-S", "reflections[0].bitmap_index", "0"], commands)
-        self.assertIn(["invader-edit.exe", "-t", str(tags), "hud.unit_hud_interface", "-S", "scaling_flags.use_high_res_scale", "0", "-S", "width_scale", "0.5", "-S", "height_scale", "1.0"], commands)
-        self.assertIn(["invader-sound.exe", "-t", str(tags), "-d", str(audio), "-F", "16-bit_pcm", "-j", "2", "audio"], commands)
-        self.assertEqual(fake.ffmpeg_inputs, [ogg_page()])
-        ffmpeg = next(c for c in commands if c[0] == "ffmpeg.exe")
-        self.assertEqual(ffmpeg[1:-1], ["-hide_banner", "-loglevel", "error", "-y", "-i", "pipe:0", "-acodec", "pcm_s16le"])
+            self.assertIn(["invader-bludgeon", "-t", str(tags), "-T", kind, "-b", "*"], commands)
+        self.assertIn(["invader-edit", "-t", str(tags), "vehicles\\scorpion\\headlights scorpion.lens_flare", "-S", "reflections[0].bitmap_index", "0"], commands)
+        self.assertIn(["invader-edit", "-t", str(tags), "hud.unit_hud_interface", "-S", "scaling_flags.use_high_res_scale", "0", "-S", "width_scale", "0.5", "-S", "height_scale", "1.0"], commands)
+        self.assertIn(["invader-sound", "-t", str(tags), "-d", str(audio), "-F", "16-bit_pcm", "-j", "2", "audio"], commands)
+        self.assertEqual(fake.ogg_streams, [ogg_page()])
+        self.assertIn(["ogg2wav", str(audio / "audio" / "pitch" / "permutation.wav")], commands)
         for name in prepare.EXTRAS:
-            self.assertIn(["invader-build.exe", "-g", "xbox-ntsc", "-E", "-H", "-t", str(tags), "-o", str(output / (name + ".map")), f"levels\\test\\{name}\\{name}"], commands)
+            self.assertIn(["invader-build", "-g", "xbox-ntsc", "-E", "-H", "-t", str(tags), "-o", str(output / (name + ".map")), f"levels\\test\\{name}\\{name}"], commands)
         manifest = json.loads((output.parent / "manifest.json").read_text())
         self.assertEqual(manifest["status"], "complete")
         self.assertEqual(len(manifest["outputs"]), 6)
         self.assertEqual(len(manifest["tools"]), 8)
         self.assertEqual(len(manifest["inputs"]), 9)
         self.assertEqual(manifest["outputs"][0]["sha256"], hashlib.sha256((output / "dangercanyon.map").read_bytes()).hexdigest())
-        self.assertEqual(manifest["tools"][0]["sha256"], hashlib.sha256((self.tools / prepare.TOOL_NAMES[0]).read_bytes()).hexdigest())
+        self.assertEqual(manifest["tools"][0]["sha256"], hashlib.sha256((self.tools / ("invader-extract" + invader_tools.SUFFIXES[0])).read_bytes()).hexdigest())
         self.assertEqual(manifest["commands"], fake.commands)
         self.assertTrue((output.parent / "ui-tags" / prepare.UI_BITMAP).is_file())
         self.assertEqual(len(list((output.parent / "logs").glob("*.log"))), len(commands))
@@ -210,14 +216,56 @@ class PrepareTests(unittest.TestCase):
         self.assertNotEqual(old, new)
         self.assertTrue(first.exists())
 
+    def test_the_custom_edition_maps_tools_are_these_too(self):
+        """one folder, with ogg2wav, does for both (the ROM Builder's package has one)"""
+        self.assertIs(ce_prepare.find_tools, invader_tools.find_tools)
+        found = prepare.validate_tools(self.tools)
+        self.assertEqual(found, ce_prepare.find_tools(self.tools))
+        self.assertEqual((found["decoder"].stem, found["decoder_kind"]), ("ogg2wav", "ogg2wav"))
+
+    def test_ffmpeg_without_ogg2wav(self):
+        self.make_tools(decoders=("ffmpeg",))
+        fake = FakeTools()
+        output = self.run_prepare(fake)
+        ffmpeg = next(c for c in fake.commands if Path(c[0]).stem == "ffmpeg")
+        self.assertEqual(ffmpeg[1:], ["-hide_banner", "-loglevel", "error", "-y", "-i", "pipe:0", "-acodec", "pcm_s16le",
+                                      str(output.parent / "sound-source" / "audio" / "pitch" / "permutation.wav")])
+        # (with both, ogg2wav)
+        self.make_tools(decoders=("ogg2wav", "ffmpeg"))
+        self.assertEqual(prepare.validate_tools(self.tools)["decoder_kind"], "ogg2wav")
+
+    def test_names_with_and_without_exe(self):
+        for system, accepted in ((("",  ".exe"), ("", ".exe")), ((".exe",), (".exe",))):
+            for suffix in ("", ".exe"):
+                self.make_tools(suffix=suffix)
+                with self.subTest(system=system, suffix=suffix), patch.object(invader_tools, "SUFFIXES", system):
+                    if suffix in accepted:
+                        self.assertEqual(prepare.validate_tools(self.tools)["edit"].name, "invader-edit" + suffix)
+                    else:
+                        with self.assertRaisesRegex(ValueError, r"invader-edit\.exe.*ogg2wav\.exe"):
+                            prepare.validate_tools(self.tools)
+
+    def test_the_sound_tool_gets_this_systems_path(self):
+        tools = prepare.validate_tools(self.tools)
+        for separator, tag in (("/", "sound/dialog/hello"), ("\\", "sound\\dialog\\hello")):
+            with patch.object(invader_tools.os, "sep", separator):
+                self.assertEqual(invader_tools.tool_command(tools, "sound", ("-j", 2, "sound\\dialog\\hello"))[1:],
+                                 ["-j", "2", tag])
+                self.assertEqual(invader_tools.tool_command(tools, "edit", ("a\\b",))[1:], ["a\\b"])
+
+    def test_another_systems_programs_are_said_plainly(self):
+        with patch.object(invader_tools.subprocess, "run", side_effect=OSError(8, "Exec format error")), \
+                self.assertRaisesRegex(ValueError, "invader-extract.* does not run on this computer: .*Exec format"):
+            prepare.prepare_pc_maps(self.maps, self.work, self.tools)
+
     def test_missing_tools_fail_upfront_without_running_or_creating_work(self):
-        (self.tools / "ffmpeg.exe").unlink()
-        with patch.object(prepare.subprocess, "run") as run:
-            with self.assertRaisesRegex(ValueError, "ffmpeg.exe"):
+        (self.tools / ("ogg2wav" + invader_tools.SUFFIXES[0])).unlink()
+        with patch.object(invader_tools.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "missing tools for the PC maps in .*: ogg2wav"):
                 prepare.prepare_pc_maps(self.maps, self.work, self.tools)
             run.assert_not_called()
         self.assertFalse(self.work.exists())
-        with self.assertRaisesRegex(ValueError, "Select a trusted"):
+        with self.assertRaisesRegex(ValueError, "the PC maps needs its tools folder"):
             prepare.validate_tools(None)
 
     def test_wrong_source_version_and_missing_ui_fail_before_tools_run(self):
@@ -225,7 +273,7 @@ class PrepareTests(unittest.TestCase):
         data = bytearray(source.read_bytes())
         struct.pack_into("<I", data, 4, 609)
         source.write_bytes(data)
-        with patch.object(prepare.subprocess, "run") as run:
+        with patch.object(invader_tools.subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "version 609"):
                 prepare.prepare_pc_maps(self.maps, self.work, self.tools)
             run.assert_not_called()
@@ -235,8 +283,8 @@ class PrepareTests(unittest.TestCase):
             self.run_prepare()
 
     def test_tool_failure_and_wrong_output_version_leave_failed_manifest(self):
-        for fake, message in ((FakeTools(fail="invader-convert.exe"), "conversion detail"),
-                              (FakeTools(fail="invader-sound.exe"), "conversion detail"),
+        for fake, message in ((FakeTools(fail="invader-convert"), "conversion detail"),
+                              (FakeTools(fail="invader-sound"), "conversion detail"),
                               (FakeTools(version=7), "expected Xbox cache version 5"),
                               (FakeTools(thumbnail=False), "required multiplayer thumbnail")):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
@@ -261,7 +309,7 @@ class PrepareTests(unittest.TestCase):
         arguments = [str(self.maps), "--work", str(self.work), "--tools", str(self.tools)]
         for extra in ([], ["--xbox-maps", str(self.root)]):
             with self.subTest(extra=extra), patch.object(prepare, "XBOX_MAPS", self.root / "none"), \
-                    patch.object(prepare.subprocess, "run") as run, patch("sys.stderr", io.StringIO()) as said:
+                    patch.object(invader_tools.subprocess, "run") as run, patch("sys.stderr", io.StringIO()) as said:
                 with self.assertRaises(SystemExit):
                     prepare.main(arguments + extra)
                 run.assert_not_called()
@@ -293,7 +341,7 @@ class PrepareTests(unittest.TestCase):
 
     def test_cli_writes_explicit_worker_result(self):
         fake = FakeTools()
-        with patch.object(prepare.subprocess, "run", fake), patch("tools.n64.tagdefs.TagDefinitions", FakeDefinitions), \
+        with patch.object(invader_tools.subprocess, "run", fake), patch("tools.n64.tagdefs.TagDefinitions", FakeDefinitions), \
                 patch.object(prepare, "_xbox_hud_images", return_value=frozenset()), patch("builtins.print"):
             prepare.main([str(self.maps), "--work", str(self.work), "--tools", str(self.tools),
                           "--xbox-maps", str(self.xbox_maps())])

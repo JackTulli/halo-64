@@ -41,20 +41,18 @@ import argparse
 import array
 import gc
 import json
-import os
 from pathlib import Path
 import re
 import shutil
 import struct
-import subprocess
 import sys
 import tempfile
 import types
 import wave
 
 from . import pc_prepare
+from .invader_tools import ToolsError, decoder_command, find_tools, run_tool, tool_command
 
-INVADER_TOOLS = ("extract", "convert", "refactor", "bludgeon", "edit", "sound", "build")
 CE_VERSION = 609
 CE_TAG_BASE = 0x40440000
 # tag groups Custom Edition's resource maps hold, and their files' extensions
@@ -187,34 +185,6 @@ def display_name(text):
     return re.sub(r"[^A-Z0-9 '!&.-]", "", name)[:MAX_DISPLAY].strip() or "CUSTOM MAP"
 
 
-# ---------- the tools
-
-def find_tools(folder):
-    """{tool: path} from the explicit folder: Invader's (invader-<name>) and
-    an Ogg Vorbis decoder (ogg2wav, else ffmpeg)"""
-    if folder is None:
-        raise CEPrepareError("the Custom Edition conversion needs its tools folder (Invader's tools and ogg2wav)")
-    folder = Path(folder).expanduser().resolve()
-    suffix = ".exe" if sys.platform == "win32" else ""
-    tools, missing = {}, []
-    for name in INVADER_TOOLS:
-        path = folder / f"invader-{name}{suffix}"
-        if path.is_file():
-            tools[name] = path
-        else:
-            missing.append(path.name)
-    for decoder in ("ogg2wav", "ffmpeg"):
-        path = folder / f"{decoder}{suffix}"
-        if path.is_file():
-            tools["decoder"], tools["decoder_kind"] = path, decoder
-            break
-    else:
-        missing.append(f"ogg2wav{suffix}")
-    if missing:
-        raise CEPrepareError("missing Custom Edition conversion tools in " + str(folder) + ": " + ", ".join(missing))
-    return tools
-
-
 class Workspace:
     """one map's conversion: its folders, its tools, its logs"""
 
@@ -230,14 +200,7 @@ class Workspace:
     def run(self, command, data=None, check=True):
         self.count += 1
         command = [str(c) for c in command]
-        options = {"capture_output": True, "cwd": str(self.root)}
-        if os.name == "nt":
-            options["creationflags"] = subprocess.CREATE_NO_WINDOW
-        if data is None:
-            options["stdin"] = subprocess.DEVNULL
-        else:
-            options["input"] = data
-        result = subprocess.run(command, **options)
+        result = run_tool(command, self.root, data)
         # (the Windows tools end their lines with CR LF: the repairs read
         # lines)
         text = (result.stdout + result.stderr).decode("utf-8", "replace").replace("\r\n", "\n")
@@ -249,18 +212,11 @@ class Workspace:
 
     def invoke(self, tool, *args):
         """pc_prepare.py's way of running a tool: its output, stripped"""
-        if tool == "sound" and os.sep == "/":
-            # (invader-sound joins the tag's path to the data folder)
-            args = (*args[:-1], str(args[-1]).replace("\\", "/"))
-        _, text = self.run([self.tools[tool], *args])
+        _, text = self.run(tool_command(self.tools, tool, args))
         return text.strip()
 
     def decode_ogg(self, ogg, destination):
-        if self.tools["decoder_kind"] == "ogg2wav":
-            self.run([self.tools["decoder"], destination], ogg)
-        else:
-            self.run([self.tools["decoder"], "-hide_banner", "-loglevel", "error", "-y", "-i", "pipe:0",
-                      "-acodec", "pcm_s16le", destination], ogg)
+        self.run(decoder_command(self.tools, destination), ogg)
 
     def fixed(self, text):
         self.fixes.write(text + "\n")
@@ -877,7 +833,7 @@ def prepare_ce_map(ce_map, xbox_maps, tools, work, name=None, log=print, pc_maps
         if not (pc_maps / "bitmaps.map").is_file():
             raise CEPrepareError(f"{pc_maps} has no bitmaps.map (the Halo PC maps' pixels)")
     header_name, scenario, tags = read_ce_map(ce_map)
-    tools = find_tools(tools)
+    tools = find_tools(tools, "the Custom Edition maps")
     if not (xbox_maps / "bloodgulch.map").is_file():
         raise CEPrepareError("the Custom Edition conversion needs the Xbox maps (bloodgulch.map and the rest)")
     name =cartridge_name(name or header_name or ce_map.stem)
@@ -929,7 +885,7 @@ def main(argv=None):
     try:
         result = prepare_ce_map(options.map, options.xbox_maps, options.tools, options.work, options.name,
                                 pc_maps=options.pc_maps)
-    except CEPrepareError as error:
+    except (CEPrepareError, ToolsError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     print(result["map"])

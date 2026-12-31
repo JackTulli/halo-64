@@ -1,6 +1,7 @@
 # Optional PC content integration
 
-The PC expansion is a separate cartridge build. The original Xbox multiplayer
+The PC expansion is a separate cartridge build, with the six PC maps and six of
+the Xbox's (all nineteen do not fit in 64 MiB). The original Xbox multiplayer
 and campaign programs retain their own source inputs and outputs.
 
 ## Existing menu flow

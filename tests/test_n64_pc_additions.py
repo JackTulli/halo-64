@@ -188,11 +188,11 @@ class AdditionsTests(unittest.TestCase):
             self.assertIs(open_map(Path(directory)/'synthetic.map'),self.map)
 
     def test_the_menu_says_where_the_pickups_come(self):
-        """EXTRA PICKUPS' help goes by the map's place in the menu's list: the first FIREFIGHT_MAP_COUNT, the Xbox
-        game's, are those that get the weapons"""
+        """EXTRA PICKUPS' help goes by the map's place in the menu's list: the first LISTED_XBOX_MAPS (those of
+        them that the cartridge has: FIREFIGHT_MAP_COUNT) are those that get the weapons"""
         menu = (Path(__file__).resolve().parents[1] / "port/n64/src/n64_menu.c").read_text(encoding="utf-8")
         listed = re.findall(r'^\t\{"(\w+)", "[^"]+", \d+\},$', menu, re.M)
-        count = int(re.search(r"#define FIREFIGHT_MAP_COUNT (\d+)", menu).group(1))
+        count = int(re.search(r"#define LISTED_XBOX_MAPS (\d+)", menu).group(1))
         self.assertEqual(sorted(listed[:count]), sorted(name for name, plan in PLACEMENTS.items() if plan["weapons"]))
         self.assertEqual(len(listed), 19)
         # the maps with a flamethrower of their own: its added row is for the game types without it (1: Capture the Flag)

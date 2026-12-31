@@ -32,7 +32,7 @@ from tools.n64 import rombuilder_unix as unix  # noqa: E402
 from tools.n64.rombuilder import BuildError  # noqa: E402
 
 # (the cartridges' folders in the package, and in the build)
-PROGRAMS = {"multiplayer": ".", "campaign": "campaign", "custom": "custom", "online": "online"}
+PROGRAMS = {"multiplayer": ".", "campaign": "campaign", "custom": "custom", "online": "online", "pc-expansion": "pc-expansion"}
 PAYLOAD = "_internal/payload/"
 
 
@@ -137,7 +137,7 @@ def check(zip_path, programs, tools, version, tables=None):
     wrong += [f"no {name}" for name in ("Halo64RomBuilder.exe", "README.txt", *ours) if name not in seen]
     with tempfile.TemporaryDirectory() as folder:
         try:
-            unix.extract_payload(zip_path, Path(folder), list(PROGRAMS)[:3])
+            unix.extract_payload(zip_path, Path(folder), unix.UNIX_CARTRIDGES)
             unix.check_version(Path(folder))
             unix.check_port_json(Path(folder))
         except BuildError as error:

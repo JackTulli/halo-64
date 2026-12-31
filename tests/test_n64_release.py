@@ -242,7 +242,7 @@ class NotesTests(Repository):
 
     def test_the_package_s_sight_tables(self):
         package = self.repo.parent / "Halo64RomBuilder.zip"
-        for names, line in (([], "none in this build."), (["wizard.vis", "wizard-low.vis", "prisoner.vis"], "for 2 of the 13 multiplayer maps")):
+        for names, line in (([], "none in this build."), (["wizard.vis", "wizard-low.vis", "prisoner.vis"], "for 2 of the 19 multiplayer maps")):
             with zipfile.ZipFile(package, "w") as archive:
                 archive.writestr("Halo64RomBuilder/elsewhere/carousel.vis", b"")
                 for name in names:
@@ -488,7 +488,7 @@ class ProgramsTests(unittest.TestCase):
             graph = " ".join((Path(folder) / "build.ninja").read_text("utf-8").replace("$\n", " ").split())
         for rule in ("convert_map", "loading_image", "z64", "mkdfs"):
             self.assertNotIn(f": {rule} ", graph)
-        self.assertEqual(graph.count(": program "), 4)
+        self.assertEqual(graph.count(": program "), 5)
 
 
 def made_up(seed, objects=False, batches=20):
@@ -597,9 +597,9 @@ class SightTableTests(Repository):
         self.assertEqual(sight_tables.make(self.out, "main"), self.folder.resolve() / path.name)
 
     def test_what_does_not_go_into_a_zip(self):
-        path, said = self.make({**self.TABLES, "icefields.vis": made_up(4)})
-        self.assertIn("icefields.vis: left out", said)
-        self.assertEqual(self.fetch()[0], 2)
+        # (the PC maps' too: their cartridge is in the package)
+        self.make({**self.TABLES, "icefields.vis": made_up(4)})
+        self.assertEqual(self.fetch()[0], 3)
         for name, data in (("bloodgulch.map", b"daeh"), ("nowhere.vis", made_up(1)), ("wizard.vis", b"daeh")):
             with self.subTest(name), self.assertRaises(SystemExit):
                 self.make({name: data})

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from unittest.mock import patch
 
 from tools.n64 import package_rombuilder as package
 from tools.n64 import rombuilder_unix as unix
-from tools.n64.rombuilder import BuildError
+from tools.n64.rombuilder import CARTRIDGES, BuildError
 from tools.n64.version import VERSION
 
 REPO = Path(__file__).resolve().parent.parent
@@ -54,8 +55,8 @@ def release_zip(path, port=PORT, programs=("multiplayer", "campaign", "custom"),
 
 def arguments(root, **values):
     args = argparse.Namespace(release=root / "Halo64RomBuilder.zip", source=root / "disc.iso", output=root / "roms",
-                              multiplayer=False, campaign=False, custom_edition=None, ce_tools=None, jobs=None,
-                              font=None, tools=None)
+                              multiplayer=False, campaign=False, pc_expansion=False, pc_source=None,
+                              custom_edition=None, ce_tools=None, jobs=None, font=None, tools=None)
     for key, value in values.items():
         setattr(args, key, value)
     return args
@@ -211,16 +212,28 @@ class UnixBuilderTests(unittest.TestCase):
         self.assertEqual(unix.chosen_cartridges(campaign=True), ["campaign"])
         self.assertEqual(unix.chosen_cartridges(custom=True), ["custom"])
         self.assertEqual(unix.chosen_cartridges(multiplayer=True, custom=True), ["multiplayer", "custom"])
+        self.assertEqual(unix.chosen_cartridges(pc_expansion=True), ["pc_expansion"])
+        self.assertEqual(unix.chosen_cartridges(True, True, True, True), list(unix.UNIX_CARTRIDGES))
+        self.assertLessEqual(set(unix.UNIX_CARTRIDGES), set(CARTRIDGES))
 
-    def test_invader_lite_is_built_on_linux_only(self):
-        self.assertTrue(unix.builds_ce_tools(["custom"], None, "linux"))
-        self.assertFalse(unix.builds_ce_tools(["multiplayer", "campaign"], None, "darwin"))
-        self.assertFalse(unix.builds_ce_tools(["custom"], Path("ce-tools"), "darwin"))
-        with self.assertRaisesRegex(BuildError, "Linux only.*--ce-tools"):
-            unix.builds_ce_tools(["custom"], None, "darwin")
+    def test_invader_lite_is_built_for_the_pc_and_custom_edition_maps(self):
+        for cartridges, wanted in ((["custom"], True), (["pc_expansion"], True), (["multiplayer", "campaign"], False)):
+            self.assertEqual(unix.builds_ce_tools(cartridges, None), wanted)
+            self.assertFalse(unix.builds_ce_tools(cartridges, Path("ce-tools")))
+
+    def test_cmake_and_ninja_of_this_pythons_venv_are_found(self):
+        folder = self.root / "venv" / "bin"
+        folder.mkdir(parents=True)
+        (folder / "cmake").write_text("#!/bin/sh\n")
+        (folder / "cmake").chmod(0o755)
+        with patch.object(unix.sys, "executable", str(folder / "python")), patch.dict(os.environ, {"PATH": "/nowhere"}):
+            self.assertEqual(shutil.which("cmake", path=unix.tool_path()), str(folder / "cmake"))
+            self.assertEqual(unix.tool_environment(1)["PATH"], f"/nowhere{os.pathsep}{folder}")
+            self.assertNotIn("cmake", unix.missing_prerequisites(True, "linux"))
+            self.assertIn("ninja", unix.missing_prerequisites(True, "linux"))
 
     def test_missing_prerequisites_are_named(self):
-        def which(name):
+        def which(name, path=None):
             return None if name in ("cmake", "clang-99") else "/usr/bin/" + name
 
         with patch.object(unix.shutil, "which", side_effect=which), patch.dict(os.environ, {"CC": "clang-99"}):
@@ -567,6 +580,9 @@ class UnixBuilderTests(unittest.TestCase):
         self.assertEqual(command[8:], ["--multiplayer", "--custom-edition", *[str(m.resolve()) for m in maps],
                                        "--jobs", "1", "--font", str(Path("Halo.ttf").resolve())])
         self.assertNotIn("--campaign", unix.rombuilder_command(arguments(self.root), self.root / "work"))
+        self.assertNotIn("--pc-expansion", unix.rombuilder_command(arguments(self.root), self.root / "work"))
+        command = unix.rombuilder_command(arguments(self.root, pc_expansion=True, pc_source=Path("Halo/maps")), self.root / "work")
+        self.assertEqual(command[8:], ["--pc-expansion", "--pc-source", str(Path("Halo/maps").resolve())])
 
     def built(self, rombuilder, tools=None):
         """build() with stubbed tools and ROM builder: (its result, what the ROM builder saw)"""

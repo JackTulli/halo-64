@@ -1,8 +1,8 @@
 # invader-lite and ogg2wav
 
 The command-line tools the Halo 64 ROM Builder runs to turn Halo Custom
-Edition maps into Xbox-format cache files, built from source for Linux and
-(cross-compiled with MinGW-w64) Windows:
+Edition maps and Halo PC's maps into Xbox-format cache files, built from
+source for Linux, macOS and (cross-compiled with MinGW-w64) Windows:
 
 - **invader-lite**: [Invader](https://github.com/SnowyMouse/invader), the Halo:
   Combat Evolved modding toolkit, built without Qt, SDL2, Rust/Rat In a Tube,
@@ -15,8 +15,8 @@ Edition maps into Xbox-format cache files, built from source for Linux and
 - **ogg2wav**: decodes one Ogg Vorbis stream from standard input to a 16-bit
   PCM WAV file, in place of
   `ffmpeg -hide_banner -loglevel error -y -i pipe:0 -acodec pcm_s16le OUT.wav`
-  (Custom Edition sound tags carry Ogg Vorbis, which invader-lite cannot
-  decode). Built on [stb_vorbis](https://github.com/nothings/stb).
+  (Custom Edition's and Halo PC's sound tags carry Ogg Vorbis, which
+  invader-lite cannot decode). Built on [stb_vorbis](https://github.com/nothings/stb).
 
 ## Upstream Invader
 
@@ -70,10 +70,10 @@ own header says v1.22), SHA-256
 ## Building
 
 ```sh
-tools/n64/invader_lite/build.sh <invader-source> <build-dir> linux|windows
+tools/n64/invader_lite/build.sh <invader-source> <build-dir> linux|macos|windows
 ```
 
-for example (`JOBS=n` sets the parallel jobs, default `nproc`):
+for example (`JOBS=n` sets the parallel jobs, default all processors):
 
 ```sh
 git clone https://github.com/SnowyMouse/invader.git ~/invader
@@ -87,7 +87,7 @@ tools/n64/invader_lite/build.sh ~/invader ~/invader-lite-win windows
 - `invader-lite/`: the symlink farm (links into the source, plus the edited
   CMake files, the stubs, and the headers Invader's code generator writes)
 - `build/`: the CMake/Ninja build and its logs (`cmake.log`, `ninja.log`)
-- `deps/` (windows): libsamplerate built for MinGW-w64
+- `deps/` (macos, windows): libsamplerate, static
 - `dist/`: the 11 `invader-*` tools, `ogg2wav`, `NOTICE.txt` and the GPL
   text (`GPL-3.0.txt`) - the folder to ship
 
@@ -96,6 +96,9 @@ Requirements (Ubuntu 24.04 package names): `cmake` (3.18 or newer), `ninja-build
 
 - linux: `g++`, `zlib1g-dev`, `libsamplerate0-dev`. The tools link the system
   zlib and libsamplerate dynamically, like the earlier hand-made Linux build.
+- macos: the command line developer tools (`xcode-select --install`), and
+  `cmake` and `ninja` from Homebrew or, in a venv, `pip install cmake ninja`.
+  The tools link macOS' own zlib, and libsamplerate as for Windows, static.
 - windows: `mingw-w64` (the `x86_64-w64-mingw32-*-posix` compilers, for
   `std::thread` through winpthreads) and `libz-mingw-w64-dev` (static zlib
   1.3.1). libsamplerate 0.2.2 (commit `c96f5e3de9c4488f4e6c97f59f5245f22fda22f7`)

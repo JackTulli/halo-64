@@ -54,7 +54,8 @@ def say(kind, text):
 
 def maps():
     """the maps that the package's cartridges have and that can have a table"""
-    return json.loads((REPO / "port" / "n64" / "port.json").read_text("utf-8"))["maps"]
+    port = json.loads((REPO / "port" / "n64" / "port.json").read_text("utf-8"))
+    return [*dict.fromkeys([*port["maps"], *port["pc_expansion"]["maps"]])]
 
 
 def pinned(path=None):
@@ -209,11 +210,6 @@ def make(folder, commit, out=None):
     """the zip from a folder of tables, and sight_tables.txt; the zip's path"""
     commit = git("rev-parse", f"{commit}^{{commit}}")
     tables = {path.name: path.read_bytes() for path in sorted(Path(folder).glob("*.vis"))}
-    # (a folder can have the PC maps' too, whose cartridge the package does not make)
-    others = json.loads((REPO / "port" / "n64" / "port.json").read_text("utf-8"))["pc_expansion"]["maps"]
-    for name in [name for name in tables if (match := TABLE.fullmatch(name)) and match[1] in set(others) - set(maps())]:
-        print(f"{name}: left out, a map of the PC cartridge", file=sys.stderr)
-        del tables[name]
     wrong = [f"{name} {why}" for name, data in tables.items() if (why := wrong_table(name, data))]
     if wrong or not tables:
         raise SystemExit("\n".join(wrong) or f"no sight tables (*.vis) in {folder}")

@@ -31,8 +31,9 @@ TITLE = f"Halo 64 ROM Builder v{VERSION}"
 CARTRIDGE_TEXT = {
     "multiplayer": ("Multiplayer", "halo-n64.z64", "Blood Gulch and twelve more maps, split screen for four, bots, Firefight"),
     "campaign": ("Campaign: Halo", "halo-campaign.z64", "the level \"Halo\" on a cartridge of its own"),
-    "pc_expansion": ("PC expansion (optional)", "halo-pc-expansion.z64",
-                     "six more PC maps, weapons and vehicles on a separate cartridge; also needs your Halo PC copy"),
+    "pc_expansion": ("PC Expansion", "halo-pc-expansion.z64",
+                     "Halo PC's six maps with its weapons and vehicles, and six of the Xbox maps, on a cartridge of their "
+                     "own; also needs your copy of Halo for PC"),
     "custom": ("Custom Edition maps", "halo-custom-edition.z64",
                f"Halo Custom Edition multiplayer maps you add (up to {CUSTOM_MAP_LIMIT}) on a cartridge of their own"),
     "online": ("Online (Halo 64 Online)", "halo-online.z64",
@@ -43,28 +44,25 @@ CARTRIDGE_TEXT = {
 CE_FILES = (".map", ".zip")
 
 
-def custom_included():
-    """whether this copy can make the Custom Edition cartridge: run from the
-    repository (its tools chosen in the window), or a package carrying the
-    Custom Edition tools and program"""
+def included(program, tools=False):
+    """whether this copy can make a cartridge: run from the repository (its
+    conversion tools chosen in the window), or a package that has the
+    cartridge's program and, for maps that must be made Xbox maps first, the
+    conversion tools (package_rombuilder.py). Else its box is greyed out"""
     root = payload_root()
-    return root is None or ((root / "ce-tools").is_dir() and (root / "elf" / "custom").is_dir())
+    return root is None or ((root / "elf" / program).is_dir() and (not tools or (root / "ce-tools").is_dir()))
+
+
+def custom_included():
+    return included("custom", tools=True)
 
 
 def online_included():
-    """whether this copy can make the online cartridge (its program is in
-    the package)"""
-    root = payload_root()
-    return root is None or (root / "elf" / "online").is_dir()
+    return included("online")
 
 
 def pc_expansion_included():
-    """whether this copy can make the PC expansion cartridge: run from the
-    repository (its PC tools chosen in the window), or a package carrying the
-    PC conversion tools and the PC program (package_rombuilder.py's PC
-    options); a package without them shows the cartridge greyed out"""
-    root = payload_root()
-    return root is None or ((root / "pc-tools").is_dir() and (root / "elf" / "pc-expansion").is_dir())
+    return included("pc-expansion", tools=True)
 
 
 def settings_path():
@@ -122,8 +120,10 @@ class App:
         self.settings = load_settings()
         self.source = None
         self.pc_source = None
-        self.pc_tools = tk.StringVar(value=self.settings.get("pc_tools", ""))
-        self.ce_tools = tk.StringVar(value=self.settings.get("ce_tools", os.environ.get("N64_CE_TOOLS", "")))
+        # (run from the repository: the conversion tools of the PC maps and of the
+        # Custom Edition maps, one folder, two before; a package has its own)
+        self.ce_tools = tk.StringVar(value=(self.settings.get("ce_tools") or os.environ.get("N64_CE_TOOLS") or
+                                            self.settings.get("pc_tools", "")) if payload_root() is None else "")
         self.custom_maps = [p for p in self.settings.get("custom_maps", []) if Path(p).is_file()]
         self.builder_thread = None
         self.cancel = threading.Event()
@@ -219,9 +219,7 @@ class App:
             ttk.Checkbutton(choices, text=f"{name}   ({file})", variable=var, command=self.toggle_pc_inputs,
                             state="normal" if included else "disabled").grid(row=row, column=0, sticky="w")
             if not included:
-                description += (" (not in this download: it carries no PC conversion tools)" if key == "pc_expansion"
-                                else " (not in this download)" if key == "online"
-                                else " (not in this download: it carries no Custom Edition conversion tools)")
+                description += " (not in this download)"
             ttk.Label(choices, text=description, style="Small.TLabel", wraplength=640).grid(row=row + 1, column=0, sticky="w",
                                                                             padx=(28, 0), pady=(0, 6))
             # (each optional cartridge's own inputs under it)
@@ -246,9 +244,9 @@ class App:
         if payload_root() is None:
             tools_row = ttk.Frame(self.pc_panel)
             tools_row.grid(row=4, column=0, sticky="ew", pady=(6, 0))
-            ttk.Label(tools_row, text="Local PC conversion tools:", style="Small.TLabel").pack(side="left")
-            ttk.Entry(tools_row, textvariable=self.pc_tools, width=36).pack(side="left", padx=6)
-            ttk.Button(tools_row, text="Browse…", command=self.choose_pc_tools).pack(side="left")
+            ttk.Label(tools_row, text="Local conversion tools:", style="Small.TLabel").pack(side="left")
+            ttk.Entry(tools_row, textvariable=self.ce_tools, width=36).pack(side="left", padx=6)
+            ttk.Button(tools_row, text="Browse…", command=self.choose_ce_tools).pack(side="left")
 
         # the Custom Edition maps: a list, added by button or dropped
         self.custom_panel = ttk.Frame(choices, padding=(28, 4, 0, 6))
@@ -282,7 +280,7 @@ class App:
         if payload_root() is None:
             ce_row = ttk.Frame(self.custom_panel)
             ce_row.grid(row=4, column=0, sticky="ew", pady=(6, 0))
-            ttk.Label(ce_row, text="Local Custom Edition tools:", style="Small.TLabel").pack(side="left")
+            ttk.Label(ce_row, text="Local conversion tools:", style="Small.TLabel").pack(side="left")
             ttk.Entry(ce_row, textvariable=self.ce_tools, width=36).pack(side="left", padx=6)
             ttk.Button(ce_row, text="Browse…", command=self.choose_ce_tools).pack(side="left")
         self.show_custom_maps()
@@ -564,13 +562,6 @@ class App:
         if path:
             self.set_pc_source(path)
 
-    def choose_pc_tools(self):
-        if self.busy():
-            return
-        path = filedialog.askdirectory(title="Trusted local Invader and FFmpeg tools")
-        if path:
-            self.pc_tools.set(path)
-
     def set_pc_source(self, path, quiet=False):
         if self.busy():
             return
@@ -582,7 +573,7 @@ class App:
                 names = source.names()
                 description = f"{Path(path).name}: {len(names)} PC maps"
                 if "bitmaps" not in names:
-                    # (not required for the PC expansion; the Custom Edition
+                    # (not required for the PC Expansion; the Custom Edition
                     # cartridge takes its shared textures from it)
                     description += "; no bitmaps.map: the Custom Edition cartridge keeps its stand-in textures"
             finally:
@@ -622,7 +613,7 @@ class App:
             messagebox.showinfo(TITLE, "Tick at least one cartridge to build.")
             return
         if "pc_expansion" in cartridges and not self.pc_source:
-            messagebox.showinfo(TITLE, "Choose your Halo PC retail disc image or installed maps folder for the PC expansion.")
+            messagebox.showinfo(TITLE, "Choose your Halo PC retail disc image or installed maps folder for the PC Expansion cartridge.")
             return
         if "custom" in cartridges and not self.custom_maps:
             messagebox.showinfo(TITLE, "Add your Custom Edition maps (.map or .zip files) for the Custom Edition cartridge.")
@@ -643,13 +634,12 @@ class App:
         self.started = time.time()
         pc_source = self.pc_source if {"pc_expansion", "custom"} & set(cartridges) else None
         self.builder_thread = threading.Thread(target=self.run_build, args=(self.source, output, cartridges, pc_source,
-                                                     self.pc_tools.get().strip() or None,
                                                      list(self.custom_maps) if "custom" in cartridges else None,
                                                      self.ce_tools.get().strip() or None),
                                                daemon=True)
         self.builder_thread.start()
 
-    def run_build(self, source, output, cartridges, pc_source=None, pc_tools=None, custom_maps=None, ce_tools=None):
+    def run_build(self, source, output, cartridges, pc_source=None, custom_maps=None, ce_tools=None):
         def log(text):
             self.messages.put(("log", text))
 
@@ -657,7 +647,7 @@ class App:
             self.messages.put(("progress", (fraction, step)))
 
         try:
-            builder = RomBuilder(source, output, cartridges, log=log, progress=progress, cancel=self.cancel, pc_source=pc_source, pc_tools=pc_tools,
+            builder = RomBuilder(source, output, cartridges, log=log, progress=progress, cancel=self.cancel, pc_source=pc_source,
                                  custom_maps=custom_maps, ce_tools=ce_tools)
             made = builder.run()
             self.messages.put(("done", (made, list(builder.notes))))
@@ -745,8 +735,6 @@ class App:
         values = {"output": self.output.get(), "geometry": self.root.geometry()}
         if self.source:
             values["source"] = self.source
-        if self.pc_tools.get().strip():
-            values["pc_tools"] = self.pc_tools.get().strip()
         if self.pc_source:
             values["pc_source"] = self.pc_source
         if self.ce_tools.get().strip():

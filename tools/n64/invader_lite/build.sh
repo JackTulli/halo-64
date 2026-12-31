@@ -1,15 +1,15 @@
 #!/bin/bash
 # invader-lite: Invader (https://github.com/SnowyMouse/invader, GPLv3) built
-# without Qt, SDL2, Rust/riat, libsquish, libFLAC and libvorbis, for Linux or
-# (cross-compiled with MinGW-w64, statically linked) Windows; plus ogg2wav,
-# a small Ogg Vorbis -> 16-bit PCM WAV decoder (stb_vorbis).
+# without Qt, SDL2, Rust/riat, libsquish, libFLAC and libvorbis, for Linux,
+# macOS or (cross-compiled with MinGW-w64, statically linked) Windows; plus
+# ogg2wav, a small Ogg Vorbis -> 16-bit PCM WAV decoder (stb_vorbis).
 #
-#     tools/n64/invader_lite/build.sh <invader-source> <build-dir> linux|windows
+#     tools/n64/invader_lite/build.sh <invader-source> <build-dir> linux|macos|windows
 #
 # <build-dir>/invader-lite  symlink farm of <invader-source> with this folder's
 #                           stubs and edited copies of three CMake files
 # <build-dir>/build         the CMake/Ninja build (invader-* tools, ogg2wav)
-# <build-dir>/deps          windows: libsamplerate built for MinGW-w64
+# <build-dir>/deps          macos, windows: libsamplerate, static
 # <build-dir>/dist          the finished tools (+ NOTICE.txt and the GPL text)
 #
 # The source tree is only read: everything the build writes lands in
@@ -17,8 +17,9 @@
 #
 # Needs: cmake (3.18+), ninja, python3 (Invader generates code at build time),
 # a C/C++ compiler; linux: zlib and libsamplerate development packages
-# (apt install zlib1g-dev libsamplerate0-dev); windows: apt install mingw-w64
-# libz-mingw-w64-dev, git (libsamplerate is cloned at a pinned tag unless
+# (apt install zlib1g-dev libsamplerate0-dev); macos: the command line
+# developer tools; windows: apt install mingw-w64 libz-mingw-w64-dev; macos and
+# windows: git (libsamplerate is cloned at a pinned tag unless
 # LIBSAMPLERATE_SOURCE names a checkout).
 set -euo pipefail
 
@@ -29,17 +30,19 @@ LIBSAMPLERATE_COMMIT=c96f5e3de9c4488f4e6c97f59f5245f22fda22f7
 MINGW=x86_64-w64-mingw32
 MINGW_ROOT=/usr/$MINGW
 
-usage() { echo "Usage: $0 <invader-source> <build-dir> linux|windows" >&2; exit 2; }
+usage() { echo "Usage: $0 <invader-source> <build-dir> linux|macos|windows" >&2; exit 2; }
 die() { echo "build.sh: $*" >&2; exit 1; }
 [ $# -eq 3 ] || usage
 TARGET=$3
-case "$TARGET" in linux|windows) ;; *) usage ;; esac
+case "$TARGET" in linux|macos|windows) ;; *) usage ;; esac
 
-HERE=$(dirname "$(readlink -f "$0")")
-SRC=$(readlink -f "$1")
+# (macOS' readlink has no -m, and it has no nproc)
+real_path() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+HERE=$(dirname "$(real_path "$0")")
+SRC=$(real_path "$1")
 [ -f "$SRC/CMakeLists.txt" ] && [ -f "$SRC/src/invader.cmake" ] && [ -f "$SRC/dependencies.cmake" ] ||
 	die "$SRC is not an Invader source tree"
-OUT=$(readlink -m "$2")
+OUT=$(real_path "$2")
 case "$OUT/" in "$SRC/"*) die "the build directory must be outside the source tree" ;; esac
 case "$SRC/" in "$OUT/"*) die "the source tree must not be inside the build directory" ;; esac
 mkdir -p "$OUT"
@@ -47,7 +50,7 @@ FARM=$OUT/invader-lite
 BUILD=$OUT/build
 DEPS=$OUT/deps
 DIST=$OUT/dist
-JOBS=${JOBS:-$(nproc)}
+JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
 export PYTHONDONTWRITEBYTECODE=1   # no __pycache__ next to the generators
 
 # run a command with its output in a log; on failure show the log's tail
@@ -65,13 +68,18 @@ touch "$STAMP"
 
 # ---- the symlink farm --------------------------------------------------------
 /bin/rm -rf "$FARM" "$BUILD" "$DIST"
-mkdir -p "$FARM"
-shopt -s dotglob nullglob
-for entry in "$SRC"/*; do
-	[ "$(basename "$entry")" = .git ] && continue
-	/bin/cp -as "$entry" "$FARM/"
-done
-shopt -u dotglob nullglob
+python3 - "$SRC" "$FARM" <<'EOF'
+import os
+import sys
+source, farm = sys.argv[1:]
+for folder, folders, files in os.walk(source):
+    if folder == source and ".git" in folders:
+        folders.remove(".git")
+    target = os.path.join(farm, os.path.relpath(folder, source))
+    os.makedirs(target, exist_ok=True)
+    for name in files + [name for name in folders if os.path.islink(os.path.join(folder, name))]:
+        os.symlink(os.path.join(folder, name), os.path.join(target, name))
+EOF
 
 # files replaced with real (edited) copies: remove their symlinks first
 for f in CMakeLists.txt dependencies.cmake src/invader.cmake; do
@@ -139,11 +147,16 @@ mkdir -p "$FARM/lite/include/riat" "$FARM/lite/include/vorbis"
 # ---- configure ---------------------------------------------------------------
 mkdir -p "$BUILD"
 CMAKE_ARGS=(-S "$FARM" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF)
+TOOLCHAIN=()
 if [ "$TARGET" = windows ]; then
 	command -v "$MINGW-g++-posix" > /dev/null || die "$MINGW-g++-posix not found (apt install mingw-w64)"
 	[ -f "$MINGW_ROOT/lib/libz.a" ] || die "$MINGW_ROOT/lib/libz.a not found (apt install libz-mingw-w64-dev)"
-
-	# libsamplerate (BSD-2-Clause) for MinGW, static, into <build-dir>/deps
+	TOOLCHAIN=(-DCMAKE_TOOLCHAIN_FILE="$HERE/mingw-w64-x86_64.cmake")
+	CMAKE_ARGS+=("${TOOLCHAIN[@]}" -DPython3_EXECUTABLE="$(command -v python3)"
+		-DZLIB_LIBRARY="$MINGW_ROOT/lib/libz.a" -DZLIB_INCLUDE_DIR="$MINGW_ROOT/include")
+fi
+if [ "$TARGET" != linux ]; then
+	# libsamplerate (BSD-2-Clause), static, into <build-dir>/deps
 	LSR=${LIBSAMPLERATE_SOURCE:-$DEPS/src/libsamplerate}
 	if [ ! -f "$LSR/CMakeLists.txt" ]; then
 		mkdir -p "$(dirname "$LSR")"
@@ -152,20 +165,19 @@ if [ "$TARGET" = windows ]; then
 	commit=$(git -C "$LSR" rev-parse HEAD 2> /dev/null || echo unknown)
 	[ "$commit" = "$LIBSAMPLERATE_COMMIT" ] ||
 		echo "build.sh: warning: libsamplerate at $commit, expected $LIBSAMPLERATE_TAG ($LIBSAMPLERATE_COMMIT)" >&2
-	/bin/rm -rf "$DEPS/build" "$DEPS/include" "$DEPS/lib"
+	/bin/rm -rf "${DEPS:?}/build" "${DEPS:?}/include" "${DEPS:?}/lib"
 	mkdir -p "$DEPS/build"
+	# (bash 3.2, macOS', takes an empty array for an unset one)
 	run_logged "$DEPS/build/libsamplerate-cmake.log" cmake -S "$LSR" -B "$DEPS/build/libsamplerate" -G Ninja \
-		-DCMAKE_TOOLCHAIN_FILE="$HERE/mingw-w64-x86_64.cmake" -DCMAKE_BUILD_TYPE=Release \
+		${TOOLCHAIN[@]+"${TOOLCHAIN[@]}"} -DCMAKE_BUILD_TYPE=Release \
 		-DCMAKE_INSTALL_PREFIX="$DEPS" -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF \
-		-DBUILD_TESTING=OFF -DLIBSAMPLERATE_EXAMPLES=OFF -DLIBSAMPLERATE_INSTALL=ON
+		-DBUILD_TESTING=OFF -DLIBSAMPLERATE_EXAMPLES=OFF -DLIBSAMPLERATE_INSTALL=ON \
+		-DCMAKE_POLICY_VERSION_MINIMUM=3.5 # (it asks for CMake 3.1, which CMake 4 refuses)
 	run_logged "$DEPS/build/libsamplerate-build.log" cmake --build "$DEPS/build/libsamplerate" -j "$JOBS" --target install
 	[ -f "$DEPS/lib/libsamplerate.a" ] || die "libsamplerate did not install $DEPS/lib/libsamplerate.a"
 	/bin/cp "$LSR/COPYING" "$DEPS/libsamplerate-COPYING.txt"
 
-	CMAKE_ARGS+=(-DCMAKE_TOOLCHAIN_FILE="$HERE/mingw-w64-x86_64.cmake"
-		-DPython3_EXECUTABLE="$(command -v python3)"
-		-DZLIB_LIBRARY="$MINGW_ROOT/lib/libz.a" -DZLIB_INCLUDE_DIR="$MINGW_ROOT/include"
-		-DSAMPLERATE_LIBRARY="$DEPS/lib/libsamplerate.a" -DSAMPLERATE_INCLUDE_DIR="$DEPS/include")
+	CMAKE_ARGS+=(-DSAMPLERATE_LIBRARY="$DEPS/lib/libsamplerate.a" -DSAMPLERATE_INCLUDE_DIR="$DEPS/include")
 fi
 run_logged "$BUILD/cmake.log" cmake "${CMAKE_ARGS[@]}"
 echo "configured $TARGET in $BUILD"

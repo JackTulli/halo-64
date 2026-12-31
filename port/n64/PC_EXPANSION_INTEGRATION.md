@@ -57,7 +57,9 @@ content is not a guarantee of acceptable frame rate or physical stability.
 
 ## Input and build boundaries
 
-Xbox inputs provide the original thirteen maps and base game/menu/audio data.
+Xbox inputs provide the Xbox maps and base game/menu/audio data. The cartridge
+has six of the thirteen (`port.json`, `pc_expansion.maps`), as all nineteen maps
+do not fit in 64 MiB; its program lists the maps it finds on the cartridge.
 PC inputs provide Danger Canyon, Death Island, Gephyrophobia, Ice Fields,
 Infinity, Timberland and their UI thumbnails. These sources remain explicit and
 separate; merely placing a sibling folder beside the repository does not enable
@@ -74,15 +76,22 @@ tiny3d, the MIPS compiler and Ninja. Supply matching Invader definitions, FourCC
 header and P8 palette. Do not mix older programs with the current MP17/CP17 map
 formats or the N64F shared-effect reader.
 
-For an explicit developer build after preparing local normalized Xbox-v5 PC
-inputs and the extracted menu bitmap:
+For a developer build, first make the PC maps Xbox maps (`$W/result.json` names
+the two results), then build. `<tools>` is a folder with Invader's tools and
+`ogg2wav` (`tools/n64/invader_lite/build.sh`) or `ffmpeg`, `<Xbox maps>` the
+`maps` folder of the Xbox disc:
 
 ```sh
+python3 -m tools.n64.pc_prepare <Halo PC>/MAPS --work $W --tools <tools> \
+  --xbox-maps <Xbox maps>
 python3 tools/n64_build.py --pc-expansion \
-  --pc-maps /path/to/normalized-xbox-v5/maps \
-  --pc-ui-bitmap /path/to/mp_map_grafix.bitmap
+  --pc-maps $W/pc-prepare-<random>/maps \
+  --pc-ui-bitmap $W/pc-prepare-<random>/ui-tags/ui/shell/bitmaps/mp_map_grafix.bitmap
 ninja -f build/n64/build.ninja pc-expansion
 ```
+
+The program alone needs no Halo data: `python3 tools/n64_build.py
+--programs-only`, then the same ninja target.
 
 The default invocation without `--pc-expansion` retains the original build
 route. It does not require PC inputs. Shared decoder and safety fixes still
@@ -105,14 +114,15 @@ The GUI remains the existing application:
 python -m tools.n64.rombuilder_main
 ```
 
-Tick **PC expansion (optional)** and supply the explicit PC source and trusted
-conversion-tools folder. The separate output is `halo-pc-expansion.z64`.
-The Xbox-only outputs remain `halo-n64.z64` and `halo-campaign.z64`.
+Tick **PC Expansion** and choose the PC source; a source run also needs the
+conversion tools' folder, which a package carries. The separate output is
+`halo-pc-expansion.z64`. The Xbox-only outputs remain `halo-n64.z64` and
+`halo-campaign.z64`.
 
 The command-line equivalent is:
 
 ```powershell
-python -m tools.n64.rombuilder "D:\OwnedHaloXbox\maps" -o "D:\HaloROMs" --pc-expansion --pc-source "D:\OwnedHaloPC\Maps" --pc-tools "D:\TrustedHaloConversionTools"
+python -m tools.n64.rombuilder "D:\OwnedHaloXbox\maps" -o "D:\HaloROMs" --pc-expansion --pc-source "D:\OwnedHaloPC\Maps" --ce-tools "D:\HaloConversionTools"
 ```
 
 These are placeholder user-owned locations, not supplied assets. Fresh matching
@@ -132,8 +142,9 @@ at the size the Xbox draws them, in place of Halo PC's at twice the size.
 
 Final map compression is lossless and verified by decoding and comparison.
 Shared FX pooling reuses only exact record bodies and preserves logical record
-indices. A pooled filesystem requires the matching reader. ROM Builder checks
-the 64 MiB limit and preserves an existing output when its new candidate fails.
+indices. A pooled filesystem requires the matching reader. ROM Builder leaves out
+the last Xbox maps until the ROM is within 64 MiB, and preserves an existing
+output when its new candidate fails.
 Input files are read-only; generated staging and receipts are separate.
 
 ## Review entry points
