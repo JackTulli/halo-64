@@ -438,9 +438,8 @@ static struct
 	const struct sight_objects *objects;
 	const uint8_t *objects_seen;
 	uint8_t *object_pieces;
-	/* by view: the cell of the sight table that its eye is in, from 1, or 0; and
-	its rows of the table, made from the packed ones (level_sight_row) */
-	int sight_cell[MAXIMUM_VIEWS];
+	/* by view: the rows of its eye's cell of the sight table, made from the
+	packed ones (find_sight_rows) */
 	uint8_t *sight_rows;
 	/* chunks in view but not in memory, this frame and the last (the FPS
 	counter's) */
@@ -457,6 +456,9 @@ static struct
 	/* it has permanent decals laid in it (LEVEL_DECAL materials): the engine
 	makes no marks for them (n64_render_level_decals_baked) */
 	int decals_baked;
+	/* where a view's eye was last in the sight table: its cell's box, a little
+	smaller, and what is seen from there (all 0: nowhere) */
+	struct sight_place { float low[3], high[3]; const uint8_t *batches, *objects; } sight_places[MAXIMUM_VIEWS];
 } level;
 
 struct level_nearer
@@ -5733,9 +5735,10 @@ static __attribute__((cold)) void sight_unpack(uint8_t *out, const uint16_t *pla
 
 		back = differs[-1];
 		row -= back;
-		for (int i = 0; i < bytes; i++)
-			if (differs[i >> 3] >> (7 - (i & 7)) & 1)
-				out[i] ^= *with++;
+		for (int i = 0; i < bytes; i += 8)
+			for (int b = i, bits = differs[i >> 3]; bits && b < bytes; b++, bits = bits << 1 & 0xFF)
+				if (bits & 0x80)
+					out[b] ^= *with++;
 	} while (back);
 }
 
@@ -5911,28 +5914,27 @@ int n64_render_level_has_sight(void)
 	return level.sight != NULL;
 }
 
-/* the batches seen from the view's eye (level_sight's row), or NULL: all; and
-likewise what is seen of its objects */
-static const uint8_t *level_sight_row(const struct n64_view *view)
+/* the rows of the eye's cell, for the views until the eye leaves it */
+static __attribute__((cold, noinline)) void find_sight_rows(struct sight_place *place, int v)
 {
 	const struct level_sight *sight = level.sight;
-	int v = renderer.view_count - 1, before_cell = level.sight_cell[v], cell = 0, row = -1;
+	int cell = 0, row = -1;
 	uint8_t *rows;
 
-	level.sight_cell[v] = 0;
-	if (!sight || !view->eye_open)
-		return NULL;
+	memset(place, 0, sizeof(*place));
 	for (int k = 0; k < 3; k++)
 	{
-		float place = (renderer.eye[k] - sight->origin[k]) * sight->per_unit[k];
+		float at = (renderer.eye[k] - sight->origin[k]) * sight->per_unit[k];
 
-		if (!(place >= 0.f && place < (float)sight->cells[k]))
-			return NULL;
-		cell = cell * sight->cells[k] + (int)place;
+		if (!(at >= 0.f && at < (float)sight->cells[k]))
+			return;
+		cell = cell * sight->cells[k] + (int)at;
+		/* (no eye at a border, whose cell the rounding decides) */
+		place->low[k] = sight->origin[k] + (float)(int)at / sight->per_unit[k] + 1.f / 256.f;
+		place->high[k] = sight->origin[k] + (float)((int)at + 1) / sight->per_unit[k] - 1.f / 256.f;
 	}
 	if (!sight->rows[cell])
-		return NULL;
-	level.sight_cell[v] = cell + 1;
+		return;
 	if (level.objects && level.objects->with_row[cell >> 5] << (cell & 31) >> 31)
 		row = sight_rows_before()[cell >> 5] +
 			__builtin_popcount(level.objects->with_row[cell >> 5] >> (31 - (cell & 31)) >> 1);
@@ -5941,22 +5943,36 @@ static const uint8_t *level_sight_row(const struct n64_view *view)
 	if (level.sight_rows)
 	{
 		rows = level.sight_rows + v * (sight->row_bytes + level.objects->row_bytes);
-		if (row >= 0)
-			level.objects_seen = rows + sight->row_bytes;
-		/* (some 20 us on the mean, each time that an eye enters a cell) */
-		if (before_cell != cell + 1)
-		{
-			sight_unpack(rows, (const uint16_t *)(sight->rows +
-				((sight->cells[0] * sight->cells[1] * sight->cells[2] + 1) & ~1)), sight->rows[cell] - 1, sight->row_bytes);
-			if (row >= 0)
-				sight_unpack(rows + sight->row_bytes, sight_rows_before() + sight_words(sight), row, level.objects->row_bytes);
-		}
-		return rows;
+		sight_unpack(rows, (const uint16_t *)(sight->rows +
+			((sight->cells[0] * sight->cells[1] * sight->cells[2] + 1) & ~1)), sight->rows[cell] - 1, sight->row_bytes);
+		place->batches = rows;
+		if (row < 0)
+			return;
+		rows += sight->row_bytes;
+		sight_unpack(rows, sight_rows_before() + sight_words(sight), row, level.objects->row_bytes);
+		place->objects = rows;
+		return;
 	}
-	if (row >= 0)
-		level.objects_seen = (const uint8_t *)(sight_rows_before() + sight_words(sight)) + row * level.objects->row_bytes;
-	return sight->rows + sight->cells[0] * sight->cells[1] * sight->cells[2] +
+	place->batches = sight->rows + sight->cells[0] * sight->cells[1] * sight->cells[2] +
 		(sight->rows[cell] - 1) * sight->row_bytes;
+	if (row >= 0)
+		place->objects = (const uint8_t *)(sight_rows_before() + sight_words(sight)) + row * level.objects->row_bytes;
+}
+
+/* the batches seen from the view's eye (level_sight's row), or NULL: all; and
+likewise what is seen of its objects */
+static const uint8_t *level_sight_row(const struct n64_view *view)
+{
+	struct sight_place *place = &level.sight_places[renderer.view_count - 1];
+	const float *eye = renderer.eye;
+
+	if (!level.sight || !view->eye_open)
+		return NULL;
+	if (!(eye[0] > place->low[0] && eye[0] < place->high[0] && eye[1] > place->low[1] && eye[1] < place->high[1] &&
+		eye[2] > place->low[2] && eye[2] < place->high[2]))
+		find_sight_rows(place, renderer.view_count - 1);
+	level.objects_seen = place->objects;
+	return place->batches;
 }
 
 /* whether a row has a batch in it */

@@ -652,7 +652,7 @@ frustum, far limit and clusters work as before.
   not whole. So a shader that becomes a cut-out needs a new table; new light or
   another texture does not.
 - A level without a table, a cell that people do not get to, and an eye within
-  0.11 unit of the level's solid (`open_about`, n64_render_game.c: the near
+  0.11 unit of the level's solid (`eye_open`, n64_render_game.c: the near
   plane may cut through the wall there) draw everything.
 - Objects (`object_hidden`), in a table with the second part that
   `level_sight.py objects` adds (`struct sight_objects`): a bit for the box
@@ -692,13 +692,19 @@ frustum, far limit and clusters work as before.
   builder takes them from it on Windows, macOS and Linux. On one core a small
   map takes about 5 minutes, Damnation's full level 35, and all 13 maps several
   hours.
-- Not every map gains. A table's own work is about 0.24 ms a frame with four
-  views (finding each eye's cell and unpacking its row), in ares, and a level
-  whose clusters do well already gives back no more than that. So Wizard, Battle
-  Creek, Prisoner, Derelict, Longest, Chiron TL-34 and Chill Out have no table in
-  release 0.9.0 (measured with 1, 2 and 4 views through the eyes of bots, the
-  table on for two seconds and off for two, in one game). A map without a table
-  is no error.
+- Not every map gains. A table's own work was about 0.24 ms a frame with four
+  views in release 0.9.0 (whether each eye stands free, its cell and its row), in
+  ares, and a level whose clusters do well already gave back no more than that. So
+  Wizard, Battle Creek, Prisoner, Derelict, Longest, Chiron TL-34 and Chill Out
+  have no table in release 0.9.0 (measured with 1, 2 and 4 views through the eyes
+  of bots, the table on for two seconds and off for two, in one game). A map
+  without a table is no error.
+- That work is about 0.1 ms since the answers are kept. Nearly all of it was
+  waiting for memory: code and data that each view touches once. `eye_places`
+  (n64_render_game.c) keeps the eye's cluster as long as the eye has gone less
+  than its last walk down the BSP came near to a plane, and `eye_open` as long as
+  it has gone less than that walk came near to 0.11 unit from one;
+  `sight_places` (n64_render.c) keeps the row as long as the eye is in the cell.
 - `refine <map file> build/n64/filesystem sight_tables <minutes>` makes a finished
   table hide more: what a cell draws though no ray sees it is tried again with
   parts of 1/8, 1/16 and 1/32 unit (`make` stops at 1/4), the cells first where

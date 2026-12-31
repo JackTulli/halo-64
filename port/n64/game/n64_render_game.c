@@ -338,6 +338,20 @@ static struct { long definition_index; unsigned long color; } n64_grenades[MAXIM
 static short n64_grenade_count;
 static __attribute__((noinline)) void find_grenades(void);
 
+/* A view's eye in the level. Halo's search for its cluster goes down the BSP from
+the top, and whether the eye stands free goes down again: some 10 to 20 nodes and
+planes, few of them in the cache. Here a walk keeps its room: how near it came to
+a plane, or to NEAR_REACH from one. As long as the eye has gone less than that
+from there, each step of the walk is the same, and so is the answer */
+static struct eye_place
+{
+	float eye[3], room; /* (0: not known) */
+	short bsp_index, cluster;
+	boolean inside; /* not in the solid */
+	boolean open; /* eye_open, with a place and room of its own */
+	float open_eye[3], open_room;
+} eye_places[MAXIMUM_WINDOWS];
+
 void render_initialize_for_new_map(
 	void)
 {
@@ -361,6 +375,7 @@ void render_initialize_for_new_map(
 	n64_screen_cheat_stub.c) */
 	n64_screen_cheat_map_begin();
 	n64_vehicle_smooth_new_map();
+	memset(eye_places, 0, sizeof(eye_places));
 	n64_fog_for_new_map();
 	/* Keep room for the held weapon and player models on the largest maps,
 	using the existing lighter geometry/model set under the 8 MiB ceiling. */
@@ -1651,37 +1666,106 @@ times that (two views' wide picture): what stands nearer than this may be cut
 open, and the level's sight table does not hold behind it */
 #define NEAR_REACH 0.11f
 
-/* whether every leaf of the collision's tree within reach of a point is open
-air (a side of a plane that the sphere only just meets may be taken for one it
-reaches: then "no" where "yes" was true, never the other way) */
-static boolean open_about(
-	struct collision_bsp const *bsp,
-	float const *point,
-	float reach)
+/* the room of a walk that came so near to where a step changes: less by more than
+the rounding of the distances here and there (each within 2^-22 of the
+coordinates' sum; and 1 for NEAR_REACH, near the origin) */
+static inline float eye_room(
+	float const *eye,
+	float least)
 {
+	return least - (fabsf(eye[0]) + fabsf(eye[1]) + fabsf(eye[2]) + least + 1.f) * (1.f / 524288.f);
+}
+
+static inline boolean eye_within(
+	float const *eye,
+	float const *place,
+	float room)
+{
+	float x = eye[0] - place[0], y = eye[1] - place[1], z = eye[2] - place[2];
+
+	return room > 0.f && x * x + y * y + z * z < room * room;
+}
+
+/* the cluster that the eye is in, or NONE (scenario_location_from_point's) */
+static short eye_cluster(
+	struct eye_place *place,
+	float const *eye)
+{
+	struct bsp3d const *bsp;
+	long node_index = 0;
+	float least = 1000.f;
+
+	if (eye_within(eye, place->eye, place->room) && place->bsp_index == global_structure_bsp_index_get())
+		return place->cluster;
+	bsp = global_bsp3d_get();
+	do
+	{
+		struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(&bsp->nodes, node_index, struct bsp3d_node);
+		real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(&bsp->planes, node->plane_designator, real_plane3d);
+		float distance = eye[0] * plane->n.i + eye[1] * plane->n.j + eye[2] * plane->n.k - plane->d;
+
+		if (fabsf(distance) < least)
+			least = fabsf(distance);
+		node_index = BSP_FLAGGED_INDEX(node->children[distance >= 0.f]);
+	}
+	while (node_index >= 0);
+	for (int k = 0; k < 3; k++)
+		place->eye[k] = eye[k];
+	place->room = eye_room(eye, least);
+	if (place->bsp_index != global_structure_bsp_index_get())
+		place->open_room = 0.f;
+	place->bsp_index = global_structure_bsp_index_get();
+	place->inside = node_index != NONE;
+	place->cluster = !place->inside ? NONE : TAG_BLOCK_GET_ELEMENT(&global_structure_bsp_get()->leaves,
+		node_index & LONG_MAX, struct structure_leaf)->cluster_index;
+	return place->cluster;
+}
+
+/* whether every leaf of the collision's tree within NEAR_REACH of the eye is open
+air (a side of a plane that the sphere only just meets may be taken for one it
+reaches: then "no" where "yes" was true, never the other way); after eye_cluster */
+static boolean eye_open(
+	struct eye_place *place,
+	float const *eye)
+{
+	struct collision_bsp const *bsp;
 	long waiting[24], node_index = 0;
 	int count = 0;
+	float least = 1000.f;
 
+	/* (no plane of the way to its leaf within reach: that leaf only) */
+	if (eye_within(eye, place->eye, place->room - NEAR_REACH))
+		return place->inside;
+	if (eye_within(eye, place->open_eye, place->open_room))
+		return place->open;
+	bsp = global_collision_bsp_get();
+	for (int k = 0; k < 3; k++)
+		place->open_eye[k] = eye[k];
+	place->open_room = 0.f;
 	for (;;)
 	{
 		while (node_index >= 0)
 		{
 			struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.nodes, node_index, struct bsp3d_node);
 			real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, node->plane_designator, real_plane3d);
-			float distance = point[0] * plane->n.i + point[1] * plane->n.j + point[2] * plane->n.k - plane->d;
+			float distance = eye[0] * plane->n.i + eye[1] * plane->n.j + eye[2] * plane->n.k - plane->d;
+			float room = fabsf(fabsf(distance) - NEAR_REACH);
 
-			if (distance < reach && distance > -reach)
+			if (room < least)
+				least = room;
+			if (distance < NEAR_REACH && distance > -NEAR_REACH)
 			{
 				if (count == (int)NUMBEROF(waiting))
 					return FALSE;
 				waiting[count++] = BSP_FLAGGED_INDEX(node->children[0]);
 			}
-			node_index = BSP_FLAGGED_INDEX(node->children[distance > -reach]);
+			node_index = BSP_FLAGGED_INDEX(node->children[distance > -NEAR_REACH]);
 		}
-		if (node_index == NONE)
-			return FALSE;
-		if (!count)
-			return TRUE;
+		if (node_index == NONE || !count)
+		{
+			place->open_room = eye_room(eye, least);
+			return place->open = node_index != NONE;
+		}
 		node_index = waiting[--count];
 	}
 }
@@ -2042,24 +2126,20 @@ void render_frame(
 			/* the clusters the eye can see (Halo's potentially visible set):
 			the game's eye's, as the objects are culled from it (a view draws
 			what it would draw from there; only the drawing moves) */
-			struct location location;
+			struct eye_place *place = &eye_places[window_index];
 			struct structure_bsp *bsp = global_structure_bsp_get();
-			real_point3d eye;
+			short cluster_index = eye_cluster(place, cull_eye);
 
-			eye.x = cull_eye[0];
-			eye.y = cull_eye[1];
-			eye.z = cull_eye[2];
-			scenario_location_from_point(&location, &eye);
-			if (bsp && location.cluster_index != NONE && bsp->cluster_data.size > 0 && !n64_debug_flag("debug_no_pvs"))
+			if (bsp && cluster_index != NONE && bsp->cluster_data.size > 0 && !n64_debug_flag("debug_no_pvs"))
 			{
-				view.visible_clusters = structure_bsp_get_cluster_pvs(bsp, location.cluster_index);
+				view.visible_clusters = structure_bsp_get_cluster_pvs(bsp, cluster_index);
 				view.cluster_count = (short)bsp->clusters.count;
 			}
 			n64_view_clusters = view.visible_clusters;
 			n64_view_cluster_count = view.cluster_count;
 			/* (the level is drawn from the drawn eye: that one's place) */
 			view.eye_open = view.visible_clusters && n64_render_level_has_sight() &&
-				open_about(global_collision_bsp_get(), view.position, NEAR_REACH);
+				eye_open(place, view.position);
 		}
 		render.local_player_index = window->local_player_index;
 		render.window_index = window_index;
