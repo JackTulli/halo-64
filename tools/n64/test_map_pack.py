@@ -105,8 +105,16 @@ class MapPacks(unittest.TestCase):
             Path(command[1]).write_bytes(dfs_image({f: (tree / f).read_bytes() for f in map_pack.files_of(tree)}))
 
         with mock.patch.object(map_pack.subprocess, "run", mkdfs), contextlib.redirect_stdout(io.StringIO()):
+            map_pack.make_packs(self.root, out, [], "mkdfs", "Games/My Halo")
+            named = (out / "fs/maps/pack.base").read_text()
             map_pack.make_packs(self.root, out, [], "mkdfs")
-        lines = [line.split(" ") for line in (out / "fs/maps/pack.base").read_text().splitlines()]
+        text = (out / "fs/maps/pack.base").read_text()
+        # (another folder is one line more, and the packs are the same)
+        self.assertEqual(named, text + "/Games/My Halo\n")
+        self.assertEqual(map_pack.read_base(named)[0], "Games/My Halo")
+        self.assertEqual(map_pack.read_base(text)[0], "HALO64")
+        self.assertEqual(map_pack.read_base(named)[1], map_pack.read_base(text)[1])
+        lines = [line.split(" ") for line in text.splitlines()]
         keys = {m: key for m, key, _ in lines}
         # (the room of its image, 1000 bytes and 24 that the converter left out: on the cartridge as in the pack)
         for m, _, room in lines:

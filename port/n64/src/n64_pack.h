@@ -11,6 +11,10 @@ memory ("bloodgulch MP17-... 2791040"). Each map's pack is
                         each 64 KB of the data
                         the data: a DragonFS image with the map's own files
 
+A player who chose another folder for them in the ROM Builder has its path in
+the same file, a line of its own with a slash before it ("/Games/HALO64"):
+that folder is looked in first, then HALO64 at the card's top.
+
 At boot the packs' headers are read, so that the menu knows which maps can
 be played. At a game's start its map's pack is copied into the cart's free
 memory, behind the ROM, in large pieces, and its files are "rom:/..." files
@@ -40,6 +44,9 @@ with HALO_N64_MAP_PACKS alone; the other cartridges have nothing of it.
 #define N64_PACK_BLOCK 65536
 #define N64_PACK_BLOCKS 960
 #define N64_PACK_CRCS 512
+/* the packs' folder on the card, and the longest path of another */
+#define N64_PACK_FOLDER "HALO64"
+#define N64_PACK_FOLDER_LENGTH 100
 
 /* 512 bytes, big-endian */
 struct n64_pack_header
@@ -92,6 +99,8 @@ struct n64_packs
 	} map[N64_PACK_LIMIT];
 	/* a line for the title page; why the last load failed */
 	char status[48], error[56];
+	/* where the packs belong on the card, without a slash before it */
+	char folder[N64_PACK_FOLDER_LENGTH + 1];
 	/* memory lent to the check for a load */
 	uint8_t *lent;
 };

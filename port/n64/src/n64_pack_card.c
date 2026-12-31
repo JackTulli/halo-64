@@ -157,23 +157,6 @@ static void card_close(void)
 	io_write(SC_KEY_REG, SC_KEY_LOCK);
 }
 
-/* a map's pack opened, its first bytes read (whole sectors, to aligned to
-16) */
-static FRESULT card_front(FIL *file, int map, void *to, uint32_t bytes)
-{
-	char path[48];
-	UINT got;
-	FRESULT result;
-
-	snprintf(path, sizeof(path), "HALO64/%s.h64", n64_menu_map_folder(map));
-	result = f_open(file, path, FA_READ);
-	if (!result)
-		result = f_read(file, to, bytes, &got);
-	if (!result && got != bytes)
-		memset(to, 0, bytes);
-	return result;
-}
-
 /* where a file's parts are on the card */
 static const char *card_parts(FIL *file)
 {
@@ -300,12 +283,44 @@ static int header_state(const struct n64_pack_header *header, int map, uint64_t 
 	return room > room_end || header->blocks * N64_PACK_BLOCK > room_end - room ? N64_PACK_LARGE : N64_PACK_FOUND;
 }
 
-static void note(int map, const struct n64_pack_header *header, uint64_t file_bytes)
+/* a map's pack opened, its first bytes read (whole sectors, to aligned to
+16): the one in the packs' folder, or, when that is not there or not good, one
+in HALO64 that is. What it is: *state */
+static FRESULT card_front(FIL *file, int map, void *to, uint32_t bytes, int *state)
+{
+	const char *const folders[2] = { packs->folder, N64_PACK_FOLDER };
+
+	*state = N64_PACK_MISSING;
+	for (int i = 0; i < (strcmp(folders[0], folders[1]) ? 2 : 1) && *state != N64_PACK_FOUND; i++)
+	{
+		char path[N64_PACK_FOLDER_LENGTH + 40];
+		UINT got;
+		FRESULT result;
+		int found;
+
+		snprintf(path, sizeof(path), "%s/%s.h64", folders[i], n64_menu_map_folder(map));
+		result = f_open(file, path, FA_READ);
+		if (result == FR_NO_FILE || result == FR_NO_PATH)
+			continue;
+		if (!result)
+			result = f_read(file, to, bytes, &got);
+		if (result)
+			return result;
+		if (got != bytes)
+			memset(to, 0, bytes);
+		found = header_state(to, map, f_size(file));
+		if (*state == N64_PACK_MISSING || found == N64_PACK_FOUND)
+			*state = found;
+	}
+	return FR_OK;
+}
+
+static void note(int map, const struct n64_pack_header *header, int state)
 {
 	struct n64_pack *pack = &packs->map[map];
 
-	pack->state = header_state(header, map, file_bytes);
-	if (pack->state != N64_PACK_FOUND)
+	pack->state = state;
+	if (state != N64_PACK_FOUND)
 		return;
 	pack->image_bytes = header->image_bytes;
 	/* (19 MB a second from the card on CART_SC, 4.3 for the sums) */
@@ -319,6 +334,7 @@ static void start(struct n64_packs *program)
 	size_t rom_bytes = 0;
 	uint32_t rom = rompak_search_ext(".dfs", &rom_bytes);
 	FILE *file = fopen("rom:/maps/pack.base", "rb");
+	const char *folder;
 
 	packs = program;
 	crc_start();
@@ -327,6 +343,11 @@ static void start(struct n64_packs *program)
 		base[fread(base, 1, sizeof(base) - 1, file)] = 0;
 		fclose(file);
 	}
+	/* (the one line that begins with a slash) */
+	folder = strstr(base, "\n/");
+	strcpy(packs->folder, N64_PACK_FOLDER);
+	if (folder)
+		snprintf(packs->folder, sizeof(packs->folder), "%.*s", (int)strcspn(folder + 2, "\r\n"), folder + 2);
 	/* (the files are the last thing in the ROM: the room is behind them) */
 	room = (rom + rom_bytes + 0xFFFF) & ~0xFFFFu;
 	room_end = ROOM_LIMIT;
@@ -374,7 +395,7 @@ static void find(struct n64_packs *program)
 				for (int i = 0; i < count; i++)
 					if (packs->map[i].state && !strncmp(header.folder, n64_menu_map_folder(i), sizeof(header.folder)))
 					{
-						note(i, &header, header.file_bytes);
+						note(i, &header, header_state(&header, i, header.file_bytes));
 						packs->map[i].rom = rom;
 						found += packs->map[i].state == N64_PACK_FOUND;
 					}
@@ -388,21 +409,16 @@ static void find(struct n64_packs *program)
 	wrong = card_open();
 	for (int i = 0; i < count && !wrong; i++)
 	{
+		int state;
+
 		if (!packs->map[i].state)
 			continue;
-		switch (card_front(&pack, i, &header, sizeof(header)))
-		{
-		case FR_OK:
-			note(i, &header, f_size(&pack));
-			found += packs->map[i].state == N64_PACK_FOUND;
-			break;
-		case FR_NO_FILE:
-		case FR_NO_PATH:
-			break;
-		default:
+		if (card_front(&pack, i, &header, sizeof(header), &state))
 			/* (once is enough: each try can take seconds) */
 			wrong = "THE SD CARD CANNOT BE READ";
-		}
+		else
+			note(i, &header, state);
+		found += packs->map[i].state == N64_PACK_FOUND;
 		debugf("n64: pack %s: %d\n", n64_menu_map_folder(i), packs->map[i].state);
 	}
 	card_close();
@@ -418,7 +434,8 @@ static void find(struct n64_packs *program)
 
 static const char *load_checked(int map, uint8_t *memory, void (*progress)(float))
 {
-	static const char *const states[] = { [N64_PACK_OTHER] = "THE MAP'S FILE IS FOR ANOTHER VERSION OF HALO 64",
+	static const char *const states[] = { [N64_PACK_MISSING] = "THE MAP'S FILE IS NOT ON THE SD CARD ANY MORE",
+		[N64_PACK_OTHER] = "THE MAP'S FILE IS FOR ANOTHER VERSION OF HALO 64",
 		[N64_PACK_BAD] = "THE MAP'S FILE IS DAMAGED: COPY IT AGAIN", [N64_PACK_LARGE] = "NO ROOM FOR THE MAP IN THIS CART" };
 	static FIL file;
 	struct n64_pack *pack = &packs->map[map];
@@ -437,24 +454,16 @@ static const char *load_checked(int map, uint8_t *memory, void (*progress)(float
 		data_cache_hit_writeback_invalidate(front, FRONT_BYTES);
 		dma_read(front, rom, FRONT_BYTES);
 		data = rom + N64_PACK_FRONT;
+		state = header_state(header, map, header->file_bytes);
 	}
 	else
 	{
 		if ((wrong = card_open()))
 			return wrong;
 		feed();
-		switch (card_front(&file, map, front, FRONT_BYTES))
-		{
-		case FR_OK:
-			break;
-		case FR_NO_FILE:
-		case FR_NO_PATH:
-			return "THE MAP'S FILE IS NOT ON THE SD CARD ANY MORE";
-		default:
+		if (card_front(&file, map, front, FRONT_BYTES, &state))
 			return "THE SD CARD CANNOT BE READ";
-		}
 	}
-	state = header_state(header, map, rom ? header->file_bytes : f_size(&file));
 	if (state != N64_PACK_FOUND)
 		return states[state];
 	if (crc_of(crcs, header->blocks * 4) != header->crcs_crc)

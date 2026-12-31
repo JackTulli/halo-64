@@ -162,8 +162,8 @@ static int map_count, xbox_map_count;
 static int cartridge_maps(void)
 {
 #ifdef HALO_N64_MAP_PACKS
-	/* (the cartridge's name, and a line for each map that has a pack:
-	tools/n64/map_pack.py) */
+	/* (a line for each map that has a pack, and one with a slash for their
+	folder when it is not HALO64: tools/n64/map_pack.py) */
 	char packs[1024];
 	FILE *base;
 #endif
@@ -2897,15 +2897,19 @@ static void draw_missing(int map, int x0, int y0, int x1)
 	static const char *const reasons[] = { [N64_PACK_MISSING] = "NOT ON THE SD CARD",
 		[N64_PACK_OTHER] = "FOR ANOTHER VERSION", [N64_PACK_BAD] = "DAMAGED: COPY IT AGAIN",
 		[N64_PACK_LARGE] = "TOO LARGE FOR THIS CART" };
-	char file[48];
+	char file[N64_PACK_FOLDER_LENGTH + 40];
+	const char *shown = file, *slash;
 
-	snprintf(file, sizeof(file), "HALO64/%s.H64", maps[map].folder);
+	snprintf(file, sizeof(file), "%s/%s.H64", n64_packs->folder, maps[map].folder);
 	for (char *c = file; *c; c++)
 		*c -= *c >= 'a' && *c <= 'z' ? 32 : 0;
+	/* (too long: its last folders, or its name alone) */
+	while (n64_text_width(menu.small, shown) > x1 - x0 - 16 && (slash = strchr(shown, '/')))
+		shown = slash + 1;
 	panel(x0, y0, x1, y0 + 62, 0xE0000818);
 	text_centered_fit(menu.small, (x0 + x1) / 2, y0 + 26, TEXT_BRIGHT,
 		n64_packs->card ? reasons[n64_pack_state(map)] : n64_packs->status, x1 - x0 - 16);
-	text_centered_fit(menu.small, (x0 + x1) / 2, y0 + 48, TEXT_COLOR, file, x1 - x0 - 16);
+	text_centered_fit(menu.small, (x0 + x1) / 2, y0 + 48, TEXT_COLOR, shown, x1 - x0 - 16);
 }
 #endif
 

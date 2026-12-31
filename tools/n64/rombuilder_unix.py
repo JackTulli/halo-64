@@ -18,7 +18,11 @@ all with TOOL_FLAGS -- and runs tools/n64/rombuilder.py with that payload
         [--sd-maps [--pc-source <Halo PC's maps folder or .iso>]]
         [--custom-edition <CE map or .zip>...]
         [--ce-tools <folder>] [--jobs N] [--font <Halo.ttf>] [--tools <folder>]
+        [--sd-card <the card's top folder> [--sd-rom-folder <on the card>]
+        [--sd-maps-folder <on the card>] [--sd-only]]
 
+--sd-card copies the ROMs to an SD card too (tools/n64/sd_card.py), --sd-only
+only there (without -o).
 --release also takes the zip's folder, unpacked. The release must be of
 the version checked out here (tools/n64/version.py): the version its
 version.txt names or, in a release without one, the version KNOWN_RELEASES
@@ -50,7 +54,8 @@ import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
 
-from .rombuilder import CARTRIDGES, BuildError
+from . import sd_card
+from .rombuilder import CARTRIDGES, BuildError, default_work_folder
 from .version import VERSION
 
 REPO = Path(__file__).resolve().parent.parent.parent
@@ -516,6 +521,11 @@ def rombuilder_command(args, work):
         command += ["--jobs", str(args.jobs)]
     if args.font:
         command += ["--font", str(args.font.resolve())]
+    if args.sd_card:
+        # (this command copies, after it)
+        command.append("--copied-later")
+    if args.sd_maps_folder != sd_card.FOLDER:
+        command += ["--sd-maps-folder", args.sd_maps_folder]
     return command
 
 
@@ -565,6 +575,19 @@ def build(args):
     if args.tools and args.tools.exists() and not args.tools.is_dir():
         raise BuildError(f"--tools {args.tools} is a file: name a folder")
     jobs = compile_jobs()
+    card = sd_card.InTerminal(args, cartridges)
+    logs = default_work_folder() if args.sd_only else args.output
+    args.output, args.sd_maps_folder = card.output, card.maps_folder
+    with card.kept_or_gone():
+        code = run_build(args, cartridges, ce_tools_built, jobs, logs)
+        card.built = code == 0
+    if code == 0:
+        card.copy()
+    return code
+
+
+def run_build(args, cartridges, ce_tools_built, jobs, logs):
+    """the tools built and the ROM builder run in a work folder of its own"""
     work = Path(tempfile.mkdtemp(prefix="halo64-rombuilder-"))
     failed = False
     try:
@@ -590,7 +613,7 @@ def build(args):
         raise
     finally:
         with signals_ignored():
-            kept = keep_logs(work, args.output.resolve()) if failed else None
+            kept = keep_logs(work, logs.resolve()) if failed else None
             if kept:
                 print(f"the logs of this build: {kept}", file=sys.stderr)
             remove_work(work)
@@ -602,7 +625,7 @@ def main():
                         help="the release's Halo64RomBuilder.zip, or its folder unpacked (the version checked out "
                         "here)")
     parser.add_argument("source", type=Path, help="Halo's Xbox disc image, or its maps folder")
-    parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument("-o", "--output", type=Path, help="the folder for the ROMs (needed without --sd-only)")
     parser.add_argument("--multiplayer", action="store_true")
     parser.add_argument("--campaign", action="store_true")
     parser.add_argument("--pc-expansion", action="store_true",
@@ -622,7 +645,10 @@ def main():
     parser.add_argument("--font", type=Path)
     parser.add_argument("--tools", type=Path,
                         help="keep the tools built here in this folder (in folders of their own), for the next run")
+    sd_card.add_options(parser)
     args = parser.parse_args()
+    sd_card.check_options(parser, args, chosen_cartridges(args.multiplayer, args.campaign, bool(args.custom_edition),
+                                                          args.pc_expansion, args.sd_maps))
 
     def stop(number, _frame):
         raise Stopped(number)

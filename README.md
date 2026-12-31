@@ -136,6 +136,21 @@ stops if the ROM would pass 64 MB.
 **One ROM with every map.** Tick **Maps on the SD card**: "Maps on the SD
 card" below.
 
+**Straight to your SD card.** Step 3 of the window saves the ROMs **On this
+computer**, **On an SD card**, or both. For the card, choose it in the list
+(or its top folder, if the list does not show it) and, if you like, the
+folders on it for the ROMs (`ROMs/Ports`, say) and for the maps' files. The
+builder copies each file under another name, reads it back from the card and
+compares it, and only then gives it its name: until then the earlier ROM and
+its maps stay as they are. If the copy fails, the finished ROMs are kept
+until you copy or save them. Before the build it lists the old, damaged and
+unfinished map files on the card and asks before it deletes one. It never
+touches a file that is not Halo 64's, and it never replaces or deletes a map
+file that another ROM on the card needs: the new files then get a second maps
+folder (`HALO64-2`), where the new ROM looks, while the older ROM keeps
+`HALO64`, so leave both on the card. **Check card...** does the same without
+a build. When it is done, eject the card before you take it out.
+
 How it is made: `tools/n64/rombuilder.py` runs the same conversions as the
 ninja build below with each cartridge's prebuilt program (the build's
 `halo.elf.stripped` and `halo.elf.sym`), `tools/n64/xiso.py` reads the disc
@@ -198,9 +213,17 @@ two for invader-lite (`JOBS=1` in front of the command builds with one).
 `--tools <folder>` keeps the tools in two folders of their own inside it,
 for the next run. Everything else goes in a folder in `TMPDIR` (about
 2 GB), removed at the end, and on Ctrl-C; a failed build leaves its logs in
-the output folder. Where `/tmp` is in memory (tmpfs), that folder takes
-memory too: `TMPDIR=~/halo-64-tmp` in front of the command (an existing
+the output folder (with `--sd-only`, in the builder's work folder,
+`~/.cache/halo64-rombuilder`). Where `/tmp` is in memory (tmpfs), that folder
+takes memory too: `TMPDIR=~/halo-64-tmp` in front of the command (an existing
 folder) puts it on disk.
+
+`--sd-card <the card's top folder>` copies the ROMs to an SD card too, as the
+window does ("Straight to your SD card" above); `--sd-only` saves them there
+alone, without `-o`. `--sd-rom-folder` and `--sd-maps-folder` choose other
+folders on the card. `python3 -m tools.n64.sd_card <folder with the ROMs>
+<the card's top folder>` copies finished ROMs, or puts damaged map files
+right, without a build.
 
 Memory: Multiplayer and Campaign were built in 4 GB with `--jobs 2`, and a
 Custom Edition cartridge with `--jobs 1`. With the default (up to three
@@ -333,9 +356,15 @@ made as before.
 1. In the ROM Builder, tick **Maps on the SD card**. For Halo PC's maps,
    choose their folder too, as for "The PC maps cartridge" above. On macOS
    and Linux, add `--sd-maps` (and `--pc-source <MAPS folder>`).
-2. Copy `halo-sd.z64` and the folder `HALO64` to the SD card **together**.
-   `HALO64` goes to the top of the card, not into another folder. The card is
-   FAT32 or exFAT.
+2. Tick **On an SD card** too and choose your card (on macOS and Linux:
+   `--sd-card`). The builder puts everything in its place.
+   To do it yourself, copy `halo-sd.z64` and the folder `HALO64` to the SD
+   card **together**. `HALO64` goes to the top of the card, not into another
+   folder. The card is FAT32 or exFAT.
+
+The maps can be in another folder of the card: choose it in **Maps in** before
+the build (`--sd-maps-folder`), and the ROM looks there first, then in
+`HALO64`. Use plain letters and numbers, 100 at most with the folders above it.
 
 After each new build, copy both again. A map's file goes with the ROM it was
 made with, and the game does not start one that belongs to another. It checks
@@ -346,7 +375,7 @@ in the list with the reason:
 | The menu says | What to do |
 |---|---|
 | `NOT ON THE SD CARD` | copy the file named there, from the same build |
-| `FOR ANOTHER VERSION` | copy the folder `HALO64` of the same build as the ROM |
+| `FOR ANOTHER VERSION` | copy the maps' folder of the same build as the ROM |
 | `DAMAGED: COPY IT AGAIN` | copy the file again |
 | `TOO LARGE FOR THIS CART` | this flash cart has too little memory for the map |
 | `NO SD CARD`, `THE SD CARD CANNOT BE READ` | switch off, put the card in again |

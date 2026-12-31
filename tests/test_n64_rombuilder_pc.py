@@ -212,7 +212,14 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(Path(mkdfs[-1]).parts[-2:], ("sd", "fs"))
         self.assertIn("HALO 64 SD", next(command for module, command in b.calls if module == "tool" and "--title" in command))
         self.assertTrue(any("HALO64" in note and "SummerCart64" in note for note in b.notes))
-        # with Halo PC's data: 19; in the same folder, then without: the six go, and nothing that is not ours
+        self.assertNotIn("--folder", next(a for m, a in b.calls if m == "map_pack"))
+        # another folder on the card: the ROM is told, and the player where nobody copies
+        for to_card in (False, True):
+            b = self.builder(["sd_maps"], maps_folder="Games/HALO64", to_card=to_card)
+            b.run()
+            self.assertEqual(next(a for m, a in b.calls if m == "map_pack")[-2:], ["--folder", "Games/HALO64"])
+            self.assertEqual([("HALO64 is the card's folder Games/HALO64" in note) for note in b.notes], [True] * (not to_card))
+        # with Halo PC's data: 19; in the same folder, then without: nothing is deleted, and the ROM's strangers are named
         b = self.builder(["sd_maps"], pc_source=self.pc, ce_tools=self.tools)
         b.run()
         self.assertEqual({p.stem for p in folder.iterdir()}, {*BASE, *PC_MAPS})
@@ -220,9 +227,20 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual([modules.count(m) for m in ("pc_prepare", "pc_thumbnails", "fx_pool", "map_pack")], [1, 1, 1, 1])
         self.assertTrue(all("--pc-expansion" in a for m, a in b.calls if m in ("convert", "decal_bank")))
         self.assertEqual(Path(next(a for m, a in b.calls if m == "map_pack")[0]).name, "packed-filesystem-19")
-        (folder / "another.h64").write_bytes(b"a player's")
-        self.builder(["sd_maps"]).run()
-        self.assertEqual({p.stem for p in folder.iterdir()}, {*BASE, "another"})
+        self.assertFalse(any("also holds" in note for note in b.notes))
+        for foreign, named in (("another", PC_MAPS), (PC_MAPS[0], PC_MAPS[1:]), (PC_MAPS[1], PC_MAPS[2:3])):
+            (folder / f"{foreign}.h64").write_bytes(b"a player's")
+            if len(named) == 1:
+                for name in PC_MAPS[3:]:
+                    (folder / f"{name}.h64").unlink()
+            before = {p.name: p.read_bytes() for p in folder.iterdir()}
+            b = self.builder(["sd_maps"])
+            b.run()
+            self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
+            many = len(named) > 1
+            self.assertEqual([note for note in b.notes if "also holds" in note],
+                             [f"HALO64 also holds {len(named)} map{'s' * many} that this ROM does not use: {', '.join(sorted(named))}. "
+                              f"Another Halo 64 ROM may use {'them' if many else 'it'}"])
 
     def test_maps_on_the_sd_card_change_no_other_cartridge(self):
         def calls(selections):
@@ -292,8 +310,8 @@ class BuilderTests(unittest.TestCase):
                     and "receipts" not in p.parts}
         before = there()
         replace = rb.os.replace
-        # (fewer maps than before: the six that go are held in turn, too)
-        for held in [f"HALO64/{m}.h64" for m in (*PC_MAPS, *BASE)] + ["halo-sd.z64"]:
+        # (fewer maps than before: the six that this ROM has not are not touched)
+        for held in [f"HALO64/{m}.h64" for m in BASE] + ["halo-sd.z64"]:
             for moment in ("aside", "in its place"):
                 def busy(source, target):
                     if Path(source if moment == "aside" else target) == out / held and not busy.done:
@@ -302,8 +320,6 @@ class BuilderTests(unittest.TestCase):
                     replace(source, target)
                 busy.done = False
                 with patch.object(rb.os, "replace", side_effect=busy):
-                    if moment != "aside" and Path(held).stem in PC_MAPS:
-                        continue
                     with self.assertRaisesRegex(rb.BuildError, f"{Path(held).name} cannot be replaced .*are as they were"):
                         build().run()
                 self.assertTrue(busy.done)
@@ -321,14 +337,17 @@ class BuilderTests(unittest.TestCase):
         for name in ("halo-sd.z64", f"HALO64/{BASE[1]}.h64"):
             path = out / name
             (kept,) = [f for f in path.parent.glob(f"{path.stem}-*.tmp") if f.name != f"{BASE[0]}-.tmp"]
-            self.assertIn(f"the earlier {path.name} is {kept} now", str(said.exception))
+            self.assertIn(f"the earlier {path.name} is {kept}", str(said.exception))
+            # (the one that already had its name is of this build now, the ROM never was there)
+            self.assertEqual(f"{path} is of this build" in str(said.exception), name != "halo-sd.z64")
             self.assertEqual(kept.read_bytes(), before[name])
             replace(kept, path)
         self.assertEqual(there(), before)
         build().run()
         now = there()
-        self.assertEqual({k for k in now if now[k] == before.get(k)}, {f"HALO64/{BASE[0]}.h64.new", f"HALO64/{BASE[0]}-.tmp"})
-        self.assertEqual({Path(k).stem for k in now if k.endswith(".h64")}, set(BASE))
+        self.assertEqual({k for k in now if now[k] == before.get(k)}, {f"HALO64/{BASE[0]}.h64.new", f"HALO64/{BASE[0]}-.tmp",
+                                                                          *(f"HALO64/{m}.h64" for m in PC_MAPS)})
+        self.assertEqual(set(now), set(before))
 
     def test_combined_selection_keeps_main_and_campaign_pc_free(self):
         builder = self.builder(["multiplayer", "campaign", "pc_expansion"], pc_source=self.pc, ce_tools=self.tools)
