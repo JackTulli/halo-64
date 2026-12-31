@@ -72,7 +72,10 @@ void rdpq_tex_upload_sub(int tile, const surface_t *s, const void *parms, int s0
 	printf("load %d %d %d %d %d\n", number_loaded, s0, t0, s1, t1);
 }
 void rdpq_tex_upload(int tile, const surface_t *s, const void *parms) {}
-void rdpq_tex_blit(const surface_t *s, float x, float y, const rdpq_blitparms_t *p) {}
+void rdpq_tex_blit(const surface_t *s, float x, float y, const rdpq_blitparms_t *p)
+{
+	printf("blit %g %d %g\n", y, p->height, p->scale_y);
+}
 void rdpq_texture_rectangle_scaled(int tile, float x0, float y0, float x1, float y1, float s0, float t0, float s1, float t1)
 {
 	printf("draw %g %g %g %g %g %g %g %g\n", x0, y0, x1, y1, s0, t0, s1, t1);
@@ -101,7 +104,7 @@ static void unit_interface(int player)
 "lines <pixels down for a unit>", "at <the anchor's x> <y>",
 "part <image> <its place in its tag> <digit's place> <digit>", "color <argb>",
 "window <a view's left, top, right, bottom>", "early <image>" (asked for early, then as a nav point's distance is),
-"quad <image> <its left, top, right, bottom in pixels> <the same in the half-size set's texels>" */
+"quad <image> <its left, top, right, bottom in pixels> <the same in the half-size set's texels>", "meter" as quad */
 int main(void)
 {
 	char what[16], name[32];
@@ -145,13 +148,14 @@ int main(void)
 		}
 		else if (!strcmp(what, "color"))
 			scanf("%lx", &color), printf("deep %08lx\n", deep_color(color));
-		else if (!strcmp(what, "quad"))
+		else if (!strcmp(what, "quad") || !strcmp(what, "meter"))
 		{
 			struct n64_hud_quad in = {0};
 			float x[2], y[2], s[2], t[2];
 
 			scanf("%d %f %f %f %f %f %f %f %f", &image, x, y, x + 1, y + 1, s, t, s + 1, t + 1);
-			in.sprite = image, in.color = color;
+			in.sprite = image, in.color = color, in.meter = *what == 'm';
+			in.minimum_color = in.maximum_color = in.tint_color = in.background_color = 0xFF2896FF;
 			for (int i = 0; i < 4; i++)
 				in.x[i] = x[i == 1 || i == 2], in.s[i] = s[i == 1 || i == 2], in.y[i] = y[i > 1], in.t[i] = t[i > 1];
 			n64_hud_quad(&in);

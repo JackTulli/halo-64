@@ -3663,6 +3663,12 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 		t0 = it0, t1 = it1;
 		whole = 1;
 	}
+	/* (a meter at 3D RESOLUTION's 512, 520 or 480 across, where a texel is no
+	whole number of pixels: as many rows as whole_texels takes -- the next one
+	in its sheet is another meter's) */
+	else if (quad->meter && upright && !averaged &&
+		n64_render_layout_scale_x() * 2 != floor_int(n64_render_layout_scale_x() * 2))
+		it1 = MIN(it1, it0 + MAX(1, floor_int(t1 - max_f(t0, 0) + 0.02f)));
 	if (quad->meter)
 	{
 		unsigned long meter_start = TICKS_READ();
