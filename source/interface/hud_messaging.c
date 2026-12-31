@@ -514,14 +514,6 @@ long time_code_stop_time = NONE;
 static long split_screen_hud_message_offset = 17;
 
 #ifdef HALO_N64
-/* HUD STYLE 64 (port/n64/game/n64_hud64_game.c): the view's values handed
-over, the design drawing them */
-extern void n64_hud64_game_collect(int what, real alpha);
-extern int n64_hud64_game_collect_string(wchar_t const *string);
-extern int n64_hud64_game_collect_button(int action);
-#endif
-
-#ifdef HALO_N64
 /* the N64's buttons, sticks and state lines (port/n64/game/n64_hud_game.c) */
 extern short n64_hud_game_message_button(rectangle2d const *bounds, rectangle2d *cursor, short icon,
 	wchar_t const **words);
@@ -540,8 +532,6 @@ static void render_state_text(
 	rectangle2d text_bounds;
 
 #ifdef HALO_N64
-	if (n64_hud64_game_collect_string(text))
-		return;
 	if (custom && game_engine_running())
 	{
 		n64_hud_game_state_text(bounds, text);
@@ -1459,14 +1449,12 @@ void hud_messaging_update(
 			(datum->state_message.state_message || datum->state_message.message_buffer[0]);
 
 #ifdef HALO_N64
-		/* (HUD STYLE ORIGINAL's pickup prompt is a state message:
+		/* (the pickup prompt is a state message:
 		port/n64/game/n64_hud_game.c) */
 		n64_prompt = n64_hud_game_message_prompt(screen_point.x, line_top,
 			real_argb_color_to_pixel32(&hud_msg_def->state_color), objective_active || help_active || state_active);
 		if (n64_prompt)
 			n64_wrapped = n64_hud_text_pen_wrapped();
-		/* (HUD STYLE 64: the state message's words and buttons taken) */
-		n64_hud64_game_collect(2, 1.0f); /* the state message */
 #endif
 		if (objective_active || help_active || state_active)
 		{
@@ -1644,11 +1632,6 @@ void hud_messaging_update(
 						{
 							short icon_index = NONE;
 
-#ifdef HALO_N64
-							if (n64_hud64_game_collect_button(element->data >= _icon_custom_1 ? 0 :
-								element->data == _icon_action ? 1 : 2))
-								break;
-#endif
 							if (element->data > _icon_right_stick)
 							{
 								if (element->data <= _icon_look)
@@ -1861,10 +1844,6 @@ void hud_messaging_update(
 			line_top = line_cursor.y1;
 		}
 #ifdef HALO_N64
-		n64_hud64_game_collect(0, 0.0f);
-#endif
-
-#ifdef HALO_N64
 		if (!objective_active && !help_active &&
 			(datum->state_message.valid || datum->leave_first_line_blank || n64_prompt))
 #else
@@ -1946,8 +1925,6 @@ void hud_messaging_update(
 				0,
 				&text_color);
 #ifdef HALO_N64
-			/* (HUD STYLE 64: the line taken, with its fade) */
-			n64_hud64_game_collect(1, text_color.alpha); /* a message line */
 			n64_hud_game_message_line(TRUE);
 #endif
 
@@ -2002,7 +1979,6 @@ void hud_messaging_update(
 					message->text);
 			}
 #ifdef HALO_N64
-			n64_hud64_game_collect(0, 0.0f);
 			/* (the messages under it lower by the lines it was broken into) */
 			line_top += n64_hud_game_message_line(FALSE);
 #endif

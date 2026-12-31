@@ -2,7 +2,7 @@
 game data: each reticle's cell begins on a whole texel in every set of sprites,
 the view's quad draws it whole pixel for whole pixel, its middle the pixel the
 zoomed views draw theirs around, in split screen from the image's sprite for
-there; the drawings are the zoomed views' own, HUD STYLE 64's; a map's reticles
+there; the drawings are the zoomed views' own; a map's reticles
 are known by the pictures and the rectangles of its sheet (made up here), a map
 author's own are left alone."""
 import importlib.util
@@ -24,7 +24,7 @@ from tools.n64.hud_reticle_art import ART
 ROOT = Path(__file__).resolve().parents[1]
 ROWS = {name: rows for name, rows in hud_reticles.SHEETS.items() if not name.endswith("pc_expansion")}
 # a set of sprites: full width, WIDESCREEN; its pixels a native texel, across
-SETS = {(full, squeezed): (2 if full else 1) * (0.375 if squeezed else 0.5) for _, full, squeezed, _ in hud.SETS}
+SETS = {(full, squeezed): (2 if full else 1) * (0.375 if squeezed else 0.5) for _, full, squeezed in hud.SETS}
 # a player's view in the layout of 640x480
 VIEWS = {1: ((0, 0, 640, 480),), 2: ((0, 0, 640, 240), (0, 240, 640, 480)),
          4: ((0, 0, 320, 240), (320, 0, 640, 240), (0, 240, 320, 480), (320, 240, 640, 480))}
@@ -318,20 +318,19 @@ class FindTest(unittest.TestCase):
         source.paste((255, 255, 255, 255), (40, 4, 44, 14))
         row = hud_reticles.SHEETS[hud_reticles.SCOPE][0]
         exporter.art = {4: ("reticles", (row[2:5],), ((0, 0, 24, 11),)), 5: ("shape", ())}
-        redrawn = set()
-        for _, full, squeezed, again in hud.SETS:
+        redrawn = False
+        for _, full, squeezed in hud.SETS:
             across = SETS[full, squeezed]
-            made = exporter.draw(4, source, False, full, squeezed, again)
+            made = exporter.draw(4, source, False, full, squeezed)
             self.assertEqual(made.size, (round(64 * across), 32))
             self.assertGreater(made.getpixel((round(10 * across), 2))[3], 128)
             left, top, right, bottom = row[2]
             box = made.crop((round(left * across), top // 2, round(right * across), bottom // 2)).getchannel("A")
             self.assertEqual(box.histogram()[255], len(drawn("sniper_rifle", 0.5)) * (2 if full else 1))
-            # (HUD STYLE 64's set: the reticles' cells, as the map's rectangles say; another image averaged)
             averaged = exporter.prepare(source, False, full, squeezed=squeezed)
-            if exporter.draw(5, source, False, full, squeezed, again).tobytes() != averaged.tobytes():
-                redrawn.add(again)
-        self.assertEqual(redrawn, {True})
+            redrawn |= exporter.draw(5, source, False, full, squeezed).tobytes() != averaged.tobytes()
+        # (another image of the map's: drawn again whole)
+        self.assertTrue(redrawn)
 
 
 class SplitTest(unittest.TestCase):
@@ -358,11 +357,10 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(exporter.count, 13)
         self.assertEqual([(name, image.size, fmt) for name, image, fmt in made], [
             (f"{number}{name}.png", (round(side * (2 if full else 1) * (0.75 if squeezed else 1)), side), "IA8")
-            for number, side in ((11, 32), (12, 16)) for name, full, squeezed, _ in hud.SETS])
+            for number, side in ((11, 32), (12, 16)) for name, full, squeezed in hud.SETS])
         self.assertEqual([name for name, *_ in lists], [f"a{name}.list" for name, *_ in hud.SETS])
-        for (_, lines), (name, _, _, again) in zip(lists, hud.SETS):
-            # (HUD STYLE 64's too, whose other images are all averaged, "+")
-            marks = ["" if k in (3, 5) or again and k == 7 else "+" for k in range(11)]
+        for (_, lines), (name, *_) in zip(lists, hud.SETS):
+            marks = ["" if k in (3, 5, 7) else "+" for k in range(11)]
             self.assertEqual(lines, ["#0", *("-" * 16 + mark for mark in marks), f"{'11' + name:>16}/3", f"{'12' + name:>16}/5", ""])
         # (the pistol's, the assault rifle's and the X; the driver's mark is not halved)
         ink = made[0][1].getchannel("A").histogram()[255]

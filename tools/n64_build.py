@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
 from pathlib import Path
 
@@ -248,13 +249,12 @@ def main(argv=None):
                     "$bin/mips64-elf-strip -s $in.stripped && "
                     "$bin/n64elfcompress -o $outdir -c $rom_elf_compression $in.stripped"),
            description="N64 PROGRAM $in")
-    # a module (HUD STYLE 64's: port/n64/game/n64_hud64_stub.c loads it; the
-    # projectiles': port/n64/src/n64_particles.c; both with
+    # a module (the projectiles': port/n64/src/n64_particles.c loads it, with
     # port/n64/src/n64_module.c): linked on its own, keeping only what its
-    # one export reaches (n64_hud64_module.h, n64_projectiles_module.h), its
-    # imports kept in the program (one externs linker script for all), the
-    # program's symbols for them in the ROM (.msym); stored as it is (-c 0:
-    # n64_module.c reads it so)
+    # one export reaches (n64_projectiles_module.h), its imports kept in the
+    # program (one externs linker script for all), the program's symbols for
+    # them in the ROM (.msym); stored as it is (-c 0: n64_module.c reads it
+    # so)
     n.rule("dso_link",
            command=("cd $root && $bin/mips64-elf-ld --emit-relocs --unresolved-symbols=ignore-all --nmagic "
                     "--gc-sections -u $export -T$libdir/dso.ld -Map=$out.map -o $out $in"),
@@ -295,10 +295,8 @@ def main(argv=None):
     # -O wins over the unit's own)
     source_flags = port.get("source_flags", {})
 
-    # the modules' units, by module: HUD STYLE 64's, rom:/hud64.dso (the
-    # program keeps a stub, port/n64/game/n64_hud64_stub.c), and the
-    # projectiles' tracers, trails and glows, rom:/projectiles.dso (the
-    # program keeps the setting, the hook and the dots,
+    # the modules' units, by module: the projectiles' tracers, trails and
+    # glows, rom:/projectiles.dso (the program keeps the setting, the hook and the dots,
     # port/n64/src/n64_particles.c), and the bots', rom:/bots.dso, and
     # rom:/bots_objectives.dso for games with objectives (one source; the
     # program keeps a stub, port/n64/game/n64_bots_stub.c; the campaign and
@@ -315,15 +313,14 @@ def main(argv=None):
     # port/n64/src/n64_weapon_details_stub.c); no link-time optimisation, no small data
     # (-G0: a module reaches the program's data by address). Each module is
     # linked on its own with its one export
-    module_sources = {"port/n64/src/n64_hud64.c": "hud64", "port/n64/game/n64_hud64_game.c": "hud64",
-                      "port/n64/src/n64_projectiles.c": "projectiles", "port/n64/game/n64_projectiles_game.c": "projectiles",
+    module_sources = {"port/n64/src/n64_projectiles.c": "projectiles", "port/n64/game/n64_projectiles_game.c": "projectiles",
                       "port/n64/src/n64_projectiles_full.c": "projectiles_full", "port/n64/game/n64_bots.c": "bots",
                       "port/n64/game/n64_bots_objectives.c": "bots_objectives",
                        "port/n64/game/n64_screen_cheat.c": "screencheat", "port/n64/src/n64_screen_cheat_draw.c": "screencheat",
                        "port/n64/src/n64_menu_pages.c": "menupages", "port/n64/src/n64_title_stars.c": "titlestars",
                        "port/n64/src/n64_loading_draw.c": "loading", "port/n64/src/n64_weapon_details.c": "weapons",
                        "port/n64/src/n64_pack_card.c": "pack"}
-    module_exports = {"hud64": "n64_hud64_entries", "projectiles": "n64_projectiles_entries",
+    module_exports = {"projectiles": "n64_projectiles_entries",
                       "projectiles_full": "n64_projectiles_full_entries", "bots": "n64_bots_entries",
                       "bots_objectives": "n64_bots_entries",
                        "screencheat": "n64_screen_cheat_entries", "menupages": "n64_menu_pages_entries",
@@ -331,7 +328,7 @@ def main(argv=None):
                        "weapons": "n64_weapon_details_entries",
                        "pack": "n64_pack_entries"}
 
-    # (and HUD STYLE ORIGINAL's zoomed views, rom:/hudzoom.dso: the program
+    # (and the zoomed views, rom:/hudzoom.dso: the program
     # keeps a stub, port/n64/game/n64_hud_zoom_stub.c)
     module_sources["port/n64/src/n64_hud_zoom.c"] = "hudzoom"
     module_exports["hudzoom"] = "n64_hud_zoom_entries"
@@ -349,8 +346,8 @@ def main(argv=None):
 
     def module_flags(cflags):
         flags = [f for f in cflags.split(" ") if f not in ("-flto", "-ffat-lto-objects") and not re.fullmatch(r"-G\d+", f)]
-        # (the module compiled for size, -Os: its image is memory a map gives HUD STYLE 64 while it plays; its few
-        # per-draw functions ask for -O2 themselves, n64_hud64.c HOT)
+        # (the module compiled for size, -Os: its image is memory a map gives it while it plays; a function that runs
+        # often may ask for -O2 itself)
         flags = ["-Os" if f == "-O2" else f for f in flags]
         return " ".join(flags + ["-G0", "-DN64_DSO"])
 
@@ -435,7 +432,7 @@ def main(argv=None):
             convert_flags = "--pc-expansion --pc-maps " + q(pc_maps)
         def map_source(name):
             return pc_maps / f"{name}.map" if pc_expansion and name in PC_MAPS else Path(f"build/xbox/disc/maps/{name}.map")
-        # (--release: every unit of the cartridge, the game's, the platform's and HUD STYLE 64's module, without the
+        # (--release: every unit of the cartridge, the game's, the platform's and the modules', without the
         # test flags; its ROM without flag files, as the ROM Builder's ROMs are: rombuilder.py removes them)
         if args.release:
             if flags:
@@ -580,15 +577,10 @@ def main(argv=None):
 
         fsdir = variant_dir / "filesystem"
         fs_files = []
-        # (HUD STYLE 64's module, rom:/hud64.dso, and its textures, rom:/hud64/c*.bin: assets/hud64, written by
-        # tools/n64/hud64/hud64_gen.py with port/n64/src/n64_hud64_data.h)
-        # (and the projectiles' module, rom:/projectiles.dso)
+        # (the modules, rom:/<name>.dso)
         for module in modules:
             n.build(posix(fsdir / module.name), "copy", posix(module))
             fs_files.append(posix(fsdir / module.name))
-        for texture_file in sorted(Path("assets/hud64").glob("c*.bin")):
-            n.build(posix(fsdir / "hud64" / texture_file.name), "copy", posix(texture_file))
-            fs_files.append(posix(fsdir / "hud64" / texture_file.name))
         # (and the zoomed views' textures, beside their module, rom:/hudzoom.dso: assets/hudzoom, written by
         # tools/n64/hudzoom/hud_zoom_gen.py with port/n64/src/n64_hud_zoom_data.h)
         for texture_file in sorted(Path("assets/hudzoom").glob("*.bin")):
@@ -675,6 +667,10 @@ def main(argv=None):
             for path in fsdir.iterdir():
                 if path.is_file() and path.name not in flag_names:
                     path.unlink()
+            # (what a folder used before HUD STYLE 64 went still has of it, which nothing reads)
+            shutil.rmtree(fsdir / "hud64", ignore_errors=True)
+            for path in (*fsdir.glob("hud/*-64.list"), *fsdir.glob("hud/*-64-wide.list")):
+                path.unlink()
         for flag in flags:
             name, _, value = flag.partition("=")
             out_flag = fsdir / name

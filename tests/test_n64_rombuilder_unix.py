@@ -40,10 +40,10 @@ def release_zip(path, port=PORT, programs=("multiplayer", "campaign", "custom"),
             archive.writestr(PREFIX + "version.txt", version_txt)
         for name in programs:
             archive.writestr(f"{PREFIX}elf/{name}/halo.elf.stripped", f"{name} program fixture")
-            for other in ("halo.elf.sym", "halo.msym", "hud64.dso"):
+            for other in ("halo.elf.sym", "halo.msym", "projectiles.dso"):
                 archive.writestr(f"{PREFIX}elf/{name}/{other}", f"{name} {other} fixture")
         archive.writestr(PREFIX + "invader/src/tag/hek/definition/actor.json", "{}")
-        archive.writestr(PREFIX + "art/hud64/c000.bin", b"art fixture")
+        archive.writestr(PREFIX + "art/hudzoom/zoom00.bin", b"art fixture")
         archive.writestr(PREFIX + "sight_tables/bloodgulch.vis", b"table fixture")
         archive.writestr(PREFIX + "bin/mkdfs.exe", b"MZ fixture")
         archive.writestr(PREFIX + "ce-tools/invader-build.exe", b"MZ fixture")
@@ -97,8 +97,8 @@ class UnixBuilderTests(unittest.TestCase):
         payload = self.root / "payload"
         unix.extract_payload(release, payload, ["multiplayer", "campaign"])
         found = files(payload)
-        for name in ("port.json", "version.txt", "elf/campaign/halo.elf.stripped", "elf/custom/hud64.dso",
-                     "invader/src/tag/hek/definition/actor.json", "art/hud64/c000.bin", "sight_tables/bloodgulch.vis"):
+        for name in ("port.json", "version.txt", "elf/campaign/halo.elf.stripped", "elf/custom/projectiles.dso",
+                     "invader/src/tag/hek/definition/actor.json", "art/hudzoom/zoom00.bin", "sight_tables/bloodgulch.vis"):
             self.assertIn(name, found)
         self.assertFalse([f for f in found if f.startswith(("bin/", "ce-tools/", "online-kit/")) or f.endswith(".exe")])
 
@@ -140,7 +140,7 @@ class UnixBuilderTests(unittest.TestCase):
         self.assertFalse(list(self.root.rglob("escaped.txt")))
 
     def test_conflicting_or_repeated_members_are_a_build_error(self):
-        conflicting = release_zip(self.root / "conflicting.zip", extra=[(PREFIX + "art/hud64/c000.bin/x", "x")])
+        conflicting = release_zip(self.root / "conflicting.zip", extra=[(PREFIX + "art/hudzoom/zoom00.bin/x", "x")])
         with self.assertRaisesRegex(BuildError, "cannot be unpacked"):
             unix.extract_payload(conflicting, self.root / "a", ["multiplayer"])
         repeated = release_zip(self.root / "repeated.zip")

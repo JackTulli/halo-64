@@ -32,10 +32,9 @@ cartridge's prebuilt program (the compressed stripped ELF and its symbols
 from the N64 build, configured with `tools/n64_build.py --release`: without
 the test flags, which the packaging checks in the build folder's halo.elf,
 --allow-test-flags for a test package; code, no Halo data; with its modules
--- HUD STYLE 64's and the projectiles' -- and the program's symbols for
-them), HUD STYLE 64's textures (assets/hud64,
-project-original), the zoomed views' (assets/hudzoom, project-original),
-SCREEN CHEAT's game type picture (assets/gametype, project-original),
+-- the projectiles' and others -- and the program's symbols for them), the
+zoomed views' textures (assets/hudzoom, project-original), SCREEN CHEAT's
+game type picture (assets/gametype, project-original),
 Invader's tag definitions (the converters read them), port/n64/port.json and version.txt (tools/n64/version.py's) -- and the licences of what it carries. The result is a folder (Halo64RomBuilder.exe beside its
 _internal folder) and a zip of it.
 """
@@ -253,8 +252,6 @@ def main():
         art = payload / "art"
         art.mkdir()
         shutil.copy2(REPO / "assets" / "paintball" / "paint-splatter-original.png", art / "paint-splatter-original.png")
-        # (HUD STYLE 64's textures: project-original, tools/n64/hud64/hud64_gen.py)
-        shutil.copytree(REPO / "assets" / "hud64", art / "hud64")
         # (the zoomed views' scopes and reticles: project-original, tools/n64/hudzoom/hud_zoom_gen.py)
         shutil.copytree(REPO / "assets" / "hudzoom", art / "hudzoom")
         # (SCREEN CHEAT's game type picture: project-original, tools/n64/screen_cheat_emblem.py)

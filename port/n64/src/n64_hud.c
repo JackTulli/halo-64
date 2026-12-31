@@ -8,8 +8,7 @@ half-size sprites on the cartridge (tools/n64/hud.py), loaded on first use;
 with the HUD 640 across (high detail's, HUD RESOLUTION's) the full-width set
 beside them where there is room (n64_hud_set_wide), drawn a texel a pixel
 across. The WIDESCREEN picture has sets of its own, three quarters as wide
-(<map>-ws.list): each is Halo's art made for the pixels it is drawn on. With
-HUD STYLE 64 the sets are the averaged art (<map>-64.list), in either picture.
+(<map>-ws.list): each is Halo's art made for the pixels it is drawn on.
 Halo's reticles are drawn a texel a pixel in all of them, and in split screen
 from sprites of their own (tools/n64/hud_reticles.py).
 
@@ -171,16 +170,16 @@ static struct
 	/* rom:/hud/<map>.list: 16 characters a sprite */
 	char *names;
 	int name_count;
-	/* the sets for the WIDESCREEN picture in use, or HUD STYLE 64's (the
-	map's: both are chosen as a game starts); the units from one digit to the
+	/* the sets for the WIDESCREEN picture in use (the map's: chosen as a
+	game starts); the units from one digit to the
 	next for the half-size set's hand-set digits (0: Halo's own); the sprites
 	whose meters are blended by their shape (meter_blended), the averaged
 	ones, not drawn again for the display and as wide as without WIDESCREEN
 	(texels_across), and the rounds' empty slots, drawn from their meter's
 	corner, a unit further left and some a unit higher (whole_texels), a bit
 	each */
-	int squeezed, style64, digit_pitch;
-	/* the sets' files: "-ws", "-64" or "" after the map's name (read_set) */
+	int squeezed, digit_pitch;
+	/* the sets' files: "-ws" or "" after the map's name (read_set) */
 	const char *set;
 	unsigned long blended[MAXIMUM_SPRITES / 32], averaged[MAXIMUM_SPRITES / 32];
 	unsigned long slots[MAXIMUM_SPRITES / 32], higher[MAXIMUM_SPRITES / 32];
@@ -504,14 +503,6 @@ own unit HUDs and weapons, shared sprites once): with three the arena
 holds what fits, the rest is drawn from the heap. Its
 start and end (cached addresses), and the top of what is loaded */
 static uint8_t *arena_start, *arena_end, *arena_top;
-/* (HUD STYLE 64) the bytes at the meter block's end lent to the style's
-module while it is in (n64_hud_lend_slots), 0 when none: Halo draws none of
-the meters the places are made for under the style -- the shield, the health
-and the weapon's are the style's -- so the places are then two of 8 KB at
-the block's start, for any meter Halo still draws (a vehicle's), with no
-arena: the critical sprites load on the heap, with their reserve */
-static unsigned long meter_lent;
-
 /* The places by size: the most meter textures one player's HUD draws at
 once, over every weapon and every vehicle seat with every weapon it may
 hold on the PC and Xbox maps, from their tags as hud_unit.c and
@@ -526,14 +517,11 @@ still drawn) and 7 of 4352, a small texture taking a large place where
 it is free; in split
 screen each is at most 4096 bytes, at most 3 of a player's are over
 2048, and at most 8 are not. With the full-width sprites (twice as wide),
-the 12 places of 8 KB. 0: those; 1-4: the player count's; 5: the two of
-8 KB the block keeps while HUD STYLE 64 has its end (meter_lent) */
+the 12 places of 8 KB. 0: those; 1-4: the player count's */
 static int meter_layout(void)
 {
 	int arena = hud.packed_count > 0 && hud.view_count <= 3;
 
-	if (meter_lent)
-		return 5;
 	if (!hud.packed_count || hud.wide || meter_too_large || hud.view_count < 1 || hud.view_count > 4)
 		return 0;
 	return hud.view_count + (arena ? 8 : 0);
@@ -541,13 +529,13 @@ static int meter_layout(void)
 
 static void place_meters(int layout)
 {
-	static const struct { unsigned short bytes, count[6]; } kinds[] =
+	static const struct { unsigned short bytes, count[5]; } kinds[] =
 	{
-		{8192, {12, 0, 0, 0, 0, 2}},
-		{6272, {0, 2, 0, 0, 0, 0}},
-		{4352, {0, 7, 0, 0, 0, 0}},
-		{4096, {0, 0, 6, 9, 12, 0}},
-		{2048, {0, 0, 12, 18, 24, 0}},
+		{8192, {12, 0, 0, 0, 0}},
+		{6272, {0, 2, 0, 0, 0}},
+		{4352, {0, 7, 0, 0, 0}},
+		{4096, {0, 0, 6, 9, 12}},
+		{2048, {0, 0, 12, 18, 24}},
 	};
 	uint8_t *at = meter_block;
 	int places = layout & 7;
@@ -605,9 +593,9 @@ static void make_blip(void)
 static struct n64_font *hud_font;
 static int hud_font_loaded;
 
-/* HUD STYLE ORIGINAL's text: Halo's own HUD font as pixels of the HUD's
-display (tools/n64/ui.py export_hud_faces: large and small, 320 and 640
-across, 640 at 480 lines, WIDESCREEN), the one the game draws with now.
+/* The HUD's text: Halo's own HUD font as pixels of the HUD's display
+(tools/n64/ui.py export_hud_faces: large and small, 320 and 640 across, 640
+at 480 lines, WIDESCREEN), the one the game draws with now.
 text_face_is: which, a bit each; -1 none asked for */
 static struct n64_font *text_face;
 static int text_face_is = -1;
@@ -696,7 +684,7 @@ static __attribute__((cold)) int give_back_own_spare(void)
 }
 
 /* the heap short, for a model, its texture, a HUD image, a recording, a
-module, an effect: HUD STYLE ORIGINAL's face and scope, the live score and
+module, an effect: the text's face, the scope, the live score and
 split screen's second sprites given back before anything is dropped or refused,
 with the projectiles' module (n64_projectiles_give_back) or, for what that
 module does not give way to, alone. The text is hud_font's until the hold is
@@ -760,12 +748,11 @@ __attribute__((cold)) void *n64_hud_spare_module(const char *path, const char *n
 }
 
 /* before a view's HUD, no recording open: the face for Halo's large (0) or
-small (1) HUD font in memory, or none (-1: HUD STYLE 64 draws the text; the
-map's end; a display neither 320 nor 640 across, which hud_font fits as it
-is). At 480 lines (ULTRA DETAIL's 640x480 interlaced) the letters are Halo's
-own, pixel for pixel, with the edge. A face that no longer fits the display
-is given back first, the RSP and the RDP done with the recordings
-that draw it */
+small (1) HUD font in memory, or none (-1: the map's end; a display neither
+320 nor 640 across, which hud_font fits as it is). At 480 lines (ULTRA
+DETAIL's 640x480 interlaced) the letters are Halo's own, pixel for pixel,
+with the edge. A face that no longer fits the display is given back first,
+the RSP and the RDP done with the recordings that draw it */
 __attribute__((cold)) void n64_hud_set_text_face(int small)
 {
 	int width, height, face, full;
@@ -847,14 +834,14 @@ __attribute__((cold, noinline)) static void button_rows(const signed char *reach
 		rdpq_fill_rectangle(x - reach[height - 1 - j] - more, y + j, x + reach[j] + body + more, y + j + 1);
 }
 
-/* a button in HUD STYLE ORIGINAL's text (n64_player_button's), on the line
+/* a button in the HUD's text (n64_player_button's), on the line
 whose top is at y, its left at x: Halo's leaning disc -- 10 wide and 13 high
 at 320x240, an eighth of its height over to the right at its foot; 11 high
 beside the small font -- with the text's dark edge, in the colour the button
-has on the player's controller, as HUD STYLE 64 and the menus have it, its
-letter white on a dark colour and dark on a light one. START is a capsule.
-Drawn as rows, all of a colour together: nothing of it in memory. Its width;
-without draw only that */
+has on the player's controller, as the menus have it, its letter white on a
+dark colour and dark on a light one. START is a capsule. Drawn as rows, all
+of a colour together: nothing of it in memory. Its width; without draw only
+that */
 __attribute__((cold)) int n64_hud_text_button(int x, int y, int button, int gamecube, int small, int draw)
 {
 	/* (A, B, START, the N64's Z L R, its C buttons; a GameCube controller's
@@ -1162,56 +1149,6 @@ static void check_layout(void)
 	drop_made_in_play();
 	forget_arena(arena_start);
 	place_meters(layout);
-}
-
-/* (HUD STYLE 64, n64_hud64_stub.c) the meter block past its first keep
-places of 8 KB lent to the style's module: what was made in the block given
-back first (the views' recordings with it), the arena's sprites forgotten,
-the places laid out as two of 8 KB; none of the lent memory in the data
-cache. Its memory (cached) and *bytes; NULL without the block, or lent
-already */
-void *n64_hud_lend_slots(int keep, unsigned long *bytes)
-{
-	unsigned long kept = (unsigned long)keep * METER_SLOT_WIDTH * METER_SLOT_HEIGHT * 2;
-	void *cached;
-
-	*bytes = 0;
-	if (!meter_block || meter_lent || keep < 1 || kept >= METER_BLOCK)
-		return NULL;
-	drop_made_in_play();
-	forget_arena(arena_start);
-	meter_lent = METER_BLOCK - kept;
-	place_meters(meter_layout());
-	cached = CachedAddr(meter_block + kept);
-	data_cache_hit_invalidate(cached, meter_lent);
-	*bytes = meter_lent;
-	return cached;
-}
-
-/* (HUD STYLE 64) the lent memory back: the RDP done with what the style
-put there, its cache lines written back and dropped (the places are written
-uncached), the places laid out again for the player count (check_layout:
-what was made from the sprites dropped). Where that layout has the arena,
-the sprites loaded on the heap meanwhile -- the critical pass's, with no
-arena -- are given back too: the next pass loads them into the arena, so
-that the game's own HUD takes the heap it takes without the style */
-void n64_hud_return_slots(void)
-{
-	if (!meter_lent)
-		return;
-	rspq_wait();
-	data_cache_hit_writeback_invalidate(CachedAddr(meter_block + METER_BLOCK - meter_lent), meter_lent);
-	meter_lent = 0;
-	check_layout();
-	for (int i = 0; arena_end > arena_start && i < MAXIMUM_SPRITES; i++)
-	{
-		if (!hud.sprites[i])
-			continue;
-		sprite_free(hud.sprites[i]);
-		hud.sprites[i] = NULL;
-		hud.sprite_wide[i] = 0;
-		hud.held[i] = 0;
-	}
 }
 
 /* the passes since a mark was made (hud.pass + 1 then: 1 to 65535; the
@@ -1575,20 +1512,12 @@ void n64_hud_release(void)
 	hud.packed_count = 0;
 	memset(hud.has_packed, 0, sizeof(hud.has_packed));
 	memset(hud.whole, 0, sizeof(hud.whole));
-	/* (HUD STYLE 64's textures with it, as in the version below) */
-	n64_hud64_release();
 }
 #else
 /* The meters' slots are one block (meter_block, uncached), each slot a part
-of it, so that HUD STYLE 64 can borrow the block's last slots for its module
-and textures while it is in, where nothing else of the heap moves
-(n64_hud_lend_slots, n64_hud64_stub.c), and have them back as slots, with
-nothing to allocate, when it goes (n64_hud_return_slots). Without the block
-(no room at boot) each slot is its own surface, as before, and nothing is
-lent */
+of it. Without the block (no room at boot) each slot is its own surface */
 #define METER_SLOT_BYTES (METER_SLOT_WIDTH * METER_SLOT_HEIGHT * 2)
 static uint8_t *meter_block;
-static int meter_lent;
 
 static void meter_slots_from_block(void)
 {
@@ -1596,46 +1525,9 @@ static void meter_slots_from_block(void)
 	{
 		memset(&meters[i], 0, sizeof(meters[i]));
 		meters[i].sprite = -1;
-		if (i < METER_CACHE - meter_lent)
-			meters[i].slot = surface_make(meter_block + i * METER_SLOT_BYTES, FMT_RGBA16, METER_SLOT_WIDTH,
-				METER_SLOT_HEIGHT, METER_SLOT_WIDTH * 2);
+		meters[i].slot = surface_make(meter_block + i * METER_SLOT_BYTES, FMT_RGBA16, METER_SLOT_WIDTH,
+			METER_SLOT_HEIGHT, METER_SLOT_WIDTH * 2);
 	}
-}
-
-/* (HUD STYLE 64) the block's slots past keep, lent: the views' recordings
-dropped (they may draw the slots' textures), the RDP done with them, none of
-their memory in the data cache; their memory (cached) and its bytes. NULL
-without the block, or lent already */
-void *n64_hud_lend_slots(int keep, unsigned long *bytes)
-{
-	void *cached;
-
-	*bytes = 0;
-	if (!meter_block || meter_lent || keep < 1 || keep >= METER_CACHE)
-		return NULL;
-	n64_hud_forget_recordings();
-	rspq_wait();
-	meter_lent = METER_CACHE - keep;
-	meter_slots_from_block();
-	*bytes = (unsigned long)meter_lent * METER_SLOT_BYTES;
-	cached = CachedAddr(meter_block + keep * METER_SLOT_BYTES);
-	data_cache_hit_invalidate(cached, *bytes);
-	return cached;
-}
-
-/* (HUD STYLE 64) the lent slots back: the views' recordings dropped, the RDP
-done with what the style put there, its cache lines written back and dropped
-(the slots are written uncached) */
-void n64_hud_return_slots(void)
-{
-	if (!meter_lent)
-		return;
-	n64_hud_forget_recordings();
-	rspq_wait();
-	data_cache_hit_writeback_invalidate(CachedAddr(meter_block + (METER_CACHE - meter_lent) * METER_SLOT_BYTES),
-		(unsigned long)meter_lent * METER_SLOT_BYTES);
-	meter_lent = 0;
-	meter_slots_from_block();
 }
 
 /* what the HUD keeps from its first map on -- the meters' texture slots
@@ -1731,11 +1623,6 @@ void n64_hud_release(void)
 	hud.wide_bytes = 0;
 	hud.wide = 0;
 	n64_hud_release_spare();
-	/* (HUD STYLE 64's textures, when its module is loaded: the RDP done
-	with them first, n64_hud64_stub.c. With ORIGINAL nothing waits here:
-	the sprites' frees stay deferred, and the heap is laid out as without
-	the style) */
-	n64_hud64_release();
 }
 
 /* (the meter places by size: the PC maps' cartridges only) */
@@ -1745,12 +1632,10 @@ static inline void check_layout(void)
 #endif
 
 /* a file of the map's set (hud.set): rom:/hud/<map><kind>, the WIDESCREEN
-picture's <map>-ws<kind>, HUD STYLE 64's <map>-64<kind> (its packed sprites'
-places, .subs, are <map>'s) */
+picture's <map>-ws<kind> */
 static __attribute__((cold)) void set_path(char path[64], const char *kind)
 {
-	snprintf(path, 64, "rom:/hud/%s%s%s", hud.map_name,
-		!strcmp(hud.set, "-64") && !strcmp(kind, ".subs") ? "" : hud.set, kind);
+	snprintf(path, 64, "rom:/hud/%s%s%s", hud.map_name, hud.set, kind);
 }
 
 /* a list of the map's sprite names, 16 characters a line, read into names;
@@ -1832,15 +1717,14 @@ static __attribute__((cold)) int read_list(const char *kind, char **names, unsig
 	return count;
 }
 
-/* the map's half-size set, for the picture and the style the game starts with */
+/* the map's half-size set, for the picture the game starts with */
 static __attribute__((cold)) void read_set(const char *map_name)
 {
 	unsigned long pitch;
 
 	snprintf(hud.map_name, sizeof(hud.map_name), "%s", map_name);
-	hud.style64 = n64_hud_style();
-	hud.squeezed = !hud.style64 && n64_render_hud_squeeze() < 1.f;
-	hud.set = hud.squeezed ? "-ws" : hud.style64 ? "-64" : "";
+	hud.squeezed = n64_render_hud_squeeze() < 1.f;
+	hud.set = hud.squeezed ? "-ws" : "";
 	memset(hud.blended, 0, sizeof(hud.blended));
 	memset(hud.averaged, 0, sizeof(hud.averaged));
 	memset(hud.slots, 0, sizeof(hud.slots));
@@ -1849,7 +1733,7 @@ static __attribute__((cold)) void read_set(const char *map_name)
 	hud.place_count = 0;
 	hud.name_count = read_list(".list", &hud.names, &pitch);
 	/* (a map converted before these sets, version 0.9.0's or older: one set,
-	averaged, for every picture and style) */
+	averaged, for every picture) */
 	if (!hud.name_count && *hud.set)
 	{
 		hud.set = "";
@@ -1973,7 +1857,7 @@ void n64_hud_set_map(const char *map_name)
 	n64_hud_release();
 	for (int i = 0; i < METER_CACHE; i++)
 	{
-		/* (the block's slots are there, or lent to HUD STYLE 64) */
+		/* (the block's slots are there) */
 		if (!meters[i].slot.buffer && !meter_block)
 			meters[i].slot = surface_alloc(FMT_RGBA16, METER_SLOT_WIDTH, METER_SLOT_HEIGHT);
 	}
@@ -2494,8 +2378,8 @@ int n64_hud_sprite_redrawn(int number)
 void n64_render_hud_phase(void);
 static void draw_under(void);
 
-/* HUD STYLE 64 drew with its own RDP modes, colours and TMEM loads
-(n64_hud64.c): the render state this file keeps (set_state, the TMEM's
+/* a module drew with its own RDP modes, colours and TMEM loads
+(n64_hud_zoom.c): the render state this file keeps (set_state, the TMEM's
 pixels) no longer holds -- anything drawn after it in the view sets it
 again */
 void n64_hud_state_lost(void)
@@ -2631,8 +2515,8 @@ static int recording_room(int view)
 
 static void draw_under(void);
 
-/* (each quad, text and fill, and each texture of HUD STYLE 64's, before it is
-recorded, and at the view's end) a recording made in small pieces is ended
+/* (each quad, text and fill, before it is recorded, and at the view's end) a
+recording made in small pieces is ended
 once the views' recordings take more than RECORDINGS_LENT, or the reserve is
 spent: shown this once, its memory back when the RSP is past it, the rest of
 the view's HUD drawn as it goes. So such a recording
@@ -2788,8 +2672,7 @@ int n64_hud_begin(int view, int x0, int y0, int x1, int y1)
 	return 1;
 }
 
-/* (HUD STYLE 64's module: the view's rectangle, for its scissor over Halo's
-tracker -- n64_hud64_game.c) */
+/* (the zoomed views' and the live score's modules) the view's rectangle */
 void n64_hud_view_rect(int rect[4])
 {
 	rect[0] = hud.x0;
@@ -2824,7 +2707,7 @@ static void draw_markers(void)
 	frame draws after the view's HUD keeps the mode it set -- with the
 	markers' mode left in force, the RDP validator found triangles drawn
 	later in the frame without their perspective, depth, palette or
-	mipmaps, at HUD 640 and with HUD STYLE 64) */
+	mipmaps, at HUD 640) */
 	rdpq_mode_push();
 	n64_render_hud_markers();
 	rdpq_mode_pop();
@@ -3212,8 +3095,7 @@ static surface_t *meter_surface(const struct n64_hud_quad *quad, sprite_t *sprit
 			m->last_used = meter_clock;
 			return &m->surface;
 		}
-		/* (only an entry with a slot: HUD STYLE 64 may have the block's last
-		slots) */
+		/* (only an entry with a slot) */
 		if (m->slot.buffer && (!oldest->slot.buffer || m->last_used < oldest->last_used))
 			oldest = m;
 	}
@@ -4086,8 +3968,8 @@ loaded when a pause screen first needs it and freed when the pause ends
 too (n64_hud_report_font), freed with the map; only where the heap has
 PAUSE_FONT_SPARE free and a PAUSE_FONT_PIECE piece, else the small font for
 that pause. A report of more than 12 players at 320x240, whose rows would
-touch in the small font (a 10-line capital), has HUD STYLE ORIGINAL's face
-of Halo's large font there (hud-large-320, a 7-line capital; -ws for the
+touch in the small font (a 10-line capital), has the HUD text's face of
+Halo's large font there (hud-large-320, a 7-line capital; -ws for the
 anamorphic picture), in the same way. pause_small: the small font;
 pause_font_pre: the font's own squeeze (3/4 for the two made for the
 anamorphic picture, else 1) */
@@ -4309,7 +4191,7 @@ side, a twelfth of the height from the top and the bottom, or the inset
 where it is further in; with FPS COUNTER on, below its lines (n64_render.c
 draws them after the pause screen). With the anamorphic picture (squeeze
 under 1; with hud, as the screens have it), across no further than the
-original-style HUD's elements reach, from the motion tracker to the weapon
+HUD's elements reach, from the motion tracker to the weapon
 panel, with HUD INSET and the views as they are (n64_hud_elements_window),
 centred: the nearer of the two sets it; with one view (hud 2, the screens)
 PAUSE_ONE_VIEW_ACROSS of that, inside the elements: one view's card, with

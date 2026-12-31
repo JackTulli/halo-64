@@ -26,7 +26,7 @@ class PackageTests(unittest.TestCase):
         self.output = self.root / "output"
         for folder in [self.tools, self.elf / "campaign", self.ce_tools, self.pc_elf,
                        self.repo / "tools" / "n64" / "invader_lite", self.repo / "assets" / "paintball",
-                       self.repo / "assets" / "hud64", self.repo / "assets" / "hudzoom", self.repo / "assets" / "gametype",
+                       self.repo / "assets" / "hudzoom", self.repo / "assets" / "gametype",
                        self.repo / "port" / "n64", self.invader / "src" / "tag" / "hek" / "definition",
                        self.invader / "include" / "invader" / "hek", self.invader / "src" / "bitmap" / "p8"]:
             folder.mkdir(parents=True, exist_ok=True)
@@ -42,8 +42,6 @@ class PackageTests(unittest.TestCase):
         (self.repo / "tools" / "n64" / "texture_choices.json").write_text("{}")
         (self.tools / "libdragon-LICENSE.md").write_text("libdragon's licence")
         (self.repo / "assets" / "paintball" / "paint-splatter-original.png").write_bytes(b"original art fixture")
-        # (HUD STYLE 64's textures, which the package carries: assets/hud64)
-        (self.repo / "assets" / "hud64" / "c000.bin").write_bytes(b"hud64 texture fixture")
         # (the zoomed views' textures, which the package carries: assets/hudzoom)
         (self.repo / "assets" / "hudzoom" / "zoom00.bin").write_bytes(b"scope texture fixture")
         # (SCREEN CHEAT's game type picture, which the package carries: assets/gametype)

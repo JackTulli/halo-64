@@ -1,4 +1,4 @@
-"""HUD STYLE ORIGINAL's program parts that need no display, built for this
+"""The HUD's program parts that need no display, built for this
 computer from the port's own source: its text face and its scope's module give
 way to all that finds the heap short, before it is refused, and come back later;
 a font that the cartridge does not have stops nothing; a map converted before the redrawn sets
@@ -80,20 +80,18 @@ LISTS = r"""
 #define MAXIMUM_PLACES 8
 #define MAXIMUM_PACKED_SPRITES 8
 static const char *folder;
-static int style;
 static float squeeze = 1.f;
 static struct
 {
 	char map_name[32], *names, *wide_names;
 	const char *set;
-	int name_count, squeezed, style64, digit_pitch, place_count, packed_count, wide_name_count;
+	int name_count, squeezed, digit_pitch, place_count, packed_count, wide_name_count;
 	unsigned long wide_bytes, blended[8], averaged[8], slots[8], higher[8];
 	unsigned char split_of[MAXIMUM_SPRITES];
 	struct { short x, y, across, sprite; } places[MAXIMUM_PLACES];
 	unsigned char sprite_wide[MAXIMUM_SPRITES], has_packed[MAXIMUM_SPRITES], whole[MAXIMUM_SPRITES];
 	struct { short image, sprite, s0, t0, s1, t1; } packed[MAXIMUM_PACKED_SPRITES];
 } hud;
-static int n64_hud_style(void) { return style; }
 static float n64_render_hud_squeeze(void) { return squeeze; }
 static int n64_read_numbers(const char *line, int *numbers, int count)
 {
@@ -128,7 +126,7 @@ class ProgramTest(unittest.TestCase):
 that drops no model: n64_module_load_spare) */
 #define NONE -1
 static long heap = 300 * 1024;
-static int faces, modules, dropped, zoomed = 1, projectiles, style64;
+static int faces, modules, dropped, zoomed = 1, projectiles;
 #define MAXIMUM_SPRITES 256
 static struct
 {
@@ -230,11 +228,8 @@ static void n64_render_gather_again(void) {}
 """ + define(PARTICLES, "PROJECTILE_HOLD_FRAMES") + functions(PARTICLES, "n64_projectiles_give_back") + r"""
 static void view(void)
 {
-	n64_hud_set_text_face(style64 ? -1 : 0);
-	if (style64)
-		n64_hud_zoom_release();
-	else
-		n64_hud_zoom_prepare(0);
+	n64_hud_set_text_face(0);
+	n64_hud_zoom_prepare(0);
 }
 /* a model as the loader does it: what is optional first, else refused */
 static int model(long size)
@@ -320,10 +315,8 @@ int main(void)
 	EXPECT(!seconds && !score && heap == whole && !n64_hud_spare_hold);
 	view();
 	EXPECT(faces == 1 && modules == 1);
-	style64 = 1, view();
-	EXPECT(faces == 0 && modules == 0 && heap == whole);
 	/* (a cartridge without the face's file: looked for once, and the scope is there) */
-	style64 = 0, no_file = 1, tried = 0, n64_hud_release_spare();
+	no_file = 1, tried = 0, n64_hud_release_spare();
 	for (int i = 0; i < 9; i++)
 		view();
 	EXPECT(tried == 1 && faces == 0 && modules == 1 && ready);
@@ -783,7 +776,7 @@ int main(int count, char **a)
         code = LISTS + functions(HUD, "set_path", "read_list", "read_set", "read_packed", "texels_across", "n64_hud_sprite_redrawn") + r"""
 int main(int count, char **a)
 {
-	folder = a[1], style = atoi(a[2]), squeeze = atof(a[3]);
+	folder = a[1], squeeze = atof(a[2]);
 	read_set("a");
 	read_packed();
 	printf("%d %d", hud.name_count, hud.packed_count);
@@ -795,16 +788,14 @@ int main(int count, char **a)
 }
 """
         # (sprites, packed ones, each sprite's texels across and whether it is redrawn, the full-width set. The last is
-        # the reticles': redrawn in HUD STYLE 64's set too)
+        # the reticles')
         same = "4 1 1.00a 1.00a 1.00a 1.00a 4 77 1"
-        style64 = "4 1 1.00a 1.00a 1.00a 1.00r 4 77 1"
-        for new, style, squeeze, expected in (
-                (False, 0, 1.0, same), (False, 0, 0.75, same), (False, 1, 1.0, same), (False, 1, 0.75, same),
-                (True, 1, 1.0, style64), (True, 1, 0.75, style64), (True, 0, 1.0, "4 1 1.00r 1.00r 1.00a 1.00r 4 77 1"),
-                (True, 0, 0.75, "4 0 0.75r 0.75r 1.00a 0.75r 4 77 1")):
-            with self.subTest(new=new, style64=style, squeeze=squeeze), tempfile.TemporaryDirectory() as folder:
+        for new, squeeze, expected in (
+                (False, 1.0, same), (False, 0.75, same), (True, 1.0, "4 1 1.00r 1.00r 1.00a 1.00r 4 77 1"),
+                (True, 0.75, "4 0 0.75r 0.75r 1.00a 0.75r 4 77 1")):
+            with self.subTest(new=new, squeeze=squeeze), tempfile.TemporaryDirectory() as folder:
                 write_lists(Path(folder), new, 4)
-                self.assertEqual(self.run_program(code, folder, style, squeeze), expected)
+                self.assertEqual(self.run_program(code, folder, squeeze), expected)
 
     def test_the_starts_of_a_map_leave_the_heap_as_it_was(self):
         # (a map without HUD images, a Custom Edition's: its lists have no names, and the fallback reads a second one)
@@ -826,14 +817,13 @@ static void place_meters(int first) {}
 static void make_blip(void) {}
 static void release_sprites(void) {}
 static void n64_hud_release_spare(void) {}
-static void n64_hud64_release(void) {}
 """ + LISTS.replace("} hud;", "\tstruct { void *buffer; } blip;\n\tint wide;\n} hud;") + functions(
             HUD, "set_path", "read_list", "read_set", "read_packed", "n64_hud_release", "n64_hud_set_map", "n64_hud_set_wide") + r"""
 int main(int count, char **a)
 {
-	int images = atoi(a[4]);
+	int images = atoi(a[3]);
 
-	folder = a[1], style = atoi(a[2]), squeeze = atof(a[3]);
+	folder = a[1], squeeze = atof(a[2]);
 	for (int start = 0; start < 10; start++)
 	{
 		n64_hud_set_map("a");
@@ -852,13 +842,11 @@ int main(int count, char **a)
 }
 """
         for new in (False, True):
-            for style in (0, 1):
-                for squeeze in (1.0, 0.75):
-                    for images in (0, 3):
-                        with self.subTest(new=new, style64=style, squeeze=squeeze, images=images), \
-                                tempfile.TemporaryDirectory() as folder:
-                            write_lists(Path(folder), new, images)
-                            self.run_program(code, folder, style, squeeze, images)
+            for squeeze in (1.0, 0.75):
+                for images in (0, 3):
+                    with self.subTest(new=new, squeeze=squeeze, images=images), tempfile.TemporaryDirectory() as folder:
+                        write_lists(Path(folder), new, images)
+                        self.run_program(code, folder, squeeze, images)
 
     def test_a_prompt_names_the_button_the_game_reads(self):
         before = PAD[:PAD.index("static void pad_to_gamepad(")]
@@ -981,7 +969,7 @@ static struct { int local_player_index; struct { rectangle2d viewport_bounds, wi
 static int n64_gamepad_ports[4];
 static char drawn[512];
 static int lowest, furthest, buttons;
-static int no_face, n64_hud64_active;
+static int no_face;
 static short sensor_top = SHORT_MAX;
 static const void *n64_hud_text_face(void) { return no_face ? NULL : drawn; }
 static pixel32 n64_hud_game_text_color(pixel32 color) { return color; }
@@ -995,9 +983,6 @@ static real hud_y(real y) { return y * 0.5f; }
 static real n64_render_layout_scale_x(void) { return 0.5f; }
 static real n64_render_layout_scale_y(void) { return 0.5f; }
 static real n64_render_hud_squeeze(void) { return 1.f; }
-static int n64_hud64_game_collect_string(const wchar_t *text) { return n64_hud64_active; }
-static int n64_hud64_game_prompt(const char *name, int swap) { return 0; }
-static void n64_hud64_game_collect(int kind, real alpha) {}
 static void draw_string_get_color(real_argb_color *color) {}
 static pixel32 real_argb_color_to_pixel32(const real_argb_color *color) { return 0; }
 static short draw_string_initial_indent(void) { return 0; }
@@ -1117,9 +1102,6 @@ int main(void)
 	/* (a control byte is no button) */
 	message(0, 200, L"Agent\3died"), buttons = 0, messages(1, 40);
 	EXPECT(!strcmp(drawn, "|Agent died") && !buttons);
-	/* (HUD STYLE 64 has the words: no line of its is moved) */
-	n64_hud64_active = 1, message(0, 200, L"WWWWWWWWWWW was killed by WWWWWWWWWWW"), messages(1, 40), n64_hud64_active = 0;
-	EXPECT(!drawn[0]);
 	/* (without the face: the N64's font, each line inside the view, the last where it is with a short name) */
 	no_face = 1;
 	for (int narrow = 0; narrow < 137; narrow += 136)

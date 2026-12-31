@@ -248,8 +248,7 @@ PROJECTILE_HOLD_FRAMES after the map's load; and as long after
 the module's last give-back (twice as long after each give-back in the
 map, up to 16 times: it does not come and go), and only into room the heap
 has with PROJECTILE_HEAP_FREE besides -- the model cache's own margin, so
-that its load never leaves a model short, more than HUD STYLE 64's (58 KB,
-n64_hud64_stub.c), which ranks above it -- dropping nothing for it; asked again
+that its load never leaves a model short -- dropping nothing for it; asked again
 PROJECTILE_REFUSED_FRAMES after a refusal. It is the first memory given
 back: when another model, or a HUD image, finds the heap short
 (n64_projectiles_give_back, from n64_render.c and n64_hud.c). Where memory is
@@ -319,7 +318,7 @@ void n64_projectiles_set_mode(int mode)
 
 int n64_projectiles_give_back(void)
 {
-	/* (HUD STYLE ORIGINAL's text face and scope with it, n64_hud.c) */
+	/* (the HUD's text face and scope with it, n64_hud.c) */
 	int given = n64_hud_give_back_spare();
 
 	if (!projectile_module)
@@ -356,8 +355,8 @@ static void projectiles_reset(int mode, int live)
 }
 
 /* the first frames of a map, until its first drawn one has loaded a model:
-whether there is room for the module now. HUD STYLE ORIGINAL's text face and
-scope rank below it: where only they are in its way they go at once, for the
+whether there is room for the module now. The HUD's text face and scope rank
+below it: where only they are in its way they go at once, for the
 models still to come would send it out again with them */
 static __attribute__((cold, noinline)) void projectiles_module_first(void)
 {
@@ -383,7 +382,7 @@ static void projectiles_module_start(void)
 		projectiles_module_first();
 	if (projectile_frame < projectile_hold)
 		return;
-	/* (HUD STYLE ORIGINAL's text face and scope rank below it) */
+	/* (the HUD's text face and scope rank below it) */
 	projectile_module = n64_hud_spare_module(PROJECTILES_MODULE, N64_PROJECTILES_ENTRIES, PROJECTILE_HEAP_FREE, &address);
 	if (!projectile_module)
 	{

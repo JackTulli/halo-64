@@ -1874,13 +1874,8 @@ extern int n64_hud_ensure_sprite_at(int number, float s, float t);
 void hud_draw_n64_load_digits_first(
 	void)
 {
-	/* (HUD STYLE 64 draws the ammunition and grenade counts itself) */
-	extern int n64_hud64_active;
 	long hud_number_index = interface_get_tag_index(_interface_hud_digits);
 	struct bitmap_data *bitmap;
-
-	if (n64_hud64_active)
-		return;
 
 	if (hud_number_index == NONE || hud_number_definition_get(hud_number_index)->number_bitmap.index == NONE)
 		return;
@@ -2308,9 +2303,9 @@ void hud_draw_numbers(
 }
 
 #ifdef HALO_N64
-/* HUD STYLE 64 keeps the weapon HUD's zoom parts: an element whose
-multitexture overlays take the zoom level as an effector's source is one
-(the sniper's angle ticks fade in by it) */
+/* a weapon HUD's zoom part (hud_weapon.c): an element whose multitexture
+overlays take the zoom level as an effector's source (the sniper's angle
+ticks fade in by it) */
 boolean hud_multitexture_overlays_follow_zoom(
 	struct tag_block const *overlays)
 {

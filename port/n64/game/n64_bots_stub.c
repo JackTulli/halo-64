@@ -281,8 +281,8 @@ void n64_bots_create_players(
 		path search's memory is one piece of 27 to 32 KB, taken after these:
 		its room is held while the module and the bots' records find theirs,
 		which else can break up the only piece left for it and leave the bots
-		without paths. Where there is none, HUD STYLE ORIGINAL's face and scope
-		go first. By malloc, as the search's: its header and trailer are part
+		without paths. Where there is none, the HUD's text face and scope go
+		first. By malloc, as the search's: its header and trailer are part
 		of the room) */
 		found = held_module(file, &address, &resident, FALSE);
 		if (!found)

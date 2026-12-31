@@ -48,11 +48,6 @@ struct n64_meter_parameters
 	real gradient;
 };
 
-/* (HUD STYLE 64: Halo's motion tracker moved to the style's place, whole
-pixels across and down, while hud_unit.c draws it -- n64_hud_game_shift;
-else 0) */
-static real shift_x, shift_y;
-
 /* the game's 640x480 layout in the N64's pixels (half, at 320x240): across,
 squeezed about the view's middle with the anamorphic picture
 (n64_render_hud_squeeze); without it, the same scaling as before to the bit */
@@ -64,30 +59,18 @@ static real hud_x(
 	real middle;
 
 	if (squeeze == 1.f)
-		return x * scale + shift_x;
+		return x * scale;
 	middle = (render.camera.viewport_bounds.x0 + render.camera.viewport_bounds.x1) * 0.5f * scale;
-	return middle + (x * scale - middle) * squeeze + shift_x;
+	return middle + (x * scale - middle) * squeeze;
 }
 
 static real hud_y(
 	real y)
 {
-	return y * n64_render_layout_scale_y() + shift_y;
+	return y * n64_render_layout_scale_y();
 }
 
-/* (hud_unit.c) the next draws moved by whole pixels of the view's HUD --
-Halo's motion tracker at HUD STYLE 64's place (n64_hud64_game_tracker_shift);
-0, 0 after it */
-void n64_hud_game_shift(
-	int dx,
-	int dy)
-{
-	shift_x = (real)dx;
-	shift_y = (real)dy;
-	return;
-}
-
-/* The original-style HUD's elements' window across, for the pause menu
+/* The HUD's elements' window across, for the pause menu
 (n64_hud.c pause_room): from the left edge of the leftmost (the motion
 tracker's range label) to the right edge of the rightmost (the weapon
 panel), over all the views, in the 320x240 display's units across the
@@ -97,8 +80,7 @@ picture's 0.75, or 1). As Halo places them: in each view's window
 less the HUD's inset (n64_render_game.c), the label at the window's left
 edge (a unit in with split views), the panels' right edge 8 units in from
 its right edge (13 with split views) -- the stock HUD's places (its tags), with
-every weapon and in both HUD styles (HUD STYLE 64's menu keeps ORIGINAL's
-size). The views' count (0 without a view) */
+every weapon. The views' count (0 without a view) */
 int n64_hud_elements_window(float squeeze, float *x0, float *x1)
 {
 	long count = main_get_window_count(), i;
@@ -379,10 +361,6 @@ void n64_hud_game_marker(
 /* The native actor scan owns eligibility and the selected weapon. This only
 labels its real hold-to-pick-up action in the current split-screen viewport;
 B remains Xbox X in every preset, including both Golden schemes. */
-/* HUD STYLE 64 (n64_hud64_game.c): 1 when it takes the prompt, a string */
-extern int n64_hud64_game_prompt(char const *name, int swap);
-extern int n64_hud64_game_collect_string(wchar_t const *string);
-extern int n64_hud64_active;
 
 /* this view's pickup prompt, until its message lines are drawn
 (hud_messaging_update): the weapon's name (empty: none), and whether it is
@@ -391,10 +369,9 @@ in the N64's font above it, SHORT_MAX without: no message goes lower */
 static struct { char name[48]; int swap; } prompt;
 static short sensor_top = SHORT_MAX;
 
-/* HUD STYLE ORIGINAL's text: Halo's own, in its HUD font made for the
-display (n64_hud.c n64_hud_text_face), its colour and its place in its
-bounds. Without the face -- no room for it, HUD STYLE 64 -- the N64's small
-font in white, as before it */
+/* The HUD's text: Halo's own, in its HUD font made for the display (n64_hud.c
+n64_hud_text_face), its colour and its place in its bounds. Without the face
+-- no room for it -- the N64's small font in white, as before it */
 
 enum
 {
@@ -404,24 +381,18 @@ enum
 	_text_justification_center
 };
 
-/* before a view's HUD: the face, zoomed the scope, and the live score; with
-HUD STYLE 64 asked for all given back, before that style looks for its room
-(where it finds none, Halo's HUD is drawn without them) */
+/* before a view's HUD: the face, zoomed the scope, and the live score */
 void n64_hud_game_prepare(
 	void)
 {
-	int style64 = n64_hud_style();
 	extern long hud_get_font_index(void);
 	extern char *tag_get_name(long tag_index);
-	long font = style64 ? NONE : hud_get_font_index();
+	long font = hud_get_font_index();
 
 	sensor_top = SHORT_MAX;
 	prompt.name[0] = 0;
 	n64_hud_set_text_face(font == NONE ? -1 : strstr(tag_get_name(font), "large") == NULL);
-	if (style64)
-		n64_hud_zoom_release();
-	else
-		n64_hud_zoom_prepare(render.local_player_index);
+	n64_hud_zoom_prepare(render.local_player_index);
 	n64_live_score_prepare();
 	return;
 }
@@ -450,7 +421,7 @@ static int line_pitch(
 boolean n64_hud_game_message_fits(
 	short y1)
 {
-	return n64_hud64_active || y1 <= sensor_top;
+	return y1 <= sensor_top;
 }
 
 /* split screen: the name of the player the view aims at is Halo's a pixel
@@ -633,8 +604,6 @@ void n64_hud_game_weapon_prompt(char const *name, int swap)
 	int right = (int)hud_x(render.camera.viewport_bounds.x1) - 1, lines, more;
 	char const *words = swap ? "HOLD " BUTTON_ACTION " TO SWAP FOR" : "HOLD " BUTTON_ACTION " TO PICK UP";
 
-	if (n64_hud64_game_prompt(name, swap))
-		return;
 	if (n64_hud_text_face())
 	{
 		/* (drawn by the message lines, by Halo's order: the function above) */
@@ -852,7 +821,7 @@ void rasterizer_draw_unicode_string(
 	(void)clip;
 	(void)cursor_reference;
 	(void)height_adjust;
-	if (!string || n64_hud64_game_collect_string(string))
+	if (!string)
 		return;
 	for (i = 0; i < (short)sizeof(text) - 1 && string[i]; i++)
 		text[i] = string[i] < 128 ? (char)string[i] : '?';

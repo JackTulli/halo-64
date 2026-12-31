@@ -864,7 +864,7 @@ class PackageTests(unittest.TestCase):
         with zipfile.ZipFile(inner, "w") as archive:
             archive.writestr("bloodgulch.map", b"daeh")
         for name, data in {"_internal/payload/maps/bloodgulch.map": b"cut", "_internal/halo.xiso": b"x", "halo.txt": b"x",
-                           "_internal/payload/online-kit/halo-online.v64": rom, "_internal/payload/art/hud64/more.bin": rom,
+                           "_internal/payload/online-kit/halo-online.v64": rom, "_internal/payload/art/hudzoom/more.bin": rom,
                            "_internal/payload/maps.zip": inner.getvalue(), "_internal/base_library.zip": inner.getvalue(),
                            "_internal/_tk_data/images/logo.gif": rom, "_internal/PIL/_imaging.pyd": rom,
                            "_internal/_tcl_data/tzdata/Europe/Oslo": rom, "../outside.dll": b"MZ",
@@ -878,8 +878,7 @@ class PackageTests(unittest.TestCase):
         """built, committed or in the kit, so the same in both, but nothing that belongs there"""
         rom, disc = bytes.fromhex("80371240") + bytes(60), bytes(64)
         expected = check_package.expected
-        for name, data in {"art/hud64/bloodgulch.map": b"daeh", "art/hud64/c400.bin": rom, "art/hudzoom/zoom20.bin": rom,
-                           "art/gametype/more.png": rom,
+        for name, data in {"art/hudzoom/bloodgulch.map": b"daeh", "art/hudzoom/zoom20.bin": rom, "art/gametype/more.png": rom,
                            "invader/src/tag/hek/definition/more.json": disc, "invader/src/bitmap/p8/p8_palette": rom,
                            "online-kit/halo-online.z64": rom, "online-kit/maps/a.txt": rom, "online-kit/link/halo64-link": rom,
                            "online-kit/more.iso": disc, "elf/online/more.dso": rom, "elf/online/maps.zip": b"PK\3\4"}.items():

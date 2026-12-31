@@ -1049,10 +1049,10 @@ int n64_render_object_flare_only(const struct n64_object *object);
 /* the projectiles' module given back, before a model's or a HUD image's
 room is looked for (n64_render.c, n64_hud.c): 1 if it was in */
 int n64_projectiles_give_back(void);
-/* (with it) HUD STYLE ORIGINAL's text face, its zoomed views' module and
-split screen's own reticles given back (n64_hud.c): 1 if one was in. They
-take only room that leaves N64_HUD_SPARE_MARGIN free (n64_render.c's
-MODEL_HEAP_MARGIN), and none while n64_hud_spare_hold counts views down */
+/* (with it) the HUD's text face, its zoomed views' module and split screen's
+own reticles given back (n64_hud.c): 1 if one was in. They take only room
+that leaves N64_HUD_SPARE_MARGIN free (n64_render.c's MODEL_HEAP_MARGIN), and
+none while n64_hud_spare_hold counts views down */
 #define N64_HUD_SPARE_MARGIN (96 * 1024)
 extern unsigned short n64_hud_spare_hold;
 int n64_hud_give_back_spare(void);
@@ -1495,10 +1495,10 @@ int n64_hud_digit_pitch(int width);
 moves right with the half-size set, and the sprite in its image's place, or
 -1 (n64_hud.c; n64_hud_game.c n64_hud_game_place) */
 int n64_hud_place(int x, int y, int *sprite);
-/* HUD STYLE ORIGINAL's text in Halo's own HUD font, made for the HUD's
-display: the large (0) or small (1) face in memory before a view's HUD, or
-none (-1); it, NULL where the text is the N64's; text in it, its line's top
-at y, 0xAARRGGBB */
+/* the HUD's text in Halo's own HUD font, made for the HUD's display: the
+large (0) or small (1) face in memory before a view's HUD, or none (-1); it,
+NULL where the text is the N64's; text in it, its line's top at y,
+0xAARRGGBB */
 struct n64_font;
 void n64_hud_set_text_face(int small);
 const struct n64_font *n64_hud_text_face(void);
@@ -1547,7 +1547,7 @@ room; 0: none, nothing pushed out; -1: none, though models were pushed out */
 int n64_render_push_out_for_hud(unsigned long image, int pieces, unsigned long piece);
 /* room for size bytes in one block that still leaves margin bytes of the
 heap free, models dropped from the cache for it if short; 1 if there is
-(n64_render.c; HUD STYLE 64's module and textures) */
+(n64_render.c; the modules, n64_module.c) */
 int n64_render_room_leaving(unsigned long size, unsigned long margin);
 /* the RSP's RDP output moved off every block's buffer, before a block is
 freed with rdpq_call_deferred (n64_render.c; not while recording a block) */
@@ -1566,7 +1566,7 @@ void n64_render_set_standins(int on);
 overscan (Settings: HUD INSET; port.json flag "debug_hud_inset=<pixels>") */
 void n64_hud_set_inset(int pixels);
 int n64_hud_inset(void);
-/* the original-style HUD's elements' window across, over all the views, in
+/* the HUD's elements' window across, over all the views, in
 the 320x240 display's units, the views' HUD squeezed by squeeze (0.75 with
 the anamorphic picture); the views' count, 0 without a view (n64_hud_game.c;
 the pause menu's width) */
@@ -1629,14 +1629,12 @@ int n64_hud_view_models_wait(void);
 void n64_hud_view_models_gave_way(void);
 /* a motion sensor blip: centre in pixels, position and size in pixels */
 void n64_hud_blip(float x, float y, float width, float height, unsigned long color);
-/* the view's rectangle (n64_hud_begin's), x0 y0 x1 y1 (HUD STYLE 64's module) */
+/* the view's rectangle (n64_hud_begin's), x0 y0 x1 y1 */
 void n64_hud_view_rect(int rect[4]);
+/* after a module's own drawing in a view's HUD (its modes, colours and TMEM
+loads) */
+void n64_hud_state_lost(void);
 
-/* ---------- HUD STYLE 64 (Settings; n64_hud64.c): the HUD redrawn as N64
-pixel art from tables, the game's HUD code handing over its values
-(port/n64/game/n64_hud64_game.c). 0 ORIGINAL (the game's own HUD), 1 64 */
-void n64_hud_set_style(int style);
-int n64_hud_style(void);
 /* ZOOM SHADE (Settings; a zoomed view: what is outside the scope): the
 setting's values, as the settings keep them. AUTO: BLEND where the RDP runs
 fast, else the slow choice (n64_hud_zoom_stub.c), from the measure made once,
@@ -1648,135 +1646,9 @@ void n64_hud_set_zoom_shade(int shade);
 /* the look drawn: DITHER or BLEND (AUTO's choice made); AUTO's choice */
 int n64_hud_zoom_shade(void);
 int n64_hud_zoom_shade_auto(void);
-#define N64_HUD64_MESSAGES 4
-enum { N64_HUD64_ROUNDS, N64_HUD64_BATTERY, N64_HUD64_NO_AMMO };
-/* (the motion tracker is Halo's own with either style: the player keeps
-the tracker they know. The reticles are the style's own art, drawn as Halo
-hands its items over: n64_hud64.c) */
-struct n64_hud64_state
-{
-	unsigned char show_ammo, show_grenades, show_shield, show_sensor, show_score;
-	unsigned char ammo_kind; /* N64_HUD64_* */
-	/* unlimited: a weapon no player holds (a vehicle's), which Halo spends
-	no rounds or battery of -- a lemniscate in the count's place, no round
-	grid */
-	unsigned char ammo_infinite;
-	short total;             /* the number: rounds in reserve, or the battery's percent */
-	short loaded, loaded_max; /* the magazine's rounds, of 60 (the grid's ticks) */
-	/* a battery weapon's heat (0-1) and whether it shows one, red from the
-	weapon HUD's flash cutoff (or overheated) */
-	unsigned char show_heat, heat_hot;
-	float heat;
-	short frags, plasmas;
-	signed char grenade_type; /* the selected type: 0 frag, 1 plasma (-1 none) */
-	/* the grenade panel's fill and rim as Halo colours its own for the
-	selected type's state: blue and rim, flashing at its flash cutoff,
-	Halo's warning colour with none left (0: the design's) */
-	unsigned long grenade_fill, grenade_edge;
-	/* the slots lit white now in a double flash: 1 frag, 2 plasma (a type
-	ran out, a switch to it or a throw with none: n64_hud64_game.c); 4 the
-	whole panel too (a switch or a throw with both types out) */
-	unsigned char grenade_flash;
-	/* the seat's secondary function in the grenade panel's place: a seat
-	whose weapon has "secondary trigger overrides grenades" (the grenade
-	button fires its second trigger -- the Banshee's
-	fuel rod, the Scorpion's machine gun); its icon (0 a charge: the trigger
-	draws from a magazine; 1 a round: it does not), the part of its recharge
-	gone (0-255, 255 ready) and the grenade button's letter in the player's
-	controls */
-	unsigned char show_secondary, secondary_icon, secondary_fill;
-	char secondary_button;
-	/* an unlimited weapon whose main trigger draws from a magazine (the
-	Scorpion's cannon, the rocket Warthog's gun, the Multiplayer Ghost's)
-	shows its recharge under its card, in Halo's blue, filling to ready: the
-	part gone, 0-255, 255 when it can fire */
-	unsigned char show_cooldown, cooldown_fill;
-	/* shield 0-1, above 1 the overshield (Halo's overcharge levels, to 5);
-	health 0-1 */
-	float shield, health;
-	/* a game with no shields (Halo's no-shields game option: the game
-	setup's SHIELDS OFF): the health gauge drawn alone, in its place, as
-	Halo's hud_unit.c draws the health meter and no shield meter then */
-	unsigned char health_alone;
-	/* the health's colour as Halo picks it (its unit HUD's cutoffs: the
-	middle colour, the low one), 0xRRGGBB with the top byte set; 0: the
-	design's */
-	unsigned long health_colour;
-	/* (Halo's own flashes, the factor its get_flash_color blends by,
-	0-255, and the tag's flashing colour: HUD 64 blends its own colours
-	toward that colour by the factor) the health panel's (1 player's tag
-	only: the unit's shield-depleted flag) */
-	unsigned char health_flash;
-	unsigned long health_flash_colour;
-	/* the shield panel's low-shield blink (under 25%: its background, the
-	frame's outline and tray here) */
-	unsigned char shield_flash;
-	unsigned long shield_flash_colour;
-	/* the damage ghost: the shield value Halo holds after a drop
-	(last_shield_vitality), the factor its flash colour adds by (0: none),
-	and that colour (the meter's) */
-	float shield_held;
-	unsigned char shield_ghost;
-	unsigned long shield_ghost_colour;
-	/* yours, the best other's (team games: the teams'), the game's score to
-	win: kills, flags, laps, or seconds (score_time: King of the Hill,
-	Oddball); score_open: no score ends the game (N64_SCORE_TO_WIN_NONE) */
-	long score, other, limit;
-	unsigned char other_leads, score_time, score_open;
-	/* the pickup prompt: the weapon's name in capitals ("" none), SWAP FOR */
-	char prompt[28];
-	unsigned char prompt_swap;
-	/* another prompt the game shows (to enter a vehicle...): as the
-	messages' text, '\2' the action button */
-	char state_text[72];
-	/* the game's messages, oldest first: capitals, '\1' before and after a
-	name (drawn in the numbers' colour), their fade (0-255) */
-	short message_count;
-	struct { char text[72]; unsigned char alpha; } messages[N64_HUD64_MESSAGES];
-};
 /* the display the HUD is drawn in (n64_render.c): with HUD RESOLUTION
 HIGH DETAIL 640x240, not the 3D's, which the screen is until the HUD's phase */
 void n64_render_hud_size(int *width, int *height);
-/* before a view's HUD, not while it is recorded: 1 if the style is 64 and
-the textures it draws with this many views are in memory (else the game
-draws its own HUD) */
-/* (n64_hud64_stub.c: the module, rom:/hud64.dso, loaded by the first of
-these in a map with the style at 64; given back with the map) */
-void n64_hud64_module_end(void);
-int n64_hud64_prepare(int views);
-/* the next draws kept in a rectangle (the module's own scissor) */
-void n64_hud64_scissor(int x0, int y0, int x1, int y1);
-/* a view's HUD, its rectangle in the HUD's pixels (after n64_hud_begin) */
-void n64_hud64_draw(const struct n64_hud64_state *state, int x0, int y0, int x1, int y1, int views);
-/* the style's move of Halo's motion tracker in a view (its rectangle in the
-HUD's pixels, n64_hud_view_rect): whole pixels across and down */
-void n64_hud64_tracker_shift(const int rect[4], int views, int *dx, int *dy);
-/* (HUD STYLE 64's module) the start of Halo's struct unit_hud_state
-(hud_unit.c, which checks that the two match): the view's unit HUD state
-the style reads and sets as Halo's own drawing would -- the shield's value
-held after a drop and its fade, the panels' flash start ticks */
-struct n64_hud64_unit_state
-{
-	float last_shield_vitality, last_body_vitality, fade_time;
-	long last_shield_hit_time, last_shield_flash_time, last_health_flash_time;
-};
-/* (n64_hud.c: its kept render state dropped, after HUD STYLE 64 drew) */
-void n64_hud_state_lost(void);
-/* (HUD STYLE 64's module, n64_hud64.c) its reticles: a view's begun, a
-bitmap tag's kind by its name, an item the style draws at some frame, a
-crosshair item drawn from the style's art (1) or not (0), a scope's mask */
-void n64_hud64_reticle_view(void);
-int n64_hud64_reticle_bitmap(const char *name);
-int n64_hud64_reticle_taken(int bitmap, int sequence, int ox, int oy);
-int n64_hud64_reticle(int bitmap, int sequence, int frame, int ox, int oy, float gx, float gy, int split, int red);
-void n64_hud64_scope(int bitmap, int split);
-/* the textures given back (n64_hud_release); their bytes in memory */
-void n64_hud64_release(void);
-unsigned long n64_hud64_resident_bytes(void);
-/* the heap HUD STYLE 64 leaves free when it loads its module and its
-textures; without that room, the game's own HUD on that map
-(n64_hud64_stub.c) */
-unsigned long n64_hud64_heap_margin(void);
 
 /* a module of code and data in the ROM (n64_module.c; libdragon's DSO
 format, n64dso -c 0) loaded and linked: its memory, given back with
@@ -1787,14 +1659,6 @@ bytes of the heap free (n64_render_room_leaving) */
 void *n64_module_load(const char *path, const char *name, unsigned long margin, void **address);
 void *n64_module_load_into(const char *path, const char *name, unsigned long margin, void **address, void *home,
 	unsigned long size, unsigned long *resident);
-/* HUD STYLE 64's borrowed meter slots and the memory after its module in them (n64_hud.c, n64_hud64_stub.c) */
-void *n64_hud_lend_slots(int keep, unsigned long *bytes);
-void n64_hud_return_slots(void);
-void *n64_hud64_arena_take(unsigned long size);
-void n64_uncached_arena_begin(void);
-void n64_uncached_arena_end(void);
-int n64_hud64_arena_owns(const void *block);
-void n64_hud64_arena_give_back(void *block);
 void n64_module_free(void *module);
 /* a module given a home of the caller's (n64_module_load_into) let go of
 with its home, which is the caller's to reuse: nothing freed */

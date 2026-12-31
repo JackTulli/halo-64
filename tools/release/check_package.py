@@ -56,8 +56,8 @@ def text(data):
 
 
 def textures(data):
-    """HUD STYLE 64's, or the zoomed views', which begin with their length (hudzoom/hud_zoom_gen.py)"""
-    return data.startswith(b"H64T") or data[:4] == len(data).to_bytes(4, "big")
+    """the zoomed views', which begin with their length (hudzoom/hud_zoom_gen.py)"""
+    return data[:4] == len(data).to_bytes(4, "big")
 
 
 WINDOWS = starts(b"MZ")
@@ -73,7 +73,7 @@ OURS = [re.compile(pattern) for pattern in (
     PAYLOAD + r"(port\.json|version\.txt)", r"_internal/tools/n64/texture_choices\.json",
     r"(invader|libdragon)-LICENSE\.md", r"(custom-edition-tools|sd-card)-NOTICE\.txt", r"online-kit-licenses/[^/]+\.(md|txt)",
     PAYLOAD + r"elf/[^/]+/(halo\.(elf\.stripped|elf\.sym|msym)|[^/]+\.dso)", PAYLOAD + r"(bin|ce-tools)/[^/]+\.exe",
-    PAYLOAD + r"art/([^/]+\.png|gametype/[^/]+\.png|(hud64|hudzoom)/[^/]+\.bin)",
+    PAYLOAD + r"art/([^/]+\.png|gametype/[^/]+\.png|hudzoom/[^/]+\.bin)",
     PAYLOAD + r"sight_tables/[a-z0-9_]+(-low)?\.vis",
     PAYLOAD + r"invader/(include/invader/hek/fourcc\.hpp|src/bitmap/p8/p8_palette|src/tag/hek/definition/[^/]+\.json)",
     PAYLOAD + r"online-kit/([^/]+/)*([^/]+\.(bat|exe|md|py|sh|txt)|halo64-link|chupathingyce-server)")]
@@ -114,7 +114,7 @@ def expected(programs, tools, version, tables=None):
     files.update(files_in(tools / "online-kit" / "link" / "licenses", "online-kit-licenses/"))
     splatter = "paint-splatter-original.png"
     files[f"{PAYLOAD}art/{splatter}"] = (REPO / "assets" / "paintball" / splatter).read_bytes()
-    for name in ("hud64", "hudzoom", "gametype"):
+    for name in ("hudzoom", "gametype"):
         files.update(files_in(REPO / "assets" / name, f"{PAYLOAD}art/{name}/"))
     if tables and tables.is_dir():
         files.update(files_in(tables, f"{PAYLOAD}sight_tables/"))

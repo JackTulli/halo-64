@@ -108,7 +108,7 @@ void n64_live_score_prepare(
 	void *address;
 
 	ready = 0;
-	if (!n64_live_score_on || n64_hud_style())
+	if (!n64_live_score_on)
 	{
 		n64_live_score_release();
 		return;

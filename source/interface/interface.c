@@ -106,9 +106,7 @@ symbols in this file:
 #include "units/units.h"
 
 #ifdef HALO_N64
-/* HUD STYLE 64 (port/n64/game/n64_hud64_game.c): a scope's mask */
-extern int n64_hud64_active;
-extern void n64_hud64_game_scope(long mask_tag);
+/* a scope's mask (port/n64/game/n64_hud_zoom_stub.c) */
 extern void n64_hud_zoom_scope(long mask_tag);
 #endif
 
@@ -712,21 +710,15 @@ void interface_draw_screen(
 					screen_effect->mask_splitscreen.index;
 
 #ifdef HALO_N64
-				/* (HUD STYLE ORIGINAL: the scope's picture,
-				port/n64/game/n64_hud_zoom_stub.c) */
-				if (zoomed && !n64_hud64_active && mask_tag_index != NONE)
+				/* (the scope's picture, under the view's HUD,
+				port/n64/game/n64_hud_zoom_stub.c; the N64 draws no screen
+				effect) */
+				if (zoomed && mask_tag_index != NONE)
 					n64_hud_zoom_scope(mask_tag_index);
 #endif
 
 				if (mask_tag_index != NONE)
 				{
-#ifdef HALO_N64
-					/* (HUD STYLE 64: the mask drawn by the style where it
-					has one, under the view's HUD -- n64_hud64_game.c; the
-					N64 draws no screen effect) */
-					if (n64_hud64_active)
-						n64_hud64_game_scope(mask_tag_index);
-#endif
 					parameters.convolution_mask = TAG_BLOCK_GET_ELEMENT(
 						&bitmap_group_get(mask_tag_index)->bitmaps,
 						0,

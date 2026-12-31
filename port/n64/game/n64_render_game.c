@@ -57,9 +57,6 @@ renderer's (port/n64/src/n64_render.c).
 #include "n64_screen_cheat_module.h"
 #include "n64_vehicle_smooth.h"
 
-/* HUD STYLE 64's game side (n64_hud64_game.c) */
-extern void n64_hud64_game_begin(int active);
-extern void n64_hud64_game_end(int x0, int y0, int x1, int y1);
 /* game_engine.c's: 0 while a game is played, 1 to 3 at its end; n64_firefight.c's */
 extern long n64_game_engine_postgame_state(void);
 extern int n64_firefight_active(void);
@@ -1825,9 +1822,9 @@ static float scope_near(
 	return view->z_near;
 }
 
-/* HUD STYLE ORIGINAL in WIDESCREEN: Halo's layout is squeezed about the view's
-middle, so that its window is as much wider: Halo's corners reach the
-picture's edges as they do at 4:3 */
+/* WIDESCREEN: Halo's layout is squeezed about the view's middle, so that its
+window is as much wider: Halo's corners reach the picture's edges as they do
+at 4:3 */
 static __attribute__((noinline)) void widen_hud_window(
 	void)
 {
@@ -2093,7 +2090,7 @@ void render_frame(
 		if (report_frame)
 		{
 			/* (no world, no first person, and a view without a player has no
-			HUD of the game's, in either HUD STYLE: the report alone) */
+			HUD of the game's: the report alone) */
 			n64_hud_carnage_prepare();
 			n64_hud_rest(n64_game_engine_report_shown());
 			if (n64_hud_begin(window_index, view.x0, view.y0, view.x1, view.y1))
@@ -2140,32 +2137,14 @@ void render_frame(
 		n64_render_view_particles();
 		if (!n64_debug_flag("debug_no_hud"))
 		{
-			int style64;
-
-			/* (HUD STYLE ORIGINAL's text face and, zoomed, its scope in memory,
-			or with HUD STYLE 64 asked for both given back) */
+			/* (the text's face, zoomed the scope, and the live score in
+			memory, not while the HUD is recorded) */
 			n64_hud_game_prepare();
-			/* HUD STYLE 64 (n64_hud64.c): its textures in memory first (not
-			while the HUD is recorded); without them the game's own HUD. Before
-			the critical pass below: with the style in, its module has the end
-			of the HUD's meter block (n64_hud_lend_slots), where the pass would
-			otherwise load the critical sprites */
-			style64 = n64_hud64_prepare(local_player_count());
 #if defined(HALO_N64_PC_EXPANSION) || defined(HALO_N64_CUSTOM_MAPS)
 			/* the unit's shield and health meters' sprite asked for before the
 			rest of the HUD, and before the view's HUD recording begins (the
 			room a recording keeps would leave it out; the PC maps' cartridges:
 			n64_hud.c HUD_PACKING; a map whose HUD is packed) */
-			/* (HUD STYLE 64: the pass then asks only for what Halo still draws
-			under it -- the motion sensor, the crosshair, the damage arrows, a
-			scope's zoom parts -- not the sprites the style replaces;
-			n64_hud64_active is the flag those functions read, set again by
-			n64_hud64_game_begin below) */
-			{
-				extern int n64_hud64_active;
-
-				n64_hud64_active = style64;
-			}
 			if (n64_hud_packed())
 				hud_n64_load_critical_first(window->local_player_index);
 #endif
@@ -2186,20 +2165,10 @@ void render_frame(
 				render.camera.window_bounds.y0 += inset * 2;
 				render.camera.window_bounds.x1 -= inset * 2;
 				render.camera.window_bounds.y1 -= inset * 2;
-				if (!style64 && n64_render_hud_squeeze() < 1.f)
+				if (n64_render_hud_squeeze() < 1.f)
 					widen_hud_window();
-				/* (HUD STYLE 64: the parts the design redraws hand their
-				values over, n64_hud64_game.c; the view's 64 HUD after them) */
-				n64_hud64_game_begin(style64);
 				interface_draw_screen();
 				render.camera.window_bounds = window_bounds;
-				if (style64)
-				{
-					int x0 = view.x0, y0 = view.y0, x1 = view.x1, y1 = view.y1;
-
-					n64_render_hud_rect(&x0, &y0, &x1, &y1);
-					n64_hud64_game_end(x0, y0, x1, y1);
-				}
 				/* Firefight's wave, lives and score, low in the middle (of
 				the view as its HUD is drawn: n64_render_hud_rect) */
 				if (n64_firefight_status(status, sizeof(status)))

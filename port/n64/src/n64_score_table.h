@@ -4,7 +4,7 @@ N64_SCORE_TABLE.H
 The scores' table at a game's end. source/game/game_engine.c builds it
 from Halo's own rows, places and strings (game_engine_rasterize_in_game_score
 and game_engine_post_rasterize_post_game's), and
-port/n64/game/n64_hud_game.c draws it after the view's HUD, both styles:
+port/n64/game/n64_hud_game.c draws it after the view's HUD:
 
 - the ending table: while the game ends (postgame state 1, 7 seconds),
   each view's title, place, name and score, its own player's row marked
