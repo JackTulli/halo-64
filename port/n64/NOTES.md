@@ -180,6 +180,18 @@ running notebook. Paths are relative to `source/`.
   batch that the cell stands for (`horizon_cell_hidden`). A cell with one large
   batch in sight is drawn whole. The level's file is the same with hills and
   without, so the table's check takes it.
+- Over the hills there is Halo's own sky (`tools/n64/sky.py`, `OPEN_MAPS`): the dome,
+  the clouds, Threshold, Basis and the ring, in the model's order, for Halo draws
+  them so and without depth. Its stars are a small tile that repeats and is added to
+  the dome's colours; a view narrower than `PAINTED_STARS_ANGLE` (a scope)
+  has none, as their texels would be squares there. The sky needs the hills: without
+  them it would show where the level is cut off, so then Blood Gulch has its gradient
+  and the others their haze, as before.
+- The sky is painted down to the skyline, the last part of the hills' file: by block of
+  16 x 16 x 1 units where eyes are, in each sixteenth of the compass, how high the hills
+  hide it (`horizon.c put_skyline`, by rays from the places that a player can walk
+  to; `n64_painted_sky.h painted_skyline`). From a place of no block it goes down to
+  the horizon. The frame's clear is left out, and the rows under the sky are filled.
 - Marks (bullet holes, scorch, blood) fade out where a view without hills ends:
   past it each is a pixel or two, and a fight leaves dozens.
 - "debug_no_horizon": the level without its hills.

@@ -17,6 +17,7 @@ struct horizon_header
 	uint32_t check; /* the level it was made from (horizon_level_check) */
 	uint16_t cell_count, mesh_batches, texture_count, ground_shift;
 	uint32_t cells_offset, batches_offset, rows_offset, textures_offset, vertices_offset, strips_offset, dims_offset, pictures_offset;
+	uint32_t skyline_offset; /* to the file's end (struct painted_skyline) */
 	uint16_t two_views_pixels; /* with two views in place of HORIZON_OBJECT_PIXELS; 0: that */
 };
 
@@ -107,6 +108,7 @@ struct level_horizon
 	const uint8_t *word_place;
 	const struct horizon_texture *textures;
 	const T3DVertPacked *vertices;
+	const struct painted_skyline *skyline;
 	int row_words;
 	/* by surface: its render mode and texture, recorded when first used; and
 	those of the level's materials without their overlay */
@@ -224,7 +226,7 @@ static __attribute__((cold)) int horizon_open(struct level_horizon *horizon, uns
 	int listed = 0;
 
 	memset(horizon, 0, sizeof(*horizon));
-	if (size < sizeof(*header) || memcmp(header->magic, "H64H", 4) || header->version != 1 || header->batch_count != count ||
+	if (size < sizeof(*header) || memcmp(header->magic, "H64H", 4) || header->version != 2 || header->batch_count != count ||
 		header->check != horizon_level_check())
 		return 0;
 	horizon->row_words = (count + 31) / 32;
@@ -242,7 +244,11 @@ static __attribute__((cold)) int horizon_open(struct level_horizon *horizon, uns
 		!file_span(header->strips_offset, header->vertices_offset, 1, 1) ||
 		!file_span(header->dims_offset, header->strips_offset, 1, 1) ||
 		!file_span(header->pictures_offset, header->dims_offset, level.header->material_count, 1) ||
-		!file_span(size, header->pictures_offset, HORIZON_GROUND_SIDE * HORIZON_GROUND_SIDE / 2 + 32, 1))
+		!file_span(size, header->pictures_offset, HORIZON_GROUND_SIDE * HORIZON_GROUND_SIDE / 2 + 32, 1) ||
+		/* (the skyline last, past the rows and the strips, which are written) */
+		(header->skyline_offset & 15) || header->skyline_offset > size || header->skyline_offset < lists ||
+		header->skyline_offset < header->pictures_offset + HORIZON_GROUND_SIDE * HORIZON_GROUND_SIDE / 2 + 32 ||
+		!painted_skyline_check((const struct painted_skyline *)(horizon->file + header->skyline_offset), size - header->skyline_offset))
 		return 0;
 	horizon->header = header;
 	horizon->cells = (const struct horizon_cell *)(horizon->file + header->cells_offset);
@@ -267,6 +273,7 @@ static __attribute__((cold)) int horizon_open(struct level_horizon *horizon, uns
 			return 0;
 	horizon->textures = (const struct horizon_texture *)(horizon->file + header->textures_offset);
 	horizon->vertices = (const T3DVertPacked *)(horizon->file + header->vertices_offset);
+	horizon->skyline = (const struct painted_skyline *)(horizon->file + header->skyline_offset);
 	for (int i = 0; i < header->texture_count; i++)
 	{
 		const struct horizon_texture *texture = &horizon->textures[i];
@@ -621,6 +628,12 @@ static void draw_horizon_dimmed(struct level_horizon *horizon)
 		}
 		left = others;
 	}
+}
+
+/* how low the views of a level with its hills see the sky (draw_painted_sky) */
+static const struct painted_skyline *horizon_skyline(void)
+{
+	return level.horizon->skyline;
 }
 
 /* whether the level hides a cell from the eye's place: every batch that the cell

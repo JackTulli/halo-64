@@ -57,10 +57,10 @@ triangles' count), padded to 4 bytes; the disc's triangles (u8 x 3: corner
 indices, strip after strip), padded to 4 bytes. The sprites:
 sky/<map>-<part>.sprite.
 
-A planet's sky (PaintedSky; the maps in PAINTED_MAPS). Wizard's, and most of
-the ground maps', is the same model: a dome, Threshold, Basis, the ring and
-the clouds, each blended over the ones before it, with stars added to the
-dome. The N64 blends nothing: what Halo's layers come to in each direction is
+A planet's sky (PaintedSky; the maps in PAINTED_MAPS and OPEN_MAPS). Wizard's,
+and most of the ground maps', is the same model: a dome, Threshold, Basis, the
+ring and the clouds, each blended over the ones before it, with stars added to
+the dome. The N64 blends nothing: what Halo's layers come to in each direction is
 worked out here, and cut into opaque pieces, each drawn over the last without
 depth:
 
@@ -77,6 +77,11 @@ depth:
   Threshold or Basis: they are in its model, but before the dome, and Halo
   draws a sky's parts in the model's order, without depth. So the dome covers
   them;
+- on an open map (OPEN_MAPS) the dome ends at the horizon, under which Halo
+  shows its fog's colour. Danger Canyon's has a band of haze at its foot;
+  Sidewinder's and Ice Fields' is a dusk without clouds, with some of the map's
+  own haze over it (DUSK_HAZE), and its Threshold is cut off near the horizon:
+  the rings of its disc follow the cut;
 - Threshold and Basis: a disc of rings of corners, with a texture. The last
   ring is a little outside the outline, in the colours of the sky behind it:
   a soft edge without blending;
@@ -87,20 +92,25 @@ depth:
 A texture is 4-bit intensity: 0 leaves the corners' colour, 15 is one colour
 of its own (ENV), and a texel lies as far between the two as brings it
 nearest to Halo's colour. The corners' colours are the darker ones about
-them, so the texture has only to lighten. The stars, smaller than a pixel
-here, are left out.
+them, so the texture has only to lighten. The stars, smaller than a pixel here,
+are left out in the windows of a closed map. On an open one they are a small
+4-bit texture of their own that repeats over the dome (without clouds; else over
+the rows above their picture): the light that Halo's stars map has in each
+texel, its twinkle mask's mean in it. It is added to the corners' colours by
+their alpha, which is how much of the stars Halo shows there.
 
 Halo shows the sky through the level's collision surfaces that have no
 material. Those are the windows: an outline, its plane and the clusters in
-front of it, so that the renderer draws the sky only there. (A map without
-any would draw it over the whole view.)
+front of it, so that the renderer draws the sky only there. An open map has
+none in its file: its sky is seen over its far hills (level_horizon.py), and is
+not shown without them.
 
 levels/<map>.sky, version 5 (big-endian; port/n64/src/n64_painted_sky.h has
 the structures): 'H64K', u16 version 5, u16 pieces, textures, windows; u32
 offsets of the sections: pieces, textures, windows, the windows' corners
 (float x, y, z), their clusters (u16), vertices (tiny3d's, in pairs: the
 position from the eye x SKY_FIXED, 10.5 texels counted from the picture's
-first column, RGBA), indices (u16 strips, the high bit starts a new one),
+first column, RGBA; the alpha is the stars'), indices (u16 strips, the high bit starts a new one),
 texels (each section from a multiple of 16, in this order: the renderer
 changes the indices in place and refuses sections that overlap); u16 corners, clusters; u32
 bytes of vertices, of indices; float axis[3], cosine: a cone inside
@@ -109,8 +119,8 @@ that draws faster than the N64 (FEW_PLAYERS). A piece: float axis[3], cosine (th
 s16 texture (-1 none), u8 1 for the dome, u8 the corners of its outline (its
 first ones, in order: seen from the eye the piece lies inside them), u16
 vertices, indices, u32 the first vertex's and the first index's place
-(bytes). A texture: u32 its place in the texels, u8 ENV[4], u16 bytes a row,
-rows, first column, columns. A window, or several gathered: float normal[3],
+(bytes). A texture: u32 its place in the texels, u8 ENV[3], u8 255, or 0: the
+stars, u16 bytes a row, rows, first column, columns. A window, or several gathered: float normal[3],
 distance, bent (its corners lie on that plane or before it, no farther than
 this), u16 first corner, corners, first cluster, clusters. The sky is held in
 memory as the file is (PAINTED_BYTES at most)."""
@@ -652,23 +662,30 @@ class SpaceSky:
 
 # the maps drawn with one (each looked at before it is added here)
 PAINTED_MAPS = ("beavercreek", "damnation", "hangemhigh", "prisoner", "wizard")
+# and the open ones, over their far hills (level_horizon.py LEVELS)
+OPEN_MAPS = ("bloodgulch", "dangercanyon", "icefields", "sidewinder")
 # with three and four players the N64 keeps these maps' flat openings, for the
 # sky takes 1 to 4 ms of a frame there with four. A machine that draws faster
 # shows the sky to any number (n64_painted_sky.h painted_sky_shown)
 FEW_PLAYERS = ("damnation", "prisoner")
 # over Halo's dusk so much of the map's own haze (its outdoor fog's colour): a
 # blue player's armour is nearly the colour of that sky. The least at which
-# nobody is harder to see before an opening than before its flat colour
-DUSK_HAZE = {"damnation": 0.2}
+# nobody is harder to see before it than before the flat colour, or the haze,
+# that was there without it
+DUSK_HAZE = {"damnation": 0.2, "icefields": 0.25, "sidewinder": 0.1}
 # the dome: its sectors about the eye, its rows (degrees above the horizon):
 # those under the clouds' picture, and those above it. The lowest lies under
 # the horizon: a view from above a window's foot sees there too, in the
 # horizon's colours (the picture's last row, repeated)
 SECTORS = 16
 CLOUD_ROWS = (-30, 6, 12, 20, 32)
-# a sky with land and sea under it ends at the horizon
-SHORE_ROWS = (0, 6, 12, 20, 32)
+# a sky with land and sea under it, or an open map's, ends at the horizon
+LEVEL_ROWS = (0, 6, 12, 20, 32)
 UPPER_ROWS = (32, 50, 70, 90)
+# without clouds: the heights whose corners' colours alone lie nearest to
+# Halo's (1.5 of 255 off, the mean of the directions that show sky)
+CLEAR_ROWS = (0, 7, 18, 32)
+CLEAR_UPPER_ROWS = (32, 90)
 # the clouds' picture over the lower rows (texels), the columns repeated on
 # each side of it (the filter reads past a load's last column) and the
 # columns of one load: a quarter of the way round
@@ -682,6 +699,14 @@ SHORE = (512, 18)
 SHORE_LOW = 6.0
 SEA_ROWS = (0, -1.5, -6)
 SEA_BELOW = (-22, -90)
+# the stars of an open map: the texels a side of their tile, by how often
+# Halo's own repeats over the dome: 1.5 pixels each, of a view 320 wide. They
+# are drawn unfiltered: a star is one or two pixels
+STARS = ((12, 64), (math.inf, 32))
+# a star's light against Halo's in the same place of such a view (its texels a
+# pixel: STAR_PIXEL by how often they repeat), and the most (of 15): a dim
+# point, never a far shot's light
+STAR_GAIN, STAR_MOST, STAR_PIXEL = 1.1, 4, 0.3165
 # a planet's outline: its corners, its rings (of its disc's radius; the last
 # one the sky behind it: the outline soft without blending), its picture's
 # side, the pieces it is cut into (each its own test against a window)
@@ -770,6 +795,41 @@ def darkest(colours, env, share):
     far they lie from black toward env"""
     order = sorted(range(len(colours)), key=lambda i: toward(colours[i], (0.0, 0.0, 0.0), env))
     return mean([colours[i] for i in order[:max(2 if len(colours) > 1 else 1, len(colours) // share)]])
+
+
+def disc_outline(alpha, box, sides):
+    """a planet's outline in its picture: a function, how far it lies from the
+    middle of its box (x0, y0, x1, y1) in a direction, in the box's halves;
+    and the directions of its corners. 1 all round for a whole disc; one that
+    is cut off below has the cut's two ends among its corners"""
+    x0, y0, x1, y1 = box
+    cx, cy, rx, ry = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2
+    texels = alpha.load()
+    even = [2 * math.pi * k / sides for k in range(sides)]
+
+    def solid(x, y):
+        x, y = int(cx + rx * x), int(cy + ry * y)
+        return x0 <= x < x1 and y0 <= y < y1 and texels[x, y] >= 128
+
+    def far(a):
+        c, n = math.cos(a), math.sin(a)
+        return max((k / 256 for k in range(1, 400) if solid(k / 256 * c, k / 256 * n)), default=0.0)
+
+    if all(abs(far(a) - 1) < 0.04 for a in even):
+        return lambda a: 1.0, even
+    row = [x for x in range(x0, x1) if texels[x, y1 - 2] >= 128]
+    ends = [math.atan2(1.0, (x - cx) / rx) for x in (row[-1] + 0.5, row[0] + 0.5)]
+    angles = list(even)
+    for a in ends:
+        angles[min(range(sides), key=lambda k: abs(even[k] - a))] = a
+    known = {}
+
+    def outline_at(a):
+        if a not in known:
+            known[a] = far(a)
+        return known[a]
+
+    return outline_at, angles
 
 
 class Layer:
@@ -871,28 +931,37 @@ class Sea(Layer):
 
 class PaintedSky(SpaceSky):
     """a planet's sky (see the module's text): Halo's clear afternoon, with
-    clouds, Threshold, Basis and the ring, or its dusk, with clouds, land and
-    sea"""
+    clouds, Threshold, Basis and the ring, or its dusk, with those but without
+    clouds, or with clouds, land and sea"""
 
     PARTS = {"sky clear blue": "sky", "threshold clear afternoon": "threshold", "basis clear afternoon": "basis",
-             "ring clear afternoon": "ring", "clouds puffy light": "clouds", "sky dusk": "sky", "clouds dusk": "clouds",
-             "water dusk": "sea", "horizon land": "land"}
-    # (before the dome in their model)
-    COVERED = {"threshold dusk", "basis dusk", "ring dusk"}
-    # Halo's order, the farthest first
-    BEHIND = ("sea", "land", "sky", "clouds")
-    WHOLE = ("sky", "threshold", "basis", "ring", "clouds")
+             "ring clear afternoon": "ring", "clouds puffy light": "clouds", "sky dusk": "sky",
+             "threshold dusk": "threshold", "basis dusk": "basis", "ring dusk": "ring", "clouds dusk": "clouds",
+             "water dusk": "sea", "horizon land": "land", "fog band": "haze"}
+    # Danger Canyon's: a sheet of water at the height of the eye, seen edge on
+    LEFT_OUT = {"water simple"}
+    # Halo's order, the farthest first: what is behind the planets and the ring,
+    # and all of it (a part that a sky has not is passed over)
+    BEHIND = ("sea", "land", "sky", "clouds", "haze")
+    WHOLE = ("sky", "threshold", "basis", "ring", "clouds", "haze")
+    # the parts of the skies that this class knows
+    KNOWN = ({"sky", "threshold", "basis", "ring", "clouds"}, {"sky", "threshold", "basis", "ring", "clouds", "haze"},
+             {"sky", "threshold", "basis", "ring"}, {"sea", "land", "sky", "clouds"})
 
     def __init__(self, xmap, defs, filesystem, name):
         super().__init__(xmap, defs, filesystem, name)
+        self.open = name in OPEN_MAPS
         self.layers = {}
+        # an open map's: the sky's maps before its last, Halo's stars, last of
+        # them, and what they are multiplied by
+        self.stars = []
         # the map's haze: what Halo shows under its sky (its outdoor fog's
         # colour), and how much of it lies over the sky (DUSK_HAZE)
         self.haze = ((0.0, 0.0, 0.0), 0.0)
         # the pieces to draw, in order: (the triangles, each three corners
-        # (position, s, t, colour), the texture or -1, whether it is the
-        # dome), and the textures: (width, height, bytes a row, rows, first
-        # column, columns, ENV)
+        # (position, s, t, colour, or with the stars' share), the texture or
+        # -1, whether it is the dome), and the textures: (width, height, bytes
+        # a row, rows, first column, columns, ENV; None: the stars)
         self.pieces = []
         self.textures = []
         # a cone (axis, cosine) inside Threshold's disc; no cone has cosine 2
@@ -905,9 +974,14 @@ class PaintedSky(SpaceSky):
         """the model's parts as layers; false when it is another sky"""
         for shader, positions, uvs, triangles in parts:
             name = shader.name.rsplit("\\", 1)[-1]
-            if name in self.COVERED:
-                continue
             kind = self.PARTS.get(name)
+            if name in self.LEFT_OUT:
+                continue
+            if kind == "sky":
+                # (Halo draws a sky's parts in the model's order, without
+                # depth, and the dome is opaque: nothing before it is seen
+                # but under the horizon, where it ends)
+                self.layers = {k: v for k, v in self.layers.items() if k in ("sea", "land")}
             if kind is None or kind in self.layers:
                 return False
             if kind == "sea":
@@ -918,15 +992,15 @@ class PaintedSky(SpaceSky):
             maps = [t for t in self.shader_maps(shader) if t is not None]
             if not maps:
                 return False
-            if kind == "sky":
-                # (its stars, which Halo adds, left out: they are smaller
-                # than a pixel here)
-                maps = maps[-1:]
             pictures = []
             for i, tag in enumerate(maps):
                 img = self.bitmap(tag)
-                repeats = self.map_scale(shader, i) if len(maps) == 2 else 1.0
+                repeats = self.map_scale(shader, i) if len(maps) == 2 or kind == "sky" else 1.0
                 pictures.append((img.width, img.height, img.tobytes(), repeats))
+            if kind == "sky":
+                # (its stars, which Halo adds: star_tile; else they are left
+                # out, for they are smaller than a pixel here)
+                self.stars, pictures = pictures[:-1] if self.open and len(pictures) > 2 else [], pictures[-1:]
             if kind == "land":
                 # (Halo draws no triangle that faces away: seen from the eye
                 # these go the other way round)
@@ -934,10 +1008,10 @@ class PaintedSky(SpaceSky):
             self.layers[kind] = Layer(positions, uvs, triangles, pictures, 2 if kind == "land" else 1)
             if kind in OUTLINES:
                 self.quads[kind] = self.plane(positions, uvs, triangles) + (self.bitmap(maps[0]),)
-        if "land" in self.layers:
+        if "land" in self.layers or self.name in DUSK_HAZE:
             address = self.first_sky().address + self.offsets("Sky")["outdoor fog color"]
             self.haze = struct.unpack("<3f", self.m.read(address, 12)), DUSK_HAZE.get(self.name, 0.0)
-        return set(self.layers) in (set(self.WHOLE), set(self.BEHIND))
+        return set(self.layers) in self.KNOWN
 
     def cube(self, tag):
         """a cube map's six faces as Layer's maps (each with its smaller
@@ -987,6 +1061,41 @@ class PaintedSky(SpaceSky):
             rows += bytes(row[x] << 4 | row[x + 1] for x in range(0, width, 2)).ljust(stride, b"\0")
         return [width, height, stride, bytes(rows), 0, width, env]
 
+    def star_tile(self):
+        """the stars' texture: the texel of each part of Halo's map as bright
+        as the light in it, of two side by side the brighter"""
+        width, height, data, repeats = self.stars[-1]
+        twinkle = self.stars[-2]
+        size = next(n for most, n in STARS if repeats < most)
+        step = width // size
+        light = [0.0] * (size * size)
+        for y in range(height):
+            for x in range(width):
+                own = max(data[(y * width + x) * 4:][:3])
+                if own:
+                    u, v = (x + 0.5) / width / repeats, (y + 0.5) / height / repeats
+                    light[y // step * size + x // step] += own * max(Layer.texel(twinkle, u, v)[:3])
+        scale = STAR_GAIN / 17 / (STAR_PIXEL * repeats) ** 2
+        levels = [min(STAR_MOST, int(e * scale)) for e in light]
+        kept = []
+        for i, own in enumerate(levels):
+            beside = [(i // size + dy) % size * size + (i + dx) % size for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy]
+            kept.append(own if all((own, light[i], i) > (levels[k], light[k], k) for k in beside) else 0)
+        return self.texture([own / 15 for own in kept], size, size, None)
+
+    def star(self, azimuth, height, size):
+        """the stars at a corner of the dome: their texels, and how much of
+        their light is there (nothing at the clouds' picture's edge)"""
+        d = direction(azimuth, height)
+        u, v = self.layers["sky"].place(d)
+        share = 0.0 if "clouds" in self.layers and height <= CLOUD_ROWS[-1] else 1.0
+        for m in self.stars[:-2]:
+            share *= max(Layer.texel(m, u, v)[:3])
+        band = self.layers["haze"].at(d) if "haze" in self.layers else None
+        share *= (1.0 - band[3] if band else 1.0) * (1.0 - self.haze[1])
+        repeats = self.stars[-1][3]
+        return (u - 0.5) * repeats * size, (v - 0.5) * repeats * size, share
+
     def dome(self):
         """the dome: its rows under the clouds' picture in eighths of the way
         round, then the rows above it. A corner's colour under the clouds is
@@ -994,8 +1103,12 @@ class PaintedSky(SpaceSky):
         the clouds, toward one colour (ENV)"""
         step = 360.0 / SECTORS
         rows = {}
-        shore = "land" in self.layers
-        lower = SHORE_ROWS if shore else CLOUD_ROWS
+        if "clouds" not in self.layers:
+            for e in CLEAR_ROWS + CLEAR_UPPER_ROWS:
+                rows[e] = [self.seen(180 - i * step, e, self.BEHIND) for i in range(SECTORS)]
+            self.dome_pieces(rows, CLEAR_ROWS, CLEAR_UPPER_ROWS, -1)
+            return
+        lower = LEVEL_ROWS if self.open or "land" in self.layers else CLOUD_ROWS
         for e in lower:
             rows[e] = []
             for i in range(SECTORS):
@@ -1041,6 +1154,17 @@ class PaintedSky(SpaceSky):
         first = len(self.textures)
         for q in range(4):
             self.textures.append(clouds[:4] + [q * width // 4, CLOUD_LOAD, env])
+        self.dome_pieces(rows, lower, UPPER_ROWS, first)
+
+    def dome_pieces(self, rows, lower, upper, first):
+        """the dome's pieces from its corners' colours (rows: by height, by
+        sector); first: the clouds' first texture, or -1"""
+        step = 360.0 / SECTORS
+        width, height = CLOUDS
+        stars = -1
+        if self.stars:
+            stars = len(self.textures)
+            self.textures.append(self.star_tile())
 
         def quads(columns, heights, texture):
             triangles = []
@@ -1051,19 +1175,23 @@ class PaintedSky(SpaceSky):
                         # (the top: one corner)
                         k = 0 if e == 90 else k
                         s = t = 0.0
-                        if texture >= 0:
+                        colour = rows[e][k % SECTORS]
+                        if texture >= 0 and texture == stars:
+                            s, t, share = self.star(180 - k * step, e, self.textures[stars][0])
+                            colour = (*colour, share)
+                        elif texture >= 0:
                             s = CLOUD_PAD + k * width / SECTORS - 0.5
                             t = (CLOUD_ROWS[-1] - e) / CLOUD_ROWS[-1] * height - 0.5
-                        corners.append((direction(180 - k * step, e), s, t, rows[e][k % SECTORS]))
+                        corners.append((direction(180 - k * step, e), s, t, colour))
                     triangles.append((corners[0], corners[1], corners[2]))
                     if e1 < 90:
                         triangles.append((corners[1], corners[3], corners[2]))
             return triangles
 
         for i in range(0, SECTORS, 2):
-            self.pieces.append((quads((i, i + 1), UPPER_ROWS, -1), -1, True))
+            self.pieces.append((quads((i, i + 1), upper, stars), stars, True))
         for i in range(0, SECTORS, 2):
-            texture = first + i * 4 // SECTORS
+            texture = first + i * 4 // SECTORS if first >= 0 else stars
             self.pieces.append((quads((i, i + 1), lower, texture), texture, True))
 
     def shore(self):
@@ -1127,13 +1255,16 @@ class PaintedSky(SpaceSky):
 
     def planet_disc(self, part):
         """Threshold or Basis: a disc of rings of corners on the plane of its
-        quad. A corner's colour is the darker half of Halo's picture about
-        it, and the texture brings the rest, toward one colour"""
+        quad (at dusk Threshold's is cut off near the horizon: its rings
+        follow the cut). A corner's colour is the darker half of Halo's
+        picture about it, and the texture brings the rest, toward one
+        colour"""
         sides, rings, size, parts = OUTLINES[part]
         o, u, v, img = self.quads[part]
         x0, y0, x1, y1 = img.getchannel("A").point(lambda a: 255 if a >= 128 else 0).getbbox()
         cx, cy = (x0 + x1) / 2 / img.width, (y0 + y1) / 2 / img.height
         rx, ry = (x1 - x0) / 2 / img.width, (y1 - y0) / 2 / img.height
+        far, angles = disc_outline(img.getchannel("A"), (x0, y0, x1, y1), sides)
 
         def at(x, y):
             """the place x, y of the disc's radii from its middle"""
@@ -1150,13 +1281,13 @@ class PaintedSky(SpaceSky):
         places = [(-reach + (i + 0.5) * texel, -reach + (j + 0.5) * texel) for j in range(size) for i in range(size)]
         colours = [mean([halo(x + dx * texel, y + dy * texel, self.WHOLE) for dx in (-0.3, 0.0, 0.3)
                          for dy in (-0.3, 0.0, 0.3)]) for x, y in places]
-        inside = [math.hypot(x, y) for x, y in places]
+        inside = [math.hypot(x, y) / far(math.atan2(y, x)) for x, y in places]
         light = [sum(c) for c in colours]
         cut = quantile([s for s, r in zip(light, inside) if r < 0.99], 0.93)
         env = clamp(tuple(c * 1.06 for c in mean([c for c, s, r in zip(colours, light, inside)
                                                   if r < 0.99 and s >= cut])))
-        angles = [2 * math.pi * k / sides for k in range(sides)]
-        corners = [(0.0, 0.0, 0.0)] + [(r * math.cos(a), r * math.sin(a), r) for r in rings[1:] for a in angles]
+        corners = [(0.0, 0.0, 0.0)] + [(r * far(a) * math.cos(a), r * far(a) * math.sin(a), r)
+                                       for r in rings[1:] for a in angles]
         shades = []
         for x, y, r in corners:
             if r > 1:
@@ -1215,9 +1346,10 @@ class PaintedSky(SpaceSky):
             # a cone wholly inside its outline: a window inside it needs no
             # dome behind
             middle = unit(at(0, 0))
-            sides_middle = [unit(at(reach * math.cos(math.pi / sides) * math.cos(a + math.pi / sides),
-                                    reach * math.cos(math.pi / sides) * math.sin(a + math.pi / sides))) for a in angles]
-            self.cover = (middle, max(dot(middle, d) for d in sides_middle))
+            last = corners[-sides:]
+            edge = [unit(at(*(p[q] + (n[q] - p[q]) * f for q in (0, 1)))) for p, n in zip(last, last[1:] + last[:1])
+                    for f in (0.0, 0.25, 0.5, 0.75)]
+            self.cover = (middle, max(dot(middle, d) for d in edge))
 
     def ring_feet(self):
         """the ring: its band's two feet, from the horizon up, each in rows
@@ -1405,7 +1537,7 @@ class PaintedSky(SpaceSky):
             for part in ("threshold", "basis"):
                 self.planet_disc(part)
             self.ring_feet()
-        windows = gather(self.windows())
+        windows = [] if self.open else gather(self.windows())
         data = pack_painted(self.pieces, self.textures, windows, self.cover, self.name in FEW_PLAYERS)
         if len(data) + MATRIX_BYTES > PAINTED_BYTES:
             raise ValueError(
@@ -1520,7 +1652,7 @@ def pack_painted(pieces, textures, windows, cover, few_players=False):
             for position, s, u, colour in t:
                 key = (tuple(int(math.floor(c * SKY_FIXED + 0.5)) for c in position) +
                        (int(math.floor(s * 32 + 0.5)), int(math.floor(u * 32 + 0.5))) +
-                       tuple(int(c * 255 + 0.5) for c in clamp(colour)))
+                       tuple(int(c * 255 + 0.5) for c in clamp((*colour, 1.0)[:4])))
                 if key not in numbers:
                     numbers[key] = len(rows)
                     rows.append(key)
@@ -1542,7 +1674,7 @@ def pack_painted(pieces, textures, windows, cover, few_players=False):
         piece_rows += struct.pack(">4fhBBHHII", *axis, cosine, texture, is_dome, len(first), len(rows), len(strips),
                                   len(vertices), len(indices))
         for a, b in zip(rows[::2], (rows + rows[-1:])[1::2]):
-            vertices += struct.pack(">3hH3hH4B4B4h", *a[:3], 0, *b[:3], 0, *a[5:], 255, *b[5:], 255, *a[3:5], *b[3:5])
+            vertices += struct.pack(">3hH3hH4B4B4h", *a[:3], 0, *b[:3], 0, *a[5:], *b[5:], *a[3:5], *b[3:5])
         indices += struct.pack(f">{len(strips)}H", *strips)
         indices += b"\0" * (-len(indices) % 8)
     places = {}
@@ -1550,8 +1682,8 @@ def pack_painted(pieces, textures, windows, cover, few_players=False):
         if rows not in places:
             places[rows] = len(texels)
             texels += rows
-        colour = [int(c * 255 + 0.5) for c in clamp(env)]
-        texture_rows += struct.pack(">I4B4H", places[rows], *colour, 255, stride, height, first, columns)
+        colour = [int(c * 255 + 0.5) for c in clamp(env)] + [255] if env else [0] * 4
+        texture_rows += struct.pack(">I4B4H", places[rows], *colour, stride, height, first, columns)
     for plane, shape, own in windows:
         # (and a little: the renderer reckons in floats)
         bent = max(dot(plane, p) for p in shape) - plane[3] + 0.001
@@ -1580,4 +1712,4 @@ def pack_painted(pieces, textures, windows, cover, few_players=False):
 def write(xmap, defs, filesystem, name):
     """levels/<name>.sky (and a space sky's sky/<name>-*.sprite: see the
     module's text); the statistics"""
-    return (PaintedSky if name in PAINTED_MAPS else SpaceSky)(xmap, defs, filesystem, name).write()
+    return (PaintedSky if name in PAINTED_MAPS + OPEN_MAPS else SpaceSky)(xmap, defs, filesystem, name).write()

@@ -1,6 +1,6 @@
 /* A painted sky's file (levels/<map>.sky, version 5: tools/n64/sky.py) and
-the boxes of the picture its windows show it in: no drawing here
-(n64_render.c, draw_painted_sky), so that a host test compiles it
+the boxes of the picture its windows show it in, or an open map's skyline: no
+drawing here (n64_render.c, draw_painted_sky), so that a host test compiles it
 (tests/test_n64_painted_sky.c). */
 #ifndef N64_PAINTED_SKY_H
 #define N64_PAINTED_SKY_H
@@ -46,7 +46,10 @@ struct painted_texture
 {
 	uint32_t texels;
 	/* the colour of its full texels (its corners' colours: of its empty) */
-	uint8_t red, green, blue, alpha;
+	uint8_t red, green, blue;
+	/* 0: the stars, a tile that repeats, added to its corners' colours by
+	their alpha, unfiltered */
+	uint8_t picture;
 	/* bytes a row; rows; the first column and the columns to load */
 	uint16_t stride, height, first, width;
 };
@@ -121,10 +124,12 @@ static __attribute__((cold)) const uint8_t *space_part_end(const uint8_t *body, 
 }
 
 /* whether a game with this many players here shows the sky; slow: on a machine
-as slow as the N64 (n64_render_slow) */
-static inline int painted_sky_shown(const struct painted_header *h, int players, int slow)
+as slow as the N64 (n64_render_slow). An open map's, the one without windows,
+only over the level's far hills: without them it would show where the level is
+cut off */
+static inline int painted_sky_shown(const struct painted_header *h, int players, int slow, int hills)
 {
-	return !h->few_players || players < 3 || !slow;
+	return (h->window_count || hills) && (!h->few_players || players < 3 || !slow);
 }
 
 /* the file's header when all of it can be drawn as it is, or NULL (cold: once
@@ -190,7 +195,9 @@ static __attribute__((cold)) const struct painted_header *painted_sky_check(cons
 		512, its columns have the tile's own limit) */
 		uint32_t row = ((texture->width / 2 + 7) & ~7);
 
-		if ((texture->first & 1) || !texture->width || (texture->width & 1) || !texture->height ||
+		if ((!texture->picture && (texture->first || texture->width != texture->height ||
+			(texture->width & (texture->width - 1)))) ||
+			(texture->first & 1) || !texture->width || (texture->width & 1) || !texture->height ||
 			(texture->stride & 7) || (texture->first + texture->width) / 2 > texture->stride || texture->stride > 1024 ||
 			texture->first + texture->width > PAINTED_TILE || row * texture->height > PAINTED_TMEM ||
 			(texture->texels & 7) || texture->texels > bytes - h->texels ||
@@ -475,9 +482,115 @@ static struct painted_box painted_box_both(const struct painted_box *a, const st
 		a->x1 > b->x1 ? a->x1 : b->x1, a->y1 > b->y1 ? a->y1 : b->y1};
 }
 
+/* ---------- how low an open map's sky is seen (a part of its horizon's file:
+tools/n64/level_horizon.py, level_horizon/horizon.c put_skyline)
+
+By block of the places where eyes are, 16 x 16 units and 1 high: in each
+sixteenth of the compass, from east to north on, the height that the hills
+hide the sky under. So the sky is not painted behind them */
+struct painted_skyline
+{
+	/* the first column of blocks, west and south, and how many there are */
+	int16_t low[2];
+	uint16_t count[2];
+	/* west to east, then south to north: a column's lowest block (from
+	height 0), and the first block past it of all columns' together. After
+	them 8 bytes a block, 4 bits a sector: its row (painted_heights) */
+	struct painted_column
+	{
+		int16_t low;
+		uint16_t end;
+	} columns[];
+};
+
+#define PAINTED_BLOCK 16.f
+#define PAINTED_SECTORS 16
+/* sine and cosine of the rows' heights: 0, 1, 2, 3, 4, 5.5, 7, 9, 11, 14, 18,
+23, 30, 38 and 48 degrees (0: down to the horizon, where Halo's sky ends; the
+last row: no sky is seen) */
+static const float painted_heights[15][2] = {
+	{0.f, 1.f}, {0.017452f, 0.999848f}, {0.034899f, 0.999391f}, {0.052336f, 0.998630f},
+	{0.069756f, 0.997564f}, {0.095846f, 0.995396f}, {0.121869f, 0.992546f}, {0.156434f, 0.987688f},
+	{0.190809f, 0.981627f}, {0.241922f, 0.970296f}, {0.309017f, 0.951057f}, {0.390731f, 0.920505f},
+	{0.500000f, 0.866025f}, {0.615661f, 0.788011f}, {0.743145f, 0.669131f}
+};
+
+/* whether all of a skyline is there */
+static __attribute__((cold)) int painted_skyline_check(const struct painted_skyline *s, uint32_t bytes)
+{
+	uint32_t columns = bytes < sizeof(*s) ? 0 : (uint32_t)s->count[0] * s->count[1], end = 0;
+
+	if (!columns || columns > (bytes - sizeof(*s)) / sizeof(s->columns[0]))
+		return 0;
+	for (uint32_t i = 0; i < columns; i++)
+	{
+		if (s->columns[i].end < end)
+			return 0;
+		end = s->columns[i].end;
+	}
+	return end * (PAINTED_SECTORS / 2) <= bytes - sizeof(*s) - columns * sizeof(s->columns[0]);
+}
+
+/* the rows seen from a place, or NULL (nobody was thought to be there: the
+sky down to the horizon) */
+static const uint8_t *painted_skyline_rows(const struct painted_skyline *s, const float *eye)
+{
+	int x = (int)floorf(eye[0] / PAINTED_BLOCK) - s->low[0], y = (int)floorf(eye[1] / PAINTED_BLOCK) - s->low[1];
+	int column = x + s->count[0] * y, block;
+
+	if (x < 0 || y < 0 || x >= s->count[0] || y >= s->count[1])
+		return NULL;
+	block = (int)floorf(eye[2]) - s->columns[column].low;
+	if (block < 0 || (block += column ? s->columns[column - 1].end : 0) >= s->columns[column].end)
+		return NULL;
+	return (const uint8_t *)&s->columns[s->count[0] * s->count[1]] + block * (PAINTED_SECTORS / 2);
+}
+
+/* the rows of a view that may show the sky: from its first down to this one */
+static int painted_skyline_bottom(const uint8_t *rows, const struct painted_view *v)
+{
+	float across = (v->x1 - v->x0) * 0.5f / v->scale_x, upright = (v->y1 - v->y0) * 0.5f / v->scale_y;
+	float level = v->up[2], rise = v->forward[2];
+	/* (the least that a direction in the view goes forward on the level) */
+	float least = level - upright * fabsf(rise), low = 1e9f, reach, turn, bottom;
+	const float sector = 6.2831853f / PAINTED_SECTORS;
+
+	/* (a view on its side, or one that nears the point overhead) */
+	if (fabsf(v->right[2]) > 0.002f || least < 0.15f)
+		return v->y1;
+	reach = atan2f(across, least);
+	turn = atan2f(v->forward[1], v->forward[0]);
+	for (int i = (int)floorf((turn - reach) / sector); i * sector <= turn + reach; i++)
+	{
+		int s = i & (PAINTED_SECTORS - 1), row = !rows ? 0 : s & 1 ? rows[s >> 1] & 15 : rows[s >> 1] >> 4;
+		float beside, near, ahead;
+
+		if (row == 15)
+			continue;
+		/* (of a height all round, what is nearest to straight ahead lies
+		lowest in the picture) */
+		beside = painted_more(painted_more(i * sector - turn, turn - (i + 1) * sector), 0.f);
+		near = painted_heights[row][1] * cosf(beside);
+		ahead = near * level + painted_heights[row][0] * rise;
+		if (ahead > 0.01f)
+			low = painted_less(low, (painted_heights[row][0] * level - near * rise) / ahead);
+	}
+	bottom = (v->y0 + v->y1) * 0.5f - low * v->scale_y + 1.f;
+	return bottom <= v->y0 ? v->y0 : bottom >= v->y1 ? v->y1 : (int)bottom + 1;
+}
+
+/* an open map's box: the view down to its skyline, or to the horizon; 0 when
+it shows no sky */
+static int painted_open_box(const struct painted_skyline *skyline, const struct painted_view *v,
+	struct painted_box *box)
+{
+	*box = (struct painted_box){(short)v->x0, (short)v->y0, (short)v->x1,
+		(short)painted_skyline_bottom(skyline ? painted_skyline_rows(skyline, v->eye) : NULL, v)};
+	return box->y1 > v->y0;
+}
+
 /* the boxes of a view that show the sky, and their count: a window's each,
-those that are cheaper as one joined; without windows (an open map) the
-whole view */
+those that are cheaper as one joined */
 static int painted_sky_boxes(const struct painted_header *h, const struct painted_view *v,
 	struct painted_box boxes[PAINTED_BOXES])
 {
@@ -491,11 +604,6 @@ static int painted_sky_boxes(const struct painted_header *h, const struct painte
 	uint8_t placed[PAINTED_CORNERS] = {0};
 	int count = 0;
 
-	if (!h->window_count)
-	{
-		boxes[0] = whole;
-		return 1;
-	}
 	axes = painted_view_axes(v);
 	for (int i = 0; i < h->window_count; i++, w++)
 	{

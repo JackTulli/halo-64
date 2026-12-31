@@ -1015,6 +1015,7 @@ static int horizon_give_way(unsigned long bytes);
 static int horizon_matrices_fit(int count, int share, int player);
 static T3DMat4FP *horizon_matrices_take(int count, int player);
 static int horizon_matrices_have(const T3DMat4FP *matrices);
+static const struct painted_skyline *horizon_skyline(void);
 static void flush_draws(void);
 static void standin_load(const char *map_name);
 static void standin_unload(void);
@@ -1074,8 +1075,8 @@ void n64_render_set_view_bounds(const short *bounds, int count)
 }
 
 /* the frame's colour clear left out: each view's stars write every pixel
-of it (draw_space_sky); each view's sky gradient and a fill of the rows
-below its horizon do (draw_sky) */
+of it (draw_space_sky); each view's sky gradient, or an open map's painted
+sky, and a fill of the rows below it do (draw_sky, draw_painted_sky) */
 #define CLEAR_BY_SPACE 1
 #define CLEAR_BY_GRADIENT 2
 
@@ -1524,7 +1525,7 @@ static int painted_sky_load(long size)
 	const struct painted_header *h = painted_sky_check(space.data, (uint32_t)size);
 	const struct painted_piece *piece;
 
-	if (h && !painted_sky_shown(h, renderer.players, n64_render_slow()))
+	if (h && !painted_sky_shown(h, renderer.players, n64_render_slow(), level.horizon != NULL))
 		return -1;
 	if (!h || !(space.matrices = malloc_uncached(sizeof(T3DMat4FP) * FRAMES_IN_FLIGHT * MAXIMUM_VIEWS)))
 		return 0;
@@ -1573,7 +1574,7 @@ static void space_sky_load(const char *map_name)
 		{
 			space_sky_unload();
 			debugf("n64: no painted sky (%ld B, %s)\n", size, !loaded ? "not drawable or no room" :
-				"left out with 3 or 4 players at the N64's speed");
+				"left out: 3 or 4 players at the N64's speed, or an open map without its far hills");
 			return;
 		}
 		space.bytes = before > n64_heap_free() ? before - n64_heap_free() : 0;
@@ -1768,6 +1769,13 @@ static int space_sky_covers(void)
 	return space.data && space.stars_block;
 }
 
+/* whether the views show an open map's sky, in the gradient's place: over their
+far hills alone */
+static int open_sky_shown(void)
+{
+	return space.painted && !space.painted->window_count && renderer.horizon && renderer.pixels_per_unit > 0.f;
+}
+
 /* the sky's parts about the eye: its position, the camera's turn (tiny3d's
 camera matrix, under it on the stack) */
 static void space_sky_push(void)
@@ -1792,10 +1800,15 @@ drawn in one RDP cycle, without depth: its corners' colours, and a 4-bit
 texture that takes them toward one colour. It is drawn before the level, in
 the boxes of the view where the map's windows show the sky (the level then
 covers what is not window), so that a view without a window in sight costs a
-few tests. */
+few tests. An open map's is drawn down to its skyline (horizon_skyline), before
+the level's far hills. Only there are Halo's stars, a texture of their own. */
 
 #define PAINTED_SKY_MODE (SOM_CYCLE_1 | SOM_TEXTURE_PERSP | SOM_SAMPLE_BILINEAR | SOM_TF0_RGB | SOM_TF1_RGB | \
 	SOM_RGBDITHER_SQUARE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP)
+
+/* (the stars' texels are 1.5 pixels of a whole view, 320 wide: in a scope they
+would be large squares, so a view under this angle, in radians, has none) */
+#define PAINTED_STARS_ANGLE 0.6f
 
 /* a painted sky's texture, or its part, into TMEM, and its full texels'
 colour */
@@ -1807,6 +1820,14 @@ static void painted_sky_texture(const struct painted_texture *texture)
 	rdpq_set_texture_image_raw(0, PhysicalAddr(texels), FMT_I8, texture->stride, texture->height);
 	rdpq_set_tile(TILE1, FMT_I8, 0, tile.pitch, NULL);
 	rdpq_load_tile(TILE1, tile.load_first, 0, tile.load_end, texture->height);
+	if (!texture->picture)
+	{
+		int mask = __builtin_ctz(texture->width);
+
+		rdpq_set_tile(TILE0, FMT_I4, 0, tile.pitch, &(rdpq_tileparms_t){.s.mask = mask, .t.mask = mask});
+		rdpq_set_tile_size(TILE0, 0, 0, texture->width, texture->height);
+		return;
+	}
 	rdpq_set_tile(TILE0, FMT_I4, 0, tile.pitch, NULL);
 	rdpq_set_tile_size(TILE0, tile.first, 0, tile.end, texture->height);
 	rdpq_set_env_color(RGBA32(texture->red, texture->green, texture->blue, 0xFF));
@@ -1825,18 +1846,41 @@ static void draw_painted_sky(const struct n64_view *view)
 		.clusters = view->visible_clusters, .cluster_count = view->cluster_count,
 	};
 	struct painted_box boxes[PAINTED_BOXES];
-	int pushed = 0;
+	int pushed = 0, stars_on = 0;
 
 	memcpy(v.eye, renderer.eye, sizeof(v.eye));
 	memcpy(v.right, renderer.right, sizeof(v.right));
 	memcpy(v.up, renderer.up, sizeof(v.up));
 	memcpy(v.forward, renderer.forward, sizeof(v.forward));
-	count = painted_sky_boxes(h, &v, boxes);
+	if (!h->window_count)
+	{
+		if (!open_sky_shown())
+			return;
+		count = painted_open_box(horizon_skyline(), &v, boxes);
+		/* the frame's clear left out: the haze under the hills' height, where
+		no sky is painted, and a few lines more (the dome ends at the
+		horizon, a pixel or two over the box's foot) -- in the whole view
+		when the box is all of it, for the horizon may lie anywhere there */
+		if (renderer.clear_left_out)
+		{
+			int top = count && boxes[0].y1 < v.y1 && boxes[0].y1 > v.y0 + 4 ? boxes[0].y1 - 4 : v.y0;
+
+			rdpq_mode_push();
+			rdpq_set_mode_fill(renderer.fog_color);
+			rdpq_fill_rectangle(view->x0, top, view->x1, view->y1);
+			rdpq_mode_pop();
+		}
+	}
+	else
+		count = painted_sky_boxes(h, &v, boxes);
 	if (!count)
 		return;
-	space.in_view = 1;
-	painted_boxes_planes(&v, boxes, count, WORLD_SCALE, (float (*)[4])space.sight.planes);
-	space.sight.planes[4] = space.sight.planes[5] = (T3DVec4){{0.f, 0.f, 0.f, 1.f}};
+	if (h->window_count)
+	{
+		space.in_view = 1;
+		painted_boxes_planes(&v, boxes, count, WORLD_SCALE, (float (*)[4])space.sight.planes);
+		space.sight.planes[4] = space.sight.planes[5] = (T3DVec4){{0.f, 0.f, 0.f, 1.f}};
+	}
 	rdpq_mode_push();
 	rdpq_set_other_modes_raw(PAINTED_SKY_MODE);
 	for (int b = 0; b < count; b++)
@@ -1853,33 +1897,47 @@ static void draw_painted_sky(const struct n64_view *view)
 		{
 			const struct painted_piece *piece = &pieces[i];
 			const uint8_t *corners = space.data + h->vertices + piece->vertices;
+			int texture = piece->texture, starry;
 
 			if ((covered && piece->is_dome) || !painted_cones_meet(piece->cone, cone) ||
 				painted_piece_beside((const int16_t *)corners, piece->outline_count, sides))
 				continue;
-			if (piece->texture != loaded)
+			starry = texture >= 0 && !textures[texture].picture;
+			if (starry && renderer.fov <= PAINTED_STARS_ANGLE)
+				texture = -1, starry = 0;
+			if (texture != loaded)
 			{
-				/* (tiny3d's setting last: each change between rdpq's
+				/* (tiny3d's settings last: each change between rdpq's
 				commands and tiny3d's has the RSP swap code) */
-				if (piece->texture < 0)
+				if (starry != stars_on)
+					rdpq_set_other_modes_raw(starry ? PAINTED_SKY_MODE & ~SOM_SAMPLE_MASK : PAINTED_SKY_MODE);
+				if (texture < 0)
 					rdpq_set_combiner_raw(RDPQ_COMBINER_SHADE);
 				else
 				{
-					if (loaded < 0)
+					if (starry)
+						rdpq_set_combiner_raw(RDPQ_COMBINER1((TEX0, 0, SHADE_ALPHA, SHADE), (0, 0, 0, SHADE)));
+					else if (loaded < 0 || stars_on)
 						rdpq_set_combiner_raw(RDPQ_COMBINER1((ENV, SHADE, TEX0, SHADE), (0, 0, 0, SHADE)));
-					painted_sky_texture(&textures[piece->texture]);
+					painted_sky_texture(&textures[texture]);
 				}
-				if (loaded < 0 || piece->texture < 0)
-					t3d_state_set_drawflags(T3D_FLAG_SHADED | (piece->texture < 0 ? 0 : T3D_FLAG_TEXTURED));
+				if (loaded < 0 || texture < 0)
+					t3d_state_set_drawflags(T3D_FLAG_SHADED | (texture < 0 ? 0 : T3D_FLAG_TEXTURED));
+				/* (tiny3d's fog would write its own into the alpha) */
+				if (starry != stars_on && renderer.fog)
+					t3d_fog_set_enabled(!starry);
+				stars_on = starry;
 				if (!pushed)
 					space_sky_push();
 				pushed = 1;
-				loaded = piece->texture;
+				loaded = texture;
 			}
 			t3d_vert_load((T3DVertPacked *)corners, 0, piece->vertex_count);
 			t3d_tri_draw_strip_and_sync((int16_t *)(space.data + h->indices + piece->indices), piece->index_count);
 		}
 	}
+	if (stars_on && renderer.fog)
+		t3d_fog_set_enabled(true);
 	if (pushed)
 		t3d_matrix_pop(1);
 	rdpq_set_scissor(v.x0, v.y0, v.x1, v.y1);
@@ -6900,15 +6958,15 @@ void n64_render_frame_begin(void)
 	t3d_frame_start();
 	/* past the draw distance: the fog's colour -- left out where the views
 	cover the picture and each view's sky writes every pixel of it: the
-	space sky's stars, or (one and two views) the sky gradient with its fill
-	below the horizon (the clear's fill costs the RDP 0.7 to 1.2 ms a frame
+	space sky's stars, or (one and two views) the sky gradient or an open
+	map's sky, with its fill below the horizon (the clear's fill costs the RDP 0.7 to 1.2 ms a frame
 	on the N64). Elsewhere nothing is known to write every pixel (the level
 	ends at the draw distance): the clear stays */
 	{
 		int full_width = 0, tiled = display_mode != DISPLAY_MENU && views_tile_picture(&full_width);
 
 		renderer.clear_left_out = blank_frame || !tiled ? 0 : space_sky_covers() ? CLEAR_BY_SPACE :
-			full_width && sky_set && renderer.fog ? CLEAR_BY_GRADIENT : 0;
+			full_width && renderer.fog && (sky_set || open_sky_shown()) ? CLEAR_BY_GRADIENT : 0;
 	}
 	renderer.view_bounds_count = 0;
 	if (!renderer.clear_left_out)
@@ -6928,6 +6986,9 @@ void n64_render_frame_begin(void)
 	{
 		rspq_wait();
 		horizon_give_way(0);
+		/* (an open map's sky is shown over them alone) */
+		if (space.painted && !space.painted->window_count)
+			space_sky_unload();
 		/* (what was held back for want of that room is asked for again at
 		once: the gun's arms, pushed out for another model, were gone for
 		ARMS_HOLD_FRAMES) */
@@ -9238,7 +9299,8 @@ void n64_render_view(const struct n64_view *view)
 	apply_fog();
 	if (!blank_frame)
 	{
-		draw_sky(view);
+		if (!open_sky_shown())
+			draw_sky(view);
 		draw_space_sky(view);
 	}
 	rdpq_set_env_color(RGBA32(0xFF, 0xFF, 0xFF, 0xFF));

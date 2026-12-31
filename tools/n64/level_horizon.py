@@ -45,6 +45,10 @@ The file, levels/<map>.hzn (big-endian):
     vertices  tiny3d T3DVertPacked, two a record
     strips    as the level's (level.py strip_chunks)
     pictures  the ground's CI4 texels and palette, then the textures' levels (I8)
+    skyline   how low the sky is seen (n64_painted_sky.h struct painted_skyline):
+              s16 the first column of blocks west and south; u16 how many each
+              way; by column s16 its lowest block, u16 the blocks up to its end;
+              by block 16 rows of heights, 4 bits each, by sector of the compass
 """
 
 import math
@@ -64,7 +68,7 @@ from .level import (MATERIAL_ALPHA_TEST, MATERIAL_COARSE_UV, MATERIAL_DETAIL, MA
 from .standins import sprite_texels
 from .toolpaths import run, tool
 
-VERSION = 1
+VERSION = 2
 # the maps that get one
 LEVELS = {"bloodgulch", "sidewinder", "icefields", "dangercanyon"}
 # the program that makes the mesh (in N64_TOOLS), and its source
@@ -118,6 +122,8 @@ MAXIMUM_CELLS = 255
 # to work in
 ROW_ALONE, ROW_UNDER, ROW_OVER = 0, 1, 2
 ROWS = 7
+# the skyline's sectors (horizon.c SKY_SECTORS)
+SKY_SECTORS = 16
 # collision surfaces: a flag, and the sky's material
 SURFACE_TWO_SIDED = 1
 SKY_MATERIAL = -1
@@ -456,7 +462,7 @@ def write_input(level, kept, tints, tops, lights, dimmed, starts, skies, path, s
             structures.append(int(kind == PLAIN and not is_tiled(flags)))
             owners.append(i)
     with open(path, "wb") as file:
-        file.write(struct.pack("<4s4i7d", b"HZN1", len(kinds), level.batch_count, len(starts), len(skies), *settings))
+        file.write(struct.pack("<4s4i7d", b"HZN2", len(kinds), level.batch_count, len(starts), len(skies), *settings))
         for form, values in (("d", points), ("d", corners), ("d", tones), ("i", kinds), ("i", structures), ("i", owners),
                              ("f", [c for start in starts for c in start]),
                              ("d", [c for triangle in skies for point in triangle for c in point])):
@@ -520,6 +526,17 @@ class Mesh:
             self.triangles.append((kinds[source], cell, corners))
         links = file.read(owners * self.cell_count)
         self.links = [[c for c in range(self.cell_count) if links[o * self.cell_count + c]] for o in range(owners)]
+
+
+def read_skyline(file):
+    """horizon.c's skyline (put_skyline), after its mesh, as the level's file has it"""
+    head = struct.unpack("<4i", file.read(16))
+    columns, rows = b"", b""
+    for _ in range(head[2] * head[3]):
+        low, count = struct.unpack("<2i", file.read(8))
+        rows += file.read(count * SKY_SECTORS)
+        columns += struct.pack(">hH", low if count else 0, len(rows) // SKY_SECTORS)
+    return struct.pack(">2h2H", *head) + columns + bytes(a << 4 | b for a, b in zip(rows[0::2], rows[1::2]))
 
 
 def joined_corners(mesh):
@@ -809,7 +826,7 @@ def pack_pictures(picture, kept, levels, at):
     return pictures, textures
 
 
-def write(level, mesh, kept, lights, tiles, path, pixels=0):
+def write(level, mesh, skyline, kept, lights, tiles, path, pixels=0):
     """the file; returns what is in it. pixels: TWO_VIEWS_PIXELS"""
     if mesh.cell_count > MAXIMUM_CELLS:
         raise ValueError("a level too large for a horizon")
@@ -826,14 +843,15 @@ def write(level, mesh, kept, lights, tiles, path, pixels=0):
         offsets.append(at)
         at = (at + len(block) + 15) & ~15
     pictures, blocks[3] = pack_pictures(picture, kept, levels, at)
-    out = bytearray(struct.pack(">4sHHI4H8IH", b"H64H", VERSION, level.batch_count, level.check(), mesh.cell_count, count,
-                                len(kept), GROUND_SHIFT, *offsets, at, pixels))
-    for offset, block in zip(offsets + [at], blocks + [pictures]):
+    last = (at + len(pictures) + 15) & ~15
+    out = bytearray(struct.pack(">4sHHI4H9IH", b"H64H", VERSION, level.batch_count, level.check(), mesh.cell_count, count,
+                                len(kept), GROUND_SHIFT, *offsets, at, last, pixels))
+    for offset, block in zip(offsets + [at, last], blocks + [pictures, skyline]):
         out += b"\0" * (offset - len(out)) + block
     out += b"\0" * (-len(out) % 16)
     path.write_bytes(out)
     return {"cells": mesh.cell_count, "batches": count, "triangles": len(mesh.triangles), "textures": len(kept),
-            "bytes": len(out)}
+            "skyline": len(skyline), "bytes": len(out)}
 
 
 def start_places(xmap, definitions):
@@ -876,9 +894,9 @@ def make(xmap, definitions, filesystem, name):
                             sky_triangles(xmap), source, settings)
         run_or_leave([program, str(source), str(made)])
         with open(made, "rb") as file:
-            mesh = Mesh(file, kinds)
+            mesh, skyline = Mesh(file, kinds), read_skyline(file)
         whole = Path(work) / target.name
-        stats = write(level, mesh, kept, lights, read_tiles(folder / f"{name}.tiles"), whole,
+        stats = write(level, mesh, skyline, kept, lights, read_tiles(folder / f"{name}.tiles"), whole,
                       TWO_VIEWS_PIXELS.get(name.removesuffix("-low"), 0))
         # (level 1, as the maps: the only one the game starts a decompressor for)
         run([tool("mkasset"), "-c", "1", "-o", folder.as_posix(), whole.as_posix()], check=True, capture_output=True)

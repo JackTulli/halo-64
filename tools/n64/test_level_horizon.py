@@ -17,9 +17,9 @@ from PIL import Image
 from . import level_horizon
 from .level import (MATERIAL_COARSE_UV, MATERIAL_DOUBLE, MATERIAL_OVERLAY, MATERIAL_TILED, MAXIMUM_BATCH_VERTICES,
                     strip_chunks)
-from .level_horizon import (GROUND, HEADER_SIZE, MESH, PLAIN, TOOL, VERTEX_LIGHT, Mesh, NoHorizon, Surfaces, batches,
-                            c_compiler, can_dim, cell_words, corner_tones, joined_corners, mesh_program,
-                            steep_textures, strip_triangles, texture_lights, texture_tints, texture_tops, write_input)
+from .level_horizon import (GROUND, HEADER_SIZE, MESH, PLAIN, SKY_SECTORS, TOOL, VERTEX_LIGHT, Mesh, NoHorizon, Surfaces,
+                            batches, c_compiler, can_dim, cell_words, corner_tones, joined_corners, mesh_program,
+                            read_skyline, steep_textures, strip_triangles, texture_lights, texture_tints, texture_tops, write_input)
 from .toolpaths import tool
 
 SIDE, STEP = 40, 3.0
@@ -85,7 +85,7 @@ def tone(point):
 def pack(triangles, kinds, owners, starts=((20.0, 20.0, height(20, 20)), (90.0, 90.0, height(90, 90))), skies=()):
     """horizon.c's input"""
     count = len(triangles)
-    out = struct.pack("<4s4i7d", b"HZN1", count, max(owners) + 1, len(starts), len(skies), *MESH)
+    out = struct.pack("<4s4i7d", b"HZN2", count, max(owners) + 1, len(starts), len(skies), *MESH)
     out += struct.pack(f"<{count * 9}d", *(v for t in triangles for p in t for v in p))
     out += struct.pack(f"<{count * 15}d", *(v for t in triangles for p in t for v in corner_of(t, p)))
     out += struct.pack(f"<{count * 9}d", *(tone(p) for t in triangles for p in t for _ in range(3)))
@@ -226,13 +226,18 @@ class HorizonTests(unittest.TestCase):
 
     @classmethod
     def run_tool(cls, triangles, kinds, owners, **places):
+        return cls.run_whole(triangles, kinds, owners, **places)[0]
+
+    @classmethod
+    def run_whole(cls, triangles, kinds, owners, **places):
+        """the mesh and the skyline"""
         source, made = Path(cls.folder.name) / "in", Path(cls.folder.name) / "out"
         source.write_bytes(pack(triangles, kinds, owners, **places))
         subprocess.run([str(cls.program), str(source), str(made)], check=True, capture_output=True)
         with open(made, "rb") as file:
-            mesh, rest = Mesh(file, kinds), file.read()
-        assert not rest
-        return mesh
+            made = Mesh(file, kinds), read_skyline(file)
+            assert not file.read()
+        return made
 
     @classmethod
     def tearDownClass(cls):
@@ -335,6 +340,32 @@ class HorizonTests(unittest.TestCase):
         kinds = {t[0] for t in self.run_tool(*level, starts=WEST, skies=LOW_SKY).triangles}
         self.assertEqual(kinds, {GROUND, 0})
 
+    def test_skyline(self):
+        """how low the sky is seen from the blocks of a place before a wall:
+        never lower than the table says, and not much; from behind it other
+        blocks; anywhere over the level's open side"""
+        skyline = self.run_whole(*walls((60.0, 12.0, True)), starts=WEST)[1]
+        low, count = struct.unpack_from(">2h", skyline), struct.unpack_from(">2H", skyline, 4)
+        columns = [struct.unpack_from(">hH", skyline, 8 + 4 * i) for i in range(count[0] * count[1])]
+        self.assertEqual(len(skyline), 8 + 4 * len(columns) + columns[-1][1] * SKY_SECTORS // 2)
+
+        def rows(x, y, z):
+            i = x // 16 - low[0] + count[0] * (y // 16 - low[1])
+            block = z - columns[i][0] + (columns[i - 1][1] if i else 0)
+            self.assertTrue(0 <= z - columns[i][0] and block < columns[i][1], (x, y, z))
+            at = 8 + 4 * len(columns) + block * SKY_SECTORS // 2
+            return [n for byte in skyline[at:at + SKY_SECTORS // 2] for n in (byte >> 4, byte & 15)]
+
+        heights = [0, 1, 2, 3, 4, 5.5, 7, 9, 11, 14, 18, 23, 30, 38, 48, 90]
+        for x in 0, 16:
+            found = rows(x, 60, 0)
+            # (the wall's top over the lowest eye at the block's far side)
+            for sector in 0, SKY_SECTORS - 1:
+                self.assertLess(heights[found[sector]], math.degrees(math.atan2(12, 60 - x)))
+                self.assertGreater(heights[found[sector]], math.degrees(math.atan2(10, (60 - x) / math.cos(math.pi / 8))) - 8)
+            # (west there is ground to the level's end, then nothing)
+            self.assertEqual(found[SKY_SECTORS // 2], 0)
+
     def test_batches(self):
         seen = set()
         for kind, cell, vertices, faces, numbers in batches(self.mesh):
@@ -434,20 +465,21 @@ class FileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(level_horizon, "ground_map", lambda *a: (ground, [0.0] * 2, [1.0] * 2)):
             made = Path(folder) / "valley.hzn"
-            level_horizon.write(level, mesh, [], {}, {}, made, 8)
+            level_horizon.write(level, mesh, b"skyline", [], {}, {}, made, 8)
             data = made.read_bytes()
-        magic, version, count, check, cells, batch_count, textures, _, *offsets = struct.unpack_from(">4sHHI4H8I", data)
+        magic, version, count, check, cells, batch_count, textures, _, *offsets = struct.unpack_from(">4sHHI4H9I", data)
         self.assertEqual((magic, version, count, check, cells, batch_count, textures),
                          (b"H64H", level_horizon.VERSION, 1, 7, 1, 1, 0))
         # (two_views_pixels; Blood Gulch as it was)
-        self.assertEqual(struct.unpack_from(">H", data, 52), (8,))
+        self.assertEqual(struct.unpack_from(">H", data, 56), (8,))
         self.assertEqual(set(level_horizon.TWO_VIEWS_PIXELS), level_horizon.LEVELS - {"bloodgulch"})
         self.assertEqual(offsets[0], HEADER_SIZE)
         self.assertEqual(offsets, sorted(offsets))
         self.assertFalse([at for at in offsets + [len(data)] if at % 16])
         self.assertEqual(struct.unpack_from(">HH", data, offsets[0] + 12), (0, 1))
         self.assertEqual(struct.unpack_from(">HHBBBB", data, offsets[1]), (0, 0, 3, 1, 1, 0))
-        self.assertEqual(len(data), offsets[7] + level_horizon.GROUND_SIDE ** 2 // 2 + 32)
+        self.assertEqual(offsets[8], offsets[7] + level_horizon.GROUND_SIDE ** 2 // 2 + 32)
+        self.assertEqual(data[offsets[8]:].rstrip(bytes(1)), b"skyline")
 
     def test_without_a_compiler(self):
         """a developer's build then leaves the level without one"""

@@ -30,6 +30,9 @@ by tools/n64/level_horizon.py.
 A piece of the level that is drawn as it is must reach under the mesh beside
 it: a batch belongs to every cell that a point of it, or a point `reach` away
 from one, is nearest to.
+
+Last, how low the sky is seen: from the places of each block of SKY_CELL x
+SKY_CELL x SKY_RISE units, in each of SKY_SECTORS directions.
 */
 
 #include <math.h>
@@ -77,6 +80,25 @@ of a triangle at most, and the corners' brought nearer so often */
 #define LIGHT_STEP .8
 #define LIGHT_MOST 12
 #define LIGHT_ROUNDS 150
+/* the skyline's blocks, the places looked from in one at most, and how many
+that change nothing are enough, the rays in one of its sectors, and how far
+past a row's height a ray must still meet the level (degrees: places between,
+and the mesh's own outline) */
+#define SKY_CELL 16.
+#define SKY_RISE 1.
+#define SKY_PLACES 256
+#define SKY_SAME 48
+#define SKY_TRIES 60000
+/* one in so many is flown up, this high at most */
+#define SKY_FLOWN 2
+#define SKY_FLOWN_HEIGHT 9.
+/* one walks so far to the next place, and jumps so high */
+#define SKY_STEP 1.
+#define SKY_JUMP .8
+#define SKY_SECTORS 16
+#define SKY_RAYS 8
+#define SKY_MARGIN 1.5
+#define SKY_CRACK (.3 * M_PI / 180)
 
 struct corner
 {
@@ -1895,7 +1917,7 @@ static void read_level(
 		exit(1);
 	}
 	head = read_block(file, 5 * 4);
-	if (memcmp(head, "HZN1", 4))
+	if (memcmp(head, "HZN2", 4))
 	{
 		fprintf(stderr, "%s: not a level for this tool\n", path);
 		exit(1);
@@ -2022,6 +2044,253 @@ static void write_mesh(
 	printf("mesh: %d triangles of %d, %d drawn, %d cells\n", kept_count, triangle_count, written, cell_count);
 }
 
+/* ---------- how low the sky is seen */
+
+/* the rows' heights, degrees: the sky is seen above one, the last: nowhere
+(n64_painted_sky.h painted_heights) */
+#define SKY_ROWS 16
+static const double sky_heights[SKY_ROWS] = { 0, 1, 2, 3, 4, 5.5, 7, 9, 11, 14, 18, 23, 30, 38, 48, 90 };
+
+/* how far the nearest surface is from a place in a direction, in its lengths; -1:
+none. (Every column of the ground on the way: blocked() steps over corners of
+them) */
+static double first_surface(
+	const struct columns *level,
+	const double *from,
+	const double *along,
+	int fronts_only)
+{
+	double next[2], nearest = 1e18;
+	int at[2];
+
+	for (int k = 0; k < 2; k++)
+	{
+		at[k] = (int)floor((from[k] - level->low[k]) / level->size);
+		next[k] = fabs(along[k]) < 1e-9 ? 1e18 : (level->low[k] + (at[k] + (along[k] > 0)) * level->size - from[k]) / along[k];
+	}
+	while (at[0] >= 0 && at[1] >= 0 && at[0] < level->count[0] && at[1] < level->count[1])
+	{
+		const struct list *list = &level->lists[at[1] * level->count[0] + at[0]];
+		int k = next[1] < next[0];
+
+		for (int j = 0; j < list->count; j++)
+		{
+			double distance = line_meets(level, list->items[j], from, along, fronts_only);
+
+			if (distance > .01 && distance < nearest)
+				nearest = distance;
+		}
+		if (nearest <= next[k] || next[k] > 1e17)
+			break;
+		at[k] += along[k] > 0 ? 1 : -1;
+		next[k] += level->size / fabs(along[k]);
+	}
+	return nearest < 1e17 ? nearest : -1;
+}
+
+/* a place inside the level's rock or a wall: some of the rays up and level from it
+meet a surface from behind first, or one down from it meets none */
+static int in_the_rock(
+	const struct columns *level,
+	const double *place)
+{
+	int behind = 0;
+
+	for (int r = 0; r < 25; r++)
+	{
+		double turn = r * M_PI / 4, along[3] = { r ? cos(turn) : 0, r ? sin(turn) : 0, r < 9 ? 1 : r < 17 ? 0 : -.6 };
+		double front = first_surface(level, place, along, 1), any = first_surface(level, place, along, 0);
+		int back = any > 0 && (front < 0 || any < front - 1e-6);
+
+		if ((back && !r) || (r > 16 && front < 0))
+			return 1;
+		behind += back;
+	}
+	return behind > 2;
+}
+
+/* whether the sky shows from a place in a direction, and about it (not through
+a crack between the level's triangles) */
+static int sees_sky(
+	const struct columns *level,
+	const double *place,
+	double turn,
+	double up)
+{
+	for (int i = 0; i < 4; i++)
+	{
+		double t = turn + (i & 1) * SKY_CRACK / cos(up), u = up + (i >> 1) * SKY_CRACK;
+		double along[3] = { cos(u) * cos(t), cos(u) * sin(t), sin(u) };
+
+		if (first_surface(level, place, along, 1) > 0)
+			return 0;
+	}
+	return 1;
+}
+
+/* keeps the places that somebody walks to from where the game starts players: a
+step or a jump from one to another whose floor is not too steep. (The hills
+about a level are thin: from their tops one looks out of it.) The count left */
+static int walk_places(
+	const struct columns *level,
+	double (*places)[3],
+	int count)
+{
+	const int side = 1024;
+	int *next = allocate(count * sizeof(*next)), *first = allocate(side * side * sizeof(*first));
+	int *queue = allocate(count * sizeof(*queue)), waiting = 0, kept = 0;
+	char *state = allocate(count); /* 1: to stand on; 2: walked to */
+
+	memset(first, -1, side * side * sizeof(*first));
+	for (int i = 0; i < count; i++)
+	{
+		int cell = ((int)floor(places[i][0]) & (side - 1)) * side + ((int)floor(places[i][1]) & (side - 1));
+		double height;
+
+		state[i] = floor_under(level, places[i], &height) >= GROUND_SLOPE;
+		next[i] = first[cell];
+		first[cell] = i;
+		for (int k = 0; k < start_count && state[i] == 1; k++)
+		{
+			if (hypot(starts[k][0] - places[i][0], starts[k][1] - places[i][1]) < SKY_STEP &&
+				fabs(starts[k][2] + EYE_HEIGHT - places[i][2]) < SKY_STEP)
+			{
+				state[i] = 2;
+				queue[waiting++] = i;
+			}
+		}
+	}
+	while (waiting)
+	{
+		const double *from = places[queue[--waiting]];
+
+		for (int c = 0; c < 9; c++)
+		{
+			int cell = (((int)floor(from[0]) + c / 3 - 1) & (side - 1)) * side + (((int)floor(from[1]) + c % 3 - 1) & (side - 1));
+
+			for (int i = first[cell]; i >= 0; i = next[i])
+			{
+				if (state[i] != 1 || hypot(places[i][0] - from[0], places[i][1] - from[1]) > SKY_STEP ||
+					places[i][2] - from[2] > SKY_JUMP)
+					continue;
+				state[i] = 2;
+				queue[waiting++] = i;
+			}
+		}
+	}
+	for (int i = 0; i < count; i++)
+	{
+		if (state[i] == 2)
+			memcpy(places[kept++], places[i], sizeof(*places));
+	}
+	free(next);
+	free(first);
+	free(queue);
+	free(state);
+	return kept;
+}
+
+/* the corner and the count of the columns of blocks, west to east, then south to
+north; for each its lowest block (from height 0) and how many go up from there;
+and for each of those, by sector of the compass from east to north on, its row.
+A block between with no place in it: row 0 */
+static void put_skyline(
+	FILE *file,
+	const struct columns *level)
+{
+	double (*places)[3] = allocate(SKY_TRIES * sizeof(*places));
+	int count, low[3] = { 1 << 20, 1 << 20, 1 << 20 }, high[3] = { -(1 << 20), -(1 << 20), -(1 << 20) }, size[3], *looked, *same;
+	uint8_t *rows;
+
+	random_state = 9;
+	count = walk_places(level, places, make_places(level, places, SKY_TRIES, 0, 0));
+	if (!count)
+	{
+		fprintf(stderr, "no place to look at the sky from\n");
+		exit(1);
+	}
+	/* (every other one a little up: a jump, a vehicle's camera, a block's top) */
+	for (int i = 0; i < count; i += 2)
+	{
+		double up[3] = { places[i][0], places[i][1], places[i][2] + random_unit() * SKY_RISE };
+
+		if (!blocked(level, places[i], up, 0))
+			places[i][2] = up[2];
+	}
+	for (int i = 0; i < count * 3; i++)
+	{
+		int at = (int)floor(places[i / 3][i % 3] / (i % 3 < 2 ? SKY_CELL : SKY_RISE));
+
+		low[i % 3] = at < low[i % 3] ? at : low[i % 3];
+		high[i % 3] = at > high[i % 3] ? at : high[i % 3];
+	}
+	for (int k = 0; k < 3; k++)
+		size[k] = high[k] - low[k] + 1;
+	looked = allocate(size[0] * size[1] * size[2] * sizeof(*looked));
+	same = allocate(size[0] * size[1] * size[2] * sizeof(*same));
+	rows = allocate(size[0] * size[1] * size[2] * SKY_SECTORS);
+	memset(looked, 0, size[0] * size[1] * size[2] * sizeof(*looked));
+	memset(same, 0, size[0] * size[1] * size[2] * sizeof(*same));
+	memset(rows, 0, size[0] * size[1] * size[2] * SKY_SECTORS);
+	for (int i = 0; i < count + count / SKY_FLOWN; i++)
+	{
+		int from = i < count ? i : (i - count) * SKY_FLOWN;
+		double place[3] = { places[from][0], places[from][1], places[from][2] };
+		int block;
+		uint8_t *row;
+
+		/* (then some in the air over lower ground of a block that has a
+		place: a body thrown up, a Banshee. Not of a block without one: its
+		row is 0) */
+		if (i >= count)
+		{
+			place[2] = fmin(place[2] + random_unit() * SKY_FLOWN_HEIGHT, (high[2] + 1) * SKY_RISE - .01);
+			if (blocked(level, places[from], place, 0))
+				continue;
+		}
+		block = (int)floor(place[2] / SKY_RISE) - low[2] + size[2] * ((int)floor(place[0] / SKY_CELL) - low[0] +
+			size[0] * ((int)floor(place[1] / SKY_CELL) - low[1]));
+		row = rows + block * SKY_SECTORS;
+		if ((i < count ? looked[block] >= SKY_PLACES || same[block] >= SKY_SAME : !looked[block]) || in_the_rock(level, place))
+			continue;
+		if (!looked[block]++)
+			memset(row, SKY_ROWS - 1, SKY_SECTORS);
+		same[block]++;
+		for (int r = 0; r < SKY_SECTORS * SKY_RAYS; r++)
+		{
+			double turn = (r + random_unit()) * 2 * M_PI / (SKY_SECTORS * SKY_RAYS);
+
+			for (int h = 1; h <= row[r / SKY_RAYS]; h++)
+			{
+				double height = h == SKY_ROWS - 1 ? 70 : sky_heights[h] + SKY_MARGIN;
+
+				if (sees_sky(level, place, turn, height * M_PI / 180))
+					row[r / SKY_RAYS] = h - 1, same[block] = 0;
+			}
+		}
+	}
+	put_number(file, low[0]);
+	put_number(file, low[1]);
+	put_number(file, size[0]);
+	put_number(file, size[1]);
+	for (int c = 0; c < size[0] * size[1]; c++)
+	{
+		int first = 0, last = size[2] - 1;
+
+		while (first < size[2] && !looked[c * size[2] + first])
+			first++;
+		while (last >= first && !looked[c * size[2] + last])
+			last--;
+		put_number(file, low[2] + first);
+		put_number(file, last - first + 1);
+		put(file, rows + (c * size[2] + first) * SKY_SECTORS, (last - first + 1) * SKY_SECTORS);
+	}
+	free(looked);
+	free(same);
+	free(rows);
+	free(places);
+}
+
 int main(
 	int argument_count,
 	char **arguments)
@@ -2084,6 +2353,7 @@ int main(
 		return 1;
 	}
 	write_mesh(file, kept, kept_count, cells, cell_count, drawn, (const double (*)[3])light, links);
+	put_skyline(file, level);
 	if (fclose(file))
 	{
 		perror(arguments[2]);

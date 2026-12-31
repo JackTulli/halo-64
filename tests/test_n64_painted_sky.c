@@ -55,6 +55,7 @@ static void make(int windows)
 	sky.texture.stride = 8;
 	sky.texture.width = 16;
 	sky.texture.height = 4;
+	sky.texture.picture = 255;
 	/* (the windows' corners, then their clusters) */
 	for (int i = 0; i < 64 + 16; i++)
 		sky.numbers[i] = i < 64 ? i : i - 64;
@@ -157,10 +158,16 @@ static void aim(struct painted_view *v, float x, float y, const float d[3], floa
 
 #define RANDOM(low, high) ((low) + ((high) - (low)) * (rand() / (float)RAND_MAX))
 
+/* (as the renderer asks: a room's windows, or an open map under its skyline) */
+static int boxes_under(const struct painted_view *v, const struct painted_skyline *line, struct painted_box *boxes)
+{
+	return sky.header.window_count ? painted_sky_boxes(&sky.header, v, boxes) : painted_open_box(line, v, boxes);
+}
+
 static int boxes_of(const struct painted_view *v, struct painted_box *boxes)
 {
 	assert(painted_sky_check(&sky, sizeof(sky)) == &sky.header);
-	return painted_sky_boxes(&sky.header, v, boxes);
+	return boxes_under(v, NULL, boxes);
 }
 
 static void test_check(void)
@@ -235,6 +242,13 @@ static void test_check(void)
 	BAD(sky.corners[0], NAN);
 	BAD(sky.windows[0].bent, -0.001f);
 	BAD(sky.windows[0].bent, NAN);
+	/* (the stars' tile repeats: a square, a power of two a side) */
+	BAD(sky.texture.picture, 0);
+	make(1), square(0, 10, 0, 0);
+	sky.texture.picture = 0, sky.texture.height = 16;
+	assert(painted_sky_check(&sky, sizeof(sky)) == &sky.header);
+	sky.texture.width = sky.texture.height = 12;
+	assert(!painted_sky_check(&sky, sizeof(sky)));
 #undef BAD
 	/* (a good piece, but on the header's last bytes) */
 	make(1);
@@ -473,9 +487,134 @@ static void test_boxes(void)
 		assert(boxes_of(&other, b) == 1 && memcmp(&first, b, sizeof(first)));
 		assert(boxes_of(&v, b) == 1 && !memcmp(&first, b, sizeof(first)));
 	}
-	/* no windows: the whole view */
+	/* no windows: the view down to the horizon */
 	make(0);
-	assert(boxes_of(&v, b) == 1 && b[0].x0 == 0 && b[0].y0 == 0 && b[0].x1 == 320 && b[0].y1 == 240);
+	assert(boxes_of(&v, b) == 1 && b[0].x0 == 0 && b[0].y0 == 0 && b[0].x1 == 320 && b[0].y1 >= 120 && b[0].y1 <= 122);
+}
+
+/* an open map's skyline: 2 x 1 columns of blocks from (-16, 0), of two blocks
+from height -1 and of one at 3 */
+static union
+{
+	struct painted_skyline line;
+	struct
+	{
+		uint8_t head[sizeof(struct painted_skyline)];
+		struct painted_column columns[2];
+		uint8_t rows[3][8];
+	};
+} skyline;
+
+static void make_skyline(int row)
+{
+	memset(&skyline, 0, sizeof(skyline));
+	skyline.line.low[0] = -1;
+	skyline.line.count[0] = 2, skyline.line.count[1] = 1;
+	skyline.columns[0].low = -1, skyline.columns[0].end = 2;
+	skyline.columns[1].low = 3, skyline.columns[1].end = 3;
+	memset(skyline.rows, row * 0x11, sizeof(skyline.rows));
+}
+
+static void test_skyline(void)
+{
+	static const float heights[16] = {0, 1, 2, 3, 4, 5.5f, 7, 9, 11, 14, 18, 23, 30, 38, 48, 90};
+	struct painted_view v = ahead();
+	struct painted_box b[PAINTED_BOXES];
+	int seen = 0, whole = 0, views = 0;
+	double slack = 0.;
+
+	for (int i = 0; i < 15; i++)
+		assert(fabsf(painted_heights[i][0] - sinf(heights[i] * TURN / 360.f)) < 1e-5f &&
+			fabsf(painted_heights[i][1] - cosf(heights[i] * TURN / 360.f)) < 1e-5f);
+	/* the file's part: whole, cut off, its ends out of order, nothing in it */
+	make_skyline(5);
+	assert(painted_skyline_check(&skyline.line, sizeof(skyline)));
+	assert(!painted_skyline_check(&skyline.line, sizeof(skyline) - 1));
+	assert(!painted_skyline_check(&skyline.line, 12));
+	assert(!painted_skyline_check(&skyline.line, 4));
+	skyline.columns[0].end = 4;
+	assert(!painted_skyline_check(&skyline.line, sizeof(skyline)));
+	skyline.line.count[0] = 0;
+	assert(!painted_skyline_check(&skyline.line, sizeof(skyline)));
+	/* a place's block, and places beside, under and over the blocks */
+	make_skyline(5);
+	for (int i = 0; i < 9; i++)
+	{
+		static const float places[9][3] = {{-15.f, 1.f, -0.5f}, {-0.1f, 15.f, 0.9f}, {0.1f, 1.f, 3.5f}, {-15.f, 1.f, 1.1f},
+			{-15.f, 1.f, -1.1f}, {0.1f, 1.f, 2.9f}, {0.1f, 1.f, 4.1f}, {-17.f, 1.f, 0.f}, {1.f, -1.f, 3.5f}};
+
+		assert(painted_skyline_rows(&skyline.line, places[i]) == (i < 3 ? skyline.rows[i] : NULL));
+	}
+	/* an open map: the view down to its hills' height all round, 4 degrees,
+	and a pixel or two; nothing where no sky is seen; to the horizon from a
+	place of no block, with no skyline, and with a sector open to it */
+	make(0);
+	make_skyline(4);
+	v.eye[0] = -8.f, v.eye[1] = 8.f, v.eye[2] = 0.5f;
+	assert(boxes_under(&v, &skyline.line, b) == 1);
+	assert(b[0].x0 == 0 && b[0].x1 == 320 && b[0].y0 == 0 && b[0].y1 >= 110 && b[0].y1 <= 112);
+	v.eye[2] = 9.f;
+	assert(boxes_under(&v, &skyline.line, b) == 1 && b[0].y1 >= 120 && b[0].y1 <= 122);
+	assert(boxes_under(&v, NULL, b) == 1 && b[0].y1 >= 120 && b[0].y1 <= 122);
+	v.eye[2] = 0.5f;
+	make_skyline(15);
+	assert(boxes_under(&v, &skyline.line, b) == 0);
+	skyline.rows[1][0] = 0x0F;
+	assert(boxes_under(&v, &skyline.line, b) == 1 && b[0].y1 >= 120 && b[0].y1 <= 122);
+	/* (a room's windows are its sky's, whatever the skyline) */
+	make(1);
+	square(0, 10, 0, 0);
+	v = ahead();
+	assert(boxes_under(&v, &skyline.line, b) == 1 && b[0].y0 == 102);
+
+	/* views at random: every direction over its sector's height is in the
+	box */
+	srand(5);
+	make(0);
+	FOR_EACH_SCREEN(view)
+	{
+		for (int i = 0; i < 400; i++)
+		{
+			float turn = RANDOM(-3.14f, 3.14f), tilt = RANDOM(-1.5f, 1.5f), roll = i % 8 ? 0.f : RANDOM(-0.5f, 0.5f) * (rand() & 1 ? 0.02f : 1.f);
+			const float d[3] = {cosf(tilt) * cosf(turn), cosf(tilt) * sinf(turn), sinf(tilt)};
+			int count, lowest = 0;
+
+			for (int k = 0; k < 8; k++)
+				skyline.rows[1][k] = rand();
+			if (i & 1)
+				memset(skyline.rows[1], rand() % 15 * 0x11, 8);
+			aim(&view, 0.f, 0.f, d, (i % 16 ? TURN / 2.f : 0.f) + roll);
+			view.eye[0] = -8.f, view.eye[1] = 8.f, view.eye[2] = 0.5f;
+			count = boxes_under(&view, &skyline.line, b);
+			for (int y = 0; y < view.y1; y += 4)
+			{
+				for (int x = 0; x <= view.x1; x += 8)
+				{
+					float across = (x - view.x1 * 0.5f) / view.scale_x, up = (view.y1 * 0.5f - y) / view.scale_y, ray[3];
+					int sector, row;
+
+					for (int k = 0; k < 3; k++)
+						ray[k] = view.forward[k] + across * view.right[k] + up * view.up[k];
+					sector = (int)floorf(atan2f(ray[1], ray[0]) * PAINTED_SECTORS / TURN) & (PAINTED_SECTORS - 1);
+					row = sector & 1 ? skyline.rows[1][sector / 2] & 15 : skyline.rows[1][sector / 2] >> 4;
+					if (row == 15 || atan2f(ray[2], hypotf(ray[0], ray[1])) * 360.f / TURN < heights[row])
+						continue;
+					assert(count == 1 && y < b[0].y1);
+					lowest = y;
+					seen++;
+				}
+			}
+			if (i % 8 && lowest && i & 1)
+			{
+				views++;
+				whole += b[0].y1 == view.y1 && lowest < view.y1 - 8;
+				slack += (b[0].y1 - lowest) / (double)view.y1;
+			}
+		}
+	}
+	/* (the same height all round: the box ends close under the sky) */
+	printf("skyline: %d rays in their boxes; %d of %d views whole, %.1f %% of a view too low\n", seen, whole, views, slack / views * 100.);
+	assert(slack / views < 0.12);
 }
 
 /* views at random about a window, of every player count, FIELD OF VIEW,
@@ -538,7 +677,7 @@ static void test_rays(void)
 				aim(&v, RANDOM(0.95f, 1.05f) * (rand() & 1 ? 1.f : -1.f), RANDOM(0.95f, 1.05f) * (rand() & 1 ? 1.f : -1.f),
 					d, RANDOM(-3.2f, 3.2f));
 			}
-			count = painted_sky_boxes(&sky.header, &v, b);
+			count = boxes_under(&v, NULL, b);
 			none += !count;
 			/* a corner of it, a point of a side or of a diagonal: there, and
 			at the eight ends of its grain */
@@ -614,7 +753,7 @@ static void test_gathered(void)
 			v.right[0] = s, v.right[1] = -c, v.right[2] = 0.f;
 			v.forward[0] = c * cosf(tilt), v.forward[1] = s * cosf(tilt), v.forward[2] = sinf(tilt);
 			v.up[0] = -c * sinf(tilt), v.up[1] = -s * sinf(tilt), v.up[2] = cosf(tilt);
-			boxes = painted_sky_boxes(&sky.header, &v, b);
+			boxes = boxes_under(&v, NULL, b);
 			none += !boxes;
 			for (int point = 0; point < 8; point++)
 			{
@@ -671,7 +810,7 @@ static void test_gathered(void)
 		sky.windows[0].corner_count = 6;
 		sky.windows[0].bent = 20.001f;
 		sky.windows[0].plane[3] = -10.f;
-		assert(painted_sky_boxes(&sky.header, &v, b) == 1);
+		assert(boxes_under(&v, NULL, b) == 1);
 		/* (the grain of its nearest edge, at the near plane: 62 pixels) */
 		assert(b[0].x0 == 0 && b[0].x1 > 230 && b[0].x1 < 245 && b[0].y0 == 0 && b[0].y1 > 125 && b[0].y1 < 140);
 	}
@@ -965,7 +1104,8 @@ static void test_space_part(void)
 	}
 }
 
-/* a map may leave the sky out with three and four players at the N64's speed */
+/* a map may leave the sky out with three and four players at the N64's speed;
+an open map's is shown over its far hills alone */
 static void test_shown(void)
 {
 	make(1);
@@ -974,7 +1114,13 @@ static void test_shown(void)
 		int slow = i & 1, few = i >> 1 & 1, players = 1 + (i >> 2);
 
 		sky.header.few_players = few;
-		assert(painted_sky_shown(&sky.header, players, slow) == !(few && slow && players > 2));
+		for (int hills = 0; hills < 2; hills++)
+		{
+			sky.header.window_count = 1;
+			assert(painted_sky_shown(&sky.header, players, slow, hills) == !(few && slow && players > 2));
+			sky.header.window_count = 0;
+			assert(painted_sky_shown(&sky.header, players, slow, hills) == (hills && !(few && slow && players > 2)));
+		}
 	}
 }
 
@@ -985,6 +1131,7 @@ int main(void)
 	assert(sizeof(struct painted_texture) == 16 && sizeof(struct painted_window) == 28);
 	test_check();
 	test_space_part();
+	test_skyline();
 	test_tile();
 	test_boxes();
 	test_rays();

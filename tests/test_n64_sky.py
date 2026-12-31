@@ -528,9 +528,85 @@ class DuskPartsTests(unittest.TestCase):
                  "clouds puffy light"]
         good, p = read(names)
         self.assertTrue(good)
-        self.assertEqual(set(p.layers), set(p.WHOLE))
-        self.assertEqual(p.haze[1], 0.0)
+        self.assertEqual(set(p.layers), set(p.WHOLE) - {"haze"})
+        self.assertEqual(read(names, "x")[1].haze[1], 0.0)
         self.assertFalse(read([n for n in names if n != "ring clear afternoon"])[0])
+
+
+class OpenSkyTests(unittest.TestCase):
+    """an open map's sky, over its far hills: Halo's order, and its stars"""
+
+    def test_stars_of_a_dusk(self):
+        # (a map of 256 x 256: three bright stars, a faint one, two side by
+        # side; what they are multiplied by leaves out the last)
+        lit = {(8, 8): 255, (100, 40): 255, (200, 200): 255, (60, 180): 20, (41, 9): 255, (45, 9): 250, (240, 16): 255}
+        stars = picture(256, 256, lambda x, y: (lit.get((x, y), 0),) * 3 + (255,))
+        twinkle = picture(32, 32, lambda x, y: (0 if x > 26 and y < 6 else 255,) * 3 + (255,))
+        maps = [(img.width, img.height, img.tobytes(), n) for img, n in ((twinkle, 8.0), (stars, 8.0))]
+        p = painted("sidewinder")
+        del p.layers["clouds"]
+        p.stars = maps
+        f = File(made(p))
+        tile = f.textures[0]
+        # (the byte after the colour: 0, painted_texture.picture)
+        self.assertEqual(tile[1:], (0, 0, 0, 0, 32, 64, 0, 64))
+        rows = f.data[f.at[7] + tile[0]:][:32 * 64]
+        found = {(i * 2 + k, i // 32): v for i, b in enumerate(rows) for k, v in enumerate((b >> 4, b & 15)) if v}
+        self.assertEqual({(x % 64, y) for x, y in found}, {(2, 2), (25, 10), (50, 50), (10, 2)})
+        self.assertLessEqual(max(found.values()), sky.STAR_MOST)
+        # (the dome has them all over, a corner at the same place the same)
+        texels = {}
+        for piece, shape in zip(f.pieces, f.shapes):
+            self.assertEqual(piece[4] == 0, piece[5] == 1)
+            for _, _, corners in shape if piece[5] else ():
+                for position, _, texel in corners:
+                    self.assertEqual(texels.setdefault(tuple(position), texel), texel)
+        # (a clouded sky has them over the clouds' picture alone, none at its edge)
+        p = painted("bloodgulch")
+        p.stars = maps
+        self.assertEqual([p.star(10, e, 64)[2] for e in (12, 32, 50)], [0.0, 0.0, 1.0])
+        # (every other texture is a picture)
+        self.assertEqual({texture[4] for texture in File(made(painted())).textures}, {255})
+
+    def parts(self, names, name):
+        img = picture(4, 4, lambda x, y: (90, 80, 70, 255))
+        p = sky.PaintedSky(None, None, ".", name)
+        p.shader_maps, p.bitmap, p.map_scale = (lambda shader: ["a map"]), (lambda tag: img), (lambda shader, i: 1.0)
+        p.plane = lambda *shape: (None,) * 3
+        p.first_sky = lambda: type("Sky", (), {"address": 0})
+        p.offsets = lambda name: {"outdoor fog color": 0}
+        p.m = type("Map", (), {"read": staticmethod(lambda address, size: struct.pack("<3f", 0.5, 0.25, 0.75))})
+        corners = [(1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (1.0, 0.0, 1.0)]
+        return p.read([(type("Shader", (), {"name": f"sky\\a sky\\shaders\\{n}"}), corners, [(0.0, 0.0)] * 3, [(0, 1, 2)])
+                       for n in names]), p
+
+    def test_the_models_order(self):
+        """what the model has before its dome is behind it; what comes after it
+        is seen: Halo draws the parts in their order, without depth"""
+        dusk = ["sky dusk", "threshold dusk", "basis dusk", "ring dusk"]
+        good, p = self.parts(dusk, "sidewinder")
+        self.assertTrue(good)
+        self.assertEqual(set(p.layers), {"sky", "threshold", "basis", "ring"})
+        self.assertEqual(p.haze, ((0.5, 0.25, 0.75), sky.DUSK_HAZE["sidewinder"]))
+        # (the same parts, the dome last: nothing of them is left, which is no
+        # sky that an open map has)
+        self.assertEqual(set(self.parts(dusk[1:] + dusk[:1], "sidewinder")[1].layers), {"sky"})
+        # (a part that nobody has looked at)
+        self.assertFalse(self.parts(dusk + ["moon dusk"], "sidewinder")[0])
+
+    def test_no_windows_and_no_hole(self):
+        """an open map's file has no windows, and its sky a colour in every
+        direction over the horizon"""
+        with tempfile.TemporaryDirectory() as folder:
+            p = painted("bloodgulch")
+            p.root = Path(folder)
+            p.sky_model, p.model_parts, p.read = lambda: 1, lambda model: None, lambda parts: True
+            p.write()
+            f = File((p.root / "levels" / "bloodgulch.sky").read_bytes())
+        self.assertEqual(f.windows, [])
+        for height in (0.2, 3, 12, 30, 60, 85):
+            for azimuth in range(2, 360, 13):
+                self.assertIsNotNone(f.look(sky.direction(azimuth, height))[0], (azimuth, height))
 
 
 class OtherSkyTests(unittest.TestCase):
