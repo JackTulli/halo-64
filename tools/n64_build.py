@@ -46,7 +46,7 @@ TINY3D = Path(os.environ.get("TINY3D", Path.home() / "n64" / "tiny3d"))
 # closure and must not invalidate every converted level when their UI changes.
 # (The loading screen's image is its own step: tools/n64/loading_image.py.)
 NON_CONVERTER_TOOLS = frozenset({"package_rombuilder.py", "pc_input.py", "pc_prepare.py", "invader_tools.py", "xiso.py",
-                                 "fx_pool.py", "loading_image.py"})
+                                 "fx_pool.py", "loading_image.py", "program_modules.py"})
 
 
 def converter_source(path):

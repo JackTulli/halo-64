@@ -25,7 +25,8 @@ import check_package  # noqa: E402
 import notes  # noqa: E402
 import sight_tables  # noqa: E402
 import versions  # noqa: E402
-from tools.n64 import level_sight, rombuilder_unix  # noqa: E402
+from tools import n64_build
+from tools.n64 import level_sight, program_modules, rombuilder, rombuilder_unix  # noqa: E402
 
 VERSION_PY = (REPO / "tools" / "n64" / "version.py").read_bytes().decode("utf-8")
 
@@ -489,11 +490,20 @@ class ProgramsTests(unittest.TestCase):
         for rule in ("convert_map", "loading_image", "z64", "mkdfs"):
             self.assertNotIn(f": {rule} ", graph)
         self.assertEqual(graph.count(": program "), 6)
+        # (the list by which a missing module is named)
+        built = {name: set() for name in check_package.PROGRAMS}
+        for program, module in re.findall(rf"/(?:({'|'.join(built)})/)?(\w+\.dso): dso ", graph):
+            built[program or "multiplayer"].add(module)
+        self.assertEqual({name: set(modules) for name, modules in program_modules.MODULES.items()}, built)
+        self.assertEqual(set().union(*built.values()), set(rombuilder.MODULES))
+        # (a line in the list converts no map again)
+        self.assertFalse(n64_build.converter_source(Path(program_modules.__file__)))
 
     @unittest.skipIf(sys.platform == "win32", "programs.sh runs on Linux")
     def test_libdragon_has_all_its_patches(self):
-        """each libdragon patch here is the programs' (tools/release/programs.sh) or the converter's tools'; and the
-        programs' are in the README's steps, and GitHub makes its kept libdragon again when one changes"""
+        """each libdragon patch here is the programs' (tools/release/programs.sh) or the converter's tools'; the README's
+        steps, whose libdragon makes both, have all; the script of the Windows tools has the tools' or says why not; and
+        GitHub makes its kept libdragon again when a patch of the programs changes"""
         folder = REPO / "port" / "n64" / "devtools"
         script, tools = (REPO / "tools" / "release" / "programs.sh").read_text("utf-8"), rombuilder_unix.LIBDRAGON_PATCHES
         line = re.search(r"^PATCHES=.*$", script, re.M).group()
@@ -504,18 +514,62 @@ class ProgramsTests(unittest.TestCase):
         self.assertTrue(all(path.is_file() for path in programs))
         self.assertIn('git -C "$SDK/libdragon" apply "${PATCHES[@]}"\n', script)
         self.assertRegex(script, r'\nFROM=".*\$\(cat "\$\{PATCHES\[@\]\}" \| sha256sum\)"\n')
+        windows = (REPO / "tools" / "n64" / "build_windows_tools.sh").read_text("utf-8")
+        for name in tools:
+            self.assertIn(name.rpartition("/")[2], windows)
         # (what programs.sh looks for in each finished program)
         mark = re.search(r'grep -aq (\w+) "\$OUT/\$cartridge/halo\.elf" \|\| \{ .*exit 1; \}\n', script).group(1)
         self.assertEqual([path.name for path in programs if mark in path.read_text("utf-8")], ["pc-expansion-libdragon-stability.patch"])
         self.assertFalse([path for path in (REPO / "port" / "n64").glob("[gs]*/**/*.[ch]") if mark in path.read_text("utf-8", "replace")])
         readme = (REPO / "README.md").read_text("utf-8")
         named = re.findall(r"^git apply ~/halo-64/(\S+)$", readme, re.M)
-        self.assertEqual(named, [str(path.relative_to(REPO)) for path in programs])
+        self.assertEqual(named, [str(path.relative_to(REPO)) for path in programs] + list(tools))
         workflow = (REPO / ".github" / "workflows" / "release.yml").read_text("utf-8")
         key = re.search(r"^ +key: sdk-\$\{\{ hashFiles\((.*)\) \}\}$", workflow, re.M).group(1).replace("'", "").split(", ")
         for path in programs:
             for patterns in (key, re.findall(r"^      - (port/n64/devtools/\S+)$", workflow, re.M)):
                 self.assertTrue(any(path.relative_to(REPO).match(pattern) for pattern in patterns), path.name)
+
+    @unittest.skipIf(sys.platform == "win32", "the README's steps are Linux's")
+    def test_the_readme_s_steps(self):
+        """its shell lines, run with stand-ins that only say where they were called: the releases' versions and all patches,
+        each in its folder before the build of it, and a build that finds them"""
+        steps = re.search(r"^### Linux\n\n```sh\n(.*?)```$", (REPO / "README.md").read_text("utf-8"), re.M | re.S).group(1)
+        sources = (REPO / "tools" / "release" / "sources.sh").read_text("utf-8")
+        tiny3d, tiny3d_commit = (re.search(rf"^TINY3D_{what}=(\S+)$", sources, re.M).group(1) for what in ("URL", "COMMIT"))
+        unix = rombuilder_unix
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve() / "home"
+            (home.parent / "bin").mkdir()
+            home.mkdir()
+            for name, more in (("git", 'if [ "$1" = clone ]; then for last; do :; done; mkdir "$(basename "$last")" 2> /dev/null || true; fi'),
+                               ("dpkg-deb", 'mkdir -p "$3/opt/libdragon"'), ("make", 'echo "$N64_INST" >> "$LOG"'), ("cp", ""), ("ninja", ""),
+                               ("python3", 'echo "$N64_INST $INVADER_DEFINITIONS" >> "$LOG"')):
+                stand_in = home.parent / "bin" / name
+                stand_in.write_text(f'#!/bin/bash\necho "${{PWD#$HOME/}}: {name} $*" >> "$LOG"\n{more}\n')
+                stand_in.chmod(0o755)
+            (home / "halo-64").mkdir()
+            log = home.parent / "log"
+            subprocess.run(["bash", "-euc", steps], cwd=home, check=True, capture_output=True,
+                           env={"PATH": f"{home.parent / 'bin'}:/usr/bin:/bin", "HOME": str(home), "LOG": str(log)})
+            said = [line.replace(str(home), "~") for line in log.read_text().splitlines()]
+            self.assertTrue((home / "halo-64" / "build" / "xbox" / "disc" / "maps").is_dir())
+            self.assertTrue((home / "n64" / "toolchain").is_dir())
+        patches = [path.relative_to(REPO) for path in (REPO / "port" / "n64" / "devtools").glob("*libdragon*.patch")]
+        applied = [line for line in said if " git apply " in line]
+        self.assertEqual(sorted(applied), sorted(f"n64/libdragon: git apply ~/halo-64/{path.as_posix()}" for path in patches))
+        self.assertEqual([line for line in said if line not in applied], [
+            "~: git clone https://github.com/JackTulli/halo-64 ~/halo-64",
+            "n64: dpkg-deb -x gcc-toolchain-mips64-x86_64.deb toolchain-deb",
+            f"n64: git clone -b preview {unix.LIBDRAGON_URL}", f"n64/libdragon: git checkout {unix.LIBDRAGON_COMMIT}",
+            "n64/libdragon: make -j install tools-install", "~/n64/toolchain",
+            f"n64: git clone {tiny3d}", f"n64: git -C tiny3d checkout {tiny3d_commit}", "n64: make -C tiny3d -j", "~/n64/toolchain",
+            f"n64: git clone {unix.INVADER_URL}", f"n64: git -C invader checkout {unix.INVADER_COMMIT}",
+            "n64: cp /path/to/your/xbox/maps/*.map ~/halo-64/build/xbox/disc/maps/",
+            "halo-64: python3 tools/n64_build.py", "~/n64/toolchain ~/n64/invader/src/tag/hek/definition",
+            "halo-64: ninja -f build/n64/build.ninja"])
+        self.assertLess(max(map(said.index, applied)), said.index("n64/libdragon: make -j install tools-install"))
+        self.assertGreater(min(map(said.index, applied)), said.index(f"n64/libdragon: git checkout {unix.LIBDRAGON_COMMIT}"))
 
 
 def made_up(seed, objects=False, batches=20):

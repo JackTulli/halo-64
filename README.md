@@ -216,16 +216,17 @@ the first time (13 maps are converted) and makes `build/n64/halo.z64`, about
 
 ### What you need
 
-Everything except the repository lives in `~/n64` (none of it needs root):
+Everything except the repository and Ubuntu's packages lives in `~/n64` (only the
+packages need root):
 
 | What | Where | How |
 |---|---|---|
-| libdragon's MIPS toolchain | `~/n64/toolchain` (`N64_INST`) | the `gcc-toolchain-mips64-x86_64.deb` from libdragon's [`toolchain-continuous-prerelease`](https://github.com/DragonMinded/libdragon/releases/tag/toolchain-continuous-prerelease) release, unpacked with `dpkg-deb -x` and its `opt/libdragon` moved to `~/n64/toolchain` |
-| libdragon, `preview` branch | `~/n64/libdragon` | with this repository's two patches applied (`git apply`, below), then `make -j install tools-install`. `libdragon-rspq-buffer.patch` makes the RSP queue's buffer size a variable that the game sets. `pc-expansion-libdragon-stability.patch` keeps a recording's memory small: without it the HUD's recordings ask for 32 KB at a time, and a full match can end with "Out of memory" |
-| tiny3d | `~/n64/tiny3d` (`TINY3D`) | `make -j` (the build links `build/libt3d.a`) |
-| Invader | `~/n64/invader` | only its tag definitions are read (`src/tag/hek/definition/*.json`); a shallow clone is enough |
+| libdragon's MIPS toolchain | `~/n64/toolchain` (`N64_INST`) | the `gcc-toolchain-mips64-x86_64.deb` from libdragon's [`toolchain-continuous-prerelease`](https://github.com/DragonMinded/libdragon/releases/tag/toolchain-continuous-prerelease) release, unpacked with `dpkg-deb -x` and its `opt/libdragon` moved to `~/n64/toolchain`. That file is replaced from time to time: `tools/release/sources.sh` has the SHA-256 of the one that the releases are built with |
+| libdragon, `preview` branch | `~/n64/libdragon` | at the commit of the releases and with this repository's three patches applied (`git checkout` and `git apply`, below), then `make -j install tools-install`. `libdragon-rspq-buffer.patch` makes the RSP queue's buffer size a variable that the game sets. `pc-expansion-libdragon-stability.patch` keeps a recording's memory small: without it the HUD's recordings ask for 32 KB at a time, and a full match can end with "Out of memory". `libdragon-audioconv64-stat.patch` makes audioconv64 look whether a file is there: without it, on Linux, the conversion of a map's sounds stops with "cannot create file" |
+| tiny3d | `~/n64/tiny3d` (`TINY3D`) | at the commit of the releases (below): `make -j` (the build links `build/libt3d.a`) |
+| Invader | `~/n64/invader` (`INVADER_DEFINITIONS`: its folder `src/tag/hek/definition`) | only its tag definitions are read (`src/tag/hek/definition/*.json`), at the commit of the releases (below) |
 | The Xbox game's maps | `build/xbox/disc/maps/` in this repository | from your own disc: the 13 multiplayer maps, `ui.map` (the menu) and `a30.map` (the Covenant for Firefight) |
-| Python 3 with Pillow, ninja | | `apt install python3-pil ninja-build` |
+| Python 3 with Pillow, ninja, git, make and a C and C++ compiler | | `sudo apt install python3-pil ninja-build git build-essential` |
 | *Optional:* the fan-made Halo font | `~/n64/fonts/Halo.ttf` (`HALO_FONT`) | Will Turnbow's "Halo" from dafont.com: the logo's 64 is drawn in it; without it the title shows Halo's own logo |
 
 The maps (`*.map`) are in the `maps` folder of the Xbox disc. Copy an
@@ -236,7 +237,7 @@ image of your disc with your own tools and extract it (for example with
 
 ```sh
 git clone https://github.com/JackTulli/halo-64 ~/halo-64
-export N64_INST=~/n64/toolchain
+export N64_INST=~/n64/toolchain INVADER_DEFINITIONS=~/n64/invader/src/tag/hek/definition
 mkdir -p ~/n64 && cd ~/n64
 
 # the toolchain (see the table for the .deb)
@@ -245,14 +246,19 @@ dpkg-deb -x gcc-toolchain-mips64-x86_64.deb toolchain-deb && mv toolchain-deb/op
 # libdragon, patched, into the toolchain
 git clone -b preview https://github.com/DragonMinded/libdragon
 cd libdragon
+git checkout 39d0d6096130836a65710da6730290701d060272
 git apply ~/halo-64/port/n64/devtools/libdragon-rspq-buffer.patch
 git apply ~/halo-64/port/n64/devtools/pc-expansion-libdragon-stability.patch
+git apply ~/halo-64/port/n64/devtools/libdragon-audioconv64-stat.patch
 make -j install tools-install
 cd ..
 
 # tiny3d and Invader's tag definitions
-git clone https://github.com/HailToDodongo/tiny3d && make -C tiny3d -j
-git clone --depth 1 https://github.com/SnowyMouse/invader
+git clone https://github.com/HailToDodongo/tiny3d
+git -C tiny3d checkout f2eccc3998967f1915be58d52f1c5bb6d5598a8c
+make -C tiny3d -j
+git clone https://github.com/SnowyMouse/invader
+git -C invader checkout 696830ff80af227e84e7237c2ef26eb2301ed110
 
 # the maps, then the ROM
 mkdir -p ~/halo-64/build/xbox/disc/maps

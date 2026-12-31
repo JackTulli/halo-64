@@ -1,11 +1,15 @@
 """Package recipe smoke tests; PyInstaller and all native binaries are stubbed."""
+import contextlib
+import io
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from tools.n64 import package_rombuilder as package
+from tools.n64 import program_modules
 
 
 class PackageTests(unittest.TestCase):
@@ -28,13 +32,15 @@ class PackageTests(unittest.TestCase):
             folder.mkdir(parents=True, exist_ok=True)
         for name in package.TOOLS + package.OWN_TOOLS:
             (self.tools / (name + ".exe")).write_bytes(b"never executed fixture")
-        for folder in [self.elf, self.elf / "campaign", self.pc_elf]:
-            for name in ["halo.elf.stripped", "halo.elf.sym"]:
+        for program, folder in ("multiplayer", self.elf), ("campaign", self.elf / "campaign"), ("pc-expansion", self.pc_elf):
+            for name in ["halo.elf.stripped", "halo.elf.sym", program_modules.SYMBOLS, *program_modules.MODULES[program]]:
                 (folder / name).write_bytes(b"program fixture")
         for name in package.CE_TOOLS:
             (self.ce_tools / (name + ".exe")).write_bytes(b"never executed conversion fixture")
         (self.repo / "tools" / "n64" / "invader_lite" / "NOTICE").write_text("the conversion tools' licences")
         (self.repo / "tools" / "n64" / "rombuilder_main.py").write_text("# entry point")
+        (self.repo / "tools" / "n64" / "texture_choices.json").write_text("{}")
+        (self.tools / "libdragon-LICENSE.md").write_text("libdragon's licence")
         (self.repo / "assets" / "paintball" / "paint-splatter-original.png").write_bytes(b"original art fixture")
         # (HUD STYLE 64's textures, which the package carries: assets/hud64)
         (self.repo / "assets" / "hud64" / "c000.bin").write_bytes(b"hud64 texture fixture")
@@ -61,6 +67,7 @@ class PackageTests(unittest.TestCase):
 
     def pyinstaller(self, command, check):
         self.assertEqual(command[:3], [sys.executable, "-m", "PyInstaller"])
+        self.command = command
         stage = Path(command[command.index("--distpath") + 1]).parent
         payload = stage / "payload"
         self.payload = {p.relative_to(payload).as_posix(): p.read_bytes()
@@ -125,14 +132,45 @@ class PackageTests(unittest.TestCase):
             (payload / "sight_tables").mkdir(parents=True)
             self.assertEqual(rombuilder.sight_tables(), ["--sight-tables", str(payload / "sight_tables")])
 
-    def test_package_missing_a_tool_fails_before_pyinstaller(self):
-        for name in ("mkasset.exe", "horizon.exe"):
-            (self.tools / name).rename(self.tools / "away")
-            with self.assertRaises(SystemExit) as context:
+    def test_package_missing_a_file_fails_before_pyinstaller(self):
+        for path in (self.tools / "mkasset.exe", self.tools / "horizon.exe", self.tools / "libdragon-LICENSE.md",
+                     self.repo / "tools" / "n64" / "texture_choices.json"):
+            path.rename(self.root / "away")
+            said = io.StringIO()
+            with self.subTest(path.name), contextlib.redirect_stderr(said), self.assertRaises(SystemExit) as context:
                 self.run_package()
             self.assertEqual(context.exception.code, 2)
+            self.assertIn(path.name, said.getvalue())
             self.assertEqual(self.payload, {})
-            (self.tools / "away").rename(self.tools / name)
+            (self.root / "away").rename(path)
+        self.run_package()
+        self.assertEqual((self.output / package.NAME / "libdragon-LICENSE.md").read_text(), "libdragon's licence")
+        self.assertIn("texture_choices.json", " ".join(self.command))
+
+    def test_package_missing_a_module_fails_before_pyinstaller(self):
+        pc = ["--pc-expansion-elf", str(self.pc_elf), "--ce-tools", str(self.ce_tools)]
+        only_own_games = set(program_modules.MODULES["multiplayer"]) - set(program_modules.MODULES["online"])
+        shutil.copytree(self.elf, self.elf / "online", ignore=shutil.ignore_patterns("campaign", *only_own_games))
+        folders = {"multiplayer": self.elf, "campaign": self.elf / "campaign", "online": self.elf / "online", "pc-expansion": self.pc_elf}
+        for program, folder in folders.items():
+            modules = [*package.PROGRAM * (program != "pc-expansion"), *program_modules.MODULES[program], program_modules.SYMBOLS]
+            # (all of the online program's files away is a build without it, which is right; its modules alone are none)
+            for names in [[name] for name in modules] + [[*package.PROGRAM] if program == "online" else modules]:
+                for name in names:
+                    (folder / name).rename(folder / f"{name}.away")
+                said = io.StringIO()
+                with self.subTest(program, missing=names), contextlib.redirect_stderr(said):
+                    with self.assertRaises(SystemExit) as context:
+                        self.run_package(pc)
+                    self.assertEqual(context.exception.code, 2)
+                    self.assertIn(f"{program}: no {', '.join(names)} in {folder}", said.getvalue())
+                    self.assertEqual(self.payload, {})
+                for name in names:
+                    (folder / f"{name}.away").rename(folder / name)
+        self.run_package(pc)
+        self.assertEqual({name for name in self.payload if name.endswith((".dso", ".msym"))},
+                         {f"elf/{program}/{name}" for program in folders
+                          for name in (*program_modules.MODULES[program], program_modules.SYMBOLS)})
 
     def test_pc_payload_has_its_program_and_the_tools_custom_edition_maps_use(self):
         self.run_package(["--pc-expansion-elf", str(self.pc_elf), "--ce-tools", str(self.ce_tools)])

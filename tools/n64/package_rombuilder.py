@@ -52,12 +52,15 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO))
+from tools.n64 import program_modules  # noqa: E402
 from tools.n64.invader_tools import INVADER_TOOLS  # noqa: E402
 from tools.n64.rombuilder import BuildError, check_module_files, elf_symbols  # noqa: E402
 from tools.n64.version import VERSION  # noqa: E402
 NAME = "Halo64RomBuilder"
 # (mkasset compresses every cartridge's maps: compress_map.py)
 TOOLS = ("mksprite", "audioconv64", "mkdfs", "n64tool", "ed64romconfig", "mkasset")
+# a cartridge's program, beside its modules (program_modules.py)
+PROGRAM = ("halo.elf.stripped", "halo.elf.sym")
 # this repository's own (a level's far hills: level_horizon.py)
 OWN_TOOLS = ("horizon",)
 CONVERTERS = ("convert", "ui", "music", "soundbank", "prune", "pc_prepare", "pc_thumbnails", "paint_masks", "decal_bank",
@@ -171,7 +174,7 @@ def main():
                 parser.error(f"missing map conversion tool: {name}.exe")
     converted["map-packs"] = args.map_packs_elf
     for cartridge, folder in converted.items():
-        for name in ("halo.elf.stripped", "halo.elf.sym"):
+        for name in PROGRAM:
             if folder and not (folder / name).is_file():
                 parser.error(f"missing the {cartridge} program's {name} (ninja -f build/n64/build.ninja {cartridge})")
 
@@ -181,13 +184,19 @@ def main():
     for name in OWN_TOOLS:
         if not (args.tools / f"{name}.exe").is_file():
             parser.error(f"missing tool: {name}.exe (tools/n64/build_windows_tools.sh)")
+    libdragon_license = args.tools / "libdragon-LICENSE.md"
+    # (level.py takes other textures without its choices, and does not say so)
+    texture_choices = REPO / "tools" / "n64" / "texture_choices.json"
+    for path in (libdragon_license, texture_choices):
+        if not path.is_file():
+            parser.error(f"missing file: {path}")
     palette = args.invader / "src" / "bitmap" / "p8" / "p8_palette"
     if not palette.is_file() or palette.stat().st_size != 1024:
         parser.error("Invader src/bitmap/p8/p8_palette must contain exactly 1024 bytes")
     programs = [("multiplayer", args.elf), ("campaign", args.elf / "campaign")]
     programs += [(cartridge, folder) for cartridge, folder in converted.items() if folder]
     # (Halo 64 Online's program, when the build has it: ninja target online)
-    if (args.elf / "online" / "halo.elf.stripped").is_file():
+    if any((args.elf / "online" / name).is_file() for name in ("halo.elf", *PROGRAM, *program_modules.MODULES["online"])):
         programs.append(("online", args.elf / "online"))
     # (release programs only, unless asked: a developer program carries the
     # test flags' code, 62 to 80 KB of the cartridge's heap)
@@ -195,6 +204,10 @@ def main():
         wrong = None if args.allow_test_flags else test_flags_left_in(cartridge, folder)
         if wrong:
             parser.error(wrong)
+        # (a program without one of its modules plays on and shows nothing)
+        missing = [name for name in PROGRAM if not (folder / name).is_file()] + program_modules.missing(cartridge, folder)
+        if missing:
+            parser.error(f"{cartridge}: no {', '.join(missing)} in {folder}: build the cartridge again (tools/n64_build.py)")
     stage = Path(tempfile.mkdtemp(prefix="halo64-package-"))
     try:
         # the converters, a regular package (tools/ is a namespace package
@@ -212,19 +225,17 @@ def main():
         for cartridge, folder in programs:
             target = payload / "elf" / cartridge
             target.mkdir(parents=True)
-            for name in ("halo.elf.stripped", "halo.elf.sym"):
+            for name in PROGRAM:
                 shutil.copy2(folder / name, target / name)
-            # (the modules built with this program -- HUD STYLE 64's, the
-            # projectiles' -- and the program's symbols for them, together or
-            # not at all, the symbols checked against the link's halo.elf:
+            # (the modules built with this program and the program's symbols
+            # for them, checked against the link's halo.elf:
             # rombuilder.check_module_files)
             try:
-                files = check_module_files(folder)
+                modules, symbols = check_module_files(folder)
             except BuildError as error:
                 sys.exit(f"{cartridge}: {error}")
-            if files:
-                for path in [*files[0], files[1]]:
-                    shutil.copy2(path, target / path.name)
+            for path in [*modules, symbols]:
+                shutil.copy2(path, target / path.name)
         definitions = payload / "invader" / "src" / "tag" / "hek" / "definition"
         shutil.copytree(args.invader / "src" / "tag" / "hek" / "definition", definitions)
         # bitmaps._p8_palette resolves this relative to the definitions tree.
@@ -292,9 +303,7 @@ def main():
                              "test server, the SummerCart64 "
                              "bridge (Python, packaged with PyInstaller) and their launchers; online-kit-licenses/ "
                              "has the notices their parts' licences ask for (link/licenses/ in that folder too).\n")
-        libdragon_license = args.tools / "libdragon-LICENSE.md"
-        if libdragon_license.is_file():
-            shutil.copy2(libdragon_license, notices / "libdragon-LICENSE.md")
+        shutil.copy2(libdragon_license, notices / libdragon_license.name)
 
         command = [
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
@@ -303,8 +312,7 @@ def main():
             "--distpath", str(stage / "dist"), "--workpath", str(stage / "build"), "--specpath", str(stage),
             "--add-data", f"{payload}{os.pathsep}payload",
             # (the texture picker's choices, beside level.py, which reads them)
-            *(["--add-data", f"{source / 'tools' / 'n64' / 'texture_choices.json'}{os.pathsep}tools/n64"]
-              if (source / "tools" / "n64" / "texture_choices.json").is_file() else []),
+            "--add-data", f"{source / 'tools' / 'n64' / texture_choices.name}{os.pathsep}tools/n64",
             "--collect-all", "tkinterdnd2", "--collect-all", "sv_ttk",
             "--collect-submodules", "tools.n64",
             *[f"--hidden-import=tools.n64.{m}" for m in CONVERTERS],
