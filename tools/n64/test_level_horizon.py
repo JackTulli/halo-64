@@ -245,7 +245,7 @@ class HorizonTests(unittest.TestCase):
                                                 "texture_tops", "texture_lights", "start_places", "sky_triangles")}
         with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(level_horizon, **made), \
                 mock.patch.object(level_horizon, "mesh_program", lambda work: str(self.program)), \
-                mock.patch.object(level_horizon, "write_input", lambda *a: a[-1].write_bytes(b"no level")):
+                mock.patch.object(level_horizon, "write_input", lambda *a: a[-2].write_bytes(b"no level")):
             levels = Path(folder) / "levels"
             levels.mkdir()
             (levels / "valley.lvl").write_bytes(b"")
@@ -434,11 +434,14 @@ class FileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(level_horizon, "ground_map", lambda *a: (ground, [0.0] * 2, [1.0] * 2)):
             made = Path(folder) / "valley.hzn"
-            level_horizon.write(level, mesh, [], {}, {}, made)
+            level_horizon.write(level, mesh, [], {}, {}, made, 8)
             data = made.read_bytes()
         magic, version, count, check, cells, batch_count, textures, _, *offsets = struct.unpack_from(">4sHHI4H8I", data)
         self.assertEqual((magic, version, count, check, cells, batch_count, textures),
                          (b"H64H", level_horizon.VERSION, 1, 7, 1, 1, 0))
+        # (two_views_pixels; Blood Gulch as it was)
+        self.assertEqual(struct.unpack_from(">H", data, 52), (8,))
+        self.assertEqual(set(level_horizon.TWO_VIEWS_PIXELS), level_horizon.LEVELS - {"bloodgulch"})
         self.assertEqual(offsets[0], HEADER_SIZE)
         self.assertEqual(offsets, sorted(offsets))
         self.assertFalse([at for at in offsets + [len(data)] if at % 16])

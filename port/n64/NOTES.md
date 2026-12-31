@@ -110,7 +110,9 @@ running notebook. Paths are relative to `source/`.
   structures), and then the ground sinks wherever it lies above the level's, which
   would hide who stands there. So .45 does not bound the finished mesh: in Blood
   Gulch its ground is .22 units off on the mean and 1.09 at most, its rock .06 and
-  1.09, its structures .01 and .70.
+  1.09, its structures .01 and .70. Sidewinder's and Ice Fields' structures are
+  joined within .24 (`ROUGHER`): a third and a quarter fewer triangles, 50 and 43 KB
+  that their HUD at 640x240 is short of.
 - The level's own batches are drawn near the eye, the mesh from 30 units on (21.6
   with two views, and nearer with fewer pixels a unit, never under 21.6). The
   mesh is cut into cells; a batch is drawn until every cell that it lies in is far
@@ -123,8 +125,10 @@ running notebook. Paths are relative to `source/`.
   count as seen are those of the fog without hills; what is drawn past that is only
   drawn (`n64_render_object_far`): players to 90 units (45 with two
   views), as Halo's own cutoff in pixels has it; vehicles from 2.5 pixels (5 with
-  two views); scenery and items from 5. A body there is never drawn narrower than
-  a pixel: half a pixel wide it came and went as it moved.
+  two views); scenery and items from 5. On Sidewinder, Ice Fields and Danger Canyon
+  vehicles, scenery and items end at 8 with two views (`TWO_VIEWS_PIXELS`). A body
+  there is never drawn narrower than a pixel: half a pixel wide it came and went as
+  it moved.
 - Three and four players get the hills only on a machine that draws faster than
   the N64 (`n64_render_slow`), four not at 640 pixels across.
 - The hills are loaded only where 256 KB of the heap stay free past them
@@ -137,25 +141,45 @@ running notebook. Paths are relative to `source/`.
   320x240, the hills are loaded again (`display_hills`); where a smaller one of the
   high detail modes is made instead, they stay away for the match. A level without
   them, or with a file of another level, is drawn as before.
+- The HUD at 640x240 leaves the models their room and 240 KB of headroom
+  (`HUD_DETAIL_HEADROOM`). Of the headroom 176 KB may be the hills'
+  (`HILLS_IN_HEADROOM`): they give them back in the match when a model needs them,
+  by the next rule. Where a surface then finds no piece large enough, the HUD is
+  tried once more without them.
 - The models come before them too. A body past the old range loads its model into
   spare heap only (`FAR_MODEL_MARGIN`), pushes nothing out, and what it loaded does
   not count in the models' byte budget for anything nearer (`models.far_bytes`): a
   grenade had found the budget full of vehicles far away. Where something nearer
-  finds no heap all the same, the hills give theirs back at the next frame's start,
-  and what was held back for want of room is asked for again: the arms, pushed out
-  in between, else stayed away for `ARMS_HOLD_FRAMES`.
+  finds no heap, such a model goes first. Where that is not enough, the hills give
+  theirs back at the next frame's start, and what was held back for want of room is
+  asked for again. But a view that jumps (a new life) has the models of two places in
+  the frames in flight, and Ice Fields lost its hills so in the first seconds. So a
+  shortage must last (`model_missing`). A body, a gun or an item may drop what
+  neither its frame nor the last one drew (`load_model`, `idle`), so it has room in
+  the frame after the jump; is there none, the hills go. Scenery without room takes
+  them when that lasts longer than the frames in flight, and a push-out of a lower
+  tier's model alone does not. The arms, pushed out in such a jump, are asked for
+  again once those frames are done, not after `ARMS_HOLD_FRAMES`: are they pushed out
+  again within a third of that time, the hills go for them (`push_out_drop`). While
+  the hills are there their memory is the reserve: a near model's load leaves 64 KB
+  free in place of 96 (`HILLS_MODEL_HEAP_MARGIN`), and the hills go too once less than
+  that is free.
 - An object past the old range has its node matrices in a room of the hills' own
   (`HORIZON_MATRICES`, in their block), not in the frame's 640. Those are for all
   views and are given in the order of drawing: with the far objects among them they
   could run out, and an object that finds none is left out whole, a player beside
   the eye or the gun in the hand of the second view. When the hills' room is full
-  the far object is left out. In the other tables of a frame, too, nothing far
-  keeps a place from anything near: `converted`, `long_objects`,
+  the far object is left out, and everything but the players leaves the room that
+  the players past the range took in the last frame. A level that leaves the heap
+  less than 768 KB past them, as Ice Fields does, gets 224 of them, not 320
+  (`HORIZON_MATRICES_FEW`, 18 KB less). In the other tables of a frame, too, nothing
+  far keeps a place from anything near: `converted`, `long_objects`,
   `standin_pending`.
 - A sight table (`level_sight.py`) and the hills work together: the table leaves
-  out batches and objects of the level, never a cell of the mesh, which goes by the
-  distance alone. The level's file is the same with hills and without, so the
-  table's check takes it.
+  out batches and objects of the level, and a cell of the mesh when it hides every
+  batch that the cell stands for (`horizon_cell_hidden`). A cell with one large
+  batch in sight is drawn whole. The level's file is the same with hills and
+  without, so the table's check takes it.
 - Marks (bullet holes, scorch, blood) fade out where a view without hills ends:
   past it each is a pixel or two, and a fight leaves dozens.
 - "debug_no_horizon": the level without its hills.

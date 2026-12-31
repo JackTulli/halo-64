@@ -843,7 +843,7 @@ static struct { int mist_material, horizon, decals_baked, order_count, order_opa
 	struct { int material_count; } *header; struct level_material *materials; void **sprites; struct { int base, first, next; } *nearer; } level;
 static struct { int horizon; } renderer;
 static int fog, material_count, tiled, debug_untextured, terrain_detail;
-#define draw_horizon(horizon, viewport)
+#define draw_horizon(horizon, viewport, sight)
 #define draw_far_decals()
 #define material_in_view(m) (level.materials[m].texture >= 0)
 #define n64_debug_flag(name) 0

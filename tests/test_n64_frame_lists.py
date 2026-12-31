@@ -18,12 +18,20 @@ MATRICES = r"""
 #include <stdlib.h>
 #include <string.h>
 typedef struct { char bytes[64]; } T3DMat4FP;
-enum { FRAMES_IN_FLIGHT = 3, DISPLAY_GAME, DISPLAY_MENU, HORIZON_ROOM = 50 };
+enum { FRAMES_IN_FLIGHT = 3, DISPLAY_GAME, DISPLAY_MENU, HORIZON_ROOM = 160 };
+#define UncachedAddr(address) (address)
 DEFINES
-#define debugf(...) (said++)
-struct n64_object { unsigned long key; int tier, lowest, model_tag_index; };
+#define debugf(...) (told++)
+struct n64_object { unsigned long key; int tier, lowest, model_tag_index, biped; };
 struct model_record { int node_count; };
-static T3DMat4FP blocks[FRAMES_IN_FLIGHT][MATRICES_MANY], hills[HORIZON_ROOM];
+static T3DMat4FP blocks[FRAMES_IN_FLIGHT][MATRICES_MANY], hills[FRAMES_IN_FLIGHT * HORIZON_ROOM];
+static struct level_horizon
+{
+	T3DMat4FP *matrices;
+	unsigned long matrix_frame;
+	int matrix_count, matrix_room, player_matrices, player_matrices_last;
+} far_hills = {.matrices = hills, .matrix_room = HORIZON_ROOM};
+static struct { struct level_horizon *horizon; } level = {&far_hills};
 static struct
 {
 	unsigned long frame_index;
@@ -31,11 +39,9 @@ static struct
 	int matrix_count, matrix_room, body_matrices, body_matrices_last, view_count, first_person;
 } renderer = {.matrices = {blocks[0], blocks[1], blocks[2]}, .matrix_room = MATRICES_PER_FRAME};
 CONVERTED
-static int object_past_range, long_drawing, lowest_refused, display_mode = DISPLAY_GAME, said, asked, hills_taken;
-static int horizon_matrices_fit(int count, int share) { return hills_taken + count <= HORIZON_ROOM / share; }
-static T3DMat4FP *horizon_matrices_take(int count) { return hills + (hills_taken += count) - count; }
-static int horizon_matrices_have(const T3DMat4FP *matrices) { return matrices >= hills && matrices < hills + HORIZON_ROOM; }
+static int object_past_range, long_drawing, lowest_refused, display_mode = DISPLAY_GAME, told, asked, person;
 static void n64_render_many_players(void) { asked++; }
+HILLS
 FUNCTIONS
 /* 1: drawn, 2: with the matrices of an earlier view, 0: no room */
 static int drawn;
@@ -49,6 +55,9 @@ SECOND
 	if (matrices)
 		return;
 	matrices = matrices_take(model->node_count, body);
+	if (object_past_range && (matrices < hills + renderer.frame_index % FRAMES_IN_FLIGHT * HORIZON_ROOM ||
+		matrices + model->node_count > hills + (renderer.frame_index % FRAMES_IN_FLIGHT + 1) * HORIZON_ROOM))
+		printf("PAST THE FAR ROOM "), exit(1);
 	if (!object_past_range && (matrices < renderer.matrices[renderer.frame_index % FRAMES_IN_FLIGHT] ||
 		matrices + model->node_count > renderer.matrices[renderer.frame_index % FRAMES_IN_FLIGHT] + renderer.matrix_room))
 		printf("PAST THE ROOM "), exit(1);
@@ -56,7 +65,7 @@ KEPT
 }
 static int draw(unsigned long key, int tier, int nodes, int first_person, int lowest)
 {
-	struct n64_object object = {key, tier, lowest, 5};
+	struct n64_object object = {key, tier, lowest, 5, person};
 	struct model_record model = {nodes};
 
 	renderer.first_person = first_person;
@@ -79,7 +88,7 @@ static void frame(void)
 {
 BEGIN
 	renderer.frame_index++;
-	renderer.view_count = hills_taken = 0;
+	renderer.view_count = 0;
 }
 /* four views: each sees the same scenery, items of its own, all the bodies, and its own gun and arms. What was not drawn of
 each kind, and the flares that were */
@@ -109,10 +118,28 @@ static void match(int scenery, int items, int bodies, int frames, int flares)
 	if (flares)
 		printf("%d ", shells);
 }
+/* one view past the game's range: scenery, then vehicles, then players. What was not drawn of each kind */
+static void far_match(int scenery, int vehicles, int players, int frames)
+{
+	int out[3] = {0};
+
+	for (int f = 0; f < frames; f++)
+	{
+		frame(), object_past_range = 1;
+		for (int i = 0; i < scenery; i++)
+			out[0] += !draw(1 + i, N64_TIER_OBSTACLE, 2, 0, 0);
+		for (int i = 0; i < vehicles; i++)
+			out[1] += !draw(1000 + i, N64_TIER_ACTOR, 13, 0, 0);
+		for (int i = person = 1; i <= players; i++)
+			out[2] += !draw(2000 + i, N64_TIER_ACTOR, 20, 0, 0);
+		person = object_past_range = 0;
+	}
+	printf("%d %d %d ", out[0], out[1], out[2]);
+}
 int main(void)
 {
 	/* (the first frame, which knows of no bodies yet, and those after it) */
-	match(300, 40, 0, 1, 0), match(300, 40, 0, 30, 0), printf("said%d\n", said > 0);
+	match(300, 40, 0, 1, 0), match(300, 40, 0, 30, 0), printf("said%d\n", told);
 	match(200, 30, 10, 1, 0), match(200, 30, 10, 30, 0);
 	/* (room for all of it) */
 	match(100, 5, 10, 1, 0), match(100, 5, 10, 30, 0), printf("\n");
@@ -124,11 +151,12 @@ int main(void)
 	printf("%d ", draw(9, N64_TIER_DECORATION, 1, 0, 1)), printf("%d ", lowest_refused);
 	/* (drawn a second time at the end of its view: with matrices of its own) */
 	long_drawing = 1, printf("%d\n", draw(7, N64_TIER_OBSTACLE, 4, 0, 0)), long_drawing = 0;
-	/* (past the game's range: the hills' room, and nothing kept or said) */
-	int bodies = renderer.body_matrices;
-	said = 0, renderer.frame_index += 3 * 100, object_past_range = 1;
-	printf("%d ", draw(10, N64_TIER_ACTOR, 30, 0, 0)), printf("%d ", draw(11, N64_TIER_ACTOR, 21, 0, 0)), printf("%d ", draw(12, N64_TIER_ACTOR, 20, 0, 0));
-	printf("%d %d\n", said, renderer.body_matrices - bodies), object_past_range = 0;
+	/* (past the game's range: the hills' room, of which all but the players leave what those took in the last frame) */
+	renderer.frame_index += 3 * 100, frame(), told = 0;
+	far_match(60, 4, 0, 1), far_match(60, 4, 5, 2), far_match(60, 4, 5, 30), far_match(10, 1, 5, 30);
+	printf("%d %d %d ", renderer.matrix_count, renderer.body_matrices, told);
+	/* (more players than the room holds: said, but once in sixty frames) */
+	renderer.frame_index += 100, told = 0, far_match(0, 0, 10, 60), printf("%d\n", told);
 	/* bigger blocks: after a frame with more than three quarters of the usual ones, not in the menu */
 	for (int k = 0; k < 4; k++)
 	{
@@ -217,6 +245,8 @@ class Matrices(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         text = (PORT / "src/n64_render.c").read_text(encoding="latin-1")
+        hills = (PORT / "src/n64_horizon.h").read_text(encoding="latin-1")
+        names = "horizon_matrices_fit", "horizon_matrices_take", "horizon_matrices_have"
         header = (PORT / "src/n64.h").read_text(encoding="latin-1")
         define = lambda source, name: re.search(rf"^#define {name}\b.*$", source, re.M).group(0) + "\n"
         drawing = function(text, "render_object")
@@ -226,7 +256,8 @@ class Matrices(unittest.TestCase):
             "".join(define(header, "N64_TIER_" + n) for n in ("FIRST_PERSON", "ACTOR", "ITEM", "OBSTACLE", "DECORATION")),
             "CONVERTED": between(text, "static struct converted_matrices\n", "/* the frame matrices in other blocks"),
             "FUNCTIONS": "".join(function(text, n) for n in ("matrices_fit", "matrices_take", "matrices_made", "matrices_missing")),
-            "FIRST": between(drawing, "	int body = object->tier", "	/* (for the game it is in view"),
+            "HILLS": define(hills, "HORIZON_PLAYER_MATRICES") + "".join(function(hills, n) for n in names),
+            "FIRST": between(drawing, "	int body = object_past_range", "	/* (for the game it is in view"),
             "SECOND": between(drawing, "	matrices = long_drawing", "#ifdef HALO_N64_PC_EXPANSION"),
             "SHELL_FITS": shell[1], "SHELL_TAKE": shell[2],
             "KEPT": between(drawing, "	if (object->key && !long_drawing)\n", "	convert_node_matrices("),
@@ -235,10 +266,11 @@ class Matrices(unittest.TestCase):
             cls.lines = build(program, folder)().splitlines()
 
     def test_scenery_and_items_are_left_out_first(self):
-        # (scenery, items, bodies, guns and arms that were not drawn, in the first frame of a game and in 30 more)
+        # (scenery, items, bodies, guns and arms that were not drawn, in the first frame of a game and in 30 more;
+        # then how often the log said so: of the first frame's arms)
         said = self.lines[0].split()
         self.assertGreater(int(said[4]) + int(said[5]), 0)
-        self.assertEqual((said[6:8], said[8]), (["0", "0"], "said0"), said)
+        self.assertEqual((said[6:8], said[8]), (["0", "0"], "said1"), said)
         crowded = self.lines[1].split()
         self.assertGreater(int(crowded[4]) + int(crowded[5]), 0)
         self.assertEqual(crowded[6:8], ["0", "0"], crowded)
@@ -253,7 +285,18 @@ class Matrices(unittest.TestCase):
         self.assertEqual(self.lines[3].split(), ["2", "0", "0", "0", "1", "0"])
 
     def test_past_the_games_range(self):
-        self.assertEqual(self.lines[4].split(), ["1", "0", "1", "0", "0"])
+        said = [int(k) for k in self.lines[4].split()]
+        # (scenery, vehicles, players: no players, then five come, whom the first frame may lack room for)
+        # (a player's room stays free: of the four vehicles one fits)
+        self.assertEqual(said[:3], [0, 3, 0], said)
+        self.assertLess(said[5], 5 * 2)
+        self.assertGreater(said[6], 0)
+        self.assertEqual(said[8], 0, said)
+        # (room for all of it)
+        self.assertEqual(said[9:12], [0] * 3)
+        # (nothing of the frame's own room; ten players of twenty do not fit in 160)
+        self.assertEqual(said[12:15], [0, 0, int(said[5] > 0)], said)
+        self.assertEqual(said[17:], [2 * 60, 1], said)
 
     def test_bigger_blocks_after_a_crowded_frame(self):
         self.assertEqual(self.lines[5].split(), ["0", "1", "0", "0"])
