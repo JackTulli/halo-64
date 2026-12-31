@@ -34,13 +34,14 @@ def dither_values(values, width, steps):
     return out
 
 
-def grey_steps(grey, top, steps, dither=False):
-    """a grey image (L) stretched to its brightest texel (top) and put on
-    steps + 1 levels (15: I4, 7: IA4), as level.py grey_texture does; with
-    dither the error spread"""
+def grey_steps(grey, top, steps, dither=False, base=0):
+    """a grey image (L) stretched from base, no more than its darkest texel, to
+    its brightest one (top) and put on steps + 1 levels (15: I4, 7: IA4), as
+    level.py grey_texture and stretch_greys do; with dither the error spread"""
+    span = top - base
     if not dither:
-        return grey.point(lambda v: int(round(round(v / top * steps) * 255 / steps)))
-    values = dither_values([min(1.0, v / top) for v in grey.getdata()], grey.width, steps)
+        return grey.point(lambda v: int(round(round(max(0, v - base) / span * steps) * 255 / steps)))
+    values = dither_values([min(1.0, (v - base) / span) for v in grey.getdata()], grey.width, steps)
     out = Image.new("L", grey.size)
     out.putdata([int(round(v * 255)) for v in values])
     return out

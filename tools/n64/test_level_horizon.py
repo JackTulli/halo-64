@@ -134,6 +134,7 @@ class Painted:
         self.colour = colour
         self.records = [(0, 0, [((0, 0, 0), light, (0, 0))] * 3, [(0, 1, 2)])]
         self.batch_count = 1
+        self.offsets = {}
 
     def mean(self, texture):
         return self.colour
@@ -177,6 +178,17 @@ class ColourTests(unittest.TestCase):
                 self.assertAlmostEqual(drawn, seen, delta=0.02)
                 off += texels * (drawn - seen)
             self.assertAlmostEqual(off, 0)
+
+    def test_a_stretched_grey_within_a_cycle(self):
+        """a grey stretched from its darkest texel (level.py stretch_greys)
+        times the overlay's mean, texel and offset together: past 1.5 the
+        N64's number would wrap round, so such a batch keeps its overlay"""
+        for offset, dim, dims in (0.5, 0.9, True), (0.9, 0.7, True), (0.9, 0.8, False), (0.0, 1.0, True):
+            level = Painted([0.8] * 3, [0.4] * 3)
+            level.records = [(0, MATERIAL_DOUBLE) + level.records[0][2:], (1, MATERIAL_OVERLAY) + level.records[0][2:]]
+            level.batch_count, level.offsets = 2, {0: offset}
+            level.mean, level.greys = lambda texture: [dim] * 3, lambda texture: [(0.4, 1), (0.8, 2)]
+            self.assertEqual(can_dim(level, 0), dims, (offset, dim))
 
 
 class WallTests(unittest.TestCase):

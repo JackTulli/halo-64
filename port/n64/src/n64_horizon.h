@@ -520,11 +520,21 @@ texture times the light), darker by the overlay's mean, of 255 */
 static void record_dimmed_material(int index, int dim)
 {
 	const struct level_material *material = &level.materials[index];
+	int offset = material_offset(material);
 	/* (texel x light twice, but not all of the second time) */
 	int doubled = material->flags & MATERIAL_DOUBLE, again = doubled ? 2 * dim - 255 : dim;
 
 	begin_horizon_mode();
-	if (doubled)
+	if (offset)
+	{
+		/* (light x (texel + offset) x dim: can_dim keeps the bracket's part
+		under the 1.5 that a cycle can hold) */
+		rdpq_mode_combiner(RDPQ_COMBINER2((TEX0, 0, ENV, PRIM), (0, 0, 0, TEX0),
+			(COMBINED, 0, SHADE, 0), (0, 0, 0, COMBINED)));
+		rdpq_set_prim_color(RGBA32(offset * dim / 255, offset * dim / 255, offset * dim / 255, 255));
+		again = dim;
+	}
+	else if (doubled)
 		rdpq_mode_combiner(RDPQ_COMBINER2((TEX0, 0, SHADE, 0), (0, 0, 0, TEX0),
 			(COMBINED, 0, ENV, COMBINED), (0, 0, 0, COMBINED)));
 	else

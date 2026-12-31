@@ -22,8 +22,9 @@ The output file (big-endian):
     owners[]       u16 BSP cluster indices, padded to 4 bytes
     batches[]      material, vertex count, triangle count, vertex pair offset, index offset,
                    bounds min[3], max[3] (s16, N64 units)
-    slides[]       the sliding textures (MATERIAL_SLIDE; the header's slide count): texture,
-                   rates s and t (1/32 texel a second), pad
+    slides[]       the sliding textures (MATERIAL_SLIDE) and the greys stretched from their
+                   darkest texel (stretch_greys), the header's slide count: texture, rates s and
+                   t (1/32 texel a second), that texel's share of the stretch (of 255), pad
     vertices       tiny3d T3DVertPacked, two vertices per 32 bytes
     indices        each batch's triangles as tiny3d strips (strip_chunks), in chunks
                    of an 8-byte head (u16 index count, u16 another chunk follows)
@@ -89,6 +90,12 @@ MATERIAL_OVERLAY = 512
 # one channel or all wrapped. Halo's own min(1, 2 x texture x light) is kept
 # up to 0.75, 1.5 x texture past it (the brightest texels clip to white)
 DOUBLE_SHADE_LIMIT = 191
+# A grey texture is stretched to its brightest texel; where it gains this many
+# of I4's 16 levels or more, from its darkest one too (stretch_greys): Blood
+# Gulch's cliff rock, its greys 43 to 127, had 11 of them, and bands on the
+# cave's walls. The renderer adds the darkest texel back in the doubling
+# combiner's second cycle
+GREY_STRETCH_GAIN = 2
 # how near a map's walls and floors come to the light that Halo's own renderer
 # shows on them, the Xbox's (LevelBuilder.detail_factor, level_light.py): 1, the
 # same; 0, twice texture x light whatever the shader. That "twice" is a detail
@@ -402,6 +409,21 @@ def pack_normal(n):
     yi = max(-32, min(31, int(round(y * 31.5))))
     zi = max(-16, min(15, int(round(z * 15.5))))
     return ((xi & 31) << 11) | ((yi & 63) << 5) | (zi & 31)
+
+
+def grey_base(low, top, light):
+    """from which grey (of 255) a texture whose texels are low to top is
+    stretched (stretch_greys), or 0; light: the most on its vertices, the
+    stretch to top undone in it (grey_texture).
+    The renderer draws vertex x (texel + offset), offset = base / (top - base),
+    at most 1. The vertex carries the doubled light, 2 x light x (top - base) /
+    top: that must not pass 1. (Past DOUBLE_SHADE_LIMIT the light is cut off
+    either way.)"""
+    base = min(low, top // 2)
+    if 2 * min(light, DOUBLE_SHADE_LIMIT / 255) * (top - base) > top:
+        return 0
+    levels = [16 - round(15 * (low - b) / (top - b)) for b in (0, base)]
+    return base if levels[1] - levels[0] >= GREY_STRETCH_GAIN else 0
 
 
 class Texture:
@@ -797,6 +819,11 @@ class LevelBuilder:
         # original images (grey_texture), the colour left to the lighting
         self.greyscale = False
         self.grey_by_bitmap = {}
+        # by I4 texture of these: (its greys, the brightest, dithered more or
+        # not), and those stretched from their darkest texel: (from which grey,
+        # to which) (stretch_greys)
+        self.greys = {}
+        self.stretched = {}
         # each material's factor on its vertices' light (grey_texture), and
         # its tint (a tinted grey's colour: TEXTURE_OPTIONS)
         self.material_shade = []
@@ -1167,8 +1194,10 @@ class LevelBuilder:
         _, grey, w, h = best
         top = max(grey.getdata()) or 1
         levels = 7 if alpha_test else 15
-        grey = dithering.grey_steps(grey, top, levels, dither)
         index = len(self.textures)
+        if not alpha_test:
+            self.greys[index] = grey, top, dither
+        grey = dithering.grey_steps(grey, top, levels, dither)
         work_dir = self.out_dir / "tex" / f".{self.map_name}"
         work_dir.mkdir(parents=True, exist_ok=True)
         png = work_dir / f"{self.texture_prefix}g{index:02d}.png"
@@ -1185,6 +1214,32 @@ class LevelBuilder:
         self.textures.append(Texture(name, w, h, (mean, mean, mean), fmt=fmt))
         self.grey_by_bitmap[key] = (index, shade)
         return self.grey_by_bitmap[key]
+
+    def stretch_greys(self, batches):
+        """the level's grey textures stretched from their darkest texel to
+        their brightest (GREY_STRETCH_GAIN), where the light on these batches,
+        all of the level's, lets the picture stay as bright as it is (grey_base).
+        Not a Custom Edition map's: its level converts as before"""
+        most = {}
+        for material, vertices, _ in batches if not self.custom else ():
+            texture, flags = self.materials[material]
+            if texture in self.greys and flags & MATERIAL_DOUBLE:
+                light = max(c * t for v in vertices for c, t in zip(v[3], self.material_tint[material]))
+                most[texture] = max(most.get(texture, 0.0), light * self.material_shade[material])
+        for texture, light in most.items():
+            grey, top, dither = self.greys[texture]
+            base = grey_base(min(grey.getdata()), top, light)
+            if not base:
+                continue
+            work_dir = self.out_dir / "tex" / f".{self.map_name}"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            png = work_dir / f"{self.texture_prefix}g{texture:02d}.png"
+            dithering.grey_steps(grey, top, 15, dither, base=base).save(png)
+            self.stretched[texture] = base, top
+            before = self.textures[texture].name
+            self.textures[texture].name = self.make_sprite(png, "I4")
+            if before not in (t.name for t in self.textures):
+                self.used_textures.discard(before)
 
     # ---------- shaders
 
@@ -2948,6 +3003,7 @@ class LevelBuilder:
             out_clusters.append((lo, hi, first, len(out_batches) - first, len(out_owners), len(owned)))
             out_owners.extend(owned)
 
+        self.stretch_greys(out_batches)
         vertex_data = bytearray()
         index_data = bytearray()
         batch_records = []
@@ -2961,6 +3017,11 @@ class LevelBuilder:
             # the vertices' light at most DOUBLE_SHADE_LIMIT where the
             # renderer doubles texture x light
             top = DOUBLE_SHADE_LIMIT if flags & MATERIAL_DOUBLE else 255
+            if flags & MATERIAL_DOUBLE and texture in self.stretched:
+                # (doubled here, not by the renderer: grey_base)
+                darkest, brightest = self.stretched[texture]
+                doubling = 2 * (brightest - darkest) / brightest
+                shade, top = shade * doubling, min(255, int(top * doubling))
             terrain = self.material_terrain[material]
             su, sv = self.material_uv_scale[material]
             # (the foot of what stands in a mist: the mist's share by the height)
@@ -3048,9 +3109,11 @@ class LevelBuilder:
         clusters_offset = offset; offset += clusters_size
         owners_offset = offset; offset += owners_size
         batches_offset = offset; offset += batches_size
-        # (the textures' slides, MATERIAL_SLIDE: after the batches, a record
-        # each -- texture, rates (u, v) -- if any)
-        slides = sorted(self.slides.items())
+        # (the textures' slides, MATERIAL_SLIDE, and the stretched greys'
+        # offsets, stretch_greys: after the batches, a record each -- texture,
+        # rates (u, v), offset -- if any)
+        offsets = {t: round(255 * base / (brightest - base)) for t, (base, brightest) in self.stretched.items()}
+        slides = [(t, self.slides.get(t, (0, 0)), offsets.get(t, 0)) for t in sorted({*self.slides, *offsets})]
         offset += len(slides) * 8
         cluster_data_offset = 0
         if streamed:
@@ -3082,8 +3145,8 @@ class LevelBuilder:
         out += b"\0" * (batches_offset - len(out))
         for material, nv, nt, pair_offset, index_offset, lo, hi in batch_records:
             out += struct.pack(">HBBII3h3h", material, nv, nt, pair_offset, index_offset, *lo, *hi)
-        for texture, (u, v) in slides:
-            out += struct.pack(">hhhxx", texture, u, v)
+        for texture, (u, v), offset in slides:
+            out += struct.pack(">hhhBx", texture, u, v, offset)
         if streamed:
             out += struct.pack(">I", len(chunk_records))
             for record in cluster_chunks:
@@ -3100,6 +3163,8 @@ class LevelBuilder:
             "batches": len(batch_records), "vertices": len(vertex_data) // 16,
             "triangles": len(index_data) // 3, "bytes": len(out),
         }
+        if self.stretched:
+            stats["stretched greys"] = len(self.stretched)
         if misty:
             stats["triangles in the mist"] = misty
         if self.decal_stats.get("baked"):
