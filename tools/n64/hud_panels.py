@@ -6,7 +6,9 @@ in WIDESCREEN touches it. The split screen's rounds -- the rounds loaded, a
 multiplication sign with a round, the magazines -- have the same fault. Here
 the glyphs are narrower, set by hand (GLYPHS), and the parts stand a pixel or
 two from where Halo's units put them (MOVES). A map's half-size lists say
-which (lines; n64_hud.c n64_hud_place).
+which (lines; n64_hud.c n64_hud_place). In split screen both panels are cards
+of their own where every count is Halo's (hud_cards.py), and the rounds' parts
+are not needed.
 
 A panel is known by its data (PANELS): the same digits and pictures at the
 same places as Halo's. The PC version's pictures are Halo's in another
@@ -19,6 +21,7 @@ import zlib
 
 from PIL import Image
 
+from . import hud_cards
 from .bitmaps import bitmap_images, decode
 
 # Halo's pictures, the CRC-32 of their RGBA texels: the counter's digits, the
@@ -75,12 +78,14 @@ def find(exporter, bitmaps, scales):
     """a map's panels that are Halo's: ({(a bitmap tag's index, an image's
     number): the glyph drawn as that image's sprite, or for "times" its name
     and the rounds' image}, {a part's name: (its place, the image drawn there
-    in its own's stead, or None)}, the panels that are not, by name)"""
+    in its own's stead, or None)}, the panels that are not, by name, split
+    screen's cards: hud_cards.find)"""
     xmap, defs = exporter.map, exporter.defs
     by_index = {t.index: t for t in bitmaps}
     texels = {}
-    # what each HUD tag draws at each place, and the images they draw, where
-    drawn, used = [], {}
+    # what each HUD tag draws at each place, and the images they draw, where;
+    # each tag's counts, signs and faces as hud_cards.find takes them
+    drawn, used, elements = [], {}, []
 
     def value(address, name, field, code="<h"):
         offset = next(o for o, f in defs.fields(name) if f.name == field)
@@ -109,36 +114,79 @@ def find(exporter, bitmaps, scales):
             texels[tag.index, index] = img, f"{zlib.crc32(img.tobytes()):08x}" if img else ""
         return "" if any(min(s) < 0.75 for s in scales.get(tag.index, ())) else texels[tag.index, index][1]
 
-    def number(address, name, stem, view, corner):
-        drawn[-1].setdefault(value(address, name, stem + "anchor offset", "<2h"), set()).add(
-            (corner, view, value(address, name, stem + "maximum number of digits", "<b")))
+    def halos(address, name, stem, what):
+        """what an element draws, "" where it is not at its own size (a scale of 0 is one: hud.py drawn_scales)"""
+        scales = [value(address, name, f"{stem}{side} scale", "<f") for side in ("width", "height")]
+        return what if all(scale in (0, 1) for scale in scales) else ""
 
-    def glyphs(address, name, stem, items, view, corner):
+    def number(address, name, stem, view, corner, state=0):
+        place = value(address, name, stem + "anchor offset", "<2h")
+        count = value(address, name, stem + "maximum number of digits", "<b")
+        drawn[-1].setdefault(place, set()).add((corner, view, count))
+        # (split screen's cards have no point, no "m" and no zoomed count: any
+        # flag but the zeros in front)
+        plain = not value(address, name, stem + "number of fractional digits", "<b") and \
+            not value(address, name, stem + "flags", "<B") & ~1
+        if count:
+            elements[-1].append((corner, "count", place, view, state, count if plain else -1, None))
+
+    def face(address, name, stem, view, corner):
+        """a picture drawn whole behind a count"""
+        tag = bitmap(address, name, stem + "interface bitmap")
+        for index in exporter.sequence_images(tag, value(address, name, stem + "sequence index")) if tag is not None else ():
+            place = value(address, name, stem + "anchor offset", "<2h")
+            what = halos(address, name, stem, picture(tag, index))
+            elements[-1].append((corner, "face", place, view, 0, what, (tag.index, index)))
+
+    def glyphs(address, name, stem, items, view, corner, state=0):
         tag = bitmap(address, name, stem + "overlay bitmap")
         for at, entry in block(address, name, items) if tag is not None else ():
             for index in exporter.sequence_images(tag, value(at, entry, "sequence index")):
                 place = value(at, entry, "anchor offset", "<2h")
                 used.setdefault((tag.index, index), set()).add(place)
                 drawn[-1].setdefault(place, set()).add((corner, view, picture(tag, index)))
+                what = halos(at, entry, "", picture(tag, index))
+                elements[-1].append((corner, "sign", place, view, state, what, (tag.index, index)))
 
-    digits = set()
+    def faces(address, name):
+        """the pictures of a unit's HUD: the cards' panel and frame are known by their picture alone (n64_hud_card)"""
+        for _, field in list(defs.fields(name)):
+            if field.name.endswith("interface bitmap"):
+                tag = bitmap(address, name, field.name)
+                index = value(address, name, field.name[:-len("interface bitmap")] + "sequence index")
+                for index in exporter.sequence_images(tag, index) if tag is not None else ():
+                    elements[-1].append((None, "face", None, ANY, 0, picture(tag, index), (tag.index, index)))
+            elif field.kind == "TagReflexive":
+                for at, entry in block(address, name, field.name):
+                    faces(at, entry)
+
+    digits, sheets = set(), set()
     for tag in xmap.tags:
         drawn.append({})
+        elements.append([])
         if tag.group_name == "hud#":
             sheet = bitmap(tag.address, "HUDNumber", "digits bitmap")
             digits.add(picture(sheet, 0) if sheet is not None else "")
+            sheets.add((sheet.index, 0) if sheet is not None else None)
         elif tag.group_name == "grhi":
             name, stem = "GrenadeHUDInterface", "total grenades "
             corner = value(tag.address, name, "anchor")
             number(tag.address, name, stem + "numbers ", ANY, corner)
             glyphs(tag.address, name, stem, stem + "overlays", ANY, corner)
+            for back in ("background ", stem + "background "):
+                face(tag.address, name, back, ANY, corner)
+        elif tag.group_name == "unhi":
+            faces(tag.address, "UnitHUDInterface")
         elif tag.group_name == "wphi":
             name = "WeaponHUDInterface"
             corner = value(tag.address, name, "anchor")
             for at, entry in block(tag.address, name, "number elements"):
-                number(at, entry, "", value(at, entry, "allowed view type"), corner)
+                number(at, entry, "", value(at, entry, "allowed view type"), corner, value(at, entry, "state attached to"))
             for at, entry in block(tag.address, name, "overlay elements"):
-                glyphs(at, entry, "", "overlays", value(at, entry, "allowed view type"), corner)
+                glyphs(at, entry, "", "overlays", value(at, entry, "allowed view type"), corner,
+                       value(at, entry, "state attached to"))
+            for at, entry in block(tag.address, name, "static elements"):
+                face(at, entry, "", value(at, entry, "allowed view type"), corner)
 
     def is_halos(layouts):
         """each layout has its tag, and no tag has a part of one"""
@@ -151,8 +199,11 @@ def find(exporter, bitmaps, scales):
             found |= whole
         return found == set(layouts)
 
+    cards = hud_cards.find(elements, sheets.pop() if digits == {DIGITS} and len(sheets) == 1 else None)
     sprites, parts, unknown = {}, {}, []
     for panel, layouts in PANELS.items():
+        if panel == "rounds" and cards:
+            continue
         known, own = digits == {DIGITS} and is_halos(layouts), {}
         for part, place, _, what in {rule for layout in layouts for rule in layout} if known else ():
             at = next((k for k in sorted(used) if picture(by_index[k[0]], k[1]) == what), None)
@@ -173,7 +224,7 @@ def find(exporter, bitmaps, scales):
             if at is not None:
                 sprites[at] = (part, rounds) if rounds else (part,)
             parts[part] = place, at if rounds else None
-    return sprites, parts, unknown
+    return sprites, parts, unknown, cards
 
 
 def lines(parts, across, number):

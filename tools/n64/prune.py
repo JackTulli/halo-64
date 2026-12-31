@@ -23,7 +23,7 @@ SHARED = (("tex", ".sprite", "tex/{map}.list"), ("hud", ".sprite", "hud/{map}.li
 def listed(listing):
     """a list's names. A mark can follow a name, or /<number> (hud.py's
     write_lists); a header's line starts with #"""
-    return [line.split("/")[0].strip().rstrip("*+-=") for line in listing.read_text().splitlines()
+    return [line.split("/")[0].strip().rstrip("*+-=<") for line in listing.read_text().splitlines()
             if line.strip() and not line.startswith("#")]
 
 

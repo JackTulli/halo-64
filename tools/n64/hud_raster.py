@@ -17,6 +17,7 @@ pixels it is shown at:
 - digits(): the ammunition counter's digits, each in its own rectangle, at
   320 across set by hand (DIGITS): there is no room for a raster's holes;
 - hollow_bar(): the split screen heat bar's frame, 4 of Halo's 480 lines;
+- range_label(): the motion tracker's range, set by hand;
 - letter(): a character of the HUD's fonts, every one on the same lines;
   full_letter(): the same at 480 lines, where it is Halo's own.
 
@@ -30,7 +31,8 @@ import operator
 from PIL import Image
 
 
-# how this module draws: one more with each change of what it draws. An image
+# how this module draws, and hud_shield.py with it: one more with each change of
+# what they draw. An image
 # kept by an earlier conversion is used again only where this number, a part of
 # its name, is the same (hud.py). Not the module's text: the ROM Builder's
 # package has none
@@ -941,6 +943,44 @@ def hollow_bar(source, sprite, across):
         made.putpixel((x, 2), ink)
     made.putpixel(((top[0] + low[0]) // 2, 1), ink)
     made.putpixel(((top[1] + low[1] + 1) // 2 - 1, 1), ink)
+    return made
+
+
+# ---------- the motion tracker's range
+
+# Halo's pictures of the tracker, one player's and split screen's (the CRC-32 of
+# their RGBA texels): "15m" in the lower left corner, 8 of 480 lines high. At
+# 240 the 5 was a 6 or an 8 and the m a block
+TRACKERS = ("227cfe37", "c6db492c")
+# the label at each set's pixels across for one of Halo's units, 5 lines
+RANGE = {
+    1.0: "..##..#######......... .###..##.............. ..##..######...######. ..##......##...##.#.## ..##..#####....##.#.##",
+    0.75: "..##.######....... .###.##........... ..##.#####..#####. ..##....##..#.#.## ..##.####...#.#.##",
+    0.5: ".#.###...... ##.#........ .#.##..####. .#...#.#.#.# .#.##..#.#.#",
+}
+# as strong as its dark edge is: beside and over a stroke, and at a corner
+RANGE_EDGE = 217, 102
+
+
+def range_label(made, across):
+    """the tracker's picture with its range drawn again (RANGE), a dark edge
+    round it; at 320 across WIDESCREEN has the one of 4:3"""
+    rows = RANGE[max(across, 0.5)].split()
+    far, width, height = 2 if across > 0.5 else 1, made.width, made.height
+    made = made.copy()
+    made.paste((255, 255, 255, 0), (0, height - 5, round(36 * across * 0.5) + 2, height))
+    ink = {(x, height - 5 + y) for y, row in enumerate(rows) for x, c in enumerate(row) if c == "#"}
+    edge = {}
+    for x, y in ink:
+        for dx in range(-far, far + 1):
+            for dy in (-1, 0, 1):
+                at = x + dx, y + dy
+                if 0 <= at[0] < width and at[1] < height and at not in ink:
+                    edge[at] = max(edge.get(at, 0), RANGE_EDGE[bool(dy) and abs(dx) == far])
+    for at, strength in edge.items():
+        made.putpixel(at, (0, 0, 0, strength))
+    for at in ink:
+        made.putpixel(at, (255, 255, 255, 255))
     return made
 
 

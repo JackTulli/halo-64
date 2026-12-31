@@ -253,13 +253,30 @@ static void draw_masked_map(
 /* (hud_draw.c, hud_weapon.c) the next quads are a panel's part at offset in
 its HUD tag, moved and drawn as the map's lists have it (n64_hud.c
 n64_hud_place): the pixels it moves right, and the sprite in its image's
-place, or -1. NULL after it */
+place, or -1. NULL after it. place_at: that place in its tag, for split
+screen's cards (n64_hud_card); place_digit: a count's digit and its place from
+the left */
 static real place_x;
 static int place_sprite = -1;
+static point2d place_at = {-1, -1};
+static short place_digit, place_digit_at;
+
+void n64_hud_game_digit(
+	short place,
+	short digit)
+{
+	place_digit_at = place;
+	place_digit = digit;
+	return;
+}
 
 void n64_hud_game_place(
 	point2d const *offset)
 {
+	static const point2d none = {-1, -1};
+
+	place_at = offset ? *offset : none;
+	place_digit = place_digit_at = 0;
 	place_sprite = -1;
 	place_x = offset ? (real)n64_hud_place(offset->x, offset->y, &place_sprite) : 0.f;
 	return;
@@ -282,6 +299,16 @@ void rasterizer_psuedo_dynamic_screen_quad_draw(
 	}
 	if (!bitmap || bitmap->pixels_offset <= 0)
 		return;
+	if (!parameters->meter_parameters)
+	{
+		int card = n64_hud_card(bitmap->pixels_offset - 1, place_at.x, place_at.y);
+
+		/* (Halo's anchor of the ammunition card: 12, 1 from the window's
+		corner) */
+		if (card && n64_hud_card_draw(card, hud_x(render.camera.window_bounds.x0 + 12.f),
+			hud_y(render.camera.window_bounds.y0 + 1.f), place_digit_at, place_digit, vertices[0].color))
+			return;
+	}
 	quad.sprite = (short)(place_sprite >= 0 ? place_sprite : bitmap->pixels_offset - 1);
 	origin_x = render.camera.viewport_bounds.x0 + (parameters->offset ? parameters->offset->i : 0.f);
 	origin_y = render.camera.viewport_bounds.y0 + (parameters->offset ? parameters->offset->j : 0.f);

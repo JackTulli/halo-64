@@ -58,6 +58,8 @@ HUD_RETRY_VIEWS views later */
 #define MAXIMUM_PACKED_SPRITES 64
 /* the panels' parts a map's lists place (tools/n64/hud_panels.py) */
 #define MAXIMUM_PLACES 4
+/* the parts of split screen's cards (n64_hud_card) */
+#define MAXIMUM_CARD_PARTS 16
 /* (v0.6.6's meter slots, without HUD_PACKING) */
 #define METER_CACHE 12
 #define MAXIMUM_VIEWS 4
@@ -197,6 +199,15 @@ static struct
 	draw a sprite of their own (n64_hud_place): the half-size set's */
 	struct { short x, y, across, sprite; } places[MAXIMUM_PLACES];
 	int place_count;
+	/* split screen's ammunition and grenade cards (tools/n64/hud_cards.py),
+	the half-size set's and the full-width set's: the image a part stands
+	for, its place in its HUD tag (-1 -1: wherever that image is), its texels
+	on the cards' sprite (a digit's), the columns and rows from Halo's anchor
+	of the ammunition's card, the columns from a digit to the next (0: no
+	count, -1: a panel); and that sprite */
+	struct card_part { short image, x, y; unsigned char s, t, width, height; signed char across, down, pitch; }
+		cards[2][MAXIMUM_CARD_PARTS];
+	int card_count[2], card_sprite;
 	/* rom:/hud/<map>-wide.list, the full-width set (the same numbers),
 	read when first asked for; the memory it all loads into (its first
 	line); whether it is drawn from (n64_hud_set_wide) */
@@ -1641,17 +1652,19 @@ static __attribute__((cold)) void set_path(char path[64], const char *kind)
 /* a list of the map's sprite names, 16 characters a line, read into names;
 the count. After a name: "*" its meters are blended by their shape, "+" it is
 averaged, "-" or "=" it is the rounds' empty slots, "/<image>" it is split
-screen's own sprite of that image (hud.split_of). A first line "#<number>"
-into number: the full-width set's bytes, the half-size set's digit pitch (~0
-without that line: every image is averaged); before it the lines
-"#><x> <y> <pixels> <sprite>" of the half-size set, the panels' parts
-(hud.places) */
+screen's own sprite of that image (hud.split_of), "<" it is the one of split
+screen's cards. A first line "#<number>" into number: the full-width set's
+bytes, the half-size set's digit pitch (~0 without that line: every image is
+averaged); before it the lines "#><x> <y> <pixels> <sprite>" of the half-size
+set, the panels' parts (hud.places), and in both sets "#<" and ten numbers,
+the cards' (hud.cards) */
 static __attribute__((cold)) int read_list(const char *kind, char **names, unsigned long *number)
 {
-	char path[64], line[32];
-	int count = 0;
+	char path[64], line[64];
+	int count = 0, wide = names == &hud.wide_names;
 	FILE *file;
 
+	hud.card_count[wide] = 0;
 	*names = NULL;
 	*number = ~0ul;
 	set_path(path, kind);
@@ -1672,6 +1685,17 @@ static __attribute__((cold)) int read_list(const char *kind, char **names, unsig
 				hud.places[hud.place_count].across = strtol(at, &at, 10);
 				hud.places[hud.place_count++].sprite = strtol(at, &at, 10);
 			}
+		}
+		else if (line[0] == '#' && line[1] == '<')
+		{
+			int n[10];
+			char *at = line + 2;
+
+			for (int i = 0; i < 10; i++)
+				n[i] = strtol(at, &at, 10);
+			if (hud.card_count[wide] < MAXIMUM_CARD_PARTS)
+				hud.cards[wide][hud.card_count[wide]++] =
+					(struct card_part){n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9]};
 		}
 		else if (line[0] == '#')
 			*number = strtoul(line + 1, NULL, 10);
@@ -1697,6 +1721,8 @@ static __attribute__((cold)) int read_list(const char *kind, char **names, unsig
 			}
 			if (line[16] == '=')
 				hud.higher[count / 32] |= 1ul << count % 32;
+			if (line[16] == '<')
+				hud.card_sprite = count;
 			memcpy(*names + 16 * count++, line, 16);
 		}
 	}
@@ -1771,6 +1797,44 @@ __attribute__((noinline)) int n64_hud_place(int x, int y, int *sprite)
 		}
 	}
 	return 0;
+}
+
+/* (split screen) the part of the cards that image number is at a place in its
+HUD tag, + 1, 0 none: the image is not drawn then, but that part
+(n64_hud_card_draw). Both sets have the same parts in the same order */
+int n64_hud_card(int number, int x, int y)
+{
+	for (int i = 0; hud.view_count > 1 && i < hud.card_count[0]; i++)
+	{
+		const struct card_part *part = &hud.cards[0][i];
+
+		if (part->image == number && part->x == x && part->y == y)
+			return i + 1;
+	}
+	return 0;
+}
+
+/* split screen's cards: the least width of a view's window (Halo's units) in
+which the shield's stand clear of the grenades', 0 without the cards. The small
+views of 3 and 4 players have 300 less twice HUD INSET on either side, 220 at
+its largest, where the shield covered the grenades' count */
+int n64_hud_cards_width(void)
+{
+	return hud.view_count > 1 && hud.card_count[0] ? 236 : 0;
+}
+
+/* the sprite that image number is drawn from: in split screen the cards',
+for each image of theirs. (Halo's own images are then not asked for with the
+critical sprites, also where the cards' has found no room: they are four times
+its bytes) */
+static int card_sprite(int number)
+{
+	for (int i = 0; hud.view_count > 1 && i < hud.card_count[0]; i++)
+	{
+		if (hud.cards[0][i].image == number)
+			return hud.card_sprite;
+	}
+	return number;
 }
 
 #if HUD_PACKING
@@ -1877,7 +1941,8 @@ void n64_hud_set_wide(int on, unsigned long room)
 {
 	if (on && !hud.wide_names && hud.name_count)
 		hud.wide_name_count = read_list("-wide.list", &hud.wide_names, &hud.wide_bytes);
-	on = on && hud.wide_name_count == hud.name_count && hud.wide_bytes && hud.wide_bytes != ~0ul && room;
+	on = on && hud.wide_name_count == hud.name_count && hud.card_count[1] == hud.card_count[0] &&
+		hud.wide_bytes && hud.wide_bytes != ~0ul && room;
 	if (!on && hud.wide_names)
 	{
 		free(hud.wide_names);
@@ -2149,6 +2214,7 @@ static sprite_t *hud_sprite(int number)
    preflight and subsequent draw reuse one sprite allocation and owner. */
 int n64_hud_ensure_sprite(int number)
 {
+	number = card_sprite(number);
 	/* (an image drawn whole from its packed box: that sprite) */
 	if (number >= 0 && number < MAXIMUM_SPRITES && hud.whole[number])
 		number = hud.packed[hud.whole[number] - 1].sprite;
@@ -2160,8 +2226,10 @@ from -- the packed sprite holding the point, where there is one -- loaded
 where there is room (the HUD's critical sprites, hud.c) */
 int n64_hud_ensure_sprite_at(int number, float s, float t)
 {
-	int packed = packed_sprite(number, s, t, s, t);
+	int packed;
 
+	number = card_sprite(number);
+	packed = packed_sprite(number, s, t, s, t);
 	return packed >= 0 ? hud_sprite(hud.packed[packed].sprite) != NULL : n64_hud_ensure_sprite(number);
 }
 
@@ -2206,8 +2274,10 @@ void n64_hud_ensure_sprites_patient(const short *sprites, int count)
 weapon's (the critical pass: swap_critical never gives it back) */
 void n64_hud_mark_carried_at(int number, float s, float t)
 {
-	int packed = packed_sprite(number, s, t, s, t);
+	int packed;
 
+	number = card_sprite(number);
+	packed = packed_sprite(number, s, t, s, t);
 	if (packed >= 0)
 		number = hud.packed[packed].sprite;
 	else if (number >= 0 && number < MAXIMUM_SPRITES && hud.whole[number])
@@ -2222,6 +2292,9 @@ void n64_hud_mark_decoration_at(int number, float s, float t)
 {
 	int packed = packed_sprite(number, s, t, s, t);
 
+	/* (a card's frame is on the sprite of its digits) */
+	if (card_sprite(number) != number)
+		return;
 	if (packed >= 0)
 		number = hud.packed[packed].sprite;
 	else if (number >= 0 && number < MAXIMUM_SPRITES && hud.whole[number])
@@ -2365,7 +2438,7 @@ static sprite_t *hud_sprite(int number)
    preflight and subsequent draw reuse one sprite allocation and owner. */
 int n64_hud_ensure_sprite(int number)
 {
-	return hud_sprite(number) != NULL;
+	return hud_sprite(card_sprite(number)) != NULL;
 }
 #endif
 
@@ -3382,6 +3455,112 @@ static __attribute__((noinline)) const struct n64_hud_quad *split_quad(const str
 	return halved;
 }
 
+/* a rectangle of a sprite that fits TMEM into it, from its recording (none
+when the last quad's is still there) */
+static __attribute__((noinline)) void load_texels(const surface_t *surface, int s0, int t0, int s1, int t1)
+{
+	struct upload_block *upload = NULL;
+
+	if (hud.tmem_pixels == surface->buffer && hud.tmem_s0 == s0 && hud.tmem_t0 == t0 &&
+		hud.tmem_s1 == s1 && hud.tmem_t1 == t1)
+	{
+		hud.skipped_uploads++;
+		return;
+	}
+	for (int i = 0; i < upload_count; i++)
+	{
+		if (uploads[i].surface.buffer == surface->buffer && uploads[i].s0 == s0 && uploads[i].t0 == t0 &&
+			uploads[i].s1 == s1 && uploads[i].t1 == t1)
+		{
+			upload = &uploads[i];
+			break;
+		}
+	}
+	if (upload && upload->block)
+		rspq_block_run(upload->block);
+	else
+	{
+		rdpq_tex_upload_sub(TILE0, surface, NULL, s0, t0, s1, t1);
+		if (!upload && upload_count < UPLOAD_BLOCKS && hud.recording >= 0)
+		{
+			upload = &uploads[upload_count++];
+			upload->surface = *surface;
+			upload->s0 = s0;
+			upload->t0 = t0;
+			upload->s1 = s1;
+			upload->t1 = t1;
+			upload->block = NULL;
+		}
+	}
+	hud.tmem_pixels = surface->buffer;
+	hud.tmem_s0 = s0;
+	hud.tmem_t0 = t0;
+	hud.tmem_s1 = s1;
+	hud.tmem_t1 = t1;
+}
+
+/* a panel's colour as split screen has it: Halo's light blue, and the orange
+of few rounds left, deep enough for the light digits (40, 150, 255 is 16, 83,
+178), and not see-through but by the panel's texels */
+static unsigned long deep_color(unsigned long argb)
+{
+	unsigned long deep = 0xFF000000;
+
+	for (int shift = 0; shift < 24; shift += 8)
+	{
+		unsigned c = channel(argb, shift);
+
+		deep |= (unsigned long)(c * (255 + c) * 7 / 5100) << shift;
+	}
+	return deep;
+}
+
+/* (split screen) a part of the cards (n64_hud_card), so many columns and rows
+from the pixel that Halo's anchor of the ammunition's card (left, top) lies in,
+a texel a pixel at 640 and at 320 across. The sprite is loaded into TMEM whole, once for all of
+them. place, digit: a count's place from the left and its digit. 0 without the
+sprite: the caller draws Halo's own image */
+int n64_hud_card_draw(int card, float left, float top, int place, int digit, unsigned long color)
+{
+	sprite_t *sprite = hud_sprite(hud.card_sprite);
+	unsigned long start = TICKS_READ();
+	const struct card_part *part;
+	surface_t surface;
+	float across, down;
+	int wide, column, x, y, s;
+
+	n64_hud_recording_limit();
+	if (!sprite)
+		return 0;
+	/* (without room for the full-width set's, the half-size set's twice as
+	wide, its places with it) */
+	wide = hud.sprite_wide[hud.card_sprite];
+	part = &hud.cards[wide][card - 1];
+	/* (a panel, frame or sign: not the digit drawn last, which may be a nav
+	point's distance's) */
+	if (part->pitch <= 0)
+		place = digit = 0;
+	/* (512, 520 or 480 pixels across: a texel is more than one, and each
+	part's edges are on whole pixels) */
+	across = n64_render_layout_scale_x() * (wide ? 1.f : 2.f);
+	down = n64_render_layout_scale_y() * 2.f;
+	column = part->across + part->pitch * place;
+	x = floor_int(left + 0.5f);
+	y = floor_int(top + 0.5f);
+	s = part->s + part->width * digit;
+	surface = sprite_get_pixels(sprite);
+	set_state(_mode_over, 1);
+	rdpq_set_prim_color(over_color(part->pitch < 0 ? deep_color(color) : color));
+	load_texels(&surface, 0, 0, surface.width, surface.height);
+	rdpq_texture_rectangle_scaled(TILE0, x + floor_int(across * column + 0.5f), y + floor_int(down * part->down + 0.5f),
+		x + floor_int(across * (column + part->width) + 0.5f), y + floor_int(down * (part->down + part->height) + 0.5f),
+		s, part->t, s + part->width, part->t + part->height);
+	hud.quads++;
+	hud.fast_quads++;
+	hud.quad_ticks += TICKS_READ() - start;
+	return 1;
+}
+
 void n64_hud_quad(const struct n64_hud_quad *in)
 {
 	struct n64_hud_quad halved;
@@ -3546,44 +3725,7 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 		-- rdpq_tex_blit planned its strips on the CPU for every quad */
 		if (!flip_x && !flip_y && !quad->meter && row_bytes * height <= 4096)
 		{
-			if (hud.tmem_pixels != surface.buffer || hud.tmem_s0 != is0 || hud.tmem_t0 != it0 ||
-				hud.tmem_s1 != is1 || hud.tmem_t1 != it1)
-			{
-				struct upload_block *upload = NULL;
-
-				for (int i = 0; i < upload_count; i++)
-				{
-					if (uploads[i].surface.buffer == surface.buffer && uploads[i].s0 == is0 && uploads[i].t0 == it0 &&
-						uploads[i].s1 == is1 && uploads[i].t1 == it1)
-					{
-						upload = &uploads[i];
-						break;
-					}
-				}
-				if (upload && upload->block)
-					rspq_block_run(upload->block);
-				else
-				{
-					rdpq_tex_upload_sub(TILE0, &surface, NULL, is0, it0, is1, it1);
-					if (!upload && upload_count < UPLOAD_BLOCKS && hud.recording >= 0)
-					{
-						upload = &uploads[upload_count++];
-						upload->surface = surface;
-						upload->s0 = is0;
-						upload->t0 = it0;
-						upload->s1 = is1;
-						upload->t1 = it1;
-						upload->block = NULL;
-					}
-				}
-				hud.tmem_pixels = surface.buffer;
-				hud.tmem_s0 = is0;
-				hud.tmem_t0 = it0;
-				hud.tmem_s1 = is1;
-				hud.tmem_t1 = it1;
-			}
-			else
-				hud.skipped_uploads++;
+			load_texels(&surface, is0, it0, is1, it1);
 			rdpq_texture_rectangle_scaled(TILE0, quad->x[0], quad->y[0],
 				quad->x[0] + width * scale_x, quad->y[0] + height * scale_y, is0, it0, is1, it1);
 			hud.fast_quads++;

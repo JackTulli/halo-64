@@ -5551,6 +5551,7 @@ void game_engine_n64_load_nav_points_first(
 {
 	extern void n64_hud_ensure_sprites_patient(const short *sprites, int count);
 	extern unsigned n64_hud_map_generation(void);
+	extern short hud_draw_n64_digits_sprite(void);
 	/* (each local player's: the sprites of its goals' arrows, found with
 	the player, the goals and the tags every 32nd pass -- a pass a frame for
 	each view, the players' turns spread over the 32 -- and at the next pass
@@ -5562,7 +5563,7 @@ void game_engine_n64_load_nav_points_first(
 	sprites, n64_hud.c) */
 	static struct
 	{
-		short sprites[12];
+		short sprites[13]; /* (the last: the distances' digits) */
 		short count;
 		unsigned short passes;
 		unsigned map;
@@ -5595,8 +5596,17 @@ void game_engine_n64_load_nav_points_first(
 					global_goal[goal_index].nav_point_index,
 					asks[local_player_index & 3].sprites,
 					asks[local_player_index & 3].count,
-					(short)NUMBEROF(asks[local_player_index & 3].sprites));
+					(short)(NUMBEROF(asks[local_player_index & 3].sprites) - 1));
 			}
+		}
+		/* (after the arrows: the digits of their distances, which split
+		screen's counts do not load) */
+		if (asks[local_player_index & 3].count)
+		{
+			short digits = hud_draw_n64_digits_sprite();
+
+			if (digits != NONE)
+				asks[local_player_index & 3].sprites[asks[local_player_index & 3].count++] = digits;
 		}
 	}
 	n64_hud_ensure_sprites_patient(asks[local_player_index & 3].sprites, asks[local_player_index & 3].count);
