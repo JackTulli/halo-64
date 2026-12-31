@@ -63,12 +63,99 @@ void n64_wait_microseconds(unsigned long microseconds)
 	wait_ticks(TICKS_FROM_US(microseconds));
 }
 
-unsigned long n64_heap_free(void)
-{
-	heap_stats_t heap;
+/* The bytes malloc counts as used, kept as it goes: the link wraps newlib's
+_malloc_r, _free_r and _realloc_r (port.json), which every other way to the heap
+goes through (memalign and calloc too). libdragon's sys_get_heap_stats walks all
+of malloc's bins and free chunks for the same total, about 0.4 ms on a heap cut
+up by models loaded and dropped, and a model's load asks for it three times for
+each texture it reads. Interrupts wait for each of the calls: libdragon
+allocates in one too (a timer, for an accessory plugged into a controller) */
+static unsigned long heap_used;
+static int heap_counted;	/* 0: n64_heap_free takes heap_used from the walk */
 
-	sys_get_heap_stats(&heap);
-	return (unsigned long)heap.free;
+void *__real__malloc_r(struct _reent *reent, size_t size);
+void __real__free_r(struct _reent *reent, void *block);
+void *__real__realloc_r(struct _reent *reent, void *block, size_t size);
+void *__wrap__malloc_r(struct _reent *reent, size_t size) __attribute__((used));
+void __wrap__free_r(struct _reent *reent, void *block) __attribute__((used));
+void *__wrap__realloc_r(struct _reent *reent, void *block, size_t size) __attribute__((used));
+
+/* (a chunk's size, just before its block; the low bits are flags) */
+static inline unsigned long heap_chunk_bytes(void const *block)
+{
+	return ((unsigned long const *)block)[-1] & ~3UL;
+}
+
+void *__wrap__malloc_r(struct _reent *reent, size_t size)
+{
+	extern struct mallinfo __malloc_current_mallinfo;
+	extern char *__heap_end;
+	char *end;
+	long apart;
+	unsigned long used;
+	void *block;
+
+	disable_interrupts();
+	end = __heap_end, apart = (long)end - __malloc_current_mallinfo.arena, used = heap_used;
+	block = __real__malloc_r(reent, size);
+	/* (where the heap grows in one piece from a page's start, malloc only
+	makes its last chunk longer. Anywhere else, at a seam, it may count a few
+	bytes of its own as used) */
+	if (__heap_end != end &&
+		(((unsigned long)end & 4095) || (long)__heap_end - __malloc_current_mallinfo.arena != apart))
+	{
+		heap_counted = 0;
+	}
+	/* (whatever malloc freed itself, the old end at a seam, does not count) */
+	heap_used = block ? used + heap_chunk_bytes(block) : used;
+	enable_interrupts();
+	return block;
+}
+
+void __wrap__free_r(struct _reent *reent, void *block)
+{
+	disable_interrupts();
+	if (block)
+		heap_used -= heap_chunk_bytes(block);
+	__real__free_r(reent, block);
+	enable_interrupts();
+}
+
+void *__wrap__realloc_r(struct _reent *reent, void *block, size_t size)
+{
+	unsigned long used;
+	void *resized;
+
+	disable_interrupts();
+	used = heap_used - (block ? heap_chunk_bytes(block) : 0);
+	resized = __real__realloc_r(reent, block, size);
+	/* (in place, or moved with a malloc and a free of its own) */
+	if (resized)
+		heap_used = used + heap_chunk_bytes(resized);
+	enable_interrupts();
+	return resized;
+}
+
+/* the heap's free total, as sys_get_heap_stats has it (noipa: the compiler
+knows malloc and free as functions that change no variable of ours, and in a
+caller's own code would take an earlier answer for this one) */
+__attribute__((noipa)) unsigned long n64_heap_free(void)
+{
+	extern int __heap_total_size, __heap_top_allocated_size;
+	unsigned long spare;
+
+	disable_interrupts();
+	if (!heap_counted)
+	{
+		heap_stats_t heap;
+
+		sys_get_heap_stats(&heap);
+		heap_used = (unsigned long)(heap.used - __heap_top_allocated_size);
+		heap_counted = 1;
+	}
+	spare = (unsigned long)(__heap_total_size - __heap_top_allocated_size) - heap_used;
+	enable_interrupts();
+	return spare;
 }
 
 /* whether size bytes can be had in one piece now. A malloc freed unused is
