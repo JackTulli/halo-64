@@ -29,7 +29,7 @@ light.
 The file, levels/<map>.hzn (big-endian):
 
     header    'H64H', version, the level's batch count and check, the counts and
-              offsets of struct horizon_header (n64_horizon.h)
+              offsets of struct horizon_header (n64_horizon.h), mesh_check
     cells     s16 min[3], max[3]; u16 first batch, count
     batches   by cell: u16 first vertex pair; u16 its strips / 8; u8 vertices,
               surface (0 ground, 1 plain, then the textures), triangles, 0
@@ -58,17 +58,18 @@ import shutil
 import statistics
 import struct
 import tempfile
+import zlib
 from collections import Counter, namedtuple
 from pathlib import Path
 
 from PIL import Image
 
 from .level import (MATERIAL_ALPHA_TEST, MATERIAL_COARSE_UV, MATERIAL_DETAIL, MATERIAL_DOUBLE, MATERIAL_OVERLAY,
-                    MATERIAL_TILED, MATERIAL_TRANSPARENT, MAXIMUM_BATCH_VERTICES, strip_chunks)
+                    MATERIAL_TILED, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MAXIMUM_BATCH_VERTICES, strip_chunks)
 from .standins import sprite_texels
 from .toolpaths import run, tool
 
-VERSION = 2
+VERSION = 3
 # the maps that get one
 LEVELS = {"bloodgulch", "sidewinder", "icefields", "dangercanyon"}
 # the program that makes the mesh (in N64_TOOLS), and its source
@@ -826,6 +827,47 @@ def pack_pictures(picture, kept, levels, at):
     return pictures, textures
 
 
+def mesh_check(cells, records, links, vertices, strips):
+    """a number of where the mesh is, by cell, and which batches of the level it
+    stands for (level_sight.py proves these hidden): nothing of its colours"""
+    places = b"".join(vertices[i:i + 16] for i in range(0, len(vertices), 32))
+    return zlib.crc32(b"".join((cells, records, links, places, strips)))
+
+
+def sight_targets(data, level):
+    """(mesh_check, by cell its box and its triangles, 1/64 unit) of a level's file,
+    for level_sight.py. What shows a cell is in these triangles: the mesh's own, and
+    those parts of the level that a far view draws the cell for, as the mesh lies now
+    over them and now under"""
+    _, version, batch_count, _, cell_count, _, _, _, cells, batches, rows, _, vertices, strips = struct.unpack_from(
+        ">4sHHI4H6I", data)
+    if version != VERSION or batch_count != level.batch_count:
+        raise ValueError("these far hills were made with another converter")
+    lists = rows + ROWS * ((batch_count + 31) // 32) * 4
+    first = struct.unpack_from(f">{cell_count + 1}H", data, lists)
+    words = lists + (cell_count + 2 & ~1) * 2
+    places = words + 4 * first[-1]
+    drawn = [faces + [face[::-1] for face in faces] if flags & MATERIAL_TWO_SIDED else faces for flags, _, faces in level.triangles()]
+    targets = []
+    for c in range(cell_count):
+        *box, batch, count = struct.unpack_from(">6h2H", data, cells + 16 * c)
+        faces = []
+        for i in range(batch, batch + count):
+            pair, strip, vertex_count = struct.unpack_from(">HHB", data, batches + 8 * i)
+            points = [struct.unpack_from(">3h", data, vertices + (pair + v // 2) * 32 + v % 2 * 8) for v in range(vertex_count)]
+            faces += [[points[v] for v in face] for face in strip_triangles(data, strips + strip * 8) if len(set(face)) == 3]
+        for w in range(first[c], first[c + 1]):
+            bits, = struct.unpack_from(">I", data, words + 4 * w)
+            for k in range(32):
+                if bits >> 31 - k & 1:
+                    faces += [face for face in drawn[data[places + w] * 32 + k] if all(
+                        min(p[a] for p in face) <= box[3 + a] and max(p[a] for p in face) >= box[a] for a in range(3))]
+        if faces:
+            box = [end(point[k] for face in faces for point in face) for end in (min, max) for k in range(3)]
+        targets.append((box, faces))
+    return struct.unpack_from(">I", data, 60)[0], targets
+
+
 def write(level, mesh, skyline, kept, lights, tiles, path, pixels=0):
     """the file; returns what is in it. pixels: TWO_VIEWS_PIXELS"""
     if mesh.cell_count > MAXIMUM_CELLS:
@@ -835,7 +877,8 @@ def write(level, mesh, skyline, kept, lights, tiles, path, pixels=0):
     count, cells, records, vertex_data, strips = pack_batches(mesh, kept, levels, low, size)
     dims = bytes(min(255, round(level.mean(texture)[0] * 255)) if flags & MATERIAL_OVERLAY and texture >= 0 else 255
                  for texture, flags in level.materials)
-    blocks = [cells, records, pack_rows(level, mesh), b"\0" * 12 * len(kept), vertex_data, strips, dims]
+    rows = pack_rows(level, mesh)
+    blocks = [cells, records, rows, b"\0" * 12 * len(kept), vertex_data, strips, dims]
     # (each on 16 bytes: the N64 reads the vertices and the pictures past its
     # data cache)
     offsets, at = [], HEADER_SIZE
@@ -844,8 +887,9 @@ def write(level, mesh, skyline, kept, lights, tiles, path, pixels=0):
         at = (at + len(block) + 15) & ~15
     pictures, blocks[3] = pack_pictures(picture, kept, levels, at)
     last = (at + len(pictures) + 15) & ~15
-    out = bytearray(struct.pack(">4sHHI4H9IH", b"H64H", VERSION, level.batch_count, level.check(), mesh.cell_count, count,
-                                len(kept), GROUND_SHIFT, *offsets, at, last, pixels))
+    out = bytearray(struct.pack(">4sHHI4H9IHxxI", b"H64H", VERSION, level.batch_count, level.check(), mesh.cell_count, count,
+                                len(kept), GROUND_SHIFT, *offsets, at, last, pixels,
+                                mesh_check(cells, records, rows, vertex_data, strips)))
     for offset, block in zip(offsets + [at, last], blocks + [pictures, skyline]):
         out += b"\0" * (offset - len(out)) + block
     out += b"\0" * (-len(out) % 16)

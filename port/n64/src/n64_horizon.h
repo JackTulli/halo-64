@@ -19,6 +19,7 @@ struct horizon_header
 	uint32_t cells_offset, batches_offset, rows_offset, textures_offset, vertices_offset, strips_offset, dims_offset, pictures_offset;
 	uint32_t skyline_offset; /* to the file's end (struct painted_skyline) */
 	uint16_t two_views_pixels; /* with two views in place of HORIZON_OBJECT_PIXELS; 0: that */
+	uint32_t mesh_check; /* of where the mesh is and what it stands for (struct sight_objects) */
 };
 
 struct horizon_cell
@@ -116,6 +117,7 @@ struct level_horizon
 	const T3DVertPacked *vertices;
 	const struct painted_skyline *skyline;
 	int row_words;
+	int own_bits; /* (horizon_own_bits) */
 	/* by surface: its render mode and texture, recorded when first used; and
 	those of the level's materials without their overlay */
 	rspq_block_t *modes[2 + HORIZON_TEXTURES];
@@ -231,6 +233,14 @@ static uint32_t horizon_level_check(void)
 	return check;
 }
 
+/* where the cells' own bits begin in a row of a sight table's objects, or -1: it
+has none, or those of other hills */
+static int horizon_own_bits(const struct sight_objects *objects, const struct horizon_header *header)
+{
+	return objects && objects->hill_count == header->cell_count && objects->hill_check == header->mesh_check ?
+		objects->piece_count + objects->ground_count : -1;
+}
+
 /* a horizon's file made ready: checked, its strips' indices made into tiny3d's
 form. After it (to 16 bytes) `matrices` for each frame in flight. 0: another
 level's, or not whole */
@@ -242,7 +252,7 @@ static __attribute__((cold)) int horizon_open(struct level_horizon *horizon, uns
 	int listed = 0;
 
 	memset(horizon, 0, sizeof(*horizon));
-	if (size < sizeof(*header) || memcmp(header->magic, "H64H", 4) || header->version != 2 || header->batch_count != count ||
+	if (size < sizeof(*header) || memcmp(header->magic, "H64H", 4) || header->version != 3 || header->batch_count != count ||
 		header->check != horizon_level_check())
 		return 0;
 	horizon->row_words = (count + 31) / 32;
@@ -267,6 +277,7 @@ static __attribute__((cold)) int horizon_open(struct level_horizon *horizon, uns
 		!painted_skyline_check((const struct painted_skyline *)(horizon->file + header->skyline_offset), size - header->skyline_offset))
 		return 0;
 	horizon->header = header;
+	horizon->own_bits = horizon_own_bits(level.objects, header);
 	horizon->cells = (const struct horizon_cell *)(horizon->file + header->cells_offset);
 	horizon->batches = (const struct horizon_batch *)(horizon->file + header->batches_offset);
 	horizon->rows = (uint32_t *)(horizon->file + header->rows_offset);
@@ -652,14 +663,16 @@ static const struct painted_skyline *horizon_skyline(void)
 	return level.horizon->skyline;
 }
 
-/* whether the level hides a cell from the eye's place: every batch that the cell
-stands for (seen: level_sight_row's, or NULL). A row may end in the middle of a
-word: the cell has no batch past that, and the last row has the bytes after it
-(load_level_sight) */
+/* whether the level hides a cell from the eye's place: by the cell's own bit, where
+the table has them, or every batch that the cell stands for (seen: level_sight_row's,
+or NULL). A row may end in the middle of a word: the cell has no batch past that, and
+the last row has the bytes after it (load_level_sight) */
 static int horizon_cell_hidden(const struct level_horizon *horizon, int c, const uint8_t *seen)
 {
 	if (!seen)
 		return 0;
+	if (horizon->own_bits >= 0 && !in_sight(level.objects_seen, horizon->own_bits + c))
+		return 1;
 	for (int w = horizon->first_word[c]; w < horizon->first_word[c + 1]; w++)
 	{
 		uint32_t bits;

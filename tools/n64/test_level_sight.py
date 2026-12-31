@@ -202,8 +202,8 @@ class PackedTests(unittest.TestCase):
 
 
 def scattered_table(check=1234):
-    """a table of 70 batches and 4 boxes with a grid of 5 x 6 x 40 cells, people
-    in 3 x 2 x 34 of them; and its objects' part alone"""
+    """a table of 70 batches, 4 boxes and 3 cells of far hills with a grid of
+    5 x 6 x 40 cells, people in 3 x 2 x 34 of them; and its objects' part alone"""
     chance, cells = random.Random(6), (5, 6, 40)
     rows, object_rows = [bytes(chance.randrange(256) for _ in range(9)) for _ in range(20)], []
     grid, words, befores = bytearray(5 * 6 * 40), [0] * 38, []
@@ -219,7 +219,7 @@ def scattered_table(check=1234):
                 words[cell // 32] |= 1 << 31 - cell % 32
                 object_rows.append(bytes(chance.randrange(256) for _ in range(1)))
     whole = b"H64V" + struct.pack(">HHI6f3H3H", 2, 70, check, -7.3, 11.9, -0.7, 0.25, 0.25, 0.5, *cells, 20, 9, 0) + grid + b"".join(rows)
-    objects = struct.pack(">4H3f2B6x", 3, 1, len(object_rows), 1, 1.0, 2.0, 0.1, 2, 1) + struct.pack(">38I", *words) + \
+    objects = struct.pack(">4H3f2BHI", 3, 1, len(object_rows), 1, 1.0, 2.0, 0.1, 2, 1, 3, 0x89ABCDEF) + struct.pack(">38I", *words) + \
         bytes(range(3 * 12)) + struct.pack(">2hH2hH", -5, 90, 3, 0, 0, NO_GROUND) + struct.pack(">38H", *befores) + b"".join(object_rows)
     return whole + bytes(-len(whole) % 4) + objects, objects
 
@@ -492,7 +492,7 @@ def table_here(table, damage=None):
     boxes = part + 28 + (total + 31) // 32 * 4
     last = boxes + 12 * pieces + 6 * table[part + 20] * table[part + 21] + (total + 31) // 32 * 2
     for number, first, end in ((2, 4, 8), (4, 8, 36), (2, 36, 48), (2, part, part + 8), (4, part + 8, part + 20),
-                               (4, part + 28, boxes), (2, boxes, last)) + \
+                               (2, part + 22, part + 24), (4, part + 24, boxes), (2, boxes, last)) + \
             (((2, rows, rows + 2 * count), (2, last, last + 2 * object_rows)) if version == 3 else ()):
         words_turned(data, number, first, end)
     return bytes(data)
@@ -938,8 +938,8 @@ class GameReaderTests(unittest.TestCase):
             for damage in ((48 + 100, ">B", 21), (40, ">H", 65535), (4, ">H", 4), (44, ">H", 10)):
                 with self.subTest(damage):
                     self.assertIsNone(self.read(data, table_here(table, damage))[1])
-        # (a cell more with a row; the rows before some cells; a square's bit)
-        for damage in ((part + 28 + 4 * 36 + 3, ">B", 255), (part + squares + 12 + 2 * 20, ">H", 9999), (part + squares + 4, ">H", 4)):
+        # (more far hills than a row has bits; a cell more with a row; the rows before some cells; a square's bit)
+        for damage in ((part + 22, ">H", 5), (part + 28 + 4 * 36 + 3, ">B", 255), (part + squares + 12 + 2 * 20, ">H", 9999), (part + squares + 4, ">H", 4)):
             with self.subTest(damage):
                 self.assertIsNone(self.read(data, table_here(whole, damage))[1])
 
@@ -1313,6 +1313,9 @@ class SightTableTests(RowsTests):
         # (a square of ground's air the same; the cells are the table's)
         part = objects_part(rows, table, boxes[1:], (0.0, 0.0), (1, 1), {(0, 0): boxes[0]})
         self.assertEqual(set(part[-count:]), {0b01000000})
+        # (and a cell of far hills, after both)
+        part = objects_part(rows, table, boxes[1:], (0.0, 0.0), (0, 0), {}, hills=(7, [(boxes[0], [])]))
+        self.assertEqual((set(part[-count:]), struct.unpack_from(">HI", part, 22)), ({0b01000000}, (1, 7)))
         origin, per_unit = struct.unpack_from(">3f", table, 12), struct.unpack_from(">3f", table, 24)
         cells = struct.unpack_from(">3H", table, 36)
         cell = [1, 0, 1]

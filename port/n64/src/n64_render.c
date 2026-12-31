@@ -5881,15 +5881,17 @@ struct level_sight
 of the map's scenery where it stands; a square is one of a grid over the
 level, with the air over its ground. Each cell of the sight table that has a
 row has one here of its own: a bit a piece, a bit a square with ground, from
-each byte's top down. What has no bit is proven hidden as a batch is: the
-level stands before all of it, and what lies wholly in it has no pixel */
+each byte's top down; then a bit a cell of the level's far hills (n64_horizon.h).
+What has no bit is proven hidden as a batch is: the level stands before all of it,
+and what lies wholly in it has no pixel */
 struct sight_objects
 {
 	uint16_t piece_count, ground_count, row_count, row_bytes;
 	float origin[2];
 	float per_unit; /* squares a world unit */
 	uint8_t squares[2];
-	uint16_t pad[3];
+	uint16_t hill_count;
+	uint32_t hill_check; /* of the hills that these bits are for (horizon_header.mesh_check) */
 	/* then: by 32 cells of the sight table (x by y by z) a word, a bit each
 	that has a row, from the top down; the pieces; the squares (x by y); by 32
 	cells the rows before theirs, 16 bits; the rows */
@@ -6034,7 +6036,8 @@ static __attribute__((cold)) int level_sight_fits(const struct level_sight *sigh
 		return size == end;
 	end = (end + 3) & ~3ul;
 	objects = (const struct sight_objects *)((const uint8_t *)sight + end);
-	if (size < end + sizeof(*objects) || objects->row_bytes != (objects->piece_count + objects->ground_count + 7) / 8)
+	if (size < end + sizeof(*objects) || objects->row_bytes !=
+		(objects->piece_count + objects->ground_count + objects->hill_count + 7) / 8)
 		return 0;
 	/* (the objects' rows, to the file's end) */
 	squares_count = objects->squares[0] * objects->squares[1];
