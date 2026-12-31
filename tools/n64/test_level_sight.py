@@ -1169,6 +1169,32 @@ class SightTableTests(RowsTests):
             path.write_bytes(table)
             self.assertEqual(self.run_on(data, "--keep", other, "key", "--from", path, "--refine", 0), made)
 
+    def test_what_no_eye_sees_is_joined_first(self):
+        """four kinds of rows and room for three: those of the cells that an
+        eye is in stay, though fewer triangles are between them"""
+        data = level(door=True)
+        table = bytearray(self.run_on(data))
+        cells = struct.unpack_from(">3H", table, 36)
+        total = math.prod(cells)
+        kinds = [{ROOM_A, WALL_A, ROOM_B}, {ROOM_A, ROOM_B}, {ROOM_A}, {ROOM_B}]
+        path = Path(self.folder.name) / "four.vis"
+        for i in range(total):
+            if table[48 + i]:
+                table[48 + i] = 1 + i % cells[2] * 2 + i // cells[2] % 2
+        table[48 + total:] = bytes(sum(0x80 >> b for b in kind) for kind in kinds)
+        struct.pack_into(">H", table, 42, 4)
+        path.write_bytes(table)
+        source, made = Path(self.folder.name) / "in", Path(self.folder.name) / "made.vis"
+        subprocess.run([str(self.program), "--from", str(path), str(source), str(made), "4", "2", "3", "2"], check=True,
+                       capture_output=True)
+        hidden = self.hidden(made.read_bytes())
+        self.assertEqual({cell % cells[2] for cell in hidden}, {0, 1})
+        for cell, b in hidden.items():
+            shown, kind = {ROOM_A, WALL_A, ROOM_B} - b, kinds[cell % cells[2] * 2 + cell // cells[2] % 2]
+            self.assertLessEqual(kind, shown)
+            if not cell % cells[2]:
+                self.assertEqual(shown, kind)
+
     def test_a_table_of_another_level_is_not_refined(self):
         data, _, rough, path = self.refining()
         for table, said in ((rough[:8] + bytes(4) + rough[12:], "another level"), (rough[:6] + b"\0\3" + rough[8:], "another level"),

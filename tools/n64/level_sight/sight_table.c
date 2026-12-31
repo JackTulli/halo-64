@@ -91,6 +91,14 @@ jump with a camera behind) */
 #define FLOOR_STEP .5f
 #define AIR_LOW .25f
 #define AIR_HIGH 2.6f
+/* of this air where the eye is when it stands, and from crouched (0.35) to the
+top of a jump (0.62 + 0.69, by the biped's jump velocity and the gravity): what
+a cell without these costs is hardly ever drawn (cell_use). A ladder, a lift, a
+teleporter's exit or a push can take an eye higher: the row there is a safe one
+too, it only hides less */
+#define EYE .62f
+#define EYE_LOW .3f
+#define EYE_HIGH 1.4f
 #define CLIMB 1.f
 
 enum
@@ -1619,6 +1627,8 @@ static float cell_origin[3], cell_size[3];
 static int cell_count[3];
 /* by cell: the floors that people get to with this cell's air above them */
 static int32_t *cell_floors;
+/* how much of the time people look from it: by the floors under it */
+static double *cell_use;
 static uint8_t *cell_rows, *cell_open;
 static int *cell_list, cells_listed, next_cell;
 static uint64_t seed = 1;
@@ -1760,6 +1770,7 @@ static void find_reached(
 		}
 	}
 	cell_floors = allocate(total * sizeof(*cell_floors));
+	cell_use = allocate(total * sizeof(*cell_use));
 	for (int k = 0; k < floors.count; k++)
 	{
 		int x = (floors.column[k] / floors.depth) / (int)(cell_size[0] / FLOOR_STEP);
@@ -1770,7 +1781,13 @@ static void find_reached(
 		if (!reached[k])
 			continue;
 		for (int z = low < 0 ? 0 : low; z <= high && z < cell_count[2]; z++)
-			cell_floors[(x * cell_count[1] + y) * cell_count[2] + z]++;
+		{
+			int cell = (x * cell_count[1] + y) * cell_count[2] + z;
+			float under = cell_origin[2] + z * cell_size[2] - floors.height[k], over = under + cell_size[2];
+
+			cell_floors[cell]++;
+			cell_use[cell] += under <= EYE && over > EYE ? 1. : under < EYE_HIGH && over > EYE_LOW ? .1 : .01;
+		}
 	}
 	cell_list = allocate(total * sizeof(int));
 	for (int i = 0; i < total; i++)
@@ -2297,7 +2314,7 @@ static void *refine_rows(
 				int other = cell_list[i];
 
 				if (cell_worth[other] < 0)
-					cell_worth[other] = cell_open[other] ? not_proven_cost(other) * (cell_floors[other] + .5) : 0;
+					cell_worth[other] = cell_open[other] ? not_proven_cost(other) * cell_use[other] : 0;
 				if (cell_worth[other] > 0 && (cell < 0 || cell_worth[other] > cell_worth[cell]))
 					cell = other;
 			}
@@ -2324,7 +2341,7 @@ static void *refine_rows(
 		keep_cell(cell);
 		/* (as much again, at most: what the smaller parts gave this time) */
 		if (cell_refined[cell] <= FINEST)
-			cell_worth[cell] = fmin(gain, not_proven_cost(cell)) * (cell_floors[cell] + .5);
+			cell_worth[cell] = fmin(gain, not_proven_cost(cell)) * cell_use[cell];
 		if (time(NULL) - count_said >= COUNT_SECONDS)
 		{
 			fprintf(stderr, "sight_table: %d cells refined, cost hidden %.0f\n", refined_cells, refined_cost);
@@ -2398,7 +2415,7 @@ static int join_rows(
 				high = middle;
 		}
 		row_of[i] = low;
-		weight[low] += cell_floors[cell_list[i]] + .5;
+		weight[low] += cell_use[cell_list[i]];
 	}
 	/* (copies: the cells' own rows stay) */
 	for (int i = 0; i < count; i++)
