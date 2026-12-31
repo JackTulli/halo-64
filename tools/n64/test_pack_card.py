@@ -172,6 +172,7 @@ int main(int count, char **arguments)
         {
             memset(&packs, 0, sizeof(packs));
             n64_pack_entries.find(&packs);
+            if (strcmp(packs.folder, N64_PACK_FOLDER)) printf("%s: ", packs.folder);
             printf("%d %d %d %u|%s|", packs.map[0].state, packs.map[1].state, packs.map[2].state,
                 (unsigned)packs.map[0].image_bytes, packs.status);
         }
@@ -213,8 +214,9 @@ def signed(data):
 
 
 class Card:
-    """an image of a FAT32 card, a cluster a sector, with the folder HALO64
-    and these files, each in as many pieces as asked"""
+    """an image of a FAT32 card, a cluster a sector, with these files, each in
+    as many pieces as asked: in the folder HALO64, or, by a path before their
+    names ("GAMES/PACKS/one.h64"), in another"""
     FAT, CLUSTERS = 32, 66000
 
     def __init__(self, files, pieces=1):
@@ -232,9 +234,27 @@ class Card:
         self.boot = bytes(boot)
         self.fat_sectors = fat_sectors
         self.places = {}
-        root, folder, free = bytearray(512), bytearray(512), 4
-        self.entry(root, 0, "HALO64", 0x10, 3, 0)
-        for i, (name, data) in enumerate(files.items()):
+        # (a folder: its cluster, its bytes, how many entries it has)
+        folders, free = {"": [2, bytearray(512), 0]}, 4
+
+        def put(folder, name, kind, cluster, size):
+            self.entry(folders[folder][1], folders[folder][2], name, kind, cluster, size)
+            folders[folder][2] += 1
+
+        def folder_of(path):
+            nonlocal free
+            if path not in folders:
+                above, _, name = path.rpartition("/")
+                folder_of(above)
+                cluster, free = (3, free) if path == "HALO64" else (free, free + 2)
+                self.fat[cluster] = 0x0FFFFFFF
+                put(above, name, 0x10, cluster, 0)
+                folders[path] = [cluster, bytearray(512), 0]
+            return path
+
+        folder_of("HALO64")
+        for name, data in files.items():
+            name = name if "/" in name else "HALO64/" + name
             count = -(-len(data) // 512)
             clusters, each = [], -(-count // pieces)
             for piece in range(0, count, each):
@@ -244,9 +264,11 @@ class Card:
                 self.fat[a] = b
             for k, cluster in enumerate(clusters):
                 self.sectors[cluster] = data[k * 512:(k + 1) * 512]
-            self.places[name] = clusters
-            self.entry(folder, i, name, 0x20, clusters[0], len(data))
-        self.sectors[2], self.sectors[3] = bytes(root), bytes(folder)
+            folder, _, last = name.rpartition("/")
+            self.places[last if folder == "HALO64" else name] = clusters
+            put(folder_of(folder), last, 0x20, clusters[0], len(data))
+        for cluster, data, _ in folders.values():
+            self.sectors[cluster] = bytes(data)
 
     @staticmethod
     def entry(folder, i, name, kind, cluster, size):
@@ -318,12 +340,13 @@ class PackCard(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
-    def run_card(self, files, *what, pieces=1, after="shut read", loaded=None):
+    def run_card(self, files, *what, pieces=1, after="shut read", loaded=None, folder=None):
         with tempfile.TemporaryDirectory() as work:
             work = Path(work)
             (work / "rom/maps").mkdir(parents=True)
             (work / "rom/maps/own.map").write_bytes(b"the cartridge's")
-            (work / "rom/maps/pack.base").write_text("one MP17-one 5000\ntwo MP17-two 5001\n")
+            (work / "rom/maps/pack.base").write_text("one MP17-one 5000\ntwo MP17-two 5001\n" +
+                                                     (f"/{folder}\n" if folder is not None else ""))
             card = Card({f"{m}.h64": data for m, data in files.items()}, pieces)
             card.write(work / "card")
             what = [w(card) if callable(w) else w for w in what]
@@ -383,6 +406,29 @@ class PackCard(unittest.TestCase):
             flip = lambda card: f"flip {card.place('one.h64', at)} 1"
             result = self.run_card(self.packs, "find", flip, "load 0")[1]
             self.assertEqual(result, ["0", "THE MAP'S FILE IS FOR ANOTHER VERSION OF HALO 64"] if at == 8 else self.DAMAGED, at)
+
+    def test_the_folder_that_the_cartridge_names(self):
+        """looked in first, then HALO64; a good file there is taken when the first is missing, damaged or another's"""
+        one, two = self.packs["one"], self.packs["two"]
+        other = signed(one[:60] + b"MP17-0ne" + one[68:])
+        all_there = "2 MAPS ON THE SD CARD"
+        for folder in ("GAMES/HALO/PACKS", "PACKS", ""):
+            at = f"{folder}/"
+            first = f"{folder}: "
+            self.assertEqual(self.run_card({f"{at}one.h64": one, f"{at}two.h64": two}, "find", "load 0", "load 1", folder=folder),
+                             [[first + "1 1 0 5000", all_there], self.GOOD, self.GOOD])
+            self.assertEqual(self.run_card({f"{at}one.h64": one, "two.h64": two}, "find", "load 0", "load 1", folder=folder),
+                             [[first + "1 1 0 5000", all_there], self.GOOD, self.GOOD])
+            for bad in (one[:-BLOCK], other, b"no pack at all", two):
+                self.assertEqual(self.run_card({f"{at}one.h64": bad, "one.h64": one}, "find", f"load 0 {self.blocks * BLOCK}",
+                                               folder=folder, loaded=one[BLOCK:])[0], [first + "1 2 0 5000", "1 OF 2 MAPS ON THE SD CARD"])
+                self.assertEqual(self.run_card({f"{at}one.h64": one, "one.h64": bad}, "find", "load 0", folder=folder)[1], self.GOOD)
+            # nothing good: what is wrong with the first that is there
+            self.assertEqual(self.run_card({f"{at}one.h64": other, "one.h64": b"no pack"}, "find", folder=folder)[0][0], first + "3 2 0 0")
+            self.assertEqual(self.run_card({"one.h64": other}, "find", folder=folder)[0][0], first + "3 2 0 0")
+            self.assertEqual(self.run_card({}, "find", folder=folder)[0][0], first + "2 2 0 0")
+        # a cartridge that names none (all before this): only HALO64
+        self.assertEqual(self.run_card({"PACKS/one.h64": one, "PACKS/two.h64": two}, "find")[0], ["2 2 0 0", "0 OF 2 MAPS ON THE SD CARD"])
 
     def test_a_cart_or_card_that_gives_up(self):
         """in the middle of a pack: the message, and the cart shut again"""

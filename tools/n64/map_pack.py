@@ -2,7 +2,7 @@
 taken out of it, each into a file for the flash cart's SD card.
 
     python3 -m tools.n64.map_pack <file tree> <out folder> [<map>...]
-        --mkdfs <libdragon's mkdfs>
+        --mkdfs <libdragon's mkdfs> [--folder <the packs' on the card>]
 
 The tree is the one mkdfs would pack (the ROM Builder's), with or without the
 program's modules. Written, for all its maps or those named:
@@ -10,6 +10,8 @@ program's modules. Written, for all its maps or those named:
     <out>/fs               the tree that stays on the cartridge: without the
                            packs' files, with maps/pack.base, a line for each
                            pack: its map, its key and its map's room in memory
+                           (and for packs that will not be in the card's
+                           HALO64 a last one, a slash and their folder's path)
     <out>/HALO64/<map>.h64 the packs
 
 A pack holds what no other map uses: the map's own files (named after it),
@@ -45,6 +47,9 @@ HEADER = CRCS = 512
 VERSION = 4
 MOST_BLOCKS = 960
 SOUND_BANK = "snd/pack.bank"
+# where the program looks for the packs (N64_PACK_FOLDER), and the longest path
+# of another folder that it takes (N64_PACK_FOLDER_LENGTH)
+FOLDER, FOLDER_LENGTH = "HALO64", 100
 # the lists a map names shared files in (prune.py): where they are, what the
 # files are called
 LISTS = {"tex": ".sprite", "hud": ".sprite", "mdl": ".bin"}
@@ -195,9 +200,30 @@ def pack_file(image, folder, key, room):
     return front + bytes(FRONT - len(front)) + image
 
 
-def make_packs(root, out, chosen, mkdfs):
+def base_text(keys, rooms, folder=FOLDER):
+    """maps/pack.base"""
+    text = "".join(f"{m} {keys[m]} {rooms[m]}\n" for m in sorted(keys))
+    if folder.lower() != FOLDER.lower():
+        # (sd_card.py folder_on asks the player for one that the program can read)
+        if not folder.isascii() or len(folder) > FOLDER_LENGTH:
+            raise SystemExit(f"the program cannot read the folder {folder}")
+        text += f"/{folder}\n"
+    # (n64_pack_card.c and n64_menu.c read it into 1 KB)
+    if len(text) > 1023:
+        raise SystemExit("too many maps for packs")
+    return text
+
+
+def read_base(text):
+    """(the packs' folder, {map: its pack's key}) of a maps/pack.base"""
+    lines = text.splitlines()
+    folder = next((line[1:] for line in lines if line.startswith("/")), FOLDER)
+    return folder, {line.split()[0]: line.split()[1] for line in lines if not line.startswith("/") and len(line.split()) == 3}
+
+
+def make_packs(root, out, chosen, mkdfs, card_folder=FOLDER):
     """the tree's maps (chosen: these of them) in packs: out/fs, what stays,
-    and out/HALO64"""
+    and out/HALO64; card_folder: where the packs will be on the card"""
     from .rombuilder import file_system_whole
     stays, packs, taken = divide(root, chosen)
     form = map_form(root)
@@ -243,11 +269,7 @@ def make_packs(root, out, chosen, mkdfs):
         (card / f"{m}.h64").write_bytes(data)
         print(f"{m}: {len(data)} bytes, {len(files) + bool(own)} files, sounds {len(own)}, {keys[m]}")
     (fs / "maps").mkdir(exist_ok=True)
-    text = "".join(f"{m} {keys[m]} {rooms[m]}\n" for m in sorted(keys))
-    # (n64_pack_card.c reads it into 1 KB)
-    if len(text) > 1023:
-        raise SystemExit("too many maps for packs")
-    (fs / "maps" / "pack.base").write_bytes(text.encode("ascii"))
+    (fs / "maps" / "pack.base").write_bytes(base_text(keys, rooms, card_folder).encode("ascii"))
     base_files = files_of(fs)
     print(f"the cartridge: {len(kept)} maps, {len(base_files)} files, "
           f"{sum((fs / f).stat().st_size for f in base_files)} bytes, sounds {len(bank)}")
@@ -259,8 +281,9 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("maps", nargs="*")
     parser.add_argument("--mkdfs", type=Path, required=True)
+    parser.add_argument("--folder", default=FOLDER)
     args = parser.parse_args()
-    make_packs(args.tree, args.out, args.maps, args.mkdfs)
+    make_packs(args.tree, args.out, args.maps, args.mkdfs, args.folder)
 
 
 if __name__ == "__main__":
