@@ -212,6 +212,13 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(Path(mkdfs[-1]).parts[-2:], ("sd", "fs"))
         self.assertIn("HALO 64 SD", next(command for module, command in b.calls if module == "tool" and "--title" in command))
         self.assertTrue(any("HALO64" in note and "SummerCart64" in note for note in b.notes))
+        self.assertNotIn("--folder", next(a for m, a in b.calls if m == "map_pack"))
+        # another folder on the card: the ROM is told, and the player where nobody copies
+        for to_card in (False, True):
+            b = self.builder(["sd_maps"], maps_folder="Games/HALO64", to_card=to_card)
+            b.run()
+            self.assertEqual(next(a for m, a in b.calls if m == "map_pack")[-2:], ["--folder", "Games/HALO64"])
+            self.assertEqual([("HALO64 is the card's folder Games/HALO64" in note) for note in b.notes], [True] * (not to_card))
         # with Halo PC's data: 19; in the same folder, then without: the six go, and nothing that is not ours
         b = self.builder(["sd_maps"], pc_source=self.pc, ce_tools=self.tools)
         b.run()
@@ -321,7 +328,9 @@ class BuilderTests(unittest.TestCase):
         for name in ("halo-sd.z64", f"HALO64/{BASE[1]}.h64"):
             path = out / name
             (kept,) = [f for f in path.parent.glob(f"{path.stem}-*.tmp") if f.name != f"{BASE[0]}-.tmp"]
-            self.assertIn(f"the earlier {path.name} is {kept} now", str(said.exception))
+            self.assertIn(f"the earlier {path.name} is {kept}", str(said.exception))
+            # (the one that already had its name is of this build now, the ROM never was there)
+            self.assertEqual(f"{path} is of this build" in str(said.exception), name != "halo-sd.z64")
             self.assertEqual(kept.read_bytes(), before[name])
             replace(kept, path)
         self.assertEqual(there(), before)

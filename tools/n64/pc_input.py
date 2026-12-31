@@ -278,6 +278,9 @@ class PCMapSource:
         self._members = self._scan()
         return sorted(self._members)
 
+    def size(self, name):
+        return self._members[_name(name)].size
+
     def list(self):
         return self.names()
 

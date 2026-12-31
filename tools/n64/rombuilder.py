@@ -29,6 +29,9 @@ PC with a SummerCart64.
     # card: the 13 Xbox maps, and Halo PC's six when --pc-source is given:
     python3 -m tools.n64.rombuilder <Xbox maps> -o <folder> --sd-maps
         [--pc-source <retail PC ISO or Maps folder> [--ce-tools <folder>]]
+    # any of the ROMs also on an SD card, or (--sd-only) nowhere else:
+        [--sd-card <the card's top folder> [--sd-rom-folder <on the card>]
+        [--sd-maps-folder <on the card>] [--sd-only]]
 
     # a cartridge of Halo: Custom Edition maps (also requires Xbox data):
     python3 -m tools.n64.rombuilder <Xbox maps> -o <folder> --custom-edition
@@ -97,6 +100,9 @@ CONVERSION_BYTES = 900 << 20
 # 580-581), while it read the largest Xbox map; about 8 % more
 PREPARATION_BYTES = 640 << 20
 MAX_ROM_BYTES = 64 << 20
+# the work files of a cartridge beside its maps' copies: its file trees, its
+# ROM, a map that is being converted
+WORK_BYTES = 500 << 20
 
 
 class BuildError(Exception):
@@ -118,10 +124,11 @@ def new_name(path):
         return Path(reserved.name)
 
 
-def replace_together(new, gone):
+def replace_together(new, gone, again="Close that program and build again.", still=lambda: None):
     """files that belong together get their names, all or none of them: new,
     {path: its finished copy}; gone, the paths that go. One that cannot be
-    replaced (open in another program) leaves every file as it was"""
+    replaced (open in another program) leaves every file as it was. still():
+    an error when this is another disk by now: then nothing is put back"""
     aside, placed = {}, []
     path = None
     try:
@@ -131,6 +138,7 @@ def replace_together(new, gone):
                 try:
                     os.replace(path, keep)
                 except BaseException:
+                    still()
                     keep.unlink(missing_ok=True)
                     raise
                 aside[path] = keep
@@ -138,6 +146,7 @@ def replace_together(new, gone):
                 os.replace(new[path], path)
                 placed.append(path)
     except BaseException as error:
+        still()
         lost = []
         for back in dict.fromkeys((*placed, *aside)):
             try:
@@ -146,12 +155,15 @@ def replace_together(new, gone):
                 else:
                     back.unlink()
             except OSError:
-                lost.append(f"the earlier {back.name} is {aside[back]} now" if back in aside else f"{back} is of this build")
+                # (whole paths: a relative one says little in a window)
+                now = [f"{back.absolute()} is of this build"] if back in placed else []
+                lost.append(" and ".join(now + ([f"the earlier {back.name} is {aside[back].absolute()}"] if back in aside else [])))
         if not isinstance(error, OSError):
             raise
-        state = "The earlier ROM and its files are as they were" if not lost else f"Now {', '.join(lost)}"
+        state = "The earlier ROM and its files are as they were" if not lost else f"Not put back: {'; '.join(lost)}"
         raise BuildError(f"{path.name} cannot be replaced ({error.strerror or error}). It may be open in another program. "
-                         f"{state}. Close that program and build again.") from error
+                         f"{state}. {again}") from error
+    still()
     for keep in aside.values():
         try:
             keep.unlink()
@@ -548,8 +560,13 @@ class RomBuilder:
     progress(fraction, step) report, cancel (a threading.Event) stops it"""
 
     def __init__(self, source, output, cartridges, work=None, jobs=None, font=None, log=print, progress=None,
-                 cancel=None, pc_source=None, custom_maps=None, ce_tools=None):
+                 cancel=None, pc_source=None, custom_maps=None, ce_tools=None, maps_folder=SD_FOLDER, to_card=False):
         self.source = MapSource(source)
+        # where on the SD card the maps' files will be (the ROM looks there),
+        # and whether they are copied there after this (sd_card.py): else the
+        # player is told to
+        self.maps_folder = maps_folder
+        self.to_card = to_card
         # the Custom Edition cartridge's maps as chosen (.map files, .zip
         # files of them), the tools (the PC maps' too), and the maps once made Xbox maps
         # ({"name", "display", "source", "game types"}, in order)
@@ -662,6 +679,28 @@ class RomBuilder:
                 if not path.is_file():
                     raise BuildError(f"the builder is missing its {cartridge} program ({path.name})")
             module_files(cartridge)
+
+    def check_work_room(self):
+        """is there room for the work files? Asked when an SD card is chosen,
+        whose ROMs may be nowhere else"""
+        need = WORK_BYTES * len(self.cartridges) + sum(self.source.size(name) for name in self.needed_maps()
+                                                       if not self.source.missing([name]))
+        if self.pc_source and any(self.with_pc(c) for c in self.cartridges):
+            from .pc_input import PCMapSource, PC_MAPS
+            pc = PCMapSource(self.pc_source)
+            try:
+                # (prepare_pc: all of these copied, the maps made Xbox maps with their parts beside them)
+                need += sum(pc.size(name) for name in (*PC_MAPS, *PC_MAPS, *PC_MAPS, *PC_MAPS, *PC_MAPS, "bitmaps", "sounds")
+                            if not pc.missing([name]))
+            finally:
+                pc.close()
+        folder = self.work.absolute()
+        while not folder.exists():
+            folder = folder.parent
+        free = shutil.disk_usage(folder).free
+        if free < need:
+            raise BuildError(f"The computer needs about {need / (1 << 30):.1f} GB for the work files. {folder} has "
+                             f"{free / (1 << 30):.1f} GB free")
 
     def check_custom(self):
         """the Custom Edition cartridge's maps and tools, before anything runs"""
@@ -1157,7 +1196,8 @@ class RomBuilder:
         if cartridge == "sd_maps":
             sd = variant / "sd"
             self.run_worker(f"Making the maps' files ({label})", "map_pack",
-                            [str(packed_fs), str(sd), "--mkdfs", tool("mkdfs")])
+                            [str(packed_fs), str(sd), "--mkdfs", tool("mkdfs"),
+                             *(["--folder", self.maps_folder] if self.maps_folder != SD_FOLDER else [])])
             packed_fs = sd / "fs"
             self.step(WEIGHTS["pack"], f"The maps' files made ({label})")
         # The pooled tree is already final; do not prune or modify it here
@@ -1199,9 +1239,11 @@ class RomBuilder:
                 copy.unlink(missing_ok=True)
         size = sum(f.stat().st_size for f in files)
         self.log(f"{folder}: {len(files)} maps, {size / (1 << 20):.1f} MB")
-        self.notes.append(f"Copy {CARTRIDGES['sd_maps']['rom']} and the folder {SD_FOLDER} to the SD card together; {SD_FOLDER} "
-                          "goes to the top of the card, not into another folder. Copy both again after each new build. It "
-                          "was tried on a SummerCart64 only")
+        if not self.to_card:
+            place = "goes to the top of the card, not into another folder" if self.maps_folder == SD_FOLDER else \
+                f"is the card's folder {self.maps_folder or '(its top)'}"
+            self.notes.append(f"Copy {CARTRIDGES['sd_maps']['rom']} and the folder {SD_FOLDER} to the SD card together; {SD_FOLDER} "
+                              f"{place}. Copy both again after each new build. It was tried on a SummerCart64 only")
         return rom
 
     def add_loading_image(self, fsdir):
@@ -1502,7 +1544,7 @@ def main():
         sys.exit(run_worker(sys.argv[2:]))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("source", type=Path, help="Halo's Xbox disc image, or its maps folder")
-    parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument("-o", "--output", type=Path, help="the folder for the ROMs (needed without --sd-only)")
     parser.add_argument("--multiplayer", action="store_true")
     parser.add_argument("--campaign", action="store_true")
     parser.add_argument("--online", action="store_true", help="Halo 64 Online's cartridge (halo-online.z64)")
@@ -1521,26 +1563,38 @@ def main():
     parser.add_argument("--jobs", type=int)
     parser.add_argument("--work", type=Path)
     parser.add_argument("--font", type=Path)
+    from . import sd_card
+    sd_card.add_options(parser)
+    parser.add_argument("--copied-later", action="store_true", help=argparse.SUPPRESS)  # (rombuilder_unix.py copies)
     args = parser.parse_args()
     cartridges = [c for c in ("multiplayer", "campaign", "pc_expansion", "sd_maps", "online") if getattr(args, c)]
     if args.custom_edition:
         cartridges.append("custom")
     cartridges = cartridges or ["multiplayer", "campaign"]
+    sd_card.check_options(parser, args, cartridges)
 
     def progress(fraction, step):
         print(f"[{fraction * 100:5.1f}%] {step}", flush=True)
 
     try:
-        builder = RomBuilder(args.source, args.output, cartridges, work=args.work, jobs=args.jobs, font=args.font,
-                   pc_source=args.pc_source, custom_maps=args.custom_edition,
-                   ce_tools=args.ce_tools, log=lambda text: print("   ", text, flush=True), progress=progress)
-        builder.run()
+        card = sd_card.InTerminal(args, cartridges, args.work)
+        with card.kept_or_gone():
+            builder = RomBuilder(args.source, card.output, cartridges, work=args.work, jobs=args.jobs, font=args.font,
+                       pc_source=args.pc_source, custom_maps=args.custom_edition,
+                       ce_tools=args.ce_tools, log=lambda text: print("   ", text, flush=True), progress=progress,
+                       maps_folder=card.maps_folder, to_card=bool(args.sd_card) or args.copied_later)
+            if args.sd_card or args.copied_later:
+                builder.check_work_room()
+            builder.run()
         for note in builder.notes:
             print(f"note: {note}", file=sys.stderr)
+        card.copy()
     except BuildError as error:
         print(f"error: {error}", file=sys.stderr)
         sys.exit(1)
 
 
 if __name__ == "__main__":
-    main()
+    # (as the module that sd_card.py takes its errors from)
+    from tools.n64.rombuilder import main as run
+    run()
