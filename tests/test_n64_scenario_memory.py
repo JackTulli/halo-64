@@ -106,6 +106,7 @@ class ScenarioMemoryTests(unittest.TestCase):
         self.assertEqual(self.first_message(100, 20000), 3)
         self.assertEqual(self.first_message(100, 1024, games='F'), 19)
         self.assertEqual(self.first_message(100, 1024, games='SSFSFS'), 19)
+        self.assertEqual(self.first_message(100, 1024, games='C', campaign=True), 19)
 
     def test_the_check_at_every_map(self):
         """as it was (a planted fault): the message at the second map with nothing lost"""
@@ -126,7 +127,9 @@ class ScenarioMemoryTests(unittest.TestCase):
         body = game[start:game.index('\n}\n', start)]
         self.assertEqual(game.count('n64_map_generation++;'), 1)
         self.assertLess(body.index('game_state_initialize_for_new_map();'), body.index('n64_map_generation++;'))
-        self.assertIn('n64_game_state_trim(', text('source/saved games/game_state.c'))
+        state = text('source/saved games/game_state.c')
+        start = state.index('\nvoid game_state_initialize_for_new_map(\n')
+        self.assertIn('\t\tn64_game_state_trim((unsigned long)', state[start:state.index('\n}\n', start)])
 
 
 if __name__ == '__main__':
