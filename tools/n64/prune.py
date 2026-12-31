@@ -20,6 +20,13 @@ SHARED = (("tex", ".sprite", "tex/{map}.list"), ("hud", ".sprite", "hud/{map}.li
           ("anim", ".anim", "maps/{map}.anims"), ("mdl", ".bin", "mdl/{map}.list"))
 
 
+def listed(listing):
+    """a list's names. A mark can follow a name, or /<number> (hud.py's
+    write_lists); a header's line starts with #"""
+    return [line.split("/")[0].strip().rstrip("*+-=") for line in listing.read_text().splitlines()
+            if line.strip() and not line.startswith("#")]
+
+
 def remove_other_maps(root, maps):
     """the files of the tree's maps (maps/<map>.map, or of a build that was
     stopped only fx/<map>.fx, which fx_pool.py counts) that are not among these:
@@ -47,9 +54,7 @@ def main():
         for m in names:
             listing = root / list_name.format(map=m)
             if listing.exists():
-                # (a mark after a name: hud.py's write_lists)
-                used.update(line.split("/")[0].strip().rstrip("*+-=")
-                            for line in listing.read_text().splitlines() if line.strip())
+                used.update(listed(listing))
         folder = root / directory
         if not folder.exists():
             continue

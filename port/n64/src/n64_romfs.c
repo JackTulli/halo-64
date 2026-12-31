@@ -1,8 +1,9 @@
 /*
 N64_ROMFS.C
 
-"rom:/...": the cartridge's files, a DragonFS image (libdragon's mkdfs). Its
-table of files stays on the cartridge and is searched there. libdragon's
+"rom:/...": the cartridge's files, a DragonFS image (libdragon's mkdfs), and
+a map pack's, another one (n64_pack.h). An image's table of files stays on the
+cartridge and is searched there. libdragon's
 dfs_init copies the table into the heap for good, 16 bytes a file: 40 KB for
 the 2,480 files of the PC cartridge, on every map.
 

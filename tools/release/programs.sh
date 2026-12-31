@@ -1,7 +1,7 @@
 #!/bin/bash
 # The cartridges' release programs for the ROM Builder's package, from this
-# checkout: multiplayer, campaign, online, custom and pc-expansion. No Halo
-# data is read.
+# checkout: multiplayer, campaign, online, custom, pc-expansion and map-packs.
+# No Halo data is read.
 # As README.md "From the sources" builds them, with pinned sources
 # (tools/release/sources.sh). Linux with that file's PROGRAM_PACKAGES;
 # tools/release/container.sh programs runs it in a container.
@@ -62,10 +62,10 @@ python3 tools/n64_build.py --release --programs-only --build-dir "$BUILD" \
 	--definitions "$SDK/invader/src/tag/hek/definition"
 # (the multiplayer and campaign cartridges are ninja's default)
 logged ninja -j"$JOBS" -f "$BUILD/build.ninja"
-logged ninja -j"$JOBS" -f "$BUILD/build.ninja" online custom pc-expansion
+logged ninja -j"$JOBS" -f "$BUILD/build.ninja" online custom pc-expansion map-packs
 
 # (halo.elf too: the packaging reads in it that the test flags are left out)
-for cartridge in . campaign online custom pc-expansion; do
+for cartridge in . campaign online custom pc-expansion map-packs; do
 	mkdir -p "$OUT/$cartridge"
 	/bin/cp "$BUILD/$cartridge"/halo.{elf,elf.stripped,elf.sym,msym} "$BUILD/$cartridge"/*.dso "$OUT/$cartridge/"
 done

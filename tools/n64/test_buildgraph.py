@@ -55,7 +55,16 @@ class BuildGraphTests(unittest.TestCase):
         maps = re.findall(r'^build .*?/filesystem/maps/(\w+)\.map .*?: convert_map ', s, re.M)
         self.assertEqual(len(maps), 27)  # thirteen multiplayer, the online cartridge's thirteen + campaign a30
         self.assertNotIn('timberland.map', s)
-        self.assertNotIn('HALO_N64_PC_EXPANSION', s)
+        # (the program for maps on an SD card, target map-packs, has the PC cartridge's game; no other has any of it)
+        for edge in s.split('\nbuild ')[1:]:
+            first = edge.split('\n', 1)[0]
+            if not re.search(r'/map-packs/|^map-packs:', first):
+                for word in ('HALO_N64_PC_EXPANSION', 'HALO_N64_MAP_PACKS', 'n64_pack', 'pack.dso'):
+                    self.assertFalse(word in edge, f'{word} in {first[:200]}')
+        self.assertEqual(sorted(re.findall(r'^build .*?/(map-packs/obj/\S*n64_pack\w*)\.o: cc ', s, re.M)),
+                         ['map-packs/obj/module/pack/port/n64/src/n64_pack_card', 'map-packs/obj/port/n64/src/n64_pack'])
+        self.assertRegex(s, r'/map-packs/function_order.ld\S*: copy port/n64/order/pc-expansion.ld')
+        self.assertFalse(re.search(r'^default .*map-packs', s, re.M))
         self.assertIn('HALO_N64_CAMPAIGN', s)
         self.assertNotIn('local/', s)
         self.assertNotIn('../scripts/', s)
@@ -154,7 +163,7 @@ class BuildGraphTests(unittest.TestCase):
         self.assertIn('/ui/scene.bin', thumbnail_edge)
         self.assertNotIn(' || ', thumbnail_edge)
         links = [line for line in s.splitlines() if ': link ' in line]
-        self.assertEqual(len(links), 5)  # multiplayer, campaign, online, custom, pc-expansion
+        self.assertEqual(len(links), 6)  # multiplayer, campaign, online, custom, map-packs, pc-expansion
         for line in links:
             for name in ('libdragon.a', 'libm.a', 'libdragonsys.a', 'libc.a', 'port/n64/halo64.ld', 'crt0.o', 'libt3d.a'):
                 self.assertIn(name, line)

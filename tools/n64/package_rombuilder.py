@@ -5,6 +5,7 @@ Windows Python that has pillow, tkinterdnd2, sv-ttk and pyinstaller:
         [--elf build/n64] [--invader ~/n64/invader]
         [--ce-tools <invader-lite and ogg2wav for Windows>
          [--custom-elf build/n64/custom] [--pc-expansion-elf build/n64/pc-expansion]]
+        [--map-packs-elf build/n64/map-packs]
         [--online-kit <halo64-link's link/sc64/make-kit.sh --template folder>]
         [--sight-tables <folder of the levels' sight tables>]
         [--allow-test-flags]
@@ -60,7 +61,7 @@ TOOLS = ("mksprite", "audioconv64", "mkdfs", "n64tool", "ed64romconfig", "mkasse
 # this repository's own (a level's far hills: level_horizon.py)
 OWN_TOOLS = ("horizon",)
 CONVERTERS = ("convert", "ui", "music", "soundbank", "prune", "pc_prepare", "pc_thumbnails", "paint_masks", "decal_bank",
-              "compress_map", "fx_pool", "ce_prepare", "animation_decompress")
+              "compress_map", "fx_pool", "ce_prepare", "animation_decompress", "map_pack")
 # what makes Custom Edition's and Halo PC's maps Xbox maps (tools/n64/invader_tools.py)
 CE_TOOLS = tuple("invader-" + name for name in INVADER_TOOLS) + ("ogg2wav",)
 
@@ -83,6 +84,16 @@ It carries:
 - Python (PSF licence), Pillow (MIT-CMU), tkinterdnd2 and tkdnd (MIT),
   sv-ttk (MIT), packaged with PyInstaller.
 """
+
+
+def sd_card_notice():
+    """the licences of what the program for maps on an SD card reads the card with"""
+    third = REPO / "port" / "third_party"
+    return b"\n".join([
+        b"The program for maps on the SD card (halo-sd.z64) reads the card with libcart\n"
+        b"(https://github.com/devwizard64/libcart) and FatFs (http://elm-chan.org/fsw/ff/).\n\nlibcart:\n",
+        (third / "libcart" / "LICENSE").read_bytes().replace(b"\r\n", b"\n"), b"FatFs:\n",
+        (third / "fatfs" / "License.md").read_bytes().replace(b"\r\n", b"\n")])
 
 
 def make_icon(folder):
@@ -128,6 +139,8 @@ def main():
     parser.add_argument("--invader", type=Path, default=Path.home() / "n64" / "invader")
     parser.add_argument("--pc-expansion-elf", type=Path,
                         help="the PC Expansion cartridge's program folder (build/n64/pc-expansion)")
+    parser.add_argument("--map-packs-elf", type=Path,
+                        help="the program for maps on an SD card, its folder (build/n64/map-packs)")
     parser.add_argument("--custom-elf", type=Path, help="the Custom Edition cartridge's program folder (build/n64/custom)")
     parser.add_argument("--ce-tools", type=Path, help="invader-lite's Windows tools and ogg2wav.exe (tools/n64/invader_lite)")
     parser.add_argument("--online-kit", type=Path,
@@ -156,6 +169,7 @@ def main():
         for name in CE_TOOLS:
             if not (args.ce_tools / f"{name}.exe").is_file():
                 parser.error(f"missing map conversion tool: {name}.exe")
+    converted["map-packs"] = args.map_packs_elf
     for cartridge, folder in converted.items():
         for name in ("halo.elf.stripped", "halo.elf.sym"):
             if folder and not (folder / name).is_file():
@@ -262,6 +276,8 @@ def main():
                              "optional libraries as tools/n64/invader_lite in the halo-64 sources describes, and ogg2wav "
                              "(stb_vorbis); see custom-edition-tools-NOTICE.txt for their licences and sources. "
                              "No Custom Edition or Halo PC maps come with it: add your own.\n")
+        if args.map_packs_elf:
+            (notices / "sd-card-NOTICE.txt").write_bytes(sd_card_notice())
         if sight_tables:
             with (notices / "README.txt").open("a", encoding="utf-8") as readme:
                 readme.write("\nSight tables: this package has numbers that tools/n64/level_sight.py in the halo-64 sources "

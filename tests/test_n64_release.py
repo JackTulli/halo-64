@@ -488,7 +488,7 @@ class ProgramsTests(unittest.TestCase):
             graph = " ".join((Path(folder) / "build.ninja").read_text("utf-8").replace("$\n", " ").split())
         for rule in ("convert_map", "loading_image", "z64", "mkdfs"):
             self.assertNotIn(f": {rule} ", graph)
-        self.assertEqual(graph.count(": program "), 5)
+        self.assertEqual(graph.count(": program "), 6)
 
 
 def made_up(seed, objects=False, batches=20):

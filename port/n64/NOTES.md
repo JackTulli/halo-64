@@ -554,6 +554,18 @@ running notebook. Paths are relative to `source/`.
   on the CPU and reads such files synchronously. With a few voices it was
   a quarter of the CPU in ares: `--wav-compress vadpcm,huffman=false`
   (12% bigger) streams plain frames by DMA for the RSP to decode.
+- Map packs (n64_pack.h): a cartridge can hold more maps than its 64 MB, as
+  files in the folder HALO64 of the flash cart's SD card. tools/n64/
+  map_pack.py takes the maps out of a finished file tree. Only the program
+  map-packs (HALO_N64_MAP_PACKS) has the code for it. The menu lists a map
+  without its pack and does not start it.
+- A pack's key (map_pack.py pack_key) is a hash of its own files and of what
+  its map takes from the cartridge; maps/pack.base has each map's. The packs
+  that must be copied again after a change: the program, the menu's or the
+  title's files: none. One map's level, textures or sounds that no other map
+  uses: that map's. A texture, model or sound that maps share: those maps'.
+  The effects' shared records, a converter's change that touches every map,
+  or another set of maps (Halo PC's six added): all.
 - libdragon's dfs_init keeps a lookup table of every file in RAM (16 bytes
   each: 40 KB for the PC cartridge's 2,480 files); n64_romfs.c searches it
   on the cartridge instead. A thousand sound files more would still make

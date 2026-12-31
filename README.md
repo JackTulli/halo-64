@@ -133,6 +133,9 @@ stops if the ROM would pass 64 MB.
 **The PC maps.** Tick **PC Expansion** and choose your installed Halo PC's
 `MAPS` folder: "The PC maps cartridge" below.
 
+**One ROM with every map.** Tick **Maps on the SD card**: "Maps on the SD
+card" below.
+
 How it is made: `tools/n64/rombuilder.py` runs the same conversions as the
 ninja build below with each cartridge's prebuilt program (the build's
 `halo.elf.stripped` and `halo.elf.sym`), `tools/n64/xiso.py` reads the disc
@@ -143,11 +146,13 @@ level for the distance), for Windows (MinGW-w64, in WSL or on Linux) and
 `tools/n64/package_rombuilder.py`, run with a Windows Python that has
 `pillow tkinterdnd2 sv-ttk pyinstaller`, packages it all with PyInstaller.
 The Custom Edition and PC Expansion cartridges' programs are `ninja -f
-build/n64/build.ninja custom pc-expansion` (not built by default; the second
-after `tools/n64_build.py --programs-only`) and the Windows tools of both
+build/n64/build.ninja custom pc-expansion map-packs` (not built by default;
+`pc-expansion` after `tools/n64_build.py --programs-only`; `map-packs` is the
+one for maps on an SD card) and the Windows tools of the first two
 come from `tools/n64/invader_lite/build.sh <Invader's source> <build folder>
 windows` (packaged with `--custom-elf build/n64/custom --pc-expansion-elf
-build/n64/pc-expansion --ce-tools <the tools' folder>`).
+build/n64/pc-expansion --map-packs-elf build/n64/map-packs --ce-tools <the
+tools' folder>`).
 From the repository the builder makes them too: `python3 -m
 tools.n64.rombuilder <Xbox maps> -o <folder> --custom-edition <maps or
 zips> --ce-tools <invader-lite's build, with ogg2wav or ffmpeg>`.
@@ -307,6 +312,39 @@ of the Xbox maps and says which.
 
 More on what this cartridge adds, and how to build it with the N64
 toolchain: [`port/n64/PC_EXPANSION_INTEGRATION.md`](port/n64/PC_EXPANSION_INTEGRATION.md).
+
+### Maps on the SD card (optional)
+
+One ROM, `halo-sd.z64`, plays all thirteen Xbox maps, and Halo PC's six too
+when you have them. Each map is a file on your flash cart's SD card, read
+when its game starts (half a second to a second more; nothing is read during
+a game). It is an extra choice: the other cartridges need no SD card and are
+made as before.
+
+**It was tried on a SummerCart64 only.** An EverDrive 64 was not tested.
+
+1. In the ROM Builder, tick **Maps on the SD card**. For Halo PC's maps,
+   choose their folder too, as for "The PC maps cartridge" above. On macOS
+   and Linux, add `--sd-maps` (and `--pc-source <MAPS folder>`).
+2. Copy `halo-sd.z64` and the folder `HALO64` to the SD card **together**.
+   `HALO64` goes to the top of the card, not into another folder. The card is
+   FAT32 or exFAT.
+
+After each new build, copy both again. A map's file goes with the ROM it was
+made with, and the game does not start one that belongs to another. It checks
+the whole file each time it reads it; a map whose file is damaged does not
+start. The title says how many maps it found. A map that cannot be played is
+in the list with the reason:
+
+| The menu says | What to do |
+|---|---|
+| `NOT ON THE SD CARD` | copy the file named there, from the same build |
+| `FOR ANOTHER VERSION` | copy the folder `HALO64` of the same build as the ROM |
+| `DAMAGED: COPY IT AGAIN` | copy the file again |
+| `TOO LARGE FOR THIS CART` | this flash cart has too little memory for the map |
+| `NO SD CARD`, `THE SD CARD CANNOT BE READ` | switch off, put the card in again |
+| `THE SD CARD MUST BE FAT32 OR EXFAT` | save the card's files, format it, copy them back |
+| `NO FLASH CART WITH AN SD CARD` | the ROM found no SD card reader that it knows |
 
 ### The online cartridge (optional)
 

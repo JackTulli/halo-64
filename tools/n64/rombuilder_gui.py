@@ -34,6 +34,10 @@ CARTRIDGE_TEXT = {
     "pc_expansion": ("PC Expansion", "halo-pc-expansion.z64",
                      "Halo PC's six maps with its weapons and vehicles, and six of the Xbox maps, on a cartridge of their "
                      "own; also needs your copy of Halo for PC"),
+    "sd_maps": ("Maps on the SD card", "halo-sd.z64",
+                "one ROM with all thirteen Xbox maps, and Halo PC's six when you give your copy of Halo for PC. Also writes "
+                "the folder HALO64, a file for each map: copy it with the ROM to the top of your flash cart's SD card. Tried "
+                "on a SummerCart64 only"),
     "custom": ("Custom Edition maps", "halo-custom-edition.z64",
                f"Halo Custom Edition multiplayer maps you add (up to {CUSTOM_MAP_LIMIT}) on a cartridge of their own"),
     "online": ("Online (Halo 64 Online)", "halo-online.z64",
@@ -63,6 +67,10 @@ def online_included():
 
 def pc_expansion_included():
     return included("pc-expansion", tools=True)
+
+
+def sd_maps_included():
+    return included("map-packs")
 
 
 def settings_path():
@@ -213,8 +221,8 @@ class App:
         row = 0
         for key, (name, file, description) in CARTRIDGE_TEXT.items():
             included = ((key != "pc_expansion" or pc_included) and (key != "custom" or custom_included()) and
-                        (key != "online" or online_included()))
-            var = tk.BooleanVar(value=included and self.settings.get(key, key not in ("pc_expansion", "custom", "online")))
+                        (key != "online" or online_included()) and (key != "sd_maps" or sd_maps_included()))
+            var = tk.BooleanVar(value=included and self.settings.get(key, key in ("multiplayer", "campaign")))
             self.choice[key] = var
             ttk.Checkbutton(choices, text=f"{name}   ({file})", variable=var, command=self.toggle_pc_inputs,
                             state="normal" if included else "disabled").grid(row=row, column=0, sticky="w")
@@ -233,7 +241,8 @@ class App:
             row=0, column=0, sticky="w")
         ttk.Label(self.pc_panel, text="Choose a PC retail ISO with loose maps, or the installed game's maps folder. "
                   "Installer-only discs: install your copy first, then choose its maps folder. The Custom Edition "
-                  "cartridge, when the PC data is given, takes from it the shared textures no Xbox map has.",
+                  "cartridge, when the PC data is given, takes from it the shared textures no Xbox map has; Maps on the "
+                  "SD card then has the PC maps too.",
                   style="Small.TLabel", wraplength=630).grid(row=1, column=0, sticky="w", pady=(2, 6))
         pc_buttons = ttk.Frame(self.pc_panel)
         pc_buttons.grid(row=2, column=0, sticky="w")
@@ -355,7 +364,7 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.close)
         if self.settings.get("source") and Path(self.settings["source"]).exists():
             self.set_source(self.settings["source"], quiet=True)
-        if self.settings.get("pc_source") and (self.choice["pc_expansion"].get() or self.choice["custom"].get()):
+        if self.settings.get("pc_source") and self.pc_data_used():
             self.set_pc_source(self.settings["pc_source"], quiet=True)
         self.root.after(100, self.poll)
 
@@ -428,14 +437,18 @@ class App:
     def show_source(self, text, good):
         self.source_label.configure(text=text, fg="#6ccb5f" if good else "#ff6b6b")
 
+    def pc_data_used(self):
+        """whether a ticked cartridge takes Halo PC's data: PC Expansion (it
+        needs it), the maps on the SD card (Halo PC's six too) and the Custom
+        Edition cartridge (its shared textures no Xbox map has)"""
+        return any(self.choice[key].get() for key in ("pc_expansion", "sd_maps", "custom"))
+
     def toggle_pc_inputs(self):
         if not hasattr(self, "pc_panel") or not hasattr(self, "custom_panel"):
             return
         shown = 0
-        for key, panel in (("pc_expansion", self.pc_panel), ("custom", self.custom_panel)):
-            # (the PC data is optional for the Custom Edition cartridge: its
-            # shared textures no Xbox map has)
-            if self.choice[key].get() or (key == "pc_expansion" and self.choice["custom"].get()):
+        for wanted, panel in ((self.pc_data_used(), self.pc_panel), (self.choice["custom"].get(), self.custom_panel)):
+            if wanted:
                 panel.grid()
                 shown += 1
             else:
@@ -632,7 +645,7 @@ class App:
         self.build_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
         self.started = time.time()
-        pc_source = self.pc_source if {"pc_expansion", "custom"} & set(cartridges) else None
+        pc_source = self.pc_source if self.pc_data_used() else None
         self.builder_thread = threading.Thread(target=self.run_build, args=(self.source, output, cartridges, pc_source,
                                                      list(self.custom_maps) if "custom" in cartridges else None,
                                                      self.ce_tools.get().strip() or None),

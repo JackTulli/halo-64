@@ -15,6 +15,7 @@ all with TOOL_FLAGS -- and runs tools/n64/rombuilder.py with that payload
         <disc image or maps folder> -o <folder>
         [--multiplayer] [--campaign]
         [--pc-expansion --pc-source <Halo PC's maps folder or .iso>]
+        [--sd-maps [--pc-source <Halo PC's maps folder or .iso>]]
         [--custom-edition <CE map or .zip>...]
         [--ce-tools <folder>] [--jobs N] [--font <Halo.ttf>] [--tools <folder>]
 
@@ -101,7 +102,7 @@ INSTALL_HINTS = {
              "cmake ninja-build zlib1g-dev libsamplerate0-dev",
 }
 # the cartridges made here (the online one's kit is for Windows)
-UNIX_CARTRIDGES = ("multiplayer", "campaign", "pc_expansion", "custom")
+UNIX_CARTRIDGES = ("multiplayer", "campaign", "pc_expansion", "sd_maps", "custom")
 
 
 class Stopped(Exception):
@@ -112,17 +113,17 @@ class Stopped(Exception):
         self.number = number
 
 
-def chosen_cartridges(multiplayer=False, campaign=False, custom=False, pc_expansion=False):
+def chosen_cartridges(multiplayer=False, campaign=False, custom=False, pc_expansion=False, sd_maps=False):
     """the cartridges as tools/n64/rombuilder.py chooses them: the ones asked
     for, else multiplayer and the campaign"""
-    wanted = dict(zip(UNIX_CARTRIDGES, (multiplayer, campaign, pc_expansion, custom)))
+    wanted = dict(zip(UNIX_CARTRIDGES, (multiplayer, campaign, pc_expansion, sd_maps, custom)))
     return [name for name in UNIX_CARTRIDGES if wanted[name]] or ["multiplayer", "campaign"]
 
 
-def builds_ce_tools(cartridges, ce_tools):
+def builds_ce_tools(cartridges, ce_tools, pc_source=None):
     """True if invader-lite is built here: PC or Custom Edition maps without a
-    --ce-tools folder"""
-    return not ce_tools and bool({"pc_expansion", "custom"} & set(cartridges))
+    --ce-tools folder (the maps on the SD card: Halo PC's among them)"""
+    return not ce_tools and bool({"pc_expansion", "custom", *(["sd_maps"] if pc_source else [])} & set(cartridges))
 
 
 # ---------- what the machine needs
@@ -503,6 +504,8 @@ def rombuilder_command(args, work):
     command += [f"--{name}" for name in ("multiplayer", "campaign") if getattr(args, name)]
     if args.pc_expansion:
         command.append("--pc-expansion")
+    if args.sd_maps:
+        command.append("--sd-maps")
     if args.pc_source:
         command += ["--pc-source", str(args.pc_source.resolve())]
     if args.custom_edition:
@@ -543,8 +546,9 @@ def remove_work(work):
 
 
 def build(args):
-    cartridges = chosen_cartridges(args.multiplayer, args.campaign, bool(args.custom_edition), args.pc_expansion)
-    ce_tools_built = builds_ce_tools(cartridges, args.ce_tools)
+    cartridges = chosen_cartridges(args.multiplayer, args.campaign, bool(args.custom_edition), args.pc_expansion,
+                                   args.sd_maps)
+    ce_tools_built = builds_ce_tools(cartridges, args.ce_tools, args.pc_source)
     missing = missing_prerequisites(ce_tools_built)
     if missing:
         hint = INSTALL_HINTS.get("linux" if sys.platform.startswith("linux") else sys.platform, "")
@@ -603,9 +607,12 @@ def main():
     parser.add_argument("--campaign", action="store_true")
     parser.add_argument("--pc-expansion", action="store_true",
                         help="a cartridge of Halo PC's six maps and as many of the Xbox maps as fit beside them")
+    parser.add_argument("--sd-maps", action="store_true",
+                        help="one ROM (halo-sd.z64) and the folder HALO64 with a file for each map, for a flash cart's SD "
+                        "card: the 13 Xbox maps, and Halo PC's six with --pc-source (tried on a SummerCart64 only)")
     parser.add_argument("--pc-source", type=Path,
                         help="your Halo PC: the installed game's maps folder, or a disc image with loose maps (also for "
-                        "the Custom Edition cartridge's shared pictures that no Xbox map has)")
+                        "--sd-maps, and the Custom Edition cartridge's shared pictures that no Xbox map has)")
     parser.add_argument("--custom-edition", type=Path, nargs="+", metavar="MAP",
                         help="a cartridge of these Halo Custom Edition maps (.map, or .zip files of them)")
     parser.add_argument("--ce-tools", type=Path,

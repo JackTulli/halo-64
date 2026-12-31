@@ -122,11 +122,30 @@ extern volatile int n64_profile_zone;
 /* "rom:/" (n64_romfs.c), instead of libdragon's dfs_init: its table of files
 is read where it is, not kept in the heap */
 #define N64_ROMFS_CARTRIDGE 0
+#ifdef HALO_N64_MAP_PACKS
+#define N64_ROMFS_PACK 1 /* a map pack's (n64_pack.h), in the cart's memory */
+#define N64_ROMFS_IMAGES 2
+#else
 #define N64_ROMFS_IMAGES 1
+#endif
 void n64_romfs_start(void);
 /* a DragonFS image's files made "rom:/" files (address 0: no longer): 1 if
 there is one at that address */
 int n64_romfs_mount(int number, unsigned long address);
+/* map packs (n64_pack.c), by the menu's list of maps: whether the cartridge has
+the map's files (0) or a pack has them, and how that is (n64_pack.h); the room
+the image of a pack's map needs, 0 without one; a map's files made ready, 1
+(at once, where the cartridge has them) or 0. Only the program built with
+HALO_N64_MAP_PACKS has any of it (port.json "map_packs") */
+#ifdef HALO_N64_MAP_PACKS
+int n64_pack_state(int map);
+unsigned long n64_pack_image_bytes(int map);
+int n64_pack_load(int map, void (*progress)(float));
+#else
+#define n64_pack_state(map) 0
+#define n64_pack_image_bytes(map) 0UL
+#define n64_pack_load(map, progress) 1
+#endif
 
 /* returns a handle (>= 0) or -1 */
 long n64_file_open(const char *path);
@@ -1345,6 +1364,13 @@ void n64_loading_map_close(void);
 void n64_loading_read_begin(void);
 void n64_loading_read_end(void);
 void n64_loading_map_open(void);
+/* a map pack's read (n64_pack.h), between n64_loading_begin and the map's
+load: the screen up for it, 1 where it shows; it moves through part of the
+progress (0 to 1), the map's load through the rest */
+#ifdef HALO_N64_MAP_PACKS
+int n64_loading_pack(float part);
+void n64_loading_pack_step(float progress);
+#endif
 /* whether it shows now (the loader then reads in steps) */
 int n64_loading_shown(void);
 /* the load's progress (0 to 1): a drawing at most every 50 ms; in the
