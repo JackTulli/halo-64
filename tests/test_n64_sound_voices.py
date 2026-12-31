@@ -42,12 +42,16 @@ typedef struct
 	int len, loop_len;
 	const void *mem;
 } waveform_t;
-/* (file: the bank's offset that it was read from) */
+/* (file: the bank's offset that it was read from, and PACK for the pack's bank) */
 typedef struct { waveform_t wave; long file; } wav64_t;
 typedef struct { int streaming_mode; } wav64_loadparms_t;
 
 static struct { waveform_t *wave; int priority; long start; float left, right; } channels[CHANNELS];
 static long feeds, bank_offset, loads, wavs;
+
+/* the map pack that is loaded: its number, 0: none. Its bank has offsets of its own */
+#define PACK 100000
+static int pack;
 
 static void audio_init(int rate, int latency) { (void)rate, (void)latency; }
 static int audio_get_buffer_length(void) { return 16; }
@@ -59,8 +63,9 @@ static void audio_write_silence(void) { }
 
 static void mixer_init(int count) { assert(count <= CHANNELS); }
 static void mixer_ch_set_limits(int channel, int bits, float rate, int bytes) { (void)channel, (void)bits, (void)rate, (void)bytes; }
-static void mixer_ch_set_freq(int channel, float rate) { (void)channel, (void)rate; }
-static void mixer_ch_set_vol(int channel, float left, float right) { channels[channel].left = left; channels[channel].right = right; }
+static float rates[CHANNELS], ramp_from[CHANNELS];
+static void mixer_ch_set_freq(int channel, float rate) { rates[channel] = rate; }
+static void mixer_ch_set_vol(int channel, float left, float right) { ramp_from[channel] = channels[channel].left; channels[channel].left = left; channels[channel].right = right; }
 static inline void mixer_ch_set_vol_ramp(int channel, float left, float right, int samples) { (void)samples; mixer_ch_set_vol(channel, left, right); }
 static void mixer_ch_set_priority(int channel, int priority) { channels[channel].priority = priority; }
 static void mixer_ch_stop(int channel) { channels[channel].wave = NULL; }
@@ -99,8 +104,8 @@ wav64_t *wav64_loadfd(int fd, const char *name, wav64_loadparms_t *parms)
 {
 	wav64_t *wav = calloc(1, sizeof(*wav));
 
-	(void)fd, (void)name, (void)parms;
-	wav->file = bank_offset;
+	(void)name, (void)parms;
+	wav->file = bank_offset + (fd == 4 ? PACK * pack : 0);
 	wav->wave.frequency = 22050;
 	wav->wave.len = 1000;
 	loads++, wavs++;
@@ -113,14 +118,16 @@ static void wav64_close(wav64_t *wav)
 	for (int i = 0; i < CHANNELS; i++)
 		assert(channels[i].wave != &wav->wave);
 	wavs--;
+	memset(wav, 0xDD, sizeof(*wav));
 	free(wav);
 }
 
 /* ---------- the port's (n64.h, n64_pack.h) and the cartridge's files */
-#define N64_PACK_SOUND_GUARD 16
-#define N64_PACK_SOUND_HEAD 264
-static int n64_packs, n64_profile_zone;
+#define n64_packs pack
+static int n64_profile_zone;
 static int n64_debug_flag(const char *name) { (void)name; return 0; }
+static unsigned long heap = 1 << 21;
+static unsigned long n64_heap_free(void) { return heap; }
 void n64_voice_stop_all(void);
 void n64_sound_unload_map(void);
 #define FILES 40
@@ -133,13 +140,16 @@ static void *asset_load(const char *path, int *size)
 	*size = 4 * FILES;
 	for (int i = 0; i < FILES; i++)
 		offsets[i] = 1000 + i;
+	/* (with a pack, every second sound is in its bank) */
+	for (int i = 1; pack && i < FILES; i += 2)
+		offsets[i] |= 0x80000000;
 	return offsets;
 }
 static FILE *rom_fopen(const char *path) { (void)path; return stdin; }
 static off_t rom_lseek(off_t offset) { return bank_offset = (long)offset; }
 #define fopen(path, mode) rom_fopen(path)
 #define fclose(file) ((void)(file))
-#define open(path, mode) 3
+#define open(path, mode) (strstr(path, "pack") ? 4 : 3)
 #define close(fd) ((void)(fd))
 #define lseek(fd, offset, from) rom_lseek(offset)
 #define read(fd, data, size) (-1)
@@ -149,7 +159,7 @@ MAIN = r'''
 /* ---------- the test */
 static int failed;
 
-/* what the mixer plays for a voice: the file asked for, looped or not */
+/* what the mixer plays for a voice: the file asked for, from its bank, looped or not */
 static void heard(const char *what, long voice, int file, int loop)
 {
 	wav64_t *wav;
@@ -157,7 +167,7 @@ static void heard(const char *what, long voice, int file, int loop)
 	n64_sound_poll();
 	assert(voice >= 0 && n64_voice_playing(voice));
 	wav = (wav64_t *)mixer_ch_playing_waveform(FIRST_VOICE + (int)(voice & 0xFF));
-	if (wav->file == 1000 + file && !wav->wave.loop_len == !loop)
+	if (wav->file == 1000 + file + (file & 1 ? PACK * pack : 0) && !wav->wave.loop_len == !loop)
 		return;
 	if (failed++ < 10)
 		printf("FAILED %s: file %d%s was asked for, file %ld%s plays\n", what, file, loop ? ", a loop" : "",
@@ -176,6 +186,8 @@ static void exchange(const char *what, int file, int loop)
 	long beep, first, second;
 
 	n64_sound_load_map("test");
+	assert(loads == KEPT_COUNT);
+	loads = 0;
 	beep = play(BEEP, 0);
 	first = play(file, loop);
 	heard("the first sound", beep, BEEP, 0);
@@ -189,11 +201,126 @@ static void exchange(const char *what, int file, int loop)
 	n64_voice_stop(second);
 	beep = play(BEEP, 0);
 	heard(what, beep, BEEP, 0);
-	/* (and neither was read from the cartridge again) */
+	/* (and neither was read from the cartridge again: a sound that plays once was read as the map was loaded) */
 	n64_sound_unload_map();
-	assert(loads == 2 && wavs == 0);
+	assert(loads == loop && wavs == 0);
 	loads = 0;
 }
+
+/* As many files as are kept open, played one after another, again and again: each is read once. One file more than that:
+the one given back longest ago makes room */
+static void kept(int count)
+{
+	n64_sound_load_map("test");
+	for (int round = 0; round < 5; round++)
+	{
+		loads = 0;
+		for (int file = FILES - count; file < FILES; file++)
+		{
+			long voice = play(file, 0);
+
+			heard("a file that is kept open", voice, file, 0);
+			n64_voice_stop(voice);
+			assert(wavs == count);
+		}
+		assert(loads == (round ? 0 : count < FILES / 2 ? count : FILES - count));
+	}
+	heard("the file given back longest ago", play(0, 0), 0, 0);
+	assert(loads == 1 && wavs == count);
+	loads = 0;
+	n64_voice_stop_all();
+	heard("the file given back last", play(FILES - 1, 0), FILES - 1, 0);
+	assert(loads == 0);
+	n64_sound_unload_map();
+	assert(wavs == 0);
+}
+
+/* A shotgun's pellets: more sounds in one tick than there are voices. Until the mixer is fed nothing is read, and every
+voice says that it plays; then only the sounds that no later one replaced are read, and the others' voices are gone */
+static void pellets(void)
+{
+	enum { PELLETS = VOICE_COUNT + 6 };
+	long voices[PELLETS];
+	int playing = 0;
+
+	assert(PELLETS + KEPT_COUNT_TIGHT <= FILES);
+	heap = KEPT_TIGHT_HEAP - 1;
+	n64_sound_load_map("test");
+	loads = 0;
+	for (int i = 0; i < PELLETS; i++)
+	{
+		voices[i] = play(KEPT_COUNT_TIGHT + i, 0);
+		assert(voices[i] >= 0 && n64_voice_playing(voices[i]));
+	}
+	assert(loads == 0);
+	n64_sound_poll();
+	assert(loads == VOICE_COUNT);
+	for (int i = 0; i < PELLETS; i++)
+	{
+		if (!n64_voice_playing(voices[i]))
+			continue;
+		heard("a pellet", voices[i], KEPT_COUNT_TIGHT + i, 0);
+		playing++;
+	}
+	assert(playing == VOICE_COUNT && loads == VOICE_COUNT);
+	/* (one that is stopped before the feed is never read) */
+	n64_voice_stop_all();
+	loads = 0;
+	voices[0] = play(KEPT_COUNT_TIGHT, 0);
+	n64_voice_stop(voices[0]);
+	assert(!n64_voice_playing(voices[0]));
+	n64_sound_poll();
+	assert(loads == 0 && !n64_voice_playing(voices[0]));
+	n64_sound_unload_map();
+	assert(wavs == 0);
+	heap = 1 << 21;
+}
+
+/* A voice that waits has its volume and its pitch from the start, also those set while it waits, and its channel's
+volume goes there from what it was before, as it did when it began at once */
+static void waits(void)
+{
+	long voice;
+	int channel;
+
+	n64_sound_load_map("test");
+	voice = n64_voice_play(FILES - 1, .25f, 0.f, 1.f, 100, 0);
+	channel = FIRST_VOICE + (int)(voice & 0xFF);
+	n64_voice_set(voice, .75f, 0.f, 1.5f);
+	n64_sound_poll();
+	assert(channels[channel].left == .75f && channels[channel].right == .75f && rates[channel] == 22050 * 1.5f);
+	n64_voice_stop(voice);
+	voice = n64_voice_play(FILES - 2, .5f, 0.f, 1.f, 100, 0);
+	assert(FIRST_VOICE + (int)(voice & 0xFF) == channel);
+	n64_sound_poll();
+	assert(channels[channel].left == .5f && ramp_from[channel] == .75f && rates[channel] == 22050);
+	n64_sound_unload_map();
+}
+
+#ifdef HALO_N64_MAP_PACKS
+/* The same sounds on the map of one pack, of another pack, of the first again and of the cartridge: each from the
+bank that is there now */
+static void packs(void)
+{
+	static const int order[] = {1, 2, 1, 0, 2};
+
+	for (int i = 0; i < 5; i++)
+	{
+		pack = order[i];
+		n64_sound_load_map("test");
+		for (int file = 0; file < FILES; file++)
+		{
+			long voice = play(file, 0);
+
+			heard("a sound of a map after another map's", voice, file, 0);
+			n64_voice_stop(voice);
+		}
+		n64_sound_unload_map();
+		assert(wavs == 0);
+	}
+	pack = 0;
+}
+#endif
 
 int main(void)
 {
@@ -203,10 +330,23 @@ int main(void)
 
 	exchange("a sound after an exchange", 3, 0);
 	exchange("a sound that plays once, after a loop", 3, 1);
+	kept(KEPT_COUNT);
+	/* (a map that leaves little memory) */
+	heap = KEPT_TIGHT_HEAP - 1;
+	kept(KEPT_COUNT_TIGHT);
+	heap = 1 << 21;
+	pellets();
+	waits();
+#ifdef HALO_N64_MAP_PACKS
+	packs();
+#endif
 
 	/* and any order of sounds, loops and stops: each voice's sound as long as it plays */
 	for (int round = 0; round < 200; round++)
 	{
+		int open_files = round & 1 ? KEPT_COUNT_TIGHT : KEPT_COUNT;
+
+		heap = round & 1 ? KEPT_TIGHT_HEAP - 1 : KEPT_TIGHT_HEAP;
 		n64_sound_load_map("test");
 		memset(voices, -1, sizeof(voices));
 		for (int n = 0; n < 1500; n++)
@@ -231,6 +371,8 @@ int main(void)
 			for (i = 0; i < 24; i++)
 				if (voices[i] >= 0 && n64_voice_playing(voices[i]))
 					heard("any order", voices[i], files[i], loops[i]);
+			/* (a file is closed for each one opened: never more than at the load) */
+			assert(wavs == open_files);
 		}
 		n64_sound_unload_map();
 		assert(wavs == 0);
@@ -244,17 +386,48 @@ int main(void)
 '''
 
 
+# a fault put into n64_sound.c on purpose, each of which the test must find
+FAULTS = (
+    ('the file next to the right one', '\tsound.voices[slot].file = file;\n\tsound.voices[slot].loop = loop;\n}\n',
+     '\tsound.voices[slot].file = file ^ 1;\n\tsound.voices[slot].loop = loop;\n}\n'),
+    ('a kept file whatever its loop', 'sound.kept[place].file == file && sound.kept[place].loop == loop)', 'sound.kept[place].file == file)'),
+    ('the file given back last makes room', 'sound.kept[i].given < sound.kept[place].given', 'sound.kept[i].given > sound.kept[place].given'),
+    ('the closed file is kept', '\t\t\twav64_close(sound.kept[place].wav);\n', '\t\t\t;\n'),
+    ('files stay open from map to map', '\t\tif (sound.kept[i].wav)\n\t\t\twav64_close(sound.kept[i].wav);\n', ''),
+    ('a waiting voice is read at once', '\tif (voice_loaded(slot, file, loop) >= 0)\n', '\tif (1)\n'),
+    ('a voice that was stopped is read all the same', '\t\tif (mixer_ch_playing_waveform(channel) != &waiting)\n\t\t\tcontinue;', '\t\t;'),
+    ('nobody begins the waiting voices', '\tvoices_begin();\n\t/* a track done', '\t/* a track done'),
+    ('the volume from before is lost', 'mixer_ch_set_vol_ramp(channel, sound.voices[i].from_left,', 'mixer_ch_set_vol_ramp(channel, 0.f,'),
+)
+PACK_FAULTS = (
+    ("a pack's sound from the cartridge's bank", 'return place >> 31 ? sound.pack_bank : sound.bank;', 'return sound.bank;'),
+)
+
+
 @unittest.skipUnless(CC, 'no C compiler on this machine')
 class SoundVoiceTests(unittest.TestCase):
-    def test_the_sound_asked_for_is_the_one_that_plays(self):
-        sound = re.sub(r'^#include .*$', '', SOURCE.read_text(), flags=re.M)
+    def play(self, sound, *options):
+        """the test's program with this n64_sound.c: what it said and its exit code"""
         with tempfile.TemporaryDirectory() as folder:
             program = Path(folder) / 'voices'
-            made = subprocess.run([CC, '-std=gnu11', '-O1', '-w', '-x', 'c', '-', '-o', str(program), '-lm'],
-                                  input='\n'.join((STAND_IN, sound, MAIN)), text=True, capture_output=True)
+            made = subprocess.run([CC, '-std=gnu11', '-O1', '-w', *options, '-x', 'c', '-', '-o', str(program), '-lm'],
+                                  input='\n'.join((STAND_IN, re.sub(r'^#include .*$', '', sound, flags=re.M), MAIN)),
+                                  text=True, capture_output=True)
             self.assertEqual(made.returncode, 0, made.stderr)
-            ran = subprocess.run([str(program)], text=True, capture_output=True)
+            return subprocess.run([str(program)], text=True, capture_output=True)
+
+    def test_the_sound_asked_for_is_the_one_that_plays(self):
+        for options in ((), ('-DHALO_N64_MAP_PACKS',)):
+            ran = self.play(SOURCE.read_text(), *options)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_faults_are_found(self):
+        source = SOURCE.read_text()
+        for faults, options in ((FAULTS, ()), (PACK_FAULTS, ('-DHALO_N64_MAP_PACKS',))):
+            for name, right, wrong in faults:
+                with self.subTest(name):
+                    self.assertEqual(source.count(right), 1)
+                    self.assertNotEqual(self.play(source.replace(right, wrong), *options).returncode, 0)
 
 
 if __name__ == '__main__':

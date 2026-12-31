@@ -616,6 +616,10 @@ running notebook. Paths are relative to `source/`.
   2.06 to 2.25 in the emulator (ares), for 2 KB of heap while the file is
   open.
 - A stereo wav64 takes two mixer channels (the music: 0 and 1).
+- Opening a wav64 reads its header and tables from the cartridge and makes
+  its decoder's state. The files of the last sounds stay open (n64_sound.c,
+  `KEPT_COUNT`, fewer where little heap is free), and a voice reads its first
+  samples when the mixer is fed, not in the tick that starts it.
 - `mixer_ch_alloc` plans a voice: a free one, else the lowest priority,
   quietest, oldest; `mixer_ch_play` resets the priority, so set it after.
 - Halo's code that reads sound definitions directly: the announcer's queue
