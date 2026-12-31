@@ -1146,6 +1146,15 @@ boolean scenario_load(
 	char *newline;
 	boolean result = FALSE;
 
+#ifdef HALO_N64
+	/* (not at the first map: its load gives the heap what the game state's buffer
+	does not use, once (n64_game_state_trim, 53 KB), so all later maps find more
+	than it did, and the message came at each of them. From the second map on
+	the free memory here is the same to the byte, and a difference is a loss) */
+	extern long n64_map_generation;
+
+	if (n64_map_generation)
+#endif
 	check_memory_status(scenario_memory_status_attributed, "scenario_load");
 	global_scenario_index = scenario_tags_load(name);
 	if (global_scenario_index != NONE)
