@@ -635,38 +635,26 @@ static unsigned long tile_bytes(unsigned code)
 #define MODEL_SCALE 1024.0f
 /* The frame matrices: each object's node matrices for the RSP, made once a
 frame (an object seen in several views shares them), three frames' worth
-as the RSP may still read the two before. A frame holds MATRICES_PER_FRAME,
-with a margin over the most measured (PROJECTILES FULL, weapons firing:
-557 with 4 players and 489 with 2, Hang 'Em High with 7 bots; with 1
-player 400, Hang 'Em High with 8 bots, and 387 in Firefight). A game on a
-short heap -- less than SHORT_HEAP free before its level loads, counted as
-with 640 a frame: the PC Expansion's starved maps, where the most measured
-was 195 -- asks for MATRICES_SHORT_HEAP, whatever its players
-(n64_render_set_players). The line is lower than the lighter level's 1 MB
-(n64_render_game.c) by more than the room's 24 KB, so the smaller room
-cannot move a level across it. Past the room a frame has, an object is
+as the RSP may still read the two before. A frame holds MATRICES_PER_FRAME.
+Past the room a frame has, an object is
 left out of that view (render_object, standin_queue, checked right before
-the matrices are taken): nothing is written past it. An object past the
+the matrices are taken): nothing is written past it, and the scenery and the
+items are left out first (matrices_fit). An object past the
 game's range, before the far hills, has its matrices in a room of the
 hills' (HORIZON_MATRICES) and none of these: it can be left out itself, but
 nothing nearer for it. */
 #define MATRICES_PER_FRAME 640
-#define MATRICES_SHORT_HEAP 512
-#define SHORT_HEAP (768 * 1024)
+/* what the frame's scenery and items leave for two more bodies than the last
+frame had */
+#define BODY_MATRICES_SPARE 40
 /* The same with more than 12 players and more than one view (4 players and 12
-bots wanted 1,046 on Rat Race, 806 on Prisoner; one view with 15 bots 604):
+bots wanted 1,046 on Rat Race, 806 on Prisoner; one view with 15 bots 604), or
+once a frame filled most of the usual ones (4 players and 8 bots on Rat Race):
 blocks of this size for the map (n64_render_many_players), where the heap has
 MATRICES_MANY_SPARE beside them with the level loaded: most models are still
 to come. The usual blocks, up to 120 KB, lie idle meanwhile */
 #define MATRICES_MANY 1152
 #define MATRICES_MANY_SPARE (1024 * 1024)
-/* room in this frame's node matrices for count more, within a share of
-them (1: all): render_object, the stand-ins and the flare's shell all
-ask here and then take them (matrices_take); the room is
-renderer.matrix_room (MATRICES_PER_FRAME, MATRICES_SHORT_HEAP on a short heap
-or MATRICES_MANY), or the hills' for an object past the game's range */
-#define MATRICES_FIT(count, share) (object_past_range ? horizon_matrices_fit(count, share) : \
-	renderer.matrix_count + (count) <= renderer.matrix_room / (share))
 #define FRAMES_IN_FLIGHT 3
 
 struct models_header
@@ -920,12 +908,14 @@ static struct
 	color_t clear_color;
 	T3DMat4FP *matrices[FRAMES_IN_FLIGHT];
 	int matrix_count, matrix_room;
-	/* (in a game of more than 12 players the usual blocks and their room,
+	/* of them, those of the bodies, the vehicles, what a unit carries and the
+	views' own weapons and arms, those that found no room too: this frame's
+	and the last frame's */
+	int body_matrices, body_matrices_last;
+	/* (in a game of more than 12 players the usual blocks,
 	n64_render_many_players; whether that game asked) */
 	T3DMat4FP *matrices_usual[FRAMES_IN_FLIGHT];
-	int matrix_room_usual, matrices_many_asked;
-	/* between n64_render_frame_begin and n64_render_frame_end */
-	int frame_open;
+	int matrices_many_asked;
 	/* the game's local players (n64_render_set_players) */
 	int players;
 	T3DViewport *viewport;
@@ -5506,7 +5496,8 @@ static __attribute__((cold)) void load_models(const char *map_name)
 static void forget_converted_matrices(void);
 static void forget_queued_draws(void);
 
-/* a game of more than 12 players, before a frame's first object: with more
+/* a game of more than 12 players, or one whose last frame filled most of its
+room, before a frame's first object: with more
 than one view bigger blocks of frame matrices, asked for once a level. The
 usual ones stay where they are: the RSP may still read them, and the next map
 has them again */
@@ -5534,7 +5525,6 @@ __attribute__((cold)) void n64_render_many_players(void)
 	}
 	memcpy(renderer.matrices_usual, renderer.matrices, sizeof(renderer.matrices));
 	memcpy(renderer.matrices, many, sizeof(renderer.matrices));
-	renderer.matrix_room_usual = renderer.matrix_room;
 	renderer.matrix_room = MATRICES_MANY;
 	debugf("n64: frame matrices: room for %d a frame, %lu KB free\n", MATRICES_MANY, n64_heap_free() / 1024);
 }
@@ -5550,7 +5540,7 @@ static void matrices_many_free(void)
 	for (int i = 0; i < FRAMES_IN_FLIGHT; i++)
 		free_uncached(renderer.matrices[i]);
 	memcpy(renderer.matrices, renderer.matrices_usual, sizeof(renderer.matrices));
-	renderer.matrix_room = renderer.matrix_room_usual;
+	renderer.matrix_room = MATRICES_PER_FRAME;
 	renderer.matrix_count = 0;
 	forget_converted_matrices();
 }
@@ -6334,49 +6324,7 @@ static void build_level_groups(void)
 void n64_render_set_players(int count)
 {
 	matrices_many_free();
-	/* (the free heap counted as with 640 a frame, whatever room the frames
-	have now: so the matrices' own size cannot change the request; other
-	changes in the free heap still can) */
-	long free_heap = (long)n64_heap_free() -
-		(long)(MATRICES_PER_FRAME - renderer.matrix_room) * (long)sizeof(T3DMat4FP) * FRAMES_IN_FLIGHT;
-	int room = free_heap < SHORT_HEAP ? MATRICES_SHORT_HEAP : MATRICES_PER_FRAME;
-
 	renderer.players = count;
-	/* (the matrices are only resized between frames: the map setup's
-	callers, game_initialize_for_new_map, run there) */
-	assertf(!renderer.frame_open, "n64_render_set_players inside a frame");
-	if (room == renderer.matrix_room)
-		return;
-	/* The frame matrices resized for this game's room before its level
-	loads, each where it is: made again elsewhere, a block could lie in the
-	maps' home's tail, which a later map's image grows back into, and stop
-	that ("no memory to resize map arena: 3072 -> 4471 KB" in ares: PC
-	Expansion, 2 players, Death Island, then Gephyrophobia, Ice Fields and
-	Infinity). Smaller always; larger only where the heap right after each
-	block is free, else the room stays as it is (objects past it left out,
-	as above) */
-	/* (the CPU's draw queues hold matrix pointers: empty between frames,
-	where the map setup calls this, and emptied here all the same; the RSP
-	waited for, which may still read the frames before -- in the bytes a
-	smaller room gives back -- and whose deferred frees then run, before the
-	heap after the blocks is checked) */
-	forget_queued_draws();
-	rspq_wait();
-	for (int i = 0; room > renderer.matrix_room && i < FRAMES_IN_FLIGHT; i++)
-		if (!n64_uncached_block_grows(renderer.matrices[i], sizeof(T3DMat4FP) * room))
-		{
-			debugf("n64: frame matrices: room for %d a frame, not %d (the heap after them in use)\n",
-				renderer.matrix_room, room);
-			return;
-		}
-	debugf("n64: frame matrices: room for %d a frame (was %d), %ld KB free counted as with 640\n", room,
-		renderer.matrix_room, free_heap / 1024);
-	for (int i = 0; i < FRAMES_IN_FLIGHT; i++)
-		n64_uncached_block_resize(renderer.matrices[i], sizeof(T3DMat4FP) * renderer.matrix_room,
-			sizeof(T3DMat4FP) * room);
-	renderer.matrix_room = room;
-	renderer.matrix_count = 0;
-	forget_converted_matrices();
 }
 
 __attribute__((cold)) int n64_render_load_level(const char *map_name, int low)
@@ -6764,7 +6712,6 @@ void n64_render_frame_begin(void)
 {
 	unsigned long before_display = TICKS_READ();
 
-	renderer.frame_open = 1;
 	renderer.chunky = renderer.want_chunky;
 	renderer.unstretched = 0;
 	/* the uncached blocks' reserve, if a block took it: room made for it
@@ -6887,7 +6834,15 @@ void n64_render_frame_begin(void)
 	tiles.big_drawn_last = tiles.big_drawn;
 	tiles.waiting_last = tiles.waiting;
 	tiles.big_drawn = tiles.waiting = 0;
+	/* (a frame that filled most of its room: bigger blocks for the next, where
+	the heap has them) */
+	int crowded = renderer.matrix_count > MATRICES_PER_FRAME * 3 / 4 && display_mode != DISPLAY_MENU;
+
 	renderer.matrix_count = 0;
+	renderer.body_matrices_last = renderer.body_matrices;
+	renderer.body_matrices = 0;
+	if (crowded)
+		n64_render_many_players();
 	palette_count = 0;
 #ifdef HALO_N64_CUSTOM_MAPS
 	/* the view models first, before the world's take the heap -- after the
@@ -9688,8 +9643,8 @@ static struct converted_matrices
 	T3DMat4FP *matrices;
 } converted[CONVERTED_SLOTS];
 
-/* the frame matrices resized (n64_render_set_players): no entry left
-pointing into the room they had */
+/* the frame matrices in other blocks (matrices_many_free): no entry left
+pointing into those before */
 static void forget_converted_matrices(void)
 {
 	memset(converted, 0, sizeof(converted));
@@ -9766,8 +9721,25 @@ unsigned long n64_render_first_person_matrices;
 /* it stands past the game's range (n64_render_object_far) */
 static int object_past_range;
 
-/* count of this frame's node matrices, where they fit (MATRICES_FIT) */
-static T3DMat4FP *matrices_take(int count)
+/* Room in this frame's node matrices for count more, within a share of them
+(1: all): render_object, the stand-ins and the flare's shell all ask here and
+then take them (matrices_take). The room is renderer.matrix_room, or the hills'
+for an object past the game's range. The views are drawn one after the other:
+without a limit the scenery of the first took the room of the last one's own
+weapon and arms, or of a player there. So everything but these and the vehicles
+(body) leaves the room that those still to come took in the last frame */
+static int matrices_fit(int count, int share, int body)
+{
+	int kept = body ? 0 : renderer.body_matrices_last + BODY_MATRICES_SPARE - renderer.body_matrices;
+
+	if (object_past_range)
+		return horizon_matrices_fit(count, share);
+	count += renderer.matrix_count;
+	return count <= renderer.matrix_room / share && count + kept <= renderer.matrix_room;
+}
+
+/* count of this frame's node matrices, where they fit (matrices_fit) */
+static T3DMat4FP *matrices_take(int count, int body)
 {
 	T3DMat4FP *taken;
 
@@ -9775,7 +9747,21 @@ static T3DMat4FP *matrices_take(int count)
 		return horizon_matrices_take(count);
 	taken = renderer.matrices[renderer.frame_index % FRAMES_IN_FLIGHT] + renderer.matrix_count;
 	renderer.matrix_count += count;
+	renderer.body_matrices += body ? count : 0;
 	return taken;
+}
+
+/* an object's node matrices, if an earlier view of this frame made them */
+static T3DMat4FP *matrices_made(unsigned long key)
+{
+	for (int probe = 0; key && probe < 8; probe++)
+	{
+		struct converted_matrices *entry = &converted[(key * 2654435761u + probe) % CONVERTED_SLOTS];
+
+		if (entry->frame == renderer.frame_index && entry->key == key)
+			return entry->matrices;
+	}
+	return NULL;
 }
 
 int n64_render_object_far(void)
@@ -10393,8 +10379,8 @@ static struct
 } standin_pending[STANDIN_QUEUE];
 static int standin_pending_count;
 
-/* the CPU's draw queues emptied without drawing them (n64_render_set_players,
-before the frame matrices they point into are resized) */
+/* the CPU's draw queues emptied without drawing them (matrices_many_free,
+before the frame matrices they point into are freed) */
 static void forget_queued_draws(void)
 {
 	queued_count = 0;
@@ -10808,7 +10794,7 @@ static int standin_queue(const struct n64_object *object)
 	int nodes = 0;
 	uint32_t chosen = standin_parts(object, type, &nodes);
 
-	if (!chosen || !MATRICES_FIT(nodes, 1))
+	if (!chosen || !matrices_fit(nodes, 1, 0))
 		return 0;
 	/* (a full queue drawn first, with the models queued before it: in a
 	flush, the models are drawn already) */
@@ -10820,10 +10806,10 @@ static int standin_queue(const struct n64_object *object)
 			flush_draws();
 		/* (the flush may have queued the pending stand-ins, whose matrices
 		count: the room checked again) */
-		if (!MATRICES_FIT(nodes, 1))
+		if (!matrices_fit(nodes, 1, 0))
 			return 0;
 	}
-	T3DMat4FP *matrices = matrices_take(nodes);
+	T3DMat4FP *matrices = matrices_take(nodes, 0);
 
 	for (int n = 0; n < nodes; n++)
 	{
@@ -11246,13 +11232,13 @@ static void flare_prepare(const struct n64_object *object, struct model_record *
 	else the plain veins) */
 	int moved = matrices_moved(matrices);
 
-	if (distance > 0.001f && MATRICES_FIT(model->node_count + moved, FLARE_SHELL_SHARE))
+	if (distance > 0.001f && matrices_fit(model->node_count + moved, FLARE_SHELL_SHARE, 0))
 	{
 		float value = (float)object->flare * (1.f / 255.f), pull = 0.04f / distance;
 		float shell[4] = {1.f + 0.2f * value * value, (renderer.eye[0] - object->center[0]) * pull,
 			(renderer.eye[1] - object->center[1]) * pull, (renderer.eye[2] - object->center[2]) * pull};
 
-		flare->matrices = matrices_take(model->node_count + moved);
+		flare->matrices = matrices_take(model->node_count + moved, 0);
 		/* (a body without room for its motion is drawn as posed: so is this) */
 		object_motion_found();
 		if (!moved && motion_is_level(object_motion))
@@ -11408,6 +11394,25 @@ static int object_nearer_layer(const struct n64_object *object)
 	return object_sphere_layer(object);
 }
 
+/* an object in the view that is not drawn: the frame has no room for its node
+matrices. A body's count in the room that the next frame keeps, and the log
+says so, once in sixty frames */
+static __attribute__((cold, noinline)) void matrices_missing(const struct n64_object *object, int count, int body)
+{
+	static unsigned long said;
+
+	/* (a shot: its dot, n64_projectile_dot_next) */
+	lowest_refused = object->lowest;
+	if (!body || object_past_range)
+		return;
+	renderer.body_matrices += count;
+	if (said && renderer.frame_index - said < 60)
+		return;
+	said = renderer.frame_index;
+	debugf("n64: frame matrices full: model %d not drawn in view %d (%d of its %d wanted, %d in use)\n",
+		object->model_tag_index, renderer.view_count, count, renderer.matrix_room, renderer.matrix_count);
+}
+
 static void render_object(const struct n64_object *object)
 {
 	struct model_record *model;
@@ -11483,8 +11488,16 @@ static void render_object(const struct n64_object *object)
 		n64_object_pose_wanted((long)object->key);
 	node_count = object->node_count < model->node_count ? object->node_count : model->node_count;
 	standin_queueing = NULL;
-	if (node_count <= 0 || !MATRICES_FIT(model->node_count, 1))
+	if (node_count <= 0)
 		return;
+	/* (one that an earlier view of this frame drew has its matrices) */
+	int body = object->tier <= N64_TIER_ACTOR || renderer.first_person;
+
+	if (!matrices_fit(model->node_count, 1, body) && (long_drawing || !matrices_made(object->key)))
+	{
+		matrices_missing(object, model->node_count, body);
+		return;
+	}
 	/* (for the game it is in view all the same, and its model is kept, as
 	before) */
 	hidden = object_hidden(object, model - models.models, model);
@@ -11571,11 +11584,18 @@ static void render_object(const struct n64_object *object)
 		}
 		return;
 	}
+	if (object_past_range)
+		object = horizon_widened(object, flare_distance_squared, &wide, wide_nodes);
+	/* an object seen in an earlier view of this frame has its matrices */
+	matrices = long_drawing ? NULL : matrices_made(object->key);
 	/* (load_model's push-out may have flushed the queued draws, and the
 	flush queued the pending stand-ins, whose matrices count: the room
 	checked again, as above, before this object's draws are kept pending) */
-	if (!MATRICES_FIT(model->node_count, 1))
+	if (!matrices && !matrices_fit(model->node_count, 1, body))
+	{
+		matrices_missing(object, model->node_count, body);
 		return;
+	}
 #ifdef HALO_N64_PC_EXPANSION
 	/* (an obstacle whose model the tiers' push-out may yet drop in this
 	frame, load_model; not one past the game's range, which could fill the
@@ -11586,34 +11606,17 @@ static void render_object(const struct n64_object *object)
 		standin_queueing = object;
 	}
 #endif
-	if (object_past_range)
-		object = horizon_widened(object, flare_distance_squared, &wide, wide_nodes);
-	/* an object seen in an earlier view of this frame has its matrices */
-	matrices = NULL;
-	if (object->key && !long_drawing)
-	{
-		for (int probe = 0; probe < 8; probe++)
-		{
-			struct converted_matrices *entry = &converted[(object->key * 2654435761u + probe) % CONVERTED_SLOTS];
-
-			if (entry->frame == renderer.frame_index && entry->key == object->key)
-			{
-				matrices = entry->matrices;
-				break;
-			}
-		}
-	}
 	if (matrices)
 		goto converted_already;
 	object_motion_found();
 	/* (without room for one matrix more it is drawn where it was posed) */
 	int moved = motion_is_level(object_motion) && !renderer.first_person;
-	if (moved && !MATRICES_FIT(model->node_count + 1, 1))
+	if (moved && !matrices_fit(model->node_count + 1, 1, body))
 	{
 		object_motion = NULL;
 		moved = 0;
 	}
-	matrices = matrices_take(model->node_count + moved);
+	matrices = matrices_take(model->node_count + moved, body);
 	if (moved)
 	{
 		convert_motion_matrix(object_motion, matrices);
@@ -11886,7 +11889,6 @@ void n64_profile_poll(void);
 
 void n64_render_frame_end(void)
 {
-	renderer.frame_open = 0;
 	/* (views given for a frame that had already begun: not the next one's) */
 	renderer.view_bounds_count = 0;
 	/* (a frame's own: the menu's and the loading screen's frames are never

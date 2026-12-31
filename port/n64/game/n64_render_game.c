@@ -389,8 +389,10 @@ static short n64_view_cluster_count;
 
 /* every visible object but the viewer's own body (the view is first person) */
 /* the frame's drawable objects, gathered once for all its views (each view
-walked every object and looked up its definition, model and owner again) */
-#define MAXIMUM_FRAME_OBJECTS 256
+walked every object and looked up its definition, model and owner again).
+The most that a match has had: 279 (Ice Fields, 4 players, 8 bots), of the 512
+that a map can have */
+#define MAXIMUM_FRAME_OBJECTS 320
 
 /* the shield's flare (SHIELD FLARE): a biped whose object modifier shader
 is a plasma one glows through it, as Halo draws its shield after a hit --
@@ -744,6 +746,38 @@ static __attribute__((noinline)) signed char object_glow(
 	return 0;
 }
 
+/* a full list: the scenery or device last in it goes for anything else (a map's
+scenery takes the object table's first places, so what was left out was a body,
+a dropped weapon or a shot). FALSE where the object is one itself, or none is
+in it */
+static __attribute__((cold, noinline)) boolean frame_objects_make_place(
+	struct object_datum const *object)
+{
+	static long said = NONE;
+	int i = MAXIMUM_FRAME_OBJECTS, last = MAXIMUM_FRAME_OBJECTS - 1;
+
+	/* (said once in sixty frames) */
+	if (said == NONE || render.frame_index - said >= 60)
+	{
+		said = render.frame_index;
+		n64_log("n64: frame objects full: scenery is not drawn");
+	}
+	if (TEST_FLAG(_object_mask_scenery | _object_mask_device, object->object.type))
+		return FALSE;
+	do
+	{
+		if (--i < 0)
+			return FALSE;
+	} while (!TEST_FLAG(_object_mask_scenery | _object_mask_device, object_get(frame_objects[i].object_index)->object.type));
+	/* (the last one into its place, with its star) */
+	frame_objects[i] = frame_objects[last];
+	if (frame_object_stars[last >> 5] & (1UL << (last & 31)))
+		frame_object_stars[i >> 5] |= 1UL << (i & 31);
+	frame_object_stars[last >> 5] &= ~(1UL << (last & 31));
+	frame_object_count--;
+	return TRUE;
+}
+
 static void gather_frame_objects(
 	void)
 {
@@ -759,17 +793,15 @@ static void gather_frame_objects(
 	/* (OFF: one test, no flare looked up) */
 	int shield_flare = n64_render_shield_flare() != N64_SHIELD_FLARE_OFF;
 	object_iterator_new(&iterator, _object_mask_all, FLAG(_object_header_visible_bit));
-	while ((object = object_iterator_next(&iterator)) != NULL && frame_object_count < MAXIMUM_FRAME_OBJECTS)
+	while ((object = object_iterator_next(&iterator)) != NULL)
 	{
-		struct frame_object *entry = &frame_objects[frame_object_count];
+		struct frame_object *entry;
 		struct object_definition *definition;
-		struct n64_object *n64 = &entry->n64;
+		struct n64_object *n64;
 		struct unit_datum *tint_unit;
 
 		if (TEST_FLAG(object->object.flags, _object_invisible_bit))
 			continue;
-		/* (drawn where the game keeps it unless n64_vehicle_smooth_object says) */
-		entry->motion = 0;
 		definition = object_definition_get(object->definition_index);
 		if (definition->object.model.index == NONE)
 			continue;
@@ -780,6 +812,12 @@ static void gather_frame_objects(
 		if (object->object.type == _object_type_projectile && n64_projectiles_entry &&
 			n64_projectiles_entry->hides_model(iterator.index, object->definition_index))
 			continue;
+		if (frame_object_count == MAXIMUM_FRAME_OBJECTS && !frame_objects_make_place(object))
+			continue;
+		entry = &frame_objects[frame_object_count];
+		n64 = &entry->n64;
+		/* (drawn where the game keeps it unless n64_vehicle_smooth_object says) */
+		entry->motion = 0;
 		entry->object_index = iterator.index;
 		/* (an object without a parent is its own: object_get_ultimate_parent
 		would look it up to find that out) */

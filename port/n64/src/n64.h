@@ -63,10 +63,6 @@ unsigned n64_rdram_banks(const void *start, unsigned long size);
 extern unsigned n64_surface_banks;
 int n64_display_home_has(const void *block);
 void *n64_uncached_block(int align, unsigned long size, int reserve);
-/* such a block from the heap (malloc_uncached's too) resized where it is:
-whether it can grow to size bytes there, and the resize (n64_main.c) */
-int n64_uncached_block_grows(void *block, unsigned long size);
-void n64_uncached_block_resize(void *block, unsigned long size, unsigned long new_size);
 int n64_heap_has(unsigned long size);
 /* n64_heap_has and n64_heap_free without the bytes the map gave the heap
 (n64_map_given) */
