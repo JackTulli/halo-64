@@ -88,7 +88,7 @@ struct collision_bsp_test_sphere_result
 #ifdef HALO_N64
 /* The spheres around a vehicle's mass points, tested against the level's BSP in
 one walk (collision_bsp.c, n64_sphere_batch_begin). The vehicle's physics step
-keeps it on its stack. */
+keeps it until its last tick (physics_update). */
 enum
 {
 	MAXIMUM_N64_BATCH_SPHERES = 32, /* a bit each */

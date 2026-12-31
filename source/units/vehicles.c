@@ -1033,20 +1033,6 @@ static void update_alien_fighter_physics_new(
 		scale_vector3d(&angular_acceleration,
 			(physics->zz_moment+physics->yy_moment+physics->xx_moment)*(1.0f/3), &magic_torque);
 		scale_vector3d(&magic_torque, vehicle->unit.seat_power[0], &magic_torque);
-#ifdef HALO_N64
-		{
-			/* (the N64 moves a vehicle every other tick, n64_vehicle_physics_turn,
-			and physics_update gives each torque the step's ticks of effect. This
-			one is a correction toward the desired spin, worked out for one tick
-			(the retail executable's logic, as here): given twice, it went past
-			that spin by more than it was off, the error grew every step, and
-			the Banshee flipped and threw its pilot. Given once a step, as Halo
-			gives it once a tick) */
-			extern real n64_vehicle_physics_step(void);
-
-			scale_vector3d(&magic_torque, 1.0f/n64_vehicle_physics_step(), &magic_torque);
-		}
-#endif
 
 		spin = magnitude3d(&vehicle->object.angular_velocity)/definition->unknown314;
 
@@ -1262,6 +1248,13 @@ static void create_ghost_effect(
 	struct vehicle_definition *definition = vehicle_specific_definition_get(
 		vehicle->definition_index);
 
+#ifdef HALO_N64
+	/* (once a physics step: its nodes move with the last tick) */
+	extern boolean n64_vehicle_physics_last_tick(void);
+
+	if (!n64_vehicle_physics_last_tick())
+		return;
+#endif
 	if (definition->effect.index!=NONE && vehicle->unit.seat_power[0]>0.0f)
 	{
 		struct object_marker markers[16];
@@ -1334,6 +1327,13 @@ static void create_pelican_effect(
 	struct vehicle_definition *definition = vehicle_specific_definition_get(
 		vehicle->definition_index);
 
+#ifdef HALO_N64
+	/* (once a physics step: its nodes move with the last tick) */
+	extern boolean n64_vehicle_physics_last_tick(void);
+
+	if (!n64_vehicle_physics_last_tick())
+		return;
+#endif
 	if (definition->effect.index!=NONE)
 	{
 		struct object_marker markers[16];
@@ -2106,14 +2106,7 @@ static void update_human_jeep_physics(
 	struct physics_definition *physics = physics_definition_get(
 		definition->unit.object.physics.index);
 
-#ifdef HALO_N64
-	/* Physics steps cover two ticks (four at half rate); wheel phase
-	must cover the same signed motor travel as that step. */
-	extern real n64_vehicle_physics_step(void);
-	vehicle->vehicle.wheel = vehicle->vehicle.speed*n64_vehicle_physics_step()+vehicle->vehicle.wheel;
-#else
 	vehicle->vehicle.wheel = vehicle->vehicle.speed+vehicle->vehicle.wheel;
-#endif
 	vehicle->vehicle.wheel = (real)fmod(vehicle->vehicle.wheel, definition->wheel_circumference);
 	if (vehicle->vehicle.wheel<0.0f)
 		vehicle->vehicle.wheel += definition->wheel_circumference;
@@ -2645,10 +2638,13 @@ boolean vehicle_update(
 
 #ifdef HALO_N64
 	/* (its physics on its turn only: every other tick, every fourth with
-	ANIMATIONS HALF RATE -- physics/physics.c; the mass points below are
-	filled by the step, so the slipping, suspension, crashing and airborne
-	updates that read them wait for it too) */
+	ANIMATIONS HALF RATE -- physics/physics.c; the step works out the ticks
+	since its last one after the other; the mass points below are filled by
+	the step, so the slipping, suspension, crashing and airborne updates that
+	read them wait for it too) */
 	extern boolean n64_vehicle_physics_turn(long object_index);
+	extern boolean n64_vehicle_physics_next_tick(void);
+	extern boolean n64_vehicle_physics_last_tick(void);
 
 	if (definition->unit.object.physics.index!=NONE &&
 		!TEST_FLAG(vehicle->object.flags, _object_at_rest_bit) &&
@@ -2660,6 +2656,10 @@ boolean vehicle_update(
 	{
 		real_vector3d previous_velocity = vehicle->object.translational_velocity;
 
+#ifdef HALO_N64
+		do
+		{
+#endif
 		switch (definition->vehicle_type)
 		{
 		case _vehicle_type_human_tank:
@@ -2685,6 +2685,10 @@ boolean vehicle_update(
 			break;
 		}
 
+#ifdef HALO_N64
+		if (n64_vehicle_physics_last_tick())
+		{
+#endif
 		create_slipping_effects(vehicle_index, powered_mass_points, mass_points);
 		if (!update_suspension(vehicle_index))
 			create_crashing_effects(vehicle_index, &previous_velocity, mass_points);
@@ -2692,6 +2696,9 @@ boolean vehicle_update(
 
 		if (TEST_FLAG(vehicle->object.flags, _object_at_rest_bit))
 			vehicle->vehicle.stop_time = 15;
+#ifdef HALO_N64
+		}
+#endif
 
 		if (!TEST_FLAG(vehicle->object.flags, _object_no_collisions_bit) &&
 			TEST_FLAG(FLAG(_vehicle_type_human_plane) | FLAG(_vehicle_type_alien_fighter),
@@ -2716,8 +2723,17 @@ boolean vehicle_update(
 					vehicle->unit.seat_power[0];
 			}
 		}
+#ifdef HALO_N64
+		} while (n64_vehicle_physics_next_tick());
+#endif
 	}
+#ifdef HALO_N64
+	/* (not one that is awake and only waits for its turn) */
+	else if (vehicle->vehicle.stop_time>0 && (TEST_FLAG(vehicle->object.flags, _object_at_rest_bit) ||
+		definition->unit.object.physics.index==NONE))
+#else
 	else if (vehicle->vehicle.stop_time>0)
+#endif
 	{
 		slowly_stop_vehicle(vehicle_index);
 		update_suspension(vehicle_index);
