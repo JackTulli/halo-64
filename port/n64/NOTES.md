@@ -505,6 +505,17 @@ running notebook. Paths are relative to `source/`.
 - The teleporters' portals are a scenery model (teleporter_shield) with a
   transparent shader whose first map is a white energy mask: a glow whose
   map is grey takes the shader's emitted light colour, solid (green).
+- Halo's sheet for them is 0.91 x 1.2 units. On Sidewinder, Gephyrophobia and
+  Carousel the frame's opening is smaller, and the sheet's edges stand in the
+  stone (on Sidewinder the top edge even comes out of the lintel, in Halo too).
+  From some way off the depth's steps let them through as green lines. The
+  converter cuts the sheet 0.03 inside the stone, by the map's own collision
+  (tools/n64/teleporter_fields.py); the texture stays where it was. The other
+  maps' sheets, and the fields that are part of a level, fit their frames.
+- A field, or a receiver's cone, is drawn without the fog's blend while all of
+  it is nearer than the fog begins (before_fog): the fog adds nothing there, but
+  with it the RDP takes two cycles a pixel, not one. It can cover the whole
+  view just there.
 - Debugging: "debug_spin=x y z [yaw]" stands the first view there, turning
   or facing yaw degrees. Without objects Wizard's centre draws at ~30 fps:
   the objects (first-person models included) are the larger cost.

@@ -65,7 +65,7 @@ from .bitmaps import bitmap_images, decode
 from .level import is_light_volume
 from .unfold import corner, folded_pieces
 from .stages import evaluate as evaluate_stages
-from . import displays, first_person
+from . import displays, first_person, teleporter_fields
 from .decimate import decimate
 from .level import (LevelBuilder, MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_CHANGE_COLOR, MATERIAL_GLOW,
                     MATERIAL_SHIELD, MATERIAL_SLIDE, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS,
@@ -565,6 +565,8 @@ class ModelConverter:
         self.displays = {}
         # glow textures of one emitted colour (glow_texture: MATERIAL_BLEND)
         self.solid_glows = set()
+        # the teleporters' fields' textures (cut to their frames: teleporter_fields.py)
+        self.field_textures = set()
         # intensity textures of translucent glows, their vertices' colour
         # unlit (tinted_glow_texture: MATERIAL_BLEND)
         self.tinted_glows = set()
@@ -902,6 +904,7 @@ class ModelConverter:
         if not self.custom and tag.group_name in ("sotr", "schi") and is_teleporter_field(tag.name):
             texture = self.textures.energy_texture(tag, self.textures.energy_colour(tag))
             if texture >= 0:
+                self.field_textures.add(texture)
                 return texture, flags | MATERIAL_BLEND | (MATERIAL_SLIDE if texture in self.textures.slides else 0), None
         # a teleporter receiver's cone of light (Halo adds two sliding dust
         # maps times a green gradient: a faint haze over the pad, brightest
@@ -1420,6 +1423,8 @@ class ModelConverter:
         # tiny3d winds front faces counter-clockwise
         triangles = [(a, c, b) for a, b, c in strip_triangles(indices)
                      if a < vertex_count and b < vertex_count and c < vertex_count]
+        if texture in self.field_textures:
+            vertices, triangles = self.cut_field(vertices, places, triangles)
         if keep < 1.0:
             # (the hands keep their budget alone: the bound kept them at
             # ~1,300 triangles)
@@ -2265,6 +2270,20 @@ class ModelConverter:
                            for lod in self.lod_preferences.get(tag.index, LOD_PREFERENCE))
                 sources[-1].append(next((gi for gi in choices if 0 <= gi < gc), -1))
         return sources
+
+    def cut_field(self, vertices, places, triangles):
+        """a teleporter's field without what of it stands inside its frame's
+        stone on every place of the map (teleporter_fields.py)"""
+        bounds = teleporter_fields.opening(self.map, self.defs, self.current_tag, places, triangles)
+        if bounds is None or len({v[0] for v in vertices}) > 1:
+            return vertices, triangles
+        moved, triangles = teleporter_fields.cut(places, triangles, bounds)
+
+        def mix(shares, k):
+            values = [vertices[i][k] for i, _ in shares]
+            return tuple(sum(v[c] * share for v, (_, share) in zip(values, shares)) for c in range(len(values[0])))
+        return [v if shares is None else (v[0], mix(shares, 1), mix(shares, 2), v[3], v[4])
+                for v, shares in zip(vertices, moved)], triangles
 
     def convert_geometry(self, tag, gi, setup, most, least, batches, vertex_data, index_data):
         """converts a geometry of a model (first_person_setup): a first-person one

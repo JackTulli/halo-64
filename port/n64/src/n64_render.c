@@ -235,6 +235,11 @@ texture's alpha is the noise over 0 to 1, its colour paler where the noise is
 strong (tools/n64/level.py FIELD_PALE): Halo adds it, which the blender cannot
 without wrapping past 255 */
 #define ENERGY_ALPHA 255
+/* a teleporter's field, or a receiver's cone: large on the screen for one who
+stands before it. The fog adds nothing to it nearer than the fog begins, but
+with it the RDP takes two cycles a pixel, as the blend is one of its own: there
+the field is drawn without it (before_fog), the same picture in one cycle */
+#define ENERGY_FIELD(flags) (((flags) & (MATERIAL_BLEND | MATERIAL_SLIDE | MATERIAL_SHIELD)) == (MATERIAL_BLEND | MATERIAL_SLIDE))
 
 /* ---------- the level file */
 
@@ -8551,6 +8556,34 @@ static int material_in_view(int m)
 	return (m ? level.material_starts[m - 1] : 0) != level.material_starts[m];
 }
 
+/* whether what lies within a distance of the eye is all nearer than the fog
+begins (a tenth less: tiny3d rounds the fog's range) */
+static int before_fog(float distance)
+{
+	return renderer.fog && distance < renderer.fog_start * 0.9f;
+}
+
+/* material m's batches in view, all of them before_fog */
+static int material_before_fog(int m)
+{
+	float most = 0.f;
+
+	for (int i = m ? level.material_starts[m - 1] : 0; i < level.material_starts[m]; i++)
+	{
+		struct level_batch *batch = &level.batches[level.sorted[i]];
+		float squared = 0.f;
+
+		for (int k = 0; k < 3; k++)
+		{
+			float d = n64_max_f(fabsf(batch->minimum[k] - fog_eye[k]), fabsf(batch->maximum[k] - fog_eye[k]));
+
+			squared += d * d;
+		}
+		most = n64_max_f(most, squared);
+	}
+	return before_fog(sqrtf(most) * (1.f / WORLD_SCALE));
+}
+
 /* material m's batches in view (draw_level's order), with tiny3d's depth
 offset for its layer if it is a nearer copy; of a decal's those that are drawn
 before the far hills, or after them */
@@ -8823,6 +8856,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 			set_mist_fog(misty = MATERIAL_MISTY(flags));
 #endif
 		set_material(m);
+		if (ENERGY_FIELD(flags) && material_before_fog(m))
+			rdpq_mode_fog(0);
 		tiled = material_tiled(&level.materials[m]);
 		draw_material_batches(m, tiled, 0);
 		for (int c = level.nearer ? level.nearer[m].first : -1; c >= 0; c = level.nearer[c].next)
@@ -9202,6 +9237,10 @@ static void use_setup(struct loaded_model *loaded, int b, struct model_batch *ba
 	unsigned char opacity = (unsigned char)(color >> 24);
 	int mode = model_mode(batch->texture >= 0 ? sprite : NULL, batch->flags, opacity);
 	int slides = sprite && (batch->flags & MATERIAL_SLIDE);
+	/* (in the queue it stands where its mode with the fog does, after what is
+	opaque) */
+	if (ENERGY_FIELD(batch->flags) && (color & 0xFFFFFF) == 1 && mode == NUMBER_OF_MODEL_MODES + MODEL_MODE_BLEND)
+		mode = MODEL_MODE_BLEND;
 	long shield_color = batch->flags & MATERIAL_SHIELD ? (long)(color & 0xFFFFFF) | (slides ? SHIELD_SLIDES : 0) : -1;
 	color &= 0xFFFFFF;
 
@@ -10042,6 +10081,9 @@ static inline int batch_run_length(int b)
 
 /* (the object being queued, n64_object.key: a shield's batch asks its colour) */
 static unsigned long queueing_key;
+/* (and its distance from the eye, squared, and its radius: an ENERGY_FIELD's
+draw has for its colour whether it is before_fog) */
+static float queueing_distance_squared, queueing_radius;
 
 static void queue_draw(int model_index, int b, unsigned long color, T3DMat4FP *matrices)
 {
@@ -10065,7 +10107,9 @@ static void queue_draw(int model_index, int b, unsigned long color, T3DMat4FP *m
 	/* Alpha lives in the previously unused byte: no larger resident queue. */
 	draw->color = (color & 0xFF000000u) |
 		(batch->flags & MATERIAL_CHANGE_COLOR ? color & 0xFFFFFF :
-		batch->flags & MATERIAL_SHIELD ? n64_shield_color(queueing_key) : 0xFFFFFF);
+		batch->flags & MATERIAL_SHIELD ? n64_shield_color(queueing_key) :
+		ENERGY_FIELD(batch->flags) ? !renderer.first_person && before_fog(sqrtf(queueing_distance_squared) + queueing_radius) :
+		0xFFFFFF);
 	draw->matrices = matrices;
 	draw->model = (uint16_t)model_index;
 	draw->batch = (uint16_t)(b | queued_layer << QUEUED_LAYER_SHIFT);
@@ -11692,6 +11736,8 @@ converted_already:
 	struct flare_draw flare = {0};
 
 	queueing_key = object->key;
+	queueing_distance_squared = flare_distance_squared;
+	queueing_radius = object->radius;
 	if (object->flare && shield_flare && !renderer.first_person)
 		flare_prepare(object, model, node_count, matrices, flare_distance_squared, &flare);
 	/* (SCREEN CHEAT: no body; its veins with a plain depth test, or where the

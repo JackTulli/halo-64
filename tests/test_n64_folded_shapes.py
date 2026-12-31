@@ -141,7 +141,7 @@ class FoldedPartTests(unittest.TestCase):
         converter = models.ModelConverter.__new__(models.ModelConverter)
         converter.map, converter.defs = Memory(defs, low, medium), defs
         converter.units, converter.lod_preferences = set(units), {}
-        converter.current_scale, converter.current_flags = 1.0, 0
+        converter.current_scale, converter.current_flags, converter.field_textures = 1.0, 0, set()
         tag = SimpleNamespace(index=1, name=name, address=converter.map.model)
         setup = [self.IDENTITY], 1.0, 1.0, [(-1, 0, None)]
         said, written = io.StringIO(), []
