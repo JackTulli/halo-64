@@ -171,10 +171,13 @@ enum
 /* a sliding texture's record (MATERIAL_SLIDE): its rates, the tile's origin
 moving 1/32 texel a second in s and t. A level's or the models' file has
 slide_count of them, after its batches (a level's) or its segments (the
-models') */
+models'). A level's has one too for a grey texture stretched from its darkest
+texel (tools/n64/level.py stretch_greys), its rates 0: offset, of 255, is that
+texel over the stretch, for the combiner to add (record_material) */
 struct texture_slide
 {
-	int16_t texture, s_rate, t_rate, pad;
+	int16_t texture, s_rate, t_rate;
+	uint8_t offset, pad;
 };
 
 /* a panel that lies just in front of a wall (tools/n64/level_panels.py):
@@ -7240,6 +7243,19 @@ static int material_tiled(const struct level_material *material)
 		level.sprites[material->texture] && !debug_untextured;
 }
 
+/* what the combiner adds to a level material's texel (struct texture_slide),
+of 255: 0 but for a grey texture stretched from its darkest texel. Its vertices
+carry the light doubled */
+static int material_offset(const struct level_material *material)
+{
+	for (int i = 0; material->flags & MATERIAL_DOUBLE && level.slides && i < level.header->slide_count; i++)
+	{
+		if (level.slides[i].texture == material->texture)
+			return level.slides[i].offset;
+	}
+	return 0;
+}
+
 static void record_material(int index)
 {
 	struct level_material *material = &level.materials[index];
@@ -7255,6 +7271,7 @@ static void record_material(int index)
 #else
 	enum { mist = 0 };
 #endif
+	int offset = material_offset(material);
 	/* (the feet of what stands in a ground mist: always the fog's blend) */
 	int fog = (renderer.fog || MATERIAL_MISTY(material->flags)) && !mist;
 
@@ -7327,6 +7344,10 @@ static void record_material(int index)
 		distance) */
 		rdpq_mode_combiner(RDPQ_COMBINER1((TEX0, ENV, SHADE, SHADE), (0, 0, 0, 1)));
 	}
+	else if (textured && offset)
+		/* (light x (texel + offset): the offset in PRIM) */
+		rdpq_mode_combiner(RDPQ_COMBINER2((TEX0, 0, SHADE, 0), (0, 0, 0, TEX0),
+			(SHADE, 0, PRIM, COMBINED), (0, 0, 0, COMBINED)));
 	else if (textured && (material->flags & MATERIAL_DOUBLE))
 		rdpq_mode_combiner(RDPQ_COMBINER2((TEX0, 0, SHADE, 0), (0, 0, 0, TEX0),
 			(COMBINED, 0, ENV, COMBINED), (0, 0, 0, COMBINED)));
@@ -7372,6 +7393,8 @@ static void record_material(int index)
 			material->flags & MATERIAL_BLEND ? (textured ? ENERGY_ALPHA : GLOW_ALPHA) : WATER_ALPHA));
 	else if (textured && (material->flags & MATERIAL_DETAIL))
 		rdpq_set_env_color(RGBA32(128, 128, 128, 255));
+	else if (textured && offset)
+		rdpq_set_prim_color(RGBA32(offset, offset, offset, 255));
 	else if (textured && (material->flags & MATERIAL_DOUBLE))
 		rdpq_set_env_color(RGBA32(255, 255, 255, 255));
 	if (tiled)

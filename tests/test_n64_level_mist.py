@@ -754,6 +754,7 @@ enum { TERRAIN_FULL, TERRAIN_HIGH, TERRAIN_MEDIUM, TERRAIN_LOW };
 #define material_tile_shift(m) 1
 #define record_mist_floor(m)
 #define record_overlay(m)
+#define material_offset(m) 0
 #define rdpq_sync_pipe()
 #define rdpq_sync_tile()
 #define rdpq_mode_begin()
@@ -771,6 +772,7 @@ enum { TERRAIN_FULL, TERRAIN_HIGH, TERRAIN_MEDIUM, TERRAIN_LOW };
 #define rdpq_mode_alphacompare(a)
 #define rdpq_mode_antialias(a) (smooth = 1)
 #define rdpq_set_env_color(...)
+#define rdpq_set_prim_color(...)
 #define rdpq_tex_upload(...)
 #define upload_sprite(...)
 #define detail_mipmap(...)

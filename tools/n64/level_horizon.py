@@ -86,6 +86,9 @@ KEPT_DENSITY = 20
 # a batch keeps its overlay where it would be so far off without (of white, the
 # root of the mean square: can_dim)
 CLIPPED = 8 / 255
+# what one cycle of the N64's colour combiner can hold, a little less: 1.5 and
+# more wraps round (n64_horizon.h record_dimmed_material)
+MOST_IN_A_CYCLE = 1.45
 # the ground's colour map: its side, its colours, the samples a texel's side
 GROUND_SIDE = 64
 GROUND_COLOURS = 16
@@ -163,6 +166,19 @@ class Surfaces:
                                 [c / 255 for c in struct.unpack_from(">3B", data, at + 16 + second * 4)],
                                 tuple(c / step for c in struct.unpack_from(">2h", data, at + 24 + second * 4))))
             self.records.append((*self.materials[material], corners, strip_triangles(data, indices + strips)))
+        # a grey stretched from its darkest texel (level.py stretch_greys) as if
+        # it were stretched to its brightest alone: the light on its corners
+        # not doubled, its texels with the offset (image)
+        slides, = struct.unpack_from(">H", data, 58)
+        self.offsets = {}
+        for i in range(slides):
+            texture, offset = struct.unpack_from(">h4xB", data, self.batches + self.batch_count * 24 + i * 8)
+            if offset:
+                self.offsets[texture] = offset / 255
+        self.records = [(texture, flags, [(place, [c * (1 + self.offsets[texture]) / 2 for c in colour], st)
+                                          for place, colour, st in corners], faces)
+                        if texture in self.offsets and flags & MATERIAL_DOUBLE else (texture, flags, corners, faces)
+                        for texture, flags, corners, faces in self.records]
         self.walls = steep_textures(self.records)
 
     def check(self):
@@ -179,7 +195,11 @@ class Surfaces:
             # (rom:/tex/<hash>.sprite, or its name alone)
             name = name.replace("rom:/", "").replace("tex/", "")
             path = self.filesystem / "tex" / (name if name.endswith(".sprite") else name + ".sprite")
-            self.images[texture] = sprite_texels(path)
+            width, height, texels = sprite_texels(path)
+            if texture in self.offsets:
+                offset = self.offsets[texture]
+                texels = [(*((c + offset) / (1 + offset) for c in t[:3]), t[3]) for t in texels]
+            self.images[texture] = width, height, texels
         return self.images[texture]
 
     def mean(self, texture):
@@ -238,6 +258,8 @@ def can_dim(level, i):
     # white from there on): such a batch keeps its overlay
     factor = brightness(flags)
     dim = level.mean(level.records[i + 1][0])[0]
+    if dim * (1 + level.offsets.get(texture, 0)) > MOST_IN_A_CYCLE:
+        return False
     off = count = 0
     for _, colour, _ in batch:
         light = sum(colour) / 3
