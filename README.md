@@ -688,7 +688,8 @@ FPS COUNTER setting shows it.
   says how. Names the program no longer has are passed over, and a cartridge
   without the file builds as well, in the linker's own order. After adding
   or removing one, run `tools/n64_build.py` again, as for a source file.
-  Make it again when a release's code is final.
+  Make it again when a release's code is final; its `check` fails where
+  fewer than 95 % of an order's functions are on their place.
 - `port/include/`, `port/linux/` (two files and their headers) and
   `port/third_party/musl-math`: what the N64 build shares with the decomp
   project's PC ports (the Xbox SDK's headers, the MSVC string functions,

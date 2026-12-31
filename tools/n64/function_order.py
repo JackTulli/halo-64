@@ -7,12 +7,15 @@ change of the code draws another.  An order file gives each function a frame run
 left between them with code that did not run.  It moves code, it changes none.
 
 The order is optional: a cartridge without one is linked in the linker's own order, and a name the program no longer
-has is passed over.  It ages as functions change size, slowly: by the replay, 20 changed functions cost 0.1 ms of
-the 5 it saves, 60 cost 0.7.  Make it again when a release's code is final.
+has is passed over.  It ages as functions change size: one that no longer fits moves those behind it.  In one heavy
+match, with functions made longer at random, a model of the replay lost at most 0.25 ms of the 6.4 an order saved there
+with 95 % of them on their place, up to 2.5 with 80 to 90 %, and most of it with 60 %.  Make it again when a release's
+code is final.
 
-Needed: the cartridge's build (halo.elf, halo.elf.map and its ROM), a C compiler, and ares (or another emulator whose
-debug server speaks GDB's protocol and gives the memory).  The snapshots hold the game's data: keep them out of the
-repository.  About five minutes, the play included.
+Needed: the cartridge's build as the releases have it (tools/n64_build.py --release: a developer build's functions have
+other sizes), its halo.elf, halo.elf.map and ROM, a C compiler, and ares (or another emulator whose debug server speaks
+GDB's protocol and gives the memory).  The snapshots hold the game's data: keep them out of the repository.  About five
+minutes, the play included.
 
 1. In ares: Settings, Debug, the GDB server on, port 9123.  Open the ROM and start a game that is heavy to run: two to
    four players, bots, a large map.
@@ -21,9 +24,13 @@ repository.  About five minutes, the play included.
 3. The order (90 seconds of search), then a build with it:
        python3 -m tools.n64.function_order make port/n64/order/multiplayer.ld --elf build/n64/halo.elf \\
            --rom build/n64/halo.z64 one.snap two.snap three.snap
-4. How an order does in a program built with it; with --rom and snapshots of that program, the cost of the misses now
-   and with a new order as well.  More than 1 ms between them: make it again.
+4. How much of an order a program built with it still has.  Under 95 % of the functions on their place: an error (exit
+   code 1), make it again.  With --rom and snapshots of that program, the cost of the misses now and with a new order as
+   well.  More than 1 ms between them: make it again too.
        python3 -m tools.n64.function_order check port/n64/order/multiplayer.ld --elf build/n64/halo.elf
+   The same for every program of a build folder, never an error, for the release builds (tools/release/programs.sh): a
+   nightly with an old order runs, only slower.
+       python3 -m tools.n64.function_order warn build/n64
 
 The online cartridge's order comes from Multiplayer's games: make port/n64/order/online.ld, --elf, --rom and the
 snapshots Multiplayer's, --for build/n64/online/halo.elf.  A snapshot the replay cannot go on from is left out (one taken
@@ -54,6 +61,7 @@ SPARE_EVERY = 2048     # in so many
 FRAME = "display_get"  # called once a frame
 START = "__function_order"  # the symbol the places count from
 LEAST_ON_PLACE = 0.95  # check fails where fewer of the functions are on their places
+MOST = 0.25            # of the lines the frames entered: a function with more is a wait that the replay does not know
 # what the replay needs besides (function_order.c): the RSP's and the frame buffers' waits, a DMA under way
 SYMBOLS = (FRAME, "drawing_mask", "ready_mask", "rspq_syncpoints_genid", "__rspq_syncpoints_done", "pi_state")
 
@@ -264,7 +272,21 @@ def run_helper(program, args, seconds):
         for line in (folder / "result").read_text().splitlines():
             address, place, size, entered = line.split()
             ran[int(address, 16)] = int(place, 16), int(size, 16), int(entered)
+    warning = wait_seen(ran, program.names())
+    if warning:
+        print(warning, file=sys.stderr)
     return ran, *map(float, lines[-1].split()[1:])
+
+
+def wait_seen(ran, names):
+    """a warning when one function has more than MOST of the lines the frames entered, else None: a wait that
+    function_order.c does not end (a new one, or a name of SYMBOLS that the program no longer has) counts as work"""
+    total = sum(entered for _, _, entered in ran.values())
+    address, most = max(((a, entered) for a, (_, _, entered) in ran.items()), key=lambda item: item[1], default=(0, 0))
+    if most <= MOST * total:
+        return None
+    return (f"WARNING: {names.get(address, hex(address))} has {100 * most / total:.0f} % of the lines the frames entered: "
+            "a wait that the replay does not know (SYMBOLS)? The order would be made from it")
 
 
 def alignment(address):
@@ -370,13 +392,14 @@ the misses of the frames it was made from: {before:.1f} ms a frame before, {afte
 # ---------- the check
 
 
-def check(args):
-    program = Program(args.elf)
+def compare(order, program):
+    """an order file's text and a program linked with it: (how many functions have a place, those of them that moved: by how
+    much, name; those that are gone, how many of the others are)"""
     if START not in program.symbols:
-        sys.exit(f"{args.elf} was built without an order")
+        sys.exit(f"{program.path} was built without an order")
     names = {name: address for address, name in program.names().items()}
     start, gone, moved, placed, fillers_gone = program.symbols[START], [], [], 0, 0
-    for line in args.order.read_text(encoding="utf-8").splitlines():
+    for line in order.splitlines():
         m = re.fullmatch(r"(?:\. = MAX\(\., \w+ \+ 0x([0-9a-f]+)\); )?(\*.*\))", line)
         if not m:
             continue
@@ -390,7 +413,16 @@ def check(args):
             off = address - start - int(m[1], 16)
             if off:
                 moved.append((off, m[2]))
-    print(f"{placed + len(gone)} functions with a place: {placed - len(moved)} on it, {len(moved)} moved, "
+    if not placed + len(gone):
+        sys.exit(f"the order of {program.path} gives no function a place")
+    return placed + len(gone), moved, gone, fillers_gone
+
+
+def check(args):
+    program = Program(args.elf)
+    placed, moved, gone, fillers_gone = compare(args.order.read_text(encoding="utf-8"), program)
+    on_it = placed - len(moved) - len(gone)
+    print(f"{placed} functions with a place: {on_it} on it ({100 * on_it / placed:.1f} %), {len(moved)} moved, "
           f"{len(gone)} no longer in the program ({fillers_gone} of the others neither)")
     for off, name in sorted(moved, key=lambda item: -abs(item[0]))[:10]:
         print(f"  {off:+6d} bytes  {name}")
@@ -402,13 +434,42 @@ def check(args):
         _, now, possible = run_helper(program, args, args.seconds)
         print(f"the misses of the instruction cache: {now:.2f} ms a frame, {possible:.2f} with a new order"
               + (": worth making again" if now - possible > 1 else ""))
-    # (a failure for a script: too few of them on their places)
-    return 0 if placed - len(moved) >= LEAST_ON_PLACE * (placed + len(gone)) else 1
+    if on_it < LEAST_ON_PLACE * placed:
+        # (a failure for a script)
+        print(f"less than {100 * LEAST_ON_PLACE:.0f} % of {args.order} on its place in {args.elf}: make the order again")
+        return 1
+    return 0
+
+
+def warn(args):
+    """check for each program of a build folder, with the order that it was linked with (function_order.ld beside it): a
+    line each, then one warning of GitHub's that names those to be made again. Nothing here ends a build"""
+    old = []
+    for folder in [args.build, *sorted({path.parent for name in ("halo.elf", "function_order.ld") for path in args.build.glob(f"*/{name}")})]:
+        try:
+            order = (folder / "function_order.ld").read_text(encoding="utf-8")
+            placed, moved, gone, _ = compare(order, Program(folder / "halo.elf"))
+            on_it = placed - len(moved) - len(gone)
+            said, fits = f"{on_it} of {placed} ({100 * on_it / placed:.1f} %)", on_it >= LEAST_ON_PLACE * placed
+        except (Exception, SystemExit) as error:
+            said, fits = f"not checked ({error})", False
+        said = " ".join(f"{'multiplayer' if folder == args.build else folder.name}: {said}".split())
+        print(f"functions on their place: {said}")
+        if not fits:
+            old.append(said)
+    if old:
+        # (GitHub reads %25 as %)
+        print(f"::warning title=The order of the functions is old::On their place: {', '.join(old)}. The programs run, only "
+              "slower. Make it again before a stable version: port/n64/docs/RELEASING.md".replace("%", "%25"))
+    return 0
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
+    command = commands.add_parser("warn")
+    command.set_defaults(function=warn)
+    command.add_argument("build", type=Path, help="the build folder (build/n64)")
     for name, function in (("snapshot", snapshot), ("make", make), ("check", check)):
         command = commands.add_parser(name)
         command.set_defaults(function=function)

@@ -481,6 +481,22 @@ class WorkflowTests(Repository):
 
 
 class ProgramsTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "programs.sh runs on Linux")
+    def test_an_old_order_of_the_functions_stops_no_build(self):
+        """the line of programs.sh, on a build folder with no program at all, and with a tool that fails"""
+        script = (REPO / "tools" / "release" / "programs.sh").read_text("utf-8")
+        line, = re.findall(r"^python3 -m tools\.n64\.function_order .*$", script, re.M)
+        self.assertLess(script.index("map-packs\n", script.index("logged ninja")), script.index(line))
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "campaign").mkdir()
+            shutil.copy(REPO / "port" / "n64" / "order" / "campaign.ld", Path(folder) / "campaign" / "function_order.ld")
+            for tool, said in ("", r"\n::warning title=.*, campaign: not checked \(.*halo\.elf"), (
+                    "python3() { false; }; ", "^::warning::the order of the functions was not checked"):
+                done = subprocess.run(["bash", "-euo", "pipefail", "-c", f"{tool}{line}\necho goes on"], cwd=REPO, check=True,
+                                      capture_output=True, text=True, env={**os.environ, "BUILD": folder, "PYTHONDONTWRITEBYTECODE": "1"})
+                self.assertRegex(done.stdout, said)
+                self.assertTrue(done.stdout.endswith("goes on\n"))
+
     def test_the_programs_need_no_maps(self):
         with tempfile.TemporaryDirectory() as folder:
             subprocess.run([sys.executable, "-B", str(REPO / "tools" / "n64_build.py"), "--release", "--programs-only",

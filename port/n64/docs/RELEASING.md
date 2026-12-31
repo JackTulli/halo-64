@@ -103,12 +103,28 @@ both is out: that nightly is the candidate.
    pull request, after the upload: its run stops when the zip is not there. The
    tables themselves never go into the repository. Never replace a zip on the page
    or take one away: older commits name it.
-2. **The order of the program's functions**, once `main` has the tool for it
-   (`tools/n64/function_order.py`). It is last, because every change to the
-   program makes it older.
+2. **The order of the program's functions** (`port/n64/order/`). It is last,
+   because every change to the program makes it older. Every run of the release
+   builds counts how many functions are still on their place, for each of the six
+   programs, and warns under 95 %. A nightly goes out all the same. For a stable
+   version, make the order again for each program that the warning names, from a
+   build with `tools/n64_build.py --release` (a developer build is another
+   program). The steps are in the text of `tools/n64/function_order.py`. After
+   another such build, with the new files, this must end with exit code 0 for each
+   cartridge that has one:
+
+   ```sh
+   python3 -m tools.n64.function_order check port/n64/order/multiplayer.ld --elf build/n64/halo.elf
+   ```
+
+   (`map-packs` is linked with `pc-expansion.ld`. The build makes only the program
+   of `custom`. The ROM for its snapshots comes from the ROM Builder, run in the
+   repository, which takes the program from `build/n64/custom`:
+   `python3 -m tools.n64.rombuilder <your Xbox maps> -o <folder> --custom-edition
+   <maps> --ce-tools <folder>`.)
 
 The candidate's notes must say for how many maps it has sight tables, and its run
-must have no warning about them.
+must have no warning about them or about the order.
 
 ## When the sight tables stop a build
 

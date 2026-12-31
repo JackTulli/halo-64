@@ -66,6 +66,8 @@ python3 tools/n64_build.py --release --programs-only --build-dir "$BUILD" \
 # (the multiplayer and campaign cartridges are ninja's default)
 logged ninja -j"$JOBS" -f "$BUILD/build.ninja"
 logged ninja -j"$JOBS" -f "$BUILD/build.ninja" online custom pc-expansion map-packs
+# (an old order of the functions costs speed and nothing else: a warning)
+python3 -m tools.n64.function_order warn "$BUILD" || echo "::warning::the order of the functions was not checked"
 
 # (halo.elf too: the packaging reads in it that the test flags are left out)
 for cartridge in . campaign online custom pc-expansion map-packs; do
