@@ -3,6 +3,8 @@ outlines of Halo's own, line by line, go through the converter; the program's wh
 places them as Halo's HUD tag does, for 2, 3 and 4 views at both widths, in 4:3 and WIDESCREEN, at every HUD INSET. On
 the pixels: the bar's tail ends on the cells' last row, no cell is outside the bar, a row and a column stay clear, the
 fill reaches the new row, and the shield is clear of the grenades' card. The same checks find each fault put in on purpose."""
+import itertools
+import re
 import struct
 import subprocess
 import tempfile
@@ -15,7 +17,7 @@ from unittest import mock
 from PIL import Image
 
 from tests.test_n64_hud_cards import SETS, program, windows
-from tests.test_n64_hud_split import COMPILER
+from tests.test_n64_hud_split import COMPILER, SOURCE
 from tools.n64 import hud, hud_cards, hud_shield
 
 # the left and right columns of Halo's pictures, a line of 480 each: the bar's lines, then the tail's
@@ -214,6 +216,27 @@ class NestTest(unittest.TestCase):
                     # (4:3: bar and cells begin on one column; WIDESCREEN: the bar up to two columns earlier)
                     begins = [min(left for left, _ in rows_of(part, 128).values()) for part in (frame, cells)]
                     self.assertIn(begins[1] - begins[0], (0,) if screen[2] == 1 else (0, 1, 2))
+
+    def test_a_meter_takes_no_row_of_the_next(self):
+        """the fill and the cells at 3D RESOLUTION's displays: seven rows of cells, as at 640 and 320 across -- an eighth
+        is the next meter's first in Halo's sheet, a stray line under the cells. (A meter that a map draws at three
+        quarters of its size: at 640 and 320 across as before)"""
+        table = re.search(r"\} modes\[\] = \{(.*?)\};", (SOURCE / "n64_render.c").read_text(encoding="utf-8"), re.S)[1]
+        displays = {(int(w), int(h)) for w, h in re.findall(r"\{(\d+), (\d+), \d, \d\}", table)} | {(320, 240)}
+        self.assertEqual(displays, {(640, 480), (512, 480), (640, 240), (520, 240), (480, 240), (320, 240)})
+        for width, height in sorted(displays):
+            for squeeze, views, size in itertools.product((1.0, 0.75), (1, 4), (1, 0.75)):
+                scale, down = width / 640, height / 480
+                lines = [f"map shield1 {views} {squeeze} {scale} {int(width == 640)}", f"lines {down}"]
+                for quad in quads((0, 0, 640, 480, 320), squeeze, scale)[1:]:
+                    _, image, *numbers = quad.split()
+                    x0, y0, x1, y1, *texels = map(float, numbers)
+                    lines.append(f"meter {image} {x0} {y0 * 2 * down} {x0 + (x1 - x0) * size} "
+                                 f"{(y0 + (y1 - y0) * size) * 2 * down} {' '.join(map(str, texels))}")
+                drawn = [line.split()[2:] for line in self.said(lines) if line.startswith("blit")]
+                rows = ("16", "8") if size == 0.75 and width in (640, 320) else ("15", "7")
+                with self.subTest(display=(width, height), squeeze=squeeze, views=views, size=size):
+                    self.assertEqual(drawn, [[row, f"{2 * down * size:g}"] for row in rows])
 
     def test_the_cells_are_as_from_halos_picture(self):
         """the test's picture gives the cells that Halo's does: the first one's column, the columns from one to the next"""
