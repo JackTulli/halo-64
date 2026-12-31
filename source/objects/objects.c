@@ -4760,6 +4760,25 @@ static boolean n64_vehicle_pose_runs(
 	return FALSE;
 }
 
+/* whether the animation that an object plays looks the same in each of its
+frames: it moves no node (a parked vehicle's plays on all the time) */
+static boolean n64_animation_stands(
+	struct object_datum const *object)
+{
+	struct animation const *animation;
+
+	if (object->object.animation.animation_graph_index == NONE || object->object.animation.state.index == NONE)
+		return TRUE;
+	animation = TAG_BLOCK_GET_ELEMENT(
+		&animation_graph_definition_get(object->object.animation.animation_graph_index)->animations,
+		object->object.animation.state.index,
+		struct animation);
+
+	return !(animation->nodes_with_translation_flags[0] | animation->nodes_with_translation_flags[1] |
+		animation->nodes_with_rotation_flags[0] | animation->nodes_with_rotation_flags[1] |
+		animation->nodes_with_scale_flags[0] | animation->nodes_with_scale_flags[1]);
+}
+
 static boolean n64_vehicle_unmoved(
 	long object_index,
 	struct object_datum *object)
@@ -4780,10 +4799,13 @@ static boolean n64_vehicle_unmoved(
 		pose->scale == object->object.scale &&
 		pose->animation_graph_index == object->object.animation.animation_graph_index &&
 		pose->animation.index == object->object.animation.state.index &&
-		pose->animation.frame_index == object->object.animation.state.frame_index &&
+		(pose->animation.frame_index == object->object.animation.state.frame_index || n64_animation_stands(object)) &&
 		!csmemcmp(pose->functions, object->object.outgoing_function_values, sizeof(pose->functions)) &&
-		!csmemcmp(&pose->aiming, &vehicle->unit.aiming_vector, sizeof(real_vector3d)) &&
-		!csmemcmp(&pose->looking, &vehicle->unit.looking_vector, sizeof(real_vector3d)) &&
+		/* (without a screen to aim or to look with, nothing reads these two) */
+		(vehicle->unit.animation.aiming_screen_index == NONE ||
+			!csmemcmp(&pose->aiming, &vehicle->unit.aiming_vector, sizeof(real_vector3d))) &&
+		(vehicle->unit.animation.looking_screen_index == NONE ||
+			!csmemcmp(&pose->looking, &vehicle->unit.looking_vector, sizeof(real_vector3d))) &&
 		!csmemcmp(&pose->seat_acceleration, &vehicle->unit.seat_acceleration, sizeof(real_vector3d)) &&
 		pose->mouth_aperture == vehicle->unit.mouth_aperture &&
 		!csmemcmp(&pose->unit_animation, &vehicle->unit.animation, sizeof(struct unit_animation)) &&
