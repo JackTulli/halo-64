@@ -988,11 +988,9 @@ static void bots_stop(
 	bots.count = 0;
 	bots.created = 0;
 	bots.search_owner = 0;
-	if (bots_path_state)
-	{
+	if (bots_path_state && bots_path_state != n64_bots_path_room)
 		free(bots_path_state);
-		bots_path_state = NULL;
-	}
+	bots_path_state = NULL;
 	if (bots.bots)
 	{
 		free(bots.bots);
@@ -1172,7 +1170,7 @@ static void bots_create_players(
 	/* The native map has loaded now; keep this scratch (under 32 KiB) outside the
 	arena, rather than pinning its released tail before a larger map loads. */
 	if (bots.active && !bots_path_state && bots_path_data())
-		bots_path_state = (struct path_state *)malloc(path_state_long_size());
+		bots_path_state = (struct path_state *)(n64_bots_path_room ? n64_bots_path_room : malloc(path_state_long_size()));
 	if (!bots.active)
 		return;
 	bots_load_links();

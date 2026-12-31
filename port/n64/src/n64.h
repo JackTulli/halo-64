@@ -85,6 +85,9 @@ void n64_map_give_back(void);
 /* bytes of the maps' home that the map's image no longer takes, for the
 level's geometry (n64_game.c); NULL if there are not so many */
 void *n64_map_held_take(unsigned long size);
+/* ... and for the bots' module and path memory, after it (n64_bots_stub.c) */
+void *n64_map_held_bots(unsigned long *size, int last);
+void n64_map_held_bots_keep(unsigned long size);
 /* the bytes of the maps' home that the map's image left out, for the display's
 buffers: how many there are, and taken from or given back to them (n64_game.c) */
 unsigned long n64_map_held(void);
