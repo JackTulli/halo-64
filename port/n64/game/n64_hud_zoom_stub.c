@@ -34,6 +34,7 @@ extern short main_get_window_count(void);
 extern void rspq_wait(void);
 /* (n64_hud.c's) */
 extern int n64_hud_sprite_redrawn(int number);
+extern int n64_hud_reticle_is_fine(int image, float s, float t);
 
 /* this view's scope drawn: hud_weapon.c gives its crosshairs to
 n64_hud_zoom_crosshair first */
@@ -170,7 +171,8 @@ void n64_hud_zoom_scope(
 /* (hud_weapon.c, with n64_hud_zoom_on) a crosshair item: its bitmap tag, its
 sequence and frame, its offset in its tag and the one it is placed at, in the
 layout's units; red over an enemy. TRUE if it is drawn; not a map author's
-image under Halo's name */
+image under Halo's name, nor a reticle that the HUD has for the display's own
+pixels, drawn from it as in the view that is not zoomed */
 int n64_hud_zoom_crosshair(
 	long bitmap_tag,
 	short sequence,
@@ -185,10 +187,23 @@ int n64_hud_zoom_crosshair(
 		TAG_BLOCK_GET_ELEMENT(&group->sequences, sequence, struct bitmap_group_sequence) : NULL;
 	short image = images && frame < images->sprites.count ?
 		TAG_BLOCK_GET_ELEMENT(&images->sprites, frame, struct bitmap_group_sprite)->bitmap_index : sequence;
+	struct bitmap_data *data;
+	int sprite;
 
-	if (image < 0 || image >= group->bitmaps.count ||
-		!n64_hud_sprite_redrawn((int)(TAG_BLOCK_GET_ELEMENT(&group->bitmaps, image, struct bitmap_data)->pixels_offset - 1)))
+	if (image < 0 || image >= group->bitmaps.count)
 		return FALSE;
+	data = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, image, struct bitmap_data);
+	sprite = (int)(data->pixels_offset - 1);
+	if (!n64_hud_sprite_redrawn(sprite))
+		return FALSE;
+	if (images && frame < images->sprites.count)
+	{
+		real_rectangle2d *bounds = &TAG_BLOCK_GET_ELEMENT(&images->sprites, frame, struct bitmap_group_sprite)->bounds;
+
+		if (n64_hud_reticle_is_fine(sprite, (bounds->x0 + bounds->x1) * data->width * 0.25f,
+				(bounds->y0 + bounds->y1) * data->height * 0.25f))
+			return FALSE;
+	}
 	return entry->reticle(tag_get_name(bitmap_tag), sequence, frame, offset->x, offset->y,
 		(placed->x - offset->x) * scale, (placed->y - offset->y) * scale, local_player_count() > 1, red);
 }

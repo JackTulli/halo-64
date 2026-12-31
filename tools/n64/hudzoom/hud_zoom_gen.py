@@ -3,7 +3,7 @@
 textures and tables.
 
     python3 -B tools/n64/hudzoom/hud_zoom_gen.py --fs assets --header port/n64/src/n64_hud_zoom_data.h \
-        --sheet tools/n64/hud_reticle_art.py
+        --sheet tools/n64/hud_reticle_art.py --fine tools/n64/hud_reticle_fine.py
 
 It writes:
 
@@ -16,7 +16,11 @@ It writes:
             distances in pixels (n64_hud_zoom.c draws from them);
   --sheet   tools/n64/hud_reticle_art.py: the drawings for the HUD's own
             sheets, which the view that is not zoomed is drawn from
-            (tools/n64/hud_reticles.py).
+            (tools/n64/hud_reticles.py);
+  --fine    tools/n64/hud_reticle_fine.py: the reticles of hud_fine_art.py,
+            for the displays 640 pixels across and those of 480 lines.
+            --soft-lines: at 480 lines a level line with a quarter of its
+            strength above and below it (hud_fine_art.py SOFT_LINES).
 
 The first two carry the same tables id (ZOOM_TABLES_ID), and each file its length: the
 game refuses a file whose id is not its tables' (write both from one run) or
@@ -33,6 +37,7 @@ import numpy as np
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hud_fine_art  # noqa: E402
 import hud_zoom_art as art  # noqa: E402
 
 FMT_CODE = {"I4": 0, "IA4": 1, "I8": 2}
@@ -303,11 +308,45 @@ def sheet_lines():
     return L + ["}"]
 
 
+def fine_lines():
+    """hud_reticle_fine.py: each reticle on each of hud_fine_art.py's grids, the part that is not another's mirror
+    image"""
+    L = ['"""The reticles for the HUD\'s finer pixels (hud_reticles.py), written by',
+         'tools/n64/hudzoom/hud_zoom_gen.py --fine from the drawings of hud_fine_art.py',
+         "beside it: do not edit. FINE[name][grid]: (the left column and the top row, in",
+         "pixels from the aim point; the columns; whether the right half is the left one",
+         "mirrored and the lower half the upper one, their middle column and row not",
+         "twice: \"x\", \"xy\" or \"\"; the rows, each pixel's alpha a hex digit, zeros on the",
+         'left left out)."""', "", "FINE = {"]
+    for name in hud_fine_art.NAMES:
+        L.append(f'    "{name}": {{')
+        for grid in hud_fine_art.GRIDS:
+            rows, left, top = hud_fine_art.picture(name, grid)
+            columns, mirrored = len(rows[0]), ""
+            if all(row == row[::-1] for row in rows):
+                rows, mirrored = [row[:(columns + 1) // 2] for row in rows], "x"
+                if rows == rows[::-1] and len(rows) % 2:
+                    rows, mirrored = rows[:len(rows) // 2 + 1], "xy"
+            L.append(f'        "{grid}": ({left}, {top}, {columns}, "{mirrored}",')
+            line = ""
+            for row in rows:
+                word = "".join(f"{a:x}" for a in row).lstrip("0") or "0"
+                if len(line) + len(word) > 98:
+                    L.append(f'            "{line}"')
+                    line = ""
+                line += word + " "
+            L.append(f'            "{line.rstrip()}"),')
+        L.append("    },")
+    return L + ["}"]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fs")
     ap.add_argument("--header")
     ap.add_argument("--sheet")
+    ap.add_argument("--fine")
+    ap.add_argument("--soft-lines", action="store_true")
     a = ap.parse_args()
     data = Data()
     lines = header_lines(data)
@@ -319,6 +358,9 @@ def main():
                                             for x in lines) + "\n")
     if a.sheet:
         Path(a.sheet).write_text("\n".join(sheet_lines()) + "\n")
+    if a.fine:
+        hud_fine_art.SOFT_LINES = a.soft_lines
+        Path(a.fine).write_text("\n".join(fine_lines()) + "\n")
     print(f"tables id 0x{ident:04X}")
 
 
