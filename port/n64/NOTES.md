@@ -760,6 +760,11 @@ frustum, far limit and clusters work as before.
 - `n64_debug_flag` must be cheap: it is called per object, per ray, per
   sound. Its cache (64 names, a pointer slot in front) once held 16 and
   every other flag opened a file each call.
+- libdragon's `sys_get_heap_stats` walks every block of the heap, some
+  0.4 ms in a match. `n64_heap_free` has the same number without a walk: the
+  linker's wraps of `_malloc_r`, `_free_r` and `_realloc_r` (port.json) count
+  the used bytes, and only where the heap grew past a piece that somebody
+  else took with `sbrk` is it walked once.
 - The decompiled code's square_root/sine/cosine were double precision
   (cvt + sqrt.d), its fmod(x, 1) a double library call; on the N64 they are
   float (no lockstep netplay to keep bit-identical).
