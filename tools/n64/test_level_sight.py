@@ -963,7 +963,8 @@ class SightTableTests(RowsTests):
     @classmethod
     def setUpClass(cls):
         cls.folder = tempfile.TemporaryDirectory()
-        cls.program = build_tool(cls.folder.name)
+        cls.programs = {}
+        cls.program = cls.built()
 
     @classmethod
     def tearDownClass(cls):
@@ -1247,13 +1248,20 @@ class SightTableTests(RowsTests):
         return {cell: {b for b in range(batches) if not table[48 + total + (row - 1) * size + b // 8] & 0x80 >> b % 8}
                 for cell, row in enumerate(table[48:48 + total]) if row}
 
+    @classmethod
+    def built(cls, *options):
+        """the tool with these options, built once for all tests"""
+        key = level_sight.TOOL_FLAGS, options
+        if key not in cls.programs:
+            cls.programs[key] = build_tool(tempfile.mkdtemp(dir=cls.folder.name), *options)
+        return cls.programs[key]
+
     def refining(self):
         """two rooms and a door, boxes of air in both; the table of a tool with
         large parts, that shows more than the usual one's"""
         air = [(x, y, z, x + 1, y + 1, z + 1) for x in (2, 13, 22, 33) for y in range(0, 16, 3) for z in (0, 2, 4)]
         data = level(door=True, air=air)
-        with tempfile.TemporaryDirectory() as folder:
-            rough = self.run_on(data, program=build_tool(folder, "-DSMALLEST=2.f"))
+        rough = self.run_on(data, program=self.built("-DSMALLEST=2.f"))
         path = Path(self.folder.name) / "rough.vis"
         path.write_bytes(rough)
         return data, air, rough, path
@@ -1453,6 +1461,7 @@ class SightTableTests(RowsTests):
 
             boxes = [(1, 1, 1, 2, 2, 2), (30, 1, 1, 31, 2, 2)]
             with mock.patch.multiple(level_sight, Level=Made, write_input=write_input, model_boxes=mock.DEFAULT,
+                                     build_tool=lambda folder, *options: self.built(*options),
                                      pieces=lambda *_: boxes, item_places=lambda *_: [],
                                      ObjectsLevel=lambda data, targets: level(door=data == b"m", air=[box for _, box, _ in targets])), \
                     mock.patch("tools.n64.convert.open_map", lambda path: made), mock.patch("tools.n64.tagdefs.TagDefinitions"), \
