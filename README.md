@@ -416,7 +416,8 @@ building each part, running it, playing, and how it works -- is
 
 ## Playing
 
-The game needs the **Expansion Pak** (8 MB). It is developed and tested in
+The game needs the **Expansion Pak** (8 MB). Without it, the game shows one
+page that says so and how to put it in. It is developed and tested in
 the [ares](https://ares-emu.net) emulator (v148):
 
 - Turn the Expansion Pak on in ares (its `Nintendo64/ExpansionPak`
@@ -427,6 +428,10 @@ the [ares](https://ares-emu.net) emulator (v148):
   `ares.exe --system "Nintendo 64" --setting Nintendo64/ExpansionPak=true halo.z64`
 - On Linux, with ares from Flathub:
   `flatpak run dev.ares.ares --system "Nintendo 64" --setting Nintendo64/ExpansionPak=true build/n64/halo.z64`
+- Music, but a black picture in ares: ares cannot use Vulkan, which it needs
+  to draw N64 games (its log says `Vulkan init failed: No RDP rendering
+  support`). Install the newest driver of your graphics card. On a card
+  without Vulkan, ares cannot show the game.
 - Project64 did not run the game: 3.0.1 and the test version 4.0.0-6988
   stopped before the title when tried in December 2026 (on a Mac, through
   a Windows compatibility layer), and a small libdragon program stopped

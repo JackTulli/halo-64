@@ -1259,6 +1259,9 @@ static void game_main(void)
 int main(void)
 {
 	debug_init_isviewer();
+	/* (libdragon's own limit: is_memory_expanded) */
+	if (get_memory_size() < 0x7C0000)
+		n64_expansion_pak_page();
 	/* USB debug writes to cartridge SDRAM. This content build has no reserved
 	USB scratch region; keep it offline until a bounded transport owns one. */
 	n64_exceptions_install();

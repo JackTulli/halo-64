@@ -57,6 +57,9 @@ int n64_heap_pieces(unsigned long *sizes, int max, unsigned long least);
 /* up to max whole numbers of text: how many were read, as sscanf's
 "%d %d ..." counts them (n64_cold.c) */
 int n64_read_numbers(const char *text, int *numbers, int max);
+/* the page of a console without the Expansion Pak; it does not return
+(n64_cold.c) */
+void n64_expansion_pak_page(void) __attribute__((noreturn));
 unsigned long n64_heap_top(char **start);
 unsigned long n64_heap_if_freed(void *block, unsigned long *largest);
 unsigned n64_rdram_banks(const void *start, unsigned long size);
