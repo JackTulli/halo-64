@@ -2,8 +2,9 @@ name: Release builds
 
 # Builds Halo64RomBuilder.zip from main, without any Halo maps, pictures or sounds:
 #
-# - every night at 09:23 UTC, if main has changed: a nightly, published as a
-#   pre-release (v0.9.0-nightly.20261228), so "Latest" stays the last release;
+# - every night at 03:07 UTC or later (GitHub started the first ones almost eight
+#   hours late), if main has changed: a nightly, published as a pre-release
+#   (v0.9.0-nightly.20261228), so "Latest" stays the last release;
 # - by hand (Actions, Release builds, Run workflow): a nightly at once, or
 #   "stable": a draft release of VERSION (tools/n64/version.py) with its notes,
 #   to edit and publish by hand; with "Publish it" off, a trial of either;
@@ -18,7 +19,7 @@ name: Release builds
 
 on:
   schedule:
-    - cron: "23 9 * * *"
+    - cron: "7 3 * * *"
   workflow_dispatch:
     inputs:
       kind:
