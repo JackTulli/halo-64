@@ -98,6 +98,26 @@ struct collision_bsp
 	struct tag_block vertices;			// collision_vertex
 };
 
+#ifdef HALO_N64
+/* The level's BSP with the few 3D nodes around a falling body (collision_bsp.c,
+n64_near_bsp_begin). The body's relaxation keeps it on its stack. */
+enum
+{
+	MAXIMUM_N64_NEAR_BSP_NODES = 128,
+};
+
+struct n64_near_bsp
+{
+	struct collision_bsp bsp; /* the level's, but for the nodes */
+	real_point3d center;
+	real radius;
+	real slop;
+	short node_count;
+	boolean full;
+	struct bsp3d_node nodes[MAXIMUM_N64_NEAR_BSP_NODES];
+};
+#endif
+
 struct collision_node
 {
 	char name[32];

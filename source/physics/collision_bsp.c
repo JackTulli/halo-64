@@ -3175,3 +3175,149 @@ static boolean bsp3d_test_pill_recursive(
 
 	return hit;
 }
+
+#ifdef HALO_N64
+/* The queries of one tick of a falling body's relaxation, about 72 rays and 30
+spheres, all stay in a small sphere, and each walked the level's BSP from its
+root, over the same nodes.
+
+The near BSP has the part of the level's 3D nodes that such queries can tell
+apart. A node with the whole sphere on one side of its plane, by more than a
+query's own rounding, is left out: every query inside the sphere takes that one
+child and does nothing else there. The other nodes are copied in the same
+order. Their planes, and the leaves under them, are the level's own. So the
+walks above find the same leaves and surfaces in the same order.
+
+A query not wholly inside the sphere walks the level's BSP as before, and so
+do all when the copy has no room. */
+static struct n64_near_bsp *n64_near_bsp;
+
+/* copies what is under a node; returns its index in the copy, or the leaf, as
+a node's child has it */
+static long n64_near_bsp_add(
+	struct n64_near_bsp *near_bsp,
+	long node_index)
+{
+	while (!(node_index & LONG_MIN))
+	{
+		struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(
+			&global_collision_bsp->bsp3d.nodes,
+			node_index,
+			struct bsp3d_node);
+		real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(
+			&global_collision_bsp->bsp3d.planes,
+			node->plane_designator,
+			real_plane3d);
+		real distance =
+			near_bsp->center.x*plane->n.i +
+			near_bsp->center.y*plane->n.j +
+			near_bsp->center.z*plane->n.k - plane->d;
+		/* (a normal can be a little longer than 1) */
+		real length_squared =
+			plane->n.i*plane->n.i + plane->n.j*plane->n.j + plane->n.k*plane->n.k;
+		real reach = MAX(length_squared, 1.0f)*near_bsp->radius + near_bsp->slop;
+
+		if (distance > reach)
+		{
+			node_index = BSP_FLAGGED_INDEX(node->children[1]);
+		}
+		else if (distance < -reach)
+		{
+			node_index = BSP_FLAGGED_INDEX(node->children[0]);
+		}
+		else
+		{
+			long near_index = near_bsp->node_count;
+			short child;
+
+			if (near_index == MAXIMUM_N64_NEAR_BSP_NODES)
+			{
+				near_bsp->full = TRUE;
+				return NONE;
+			}
+			near_bsp->node_count++;
+			near_bsp->nodes[near_index].plane_designator = node->plane_designator;
+			for (child = 0; child < 2; child++)
+			{
+				long child_index = n64_near_bsp_add(near_bsp, BSP_FLAGGED_INDEX(node->children[child]));
+
+				near_bsp->nodes[near_index].children[child] = BSP_CHILD_FROM_INDEX(child_index);
+				if (near_bsp->full)
+					return NONE;
+			}
+
+			return near_index;
+		}
+	}
+
+	return node_index;
+}
+
+void n64_near_bsp_begin(
+	struct n64_near_bsp *near_bsp,
+	real_point3d const *center,
+	real radius)
+{
+	real extent = ABS(center->x) + ABS(center->y) + ABS(center->z) + radius;
+
+	near_bsp->center = *center;
+	near_bsp->radius = radius;
+	/* (a query's rounding grows with the coordinates) */
+	near_bsp->slop = 0.015625f + extent*(1.0f/8192.0f);
+	near_bsp->node_count = 0;
+	near_bsp->full = FALSE;
+	/* (a sphere wholly in one leaf has no node to begin at: no copy; and
+	none so far out that a query's products might not stay finite) */
+	if (extent <= 65536.0f &&
+		!(n64_near_bsp_add(near_bsp, 0) & LONG_MIN) &&
+		!near_bsp->full)
+	{
+		near_bsp->bsp = *global_collision_bsp;
+		near_bsp->bsp.bsp3d.nodes.address = near_bsp->nodes;
+		n64_near_bsp = near_bsp;
+	}
+}
+
+void n64_near_bsp_end(
+	void)
+{
+	n64_near_bsp = NULL;
+}
+
+/* the BSP for a query of a sphere: the near one where the sphere lies wholly
+inside its own, or the level's */
+struct collision_bsp const *n64_near_bsp_for_sphere(
+	real_point3d const *center,
+	real radius)
+{
+	if (n64_near_bsp)
+	{
+		real room = n64_near_bsp->radius - radius;
+
+		if (room >= 0.0f && distance_squared3d(center, &n64_near_bsp->center) <= room*room)
+			return &n64_near_bsp->bsp;
+	}
+
+	return global_collision_bsp;
+}
+
+/* the BSP for a query of a ray, in the same way */
+struct collision_bsp const *n64_near_bsp_for_vector(
+	real_point3d const *point,
+	real_vector3d const *vector)
+{
+	struct collision_bsp const *bsp = n64_near_bsp_for_sphere(point, 0.0f);
+
+	if (bsp != global_collision_bsp)
+	{
+		real_point3d end;
+
+		end.x = point->x + vector->i;
+		end.y = point->y + vector->j;
+		end.z = point->z + vector->k;
+		bsp = n64_near_bsp_for_sphere(&end, 0.0f);
+	}
+
+	return bsp;
+}
+#endif

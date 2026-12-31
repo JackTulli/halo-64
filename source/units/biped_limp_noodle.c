@@ -36,6 +36,8 @@ symbols in this file:
 #include "models/model_animation_definitions.h"
 #include "models/model_definitions.h"
 #include "objects/objects.h"
+#include "physics/collision_bsp.h"
+#include "physics/collision_bsp_definitions.h"
 #include "physics/collision_features.h"
 #include "physics/collision_usage.h"
 #include "physics/collisions.h"
@@ -738,7 +740,36 @@ boolean biped_limp_noodle_relax_nodes_onto_environment(
 				node_matrices[node_index].position;
 		}
 
+#ifdef HALO_N64
+		{
+			/* (the relaxation's rays and spheres walk only the objects and
+			the part of the level's BSP near the body: collisions.c,
+			n64_near_list_objects; collision_bsp.c, n64_near_bsp) */
+			struct n64_near_list near_list;
+			struct n64_near_bsp near_bsp;
+			real reach_squared = 0.f;
+			real reach;
+
+			for (node_index = 0; node_index < animation_graph->nodes.count; node_index++)
+			{
+				real node_distance_squared = distance_squared3d(
+					&last_positions[node_index],
+					&biped->object.bounding_sphere_center);
+
+				if (node_distance_squared > reach_squared)
+					reach_squared = node_distance_squared;
+			}
+			/* (and room for what a node moves in the tick) */
+			reach = square_root(reach_squared) + 0.375f;
+			n64_collision_near_list_begin(&near_list, &biped->object.bounding_sphere_center, reach);
+			n64_near_bsp_begin(&near_bsp, &biped->object.bounding_sphere_center, reach);
+			biped_limp_noodle_move_relax_and_constrain_positions(biped_index, node_matrices);
+			n64_near_bsp_end();
+			n64_collision_near_list_end();
+		}
+#else
 		biped_limp_noodle_move_relax_and_constrain_positions(biped_index, node_matrices);
+#endif
 		biped_limp_noodle_adjust_orientations(
 			biped_index,
 			node_matrices,

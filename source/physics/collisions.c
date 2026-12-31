@@ -546,11 +546,20 @@ boolean collision_test_sphere(
 {
 	boolean result;
 	struct collision_bsp_test_sphere_result sphere_result;
+#ifdef HALO_N64
+	struct collision_bsp const *bsp = n64_near_bsp_for_sphere(center, radius);
+
+	if (bsp3d_test_point(&bsp->bsp3d, 0, center) != NONE)
+	{
+		result = collision_bsp_test_sphere(
+			bsp,
+#else
 
 	if (bsp3d_test_point(global_bsp3d_get(), 0, center) != NONE)
 	{
 		result = collision_bsp_test_sphere(
 			global_collision_bsp_get(),
+#endif
 			MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
 			breakable_surface_flags_get(),
 			center,
@@ -703,7 +712,11 @@ boolean collision_test_vector(
 		collision_log_start_time(&collision_usage_times.vector_structure);
 		if (collision_bsp_test_vector(
 			bsp_flags,
+#ifdef HALO_N64
+			n64_near_bsp_for_vector(point, vector),
+#else
 			global_collision_bsp_get(),
+#endif
 			MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
 			breakable_surface_flags_get(),
 			point,

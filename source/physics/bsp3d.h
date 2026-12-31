@@ -50,6 +50,9 @@ BSP_INDEX_INLINE long bsp_child_index_unpack(long child)
 
 	return child == NONE ? NONE : (long)(LONG_MIN | (-2 - child));
 }
+/* (and the stored child from the 32-bit form) */
+#define BSP_CHILD_FROM_INDEX(index) \
+	((bsp_child_index)(((index) >= 0 || (index) == NONE ? (index) : -2 - ((index) & LONG_MAX)) - BSP_CHILD_BIAS))
 #define BSP_FLAGGED_INDEX(value) \
 	(__builtin_types_compatible_p(__typeof__(value), bsp_child_index) ? \
 		bsp_child_index_unpack(value) : \
