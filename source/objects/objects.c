@@ -5978,6 +5978,14 @@ void objects_update(
 
 		n64_objects_settling = 0;
 	}
+	/* (behind the carnage report nobody sees them: they rest, from its
+	second tick on -- in its first the players' units die, which
+	game_engine.c only marks to be killed) */
+	extern int n64_game_report_stands(void);
+	static int stood;
+	int const stands = n64_game_report_stands(), resting = stood && stands;
+
+	stood = stands;
 #endif
 
 	object_globals->active_garbage_object_count = 0;
@@ -6048,6 +6056,7 @@ void objects_update(
 					TEST_FLAG(_object_mask_unit, object_header->type) &&
 					unit_get(object_index)->unit.player_index!=NONE)
 #ifdef HALO_N64
+					&& !resting
 					/* (idle: every fourth tick, staggered) */
 					&& (!((game_time_get() + i) & 3) || !n64_object_idle(object_header))
 #endif
