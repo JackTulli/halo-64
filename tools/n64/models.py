@@ -24,7 +24,8 @@ The output file (big-endian):
     header        'H64O', version, counts, offsets (the tables: everything up to
                   the first model's data, which the N64 keeps in memory)
     textures[]    name[24] (rom:/tex/<map>/<name>.sprite), width, height
-    models[]      tag index, node count, region count, first region, scale
+    models[]      tag index, node count, region count (its top bit: the far
+                  version is some of its own cards, far_cards.py), first region, scale
                   (its positions are stored at 1 / 2^scale: scale_shift),
                   first batch, batch count, data name[16] (rom:/mdl/<name>.bin,
                   shared by content), vertex bytes, index bytes,
@@ -67,6 +68,7 @@ from .unfold import corner, folded_pieces
 from .stages import evaluate as evaluate_stages
 from . import displays, first_person, teleporter_fields
 from .decimate import decimate
+from .far_cards import FAR_CARDS, cards, kept
 from .level import (LevelBuilder, MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_CHANGE_COLOR, MATERIAL_GLOW,
                     MATERIAL_SHIELD, MATERIAL_SLIDE, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS,
                     Texture, fit_shade, is_energy_shield, is_teleporter_cone, is_teleporter_field, pack_normal,
@@ -582,6 +584,10 @@ class ModelConverter:
         self.scale_shifts = {}
         self.storage_scale = 1.0
         self.no_far = set()
+        # (a level with a horizon: some trees have a far version of their own
+        # cards, far_cards.py; those made so)
+        self.far_cards = False
+        self.far_trees = set()
         # by model tag index: the nodes its record gives in place of its
         # tag's (tools/n64/ui.py's ring: its groups by place); the model
         # being converted
@@ -1689,6 +1695,7 @@ class ModelConverter:
         mf = self.f("Model")
         vertices, triangles = [], []
         cut_parts = []
+        tree = FAR_CARDS.get(self.current_model) if self.far_cards else None
         rc, rp = self.block(address + mf["regions"])
         for r in range(rc):
             pc, pp = self.block(rp + r * rsize + rf["permutations"])
@@ -1703,9 +1710,13 @@ class ModelConverter:
             if not 0 <= gi < gc:
                 continue
             parts_count, parts = self.block(gp + gi * gsize + gf["parts"])
-            for p in range(parts_count):
-                part_vertices, part_triangles, texture, flags = self.part_mesh(parts + p * part_size, nodes_inverse,
-                                                                              u_scale, v_scale, shaders)
+            addresses = [parts + p * part_size for p in range(parts_count)]
+            if tree and self.far_tree(tree, addresses, (nodes_inverse, u_scale, v_scale, shaders), batches, vertex_data,
+                                      index_data):
+                self.far_trees.add(self.current_tag)
+                continue
+            for part in addresses:
+                part_vertices, part_triangles, texture, flags = self.part_mesh(part, nodes_inverse, u_scale, v_scale, shaders)
                 if not part_triangles or flags & DECAL or (flags & MATERIAL_GLOW and not keep_glow):
                     continue
                 if flags & (MATERIAL_ALPHA_TEST | MATERIAL_GLOW) and texture is not None and texture >= 0:
@@ -1733,6 +1744,42 @@ class ModelConverter:
             triangles = decimate(vertices, triangles, share, cross_nodes=True)
         self.build_batches(vertices, triangles, -1, MATERIAL_UNTEXTURED, lambda uv: (0.0, 0.0), batches, vertex_data,
                            index_data)
+
+    def far_tree(self, tree, addresses, setup, batches, vertex_data, index_data):
+        """a tree's far version from some of its own cards (far_cards.py); 0 if
+        it is not the tree that they were picked from"""
+        count, trunk, picks = tree
+        made = []
+        for address in addresses:
+            vertices, triangles, texture, flags = self.part_mesh(address, *setup)
+            points = self.part_points(address)
+            if flags & MATERIAL_ALPHA_TEST:
+                if len(set(cards(points, triangles))) != count:
+                    return 0
+                larger, faces = [], []
+                for own, places in kept(points, triangles, picks):
+                    number = {v: len(larger) + i for i, v in enumerate(places)}
+                    larger += [(vertices[v][0], transform_point(setup[0][vertices[v][0]], p), *vertices[v][2:])
+                               for v, p in places.items()]
+                    faces += [tuple(number[v] for v in t) for t in own]
+                vertices, triangles = larger, faces
+            else:
+                # (all of it one piece, whatever node bends it)
+                triangles = decimate([(0, p, *v[2:]) for v, p in zip(vertices, points)], triangles, trunk, cross_nodes=True)
+            made.append((vertices, triangles, texture, flags))
+        if not any(flags & MATERIAL_ALPHA_TEST for _, _, _, flags in made):
+            return 0
+        for vertices, triangles, texture, flags in made:
+            self.build_batches(vertices, triangles, texture, flags | self.current_flags, None, batches, vertex_data, index_data)
+        return 1
+
+    def part_points(self, part_address):
+        """where a part's vertices are in the model at rest"""
+        pf = self.f("ModelGeometryPart")
+        raw = self.map.read(part_address, self.defs.size("ModelGeometryPart"))
+        count, entry = (struct.unpack_from("<I", raw, pf[name])[0] for name in ("vertex count", "vertex offset"))
+        data = self.map.read(struct.unpack("<I", self.map.read(entry + 4, 4))[0], count * 32)
+        return [struct.unpack_from("<3f", data, v * 32) for v in range(count)]
 
     def part_mesh(self, part_address, nodes_inverse, u_scale, v_scale, shaders):
         """a part's vertices (node, position in node space, uv, shade,
@@ -2426,6 +2473,7 @@ class ModelConverter:
                     del batches[far_first:]
                     del vertex_data[marks[0]:]
                     del index_data[marks[1]:]
+                    self.far_trees.discard(tag.index)
             model_records.append((tag.index, self.node_counts.get(tag.index, nc), rc, first_region, first_batch,
                                   near_count, far_first - first_batch, len(batches) - far_first))
             model_data.append((vertex_data, index_data))
@@ -2477,7 +2525,7 @@ class ModelConverter:
         pad_to(offsets[1])
         for (tag_index, nc, rc, first_region, first_batch, batch_count, far_offset, far_count), (vertex_data, index_data), \
                 data_name in zip(model_records, model_data, data_names):
-            out += struct.pack(">HBBHHHH16sIIHH", tag_index, min(nc, 255), rc, first_region,
+            out += struct.pack(">HBBHHHH16sIIHH", tag_index, min(nc, 255), rc | (tag_index in self.far_trees) << 7, first_region,
                                self.scale_shifts[tag_index], first_batch, batch_count,
                                data_name.encode(), len(vertex_data), len(index_data), far_offset, far_count)
         pad_to(offsets[2])

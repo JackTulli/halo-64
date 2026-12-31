@@ -689,7 +689,10 @@ struct models_header
 struct model_record
 {
 	uint16_t tag_index;
-	uint8_t node_count, region_count;
+	uint8_t node_count;
+	/* its far version is some of its own cards: a tree of a level with far
+	hills (tools/n64/far_cards.py, n64_horizon.h HORIZON_TREES) */
+	uint8_t far_cards : 1, region_count : 7;
 	uint16_t first_region;
 	/* its vertices are stored at 1 / 2^scale_shift of its size (0 but for a few
 	longer than their 16 bits reach: models.py scale_shift) */
@@ -730,6 +733,9 @@ flight was a dot, however much heap was free */
 #define PROJECTILE_CACHE_BYTES (32 * 1024)
 /* heap a model load leaves free (the game's own allocations, rspq's) */
 #define MODEL_HEAP_MARGIN (96 * 1024)
+/* ... while far hills are there, whose heap (more than that margin) is given back
+as the next frame begins once a load finds no room, or less than this is free */
+#define HILLS_MODEL_HEAP_MARGIN (64 * 1024)
 /* the heap the local player's view model's load leaves free on the PC
 Expansion cartridge with one or two players (load_model): the gun is kept
 once loaded, but on Infinity its load found the heap short where the
@@ -984,8 +990,10 @@ static struct
 	int horizon;
 	color_t horizon_color;
 	/* something nearer found no heap in this frame: the hills give theirs back
-	at the next one's start */
+	at the next one's start: when it lasts (model_missing). The first and the last
+	of the frames in a row in which something found none */
 	int horizon_unwanted;
+	unsigned long short_first, short_last;
 } renderer;
 
 /* the game's last tick, in microseconds (n64_game.c), for the counter */
@@ -1010,9 +1018,10 @@ static void load_level_horizon(const char *level_path);
 static void free_horizon_modes(void);
 static unsigned long horizon_bytes(void);
 static int horizon_give_way(unsigned long bytes);
-static int horizon_matrices_fit(int count, int share);
-static T3DMat4FP *horizon_matrices_take(int count);
+static int horizon_matrices_fit(int count, int share, int player);
+static T3DMat4FP *horizon_matrices_take(int count, int player);
 static int horizon_matrices_have(const T3DMat4FP *matrices);
+static const struct painted_skyline *horizon_skyline(void);
 static void flush_draws(void);
 static void standin_load(const char *map_name);
 static void standin_unload(void);
@@ -1072,8 +1081,8 @@ void n64_render_set_view_bounds(const short *bounds, int count)
 }
 
 /* the frame's colour clear left out: each view's stars write every pixel
-of it (draw_space_sky); each view's sky gradient and a fill of the rows
-below its horizon do (draw_sky) */
+of it (draw_space_sky); each view's sky gradient, or an open map's painted
+sky, and a fill of the rows below it do (draw_sky, draw_painted_sky) */
 #define CLEAR_BY_SPACE 1
 #define CLEAR_BY_GRADIENT 2
 
@@ -1522,7 +1531,7 @@ static int painted_sky_load(long size)
 	const struct painted_header *h = painted_sky_check(space.data, (uint32_t)size);
 	const struct painted_piece *piece;
 
-	if (h && !painted_sky_shown(h, renderer.players, n64_render_slow()))
+	if (h && !painted_sky_shown(h, renderer.players, n64_render_slow(), level.horizon != NULL))
 		return -1;
 	if (!h || !(space.matrices = malloc_uncached(sizeof(T3DMat4FP) * FRAMES_IN_FLIGHT * MAXIMUM_VIEWS)))
 		return 0;
@@ -1571,7 +1580,7 @@ static void space_sky_load(const char *map_name)
 		{
 			space_sky_unload();
 			debugf("n64: no painted sky (%ld B, %s)\n", size, !loaded ? "not drawable or no room" :
-				"left out with 3 or 4 players at the N64's speed");
+				"left out: 3 or 4 players at the N64's speed, or an open map without its far hills");
 			return;
 		}
 		space.bytes = before > n64_heap_free() ? before - n64_heap_free() : 0;
@@ -1766,6 +1775,13 @@ static int space_sky_covers(void)
 	return space.data && space.stars_block;
 }
 
+/* whether the views show an open map's sky, in the gradient's place: over their
+far hills alone */
+static int open_sky_shown(void)
+{
+	return space.painted && !space.painted->window_count && renderer.horizon && renderer.pixels_per_unit > 0.f;
+}
+
 /* the sky's parts about the eye: its position, the camera's turn (tiny3d's
 camera matrix, under it on the stack) */
 static void space_sky_push(void)
@@ -1790,10 +1806,15 @@ drawn in one RDP cycle, without depth: its corners' colours, and a 4-bit
 texture that takes them toward one colour. It is drawn before the level, in
 the boxes of the view where the map's windows show the sky (the level then
 covers what is not window), so that a view without a window in sight costs a
-few tests. */
+few tests. An open map's is drawn down to its skyline (horizon_skyline), before
+the level's far hills. Only there are Halo's stars, a texture of their own. */
 
 #define PAINTED_SKY_MODE (SOM_CYCLE_1 | SOM_TEXTURE_PERSP | SOM_SAMPLE_BILINEAR | SOM_TF0_RGB | SOM_TF1_RGB | \
 	SOM_RGBDITHER_SQUARE | SOM_ALPHADITHER_NONE | SOM_COVERAGE_DEST_ZAP)
+
+/* (the stars' texels are 1.5 pixels of a whole view, 320 wide: in a scope they
+would be large squares, so a view under this angle, in radians, has none) */
+#define PAINTED_STARS_ANGLE 0.6f
 
 /* a painted sky's texture, or its part, into TMEM, and its full texels'
 colour */
@@ -1805,6 +1826,14 @@ static void painted_sky_texture(const struct painted_texture *texture)
 	rdpq_set_texture_image_raw(0, PhysicalAddr(texels), FMT_I8, texture->stride, texture->height);
 	rdpq_set_tile(TILE1, FMT_I8, 0, tile.pitch, NULL);
 	rdpq_load_tile(TILE1, tile.load_first, 0, tile.load_end, texture->height);
+	if (!texture->picture)
+	{
+		int mask = __builtin_ctz(texture->width);
+
+		rdpq_set_tile(TILE0, FMT_I4, 0, tile.pitch, &(rdpq_tileparms_t){.s.mask = mask, .t.mask = mask});
+		rdpq_set_tile_size(TILE0, 0, 0, texture->width, texture->height);
+		return;
+	}
 	rdpq_set_tile(TILE0, FMT_I4, 0, tile.pitch, NULL);
 	rdpq_set_tile_size(TILE0, tile.first, 0, tile.end, texture->height);
 	rdpq_set_env_color(RGBA32(texture->red, texture->green, texture->blue, 0xFF));
@@ -1823,18 +1852,41 @@ static void draw_painted_sky(const struct n64_view *view)
 		.clusters = view->visible_clusters, .cluster_count = view->cluster_count,
 	};
 	struct painted_box boxes[PAINTED_BOXES];
-	int pushed = 0;
+	int pushed = 0, stars_on = 0;
 
 	memcpy(v.eye, renderer.eye, sizeof(v.eye));
 	memcpy(v.right, renderer.right, sizeof(v.right));
 	memcpy(v.up, renderer.up, sizeof(v.up));
 	memcpy(v.forward, renderer.forward, sizeof(v.forward));
-	count = painted_sky_boxes(h, &v, boxes);
+	if (!h->window_count)
+	{
+		if (!open_sky_shown())
+			return;
+		count = painted_open_box(horizon_skyline(), &v, boxes);
+		/* the frame's clear left out: the haze under the hills' height, where
+		no sky is painted, and a few lines more (the dome ends at the
+		horizon, a pixel or two over the box's foot) -- in the whole view
+		when the box is all of it, for the horizon may lie anywhere there */
+		if (renderer.clear_left_out)
+		{
+			int top = count && boxes[0].y1 < v.y1 && boxes[0].y1 > v.y0 + 4 ? boxes[0].y1 - 4 : v.y0;
+
+			rdpq_mode_push();
+			rdpq_set_mode_fill(renderer.fog_color);
+			rdpq_fill_rectangle(view->x0, top, view->x1, view->y1);
+			rdpq_mode_pop();
+		}
+	}
+	else
+		count = painted_sky_boxes(h, &v, boxes);
 	if (!count)
 		return;
-	space.in_view = 1;
-	painted_boxes_planes(&v, boxes, count, WORLD_SCALE, (float (*)[4])space.sight.planes);
-	space.sight.planes[4] = space.sight.planes[5] = (T3DVec4){{0.f, 0.f, 0.f, 1.f}};
+	if (h->window_count)
+	{
+		space.in_view = 1;
+		painted_boxes_planes(&v, boxes, count, WORLD_SCALE, (float (*)[4])space.sight.planes);
+		space.sight.planes[4] = space.sight.planes[5] = (T3DVec4){{0.f, 0.f, 0.f, 1.f}};
+	}
 	rdpq_mode_push();
 	rdpq_set_other_modes_raw(PAINTED_SKY_MODE);
 	for (int b = 0; b < count; b++)
@@ -1851,33 +1903,47 @@ static void draw_painted_sky(const struct n64_view *view)
 		{
 			const struct painted_piece *piece = &pieces[i];
 			const uint8_t *corners = space.data + h->vertices + piece->vertices;
+			int texture = piece->texture, starry;
 
 			if ((covered && piece->is_dome) || !painted_cones_meet(piece->cone, cone) ||
 				painted_piece_beside((const int16_t *)corners, piece->outline_count, sides))
 				continue;
-			if (piece->texture != loaded)
+			starry = texture >= 0 && !textures[texture].picture;
+			if (starry && renderer.fov <= PAINTED_STARS_ANGLE)
+				texture = -1, starry = 0;
+			if (texture != loaded)
 			{
-				/* (tiny3d's setting last: each change between rdpq's
+				/* (tiny3d's settings last: each change between rdpq's
 				commands and tiny3d's has the RSP swap code) */
-				if (piece->texture < 0)
+				if (starry != stars_on)
+					rdpq_set_other_modes_raw(starry ? PAINTED_SKY_MODE & ~SOM_SAMPLE_MASK : PAINTED_SKY_MODE);
+				if (texture < 0)
 					rdpq_set_combiner_raw(RDPQ_COMBINER_SHADE);
 				else
 				{
-					if (loaded < 0)
+					if (starry)
+						rdpq_set_combiner_raw(RDPQ_COMBINER1((TEX0, 0, SHADE_ALPHA, SHADE), (0, 0, 0, SHADE)));
+					else if (loaded < 0 || stars_on)
 						rdpq_set_combiner_raw(RDPQ_COMBINER1((ENV, SHADE, TEX0, SHADE), (0, 0, 0, SHADE)));
-					painted_sky_texture(&textures[piece->texture]);
+					painted_sky_texture(&textures[texture]);
 				}
-				if (loaded < 0 || piece->texture < 0)
-					t3d_state_set_drawflags(T3D_FLAG_SHADED | (piece->texture < 0 ? 0 : T3D_FLAG_TEXTURED));
+				if (loaded < 0 || texture < 0)
+					t3d_state_set_drawflags(T3D_FLAG_SHADED | (texture < 0 ? 0 : T3D_FLAG_TEXTURED));
+				/* (tiny3d's fog would write its own into the alpha) */
+				if (starry != stars_on && renderer.fog)
+					t3d_fog_set_enabled(!starry);
+				stars_on = starry;
 				if (!pushed)
 					space_sky_push();
 				pushed = 1;
-				loaded = piece->texture;
+				loaded = texture;
 			}
 			t3d_vert_load((T3DVertPacked *)corners, 0, piece->vertex_count);
 			t3d_tri_draw_strip_and_sync((int16_t *)(space.data + h->indices + piece->indices), piece->index_count);
 		}
 	}
+	if (stars_on && renderer.fog)
+		t3d_fog_set_enabled(true);
 	if (pushed)
 		t3d_matrix_pop(1);
 	rdpq_set_scissor(v.x0, v.y0, v.x1, v.y1);
@@ -3165,6 +3231,11 @@ static __attribute__((cold)) long hud_detail_held(unsigned long free_bytes, unsi
 	return free_bytes + rest >= on_heap + need ? (long)(held - rest) : -1;
 }
 
+/* of the headroom (HUD_DETAIL_HEADROOM) so much may be the far hills': they give it
+back in the match when a model finds no room. (Ice Fields with one player and eight
+bots was 168 KB short of the whole headroom with hills of 169 KB) */
+#define HILLS_IN_HEADROOM (176 * 1024)
+
 /* HUD RESOLUTION HIGH DETAIL: its surfaces in the maps' home past the map's
 image, each that still fits there (n64_display_lend), the others from the
 heap, where the heap's free total less those leaves the models their room
@@ -3174,7 +3245,7 @@ static int try_hud_detail(void)
 {
 	int width = 320, height = 240;
 	void *blocks[4] = {NULL, NULL, NULL, NULL};
-	unsigned long home_size, room, held = 0;
+	unsigned long home_size, room, held = 0, kept = 0;
 	void *home = n64_map_home_free_part(&home_size);
 	long lent = 0;
 	int fits = 1, in_home = 0;
@@ -3191,10 +3262,13 @@ static int try_hud_detail(void)
 		{
 			unsigned long hills = horizon_bytes();
 
-			lent = hud_detail_held(free_bytes, need);
+			kept = hills < HILLS_IN_HEADROOM ? hills : HILLS_IN_HEADROOM;
+			lent = hud_detail_held(free_bytes + kept, need);
 			/* (the far hills go only where those bytes are not enough, but
 			the hills' are, alone or with them) */
-			if (lent < 0 && free_bytes + hills >= on_heap + need)
+			if (lent < 0 && free_bytes + kept >= on_heap + need)
+				lent = 0;
+			else if (lent < 0 && free_bytes + hills >= on_heap + need)
 				lent = horizon_give_way(0) ? 0 : -1;
 			else
 			{
@@ -3228,7 +3302,8 @@ static int try_hud_detail(void)
 	if (!fits)
 	{
 		n64_map_held_lend(-lent);
-		return 0;
+		/* (no piece large enough beside the hills: once more without them) */
+		return horizon_give_way(0) ? try_hud_detail() : 0;
 	}
 	if (in_home)
 	{
@@ -3247,7 +3322,7 @@ static int try_hud_detail(void)
 		game_display_close();
 		home_in_use = 0;
 		n64_map_held_lend(-lent);
-		return 0;
+		return horizon_give_way(0) ? try_hud_detail() : 0;
 	}
 	/* (the 3D's colour is hud3d's: the display's buffers get the HUD and
 	the views' copies, which use no z) */
@@ -3260,7 +3335,7 @@ static int try_hud_detail(void)
 	display_mode = DISPLAY_GAME_HIGH;
 	n64_hud_forget_recordings();
 	/* (the HUD 640 across: its full-width sprites, where there is room) */
-	n64_hud_set_wide(1, hud_sprite_room(240, held));
+	n64_hud_set_wide(1, hud_sprite_room(240, held + (level.horizon ? kept : 0)));
 	sys_get_heap_stats(&heap);
 	debugf("n64: HUD 640x240 over 3D %dx%d, %d of 4 surfaces in the maps' home, heap %d KB free\n", width, height,
 		in_home, heap.free / 1024);
@@ -4489,15 +4564,35 @@ static int lowest_held(int index)
 }
 
 /* a model that found no room. For want of heap: the far hills go before
-anything nearer does (n64_render_begin_frame). One past the game's range is not
-missed: without the hills it would not be drawn */
-static void model_missing(int heap)
+anything nearer does (n64_render_frame_begin), when it lasts. A view that jumps (a
+new life) has the models of two places in the frames in flight. A body, a gun or an
+item finds their room in the next frame (load_model, idle): is there none, the
+hills go. (For it scenery's shortage in the last frame counts too.) Scenery, which
+pushes nothing out, waits until those frames are done. A shot's model never takes
+them (it is not asked for in every frame, model_not_tried): its dot shows it. One
+past the game's range is not missed: without the hills it would not be drawn */
+static void model_missing(int heap, int tier)
 {
 	if (loading_far)
 		return;
 	models.missing++;
-	if (heap)
+	if (!heap)
+		return;
+	if (renderer.short_last + 1 < renderer.frame_index)
+		renderer.short_first = renderer.frame_index;
+	renderer.short_last = renderer.frame_index;
+	if (renderer.frame_index - renderer.short_first > (tier <= N64_TIER_ITEM ? 0 : FRAMES_IN_FLIGHT + 1))
 		renderer.horizon_unwanted = 1;
+}
+
+/* a model loaded for an object past the game's range, and drawn by none nearer
+since: not that one, nor a gun drawn lately. -1: none */
+static int far_only_model(int but)
+{
+	for (int i = 0; i < models.header->model_count; i++)
+		if (models.loaded[i].data && models.loaded[i].far_bytes && i != but && !first_person_model(i))
+			return i;
+	return -1;
 }
 
 /* a model load that failed, not tried again at once: in this frame; for a
@@ -4539,7 +4634,7 @@ static void refuse_model_load(int index, int failed)
 	tier, load_model) */
 	model_not_tried(index);
 	models.loaded_bytes -= model->vertex_bytes + model->index_bytes;
-	model_missing(1);
+	model_missing(1, loaded->tier);
 	models.texture_refusals++;
 }
 
@@ -4671,7 +4766,21 @@ static void push_out_drop(int index)
 {
 	models.pushed_out++;
 	if (models.loaded[index].arms)
-		models.loaded[index].texture_refused = renderer.frame_index + ARMS_HOLD_FRAMES;
+	{
+		static unsigned long before;
+		unsigned long since = renderer.frame_index - before;
+
+		/* (over far hills, whose room is more than theirs: asked for again once
+		the frames in flight are done, for it may have been a view that jumped
+		(model_missing). Do they find no room then, or are they pushed out again
+		soon, the hills go for them. Soon: a real shortage does it within some 30
+		frames (ARMS_HOLD_FRAMES), two new lives are mostly further apart) */
+		models.loaded[index].texture_refused = renderer.frame_index + (horizon_bytes() ? FRAMES_IN_FLIGHT + 2 : ARMS_HOLD_FRAMES);
+		if (before && since > FRAMES_IN_FLIGHT + 2 && since < ARMS_HOLD_FRAMES / 3)
+			renderer.horizon_unwanted = 1;
+		if (!before || since > FRAMES_IN_FLIGHT + 2)
+			before = renderer.frame_index;
+	}
 	drop_model(index);
 }
 
@@ -4789,6 +4898,14 @@ int n64_render_push_out_for_hud(unsigned long image, int pieces, unsigned long p
 		(n64_projectiles_give_back() && n64_heap_has_pieces(image, pieces, piece)) ||
 		(n64_hud_give_back_markers(pieces && piece > image ? piece : image) && n64_heap_has_pieces(image, pieces, piece)))
 		return 1;
+	/* (then the models that only objects past the game's range have) */
+	for (int far; models.header && models.loaded && (far = far_only_model(-1)) >= 0;)
+	{
+		drop_model(far);
+		rspq_wait();
+		if (n64_heap_has_pieces(image, pieces, piece))
+			return 1;
+	}
 	renderer.horizon_unwanted = 1;
 #ifdef HALO_N64_PC_EXPANSION
 	int pushed = 0;
@@ -4838,7 +4955,9 @@ static struct node_box *boxes_of(int index)
 }
 
 /* finds what a model just loaded reaches, all of its permutations and its far
-version, node by node. Kept when the model is dropped */
+version, node by node. Kept when the model is dropped. Not a far tree's cards
+(far_cards), some of them larger: a tree is hidden as its near version is, whose
+box the sight table's pieces hold */
 static void model_boxes(int index)
 {
 	const struct model_record *model = &models.models[index];
@@ -4857,7 +4976,7 @@ static void model_boxes(int index)
 	boxes = boxes_of(index);
 	for (int n = 0; n < model->node_count; n++)
 		boxes[n] = (struct node_box){{INT16_MAX, INT16_MAX, INT16_MAX}, {INT16_MIN, INT16_MIN, INT16_MIN}};
-	for (int b = 0; b < model->far_first + model->far_count; b++)
+	for (int b = 0; b < model->far_first + (model->far_cards ? 0 : model->far_count); b++)
 	{
 		const struct model_batch *batch = &models.batches[model->first_batch + b];
 
@@ -4935,13 +5054,14 @@ static int load_model(int index, int tier, int gun_first)
 #else
 	int tiers = 0;
 #endif
-	unsigned long margin = MODEL_HEAP_MARGIN + (loading_far ? FAR_MODEL_MARGIN : 0);
+	unsigned long margin = loading_far ? MODEL_HEAP_MARGIN + FAR_MODEL_MARGIN :
+		horizon_bytes() ? HILLS_MODEL_HEAP_MARGIN : MODEL_HEAP_MARGIN;
 	FILE *file;
 	int pushing = 0;
 
 #ifdef HALO_N64_PC_EXPANSION
 	/* (the local player's view model, kept: VIEW_MODEL_HEAP_MARGIN) */
-	if (priority && tier == N64_TIER_FIRST_PERSON)
+	if (priority && tier == N64_TIER_FIRST_PERSON && margin > VIEW_MODEL_HEAP_MARGIN)
 		margin = VIEW_MODEL_HEAP_MARGIN;
 #endif
 	loaded->last_drawn = renderer.frame_index;
@@ -4963,7 +5083,7 @@ static int load_model(int index, int tier, int gun_first)
 	if (renderer.frame_index < loaded->texture_refused || (loading_lowest && lowest_held(index)) ||
 		(loading_far && renderer.frame_index < loaded->far_refused))
 	{
-		model_missing(0);
+		model_missing(0, tier);
 		return 0;
 	}
 #ifdef HALO_N64_CUSTOM_MAPS
@@ -4998,9 +5118,15 @@ static int load_model(int index, int tier, int gun_first)
 			n64_hud_view_model_room(n64_heap_free());
 	}
 #endif
+	/* (over far hills, which would have to go: for the first three tiers also a
+	model of the frames in flight that neither this frame nor the last drew, of
+	the place that the view jumped from. For a full cache too, whose models come out
+	of the same heap) */
+	int idle = tier <= N64_TIER_ITEM && horizon_bytes() ? 1 : FRAMES_IN_FLIGHT;
+
 	/* room: drop the models drawn longest ago, none drawn in the frames
-	still in flight (their textures go with the last model using them; for
-	a kept view model, see below), past the cache's size or while the heap
+	still in flight but for `idle` (their textures go with the last model using
+	them; for a kept view model, see below), past the cache's size or while the heap
 	is short: the model, its recordings (~1 KB a batch), its textures (~2 KB
 	each) and a margin, and the model's data in one piece. Where every model left was drawn in the
 	frames in flight and the total is short, a model of the first three
@@ -5030,7 +5156,7 @@ static int load_model(int index, int tier, int gun_first)
 		if ((loading_lowest || loading_far) && !in_budget)
 		{
 			model_not_tried(index);
-			model_missing(0);
+			model_missing(0, tier);
 			return 0;
 		}
 		unsigned long needed = model_allocation(model, margin + (loading_lowest ? PROJECTILE_MODEL_MARGIN : 0) +
@@ -5060,7 +5186,7 @@ static int load_model(int index, int tier, int gun_first)
 		if (loading_lowest || loading_far)
 		{
 			model_not_tried(index);
-			model_missing(1);
+			model_missing(1, tier);
 			return 0;
 		}
 		int oldest = -1, in_flight = -1;
@@ -5081,7 +5207,7 @@ static int load_model(int index, int tier, int gun_first)
 		{
 			if (!models.loaded[i].data || i == index || first_person_model(i))
 				continue;
-			if (models.loaded[i].last_drawn + FRAMES_IN_FLIGHT < renderer.frame_index)
+			if (models.loaded[i].last_drawn + idle < renderer.frame_index)
 			{
 				if (oldest < 0 || models.loaded[i].last_drawn < models.loaded[oldest].last_drawn)
 					oldest = i;
@@ -5102,6 +5228,10 @@ static int load_model(int index, int tier, int gun_first)
 					in_flight = i;
 			}
 		}
+		/* (then one that only objects past the game's range have: it took
+		spare heap, and goes before the far hills do, or anything near) */
+		if (short_of_heap && oldest < 0)
+			oldest = far_only_model(index);
 #ifdef HALO_N64_PC_EXPANSION
 		/* (a model drawn in the frames in flight is taken for a kept view
 		model as the tiers' push-out would take it: only where the total is
@@ -5116,7 +5246,7 @@ static int load_model(int index, int tier, int gun_first)
 		int from_flight = oldest < 0 && in_flight >= 0;
 
 		if (from_flight)
-			pushing = renderer.horizon_unwanted = 1;
+			pushing = 1;
 #endif
 		if (oldest < 0)
 			oldest = in_flight;
@@ -5128,10 +5258,14 @@ static int load_model(int index, int tier, int gun_first)
 				/* (not asked again in this frame, for another object or
 				view with this model: the answer would be the same) */
 				loaded->texture_refused = renderer.frame_index + 1;
-				model_missing(1);
+				model_missing(1, tier);
 				return 0;
 			}
-			pushing = renderer.horizon_unwanted = 1;
+			/* (the far hills stay: a view that jumps, to a start place, has
+			for a frame the models of two places. Where the model pushed
+			out finds no room as it is drawn next, and that lasts, they
+			go: model_missing) */
+			pushing = 1;
 			oldest = push_out_choice(index, tier);
 			if (oldest >= 0)
 			{
@@ -5155,7 +5289,7 @@ static int load_model(int index, int tier, int gun_first)
 					loaded->texture_refused = renderer.frame_index + 1;
 					loaded->push_held = renderer.frame_index + PUSH_HOLD_FRAMES;
 				}
-				model_missing(1);
+				model_missing(1, tier);
 				return 0;
 			}
 			break;
@@ -5216,7 +5350,7 @@ static int load_model(int index, int tier, int gun_first)
 		one did -- a projectile's model not for LOWEST_HOLD_FRAMES, and an
 		item with the same model may still ask for it at its own tier) */
 		model_not_tried(index);
-		model_missing(1);
+		model_missing(1, tier);
 		return 0;
 	}
 	fclose(file);
@@ -5949,7 +6083,8 @@ static __attribute__((cold)) void load_level_sight(const char *level_path)
 	rewind(file);
 	asset_loadf_into(file, &stored, NULL, &size);
 	rewind(file);
-	if (size > (int)sizeof(*sight) && n64_heap_has(size + LEVEL_SIGHT_HEAP_MARGIN) && (sight = memalign(32, size)) &&
+	/* (rows are read by words of 4 bytes: 3 more past the last) */
+	if (size > (int)sizeof(*sight) && n64_heap_has(size + LEVEL_SIGHT_HEAP_MARGIN) && (sight = memalign(32, size + 3)) &&
 		(!asset_loadf_into(file, &stored, sight, &size) || !level_sight_fits(sight, stored)))
 	{
 		free(sight);
@@ -5960,7 +6095,7 @@ static __attribute__((cold)) void load_level_sight(const char *level_path)
 		level.objects = NULL;
 	packed = sight && sight->version == 3;
 	if (packed)
-		unpacked = MAXIMUM_VIEWS * (sight->row_bytes + level.objects->row_bytes);
+		unpacked = MAXIMUM_VIEWS * (sight->row_bytes + level.objects->row_bytes) + 3;
 	/* (without room for the slots the objects are drawn as before; without room
 	for the rows all is) */
 	if (level.objects && !(level.object_pieces = calloc(OBJECT_PIECES + unpacked, 1)))
@@ -6914,15 +7049,15 @@ void n64_render_frame_begin(void)
 	t3d_frame_start();
 	/* past the draw distance: the fog's colour -- left out where the views
 	cover the picture and each view's sky writes every pixel of it: the
-	space sky's stars, or (one and two views) the sky gradient with its fill
-	below the horizon (the clear's fill costs the RDP 0.7 to 1.2 ms a frame
+	space sky's stars, or (one and two views) the sky gradient or an open
+	map's sky, with its fill below the horizon (the clear's fill costs the RDP 0.7 to 1.2 ms a frame
 	on the N64). Elsewhere nothing is known to write every pixel (the level
 	ends at the draw distance): the clear stays */
 	{
 		int full_width = 0, tiled = display_mode != DISPLAY_MENU && views_tile_picture(&full_width);
 
 		renderer.clear_left_out = blank_frame || !tiled ? 0 : space_sky_covers() ? CLEAR_BY_SPACE :
-			full_width && sky_set && renderer.fog ? CLEAR_BY_GRADIENT : 0;
+			full_width && renderer.fog && (sky_set || open_sky_shown()) ? CLEAR_BY_GRADIENT : 0;
 	}
 	renderer.view_bounds_count = 0;
 	if (!renderer.clear_left_out)
@@ -6937,10 +7072,14 @@ void n64_render_frame_begin(void)
 	tiles.reads_this_frame = 0;
 	models.missing_last = models.missing;
 	models.missing = 0;
-	if (renderer.horizon_unwanted && level.horizon)
+	/* (the heap looked at now and then: it takes a while) */
+	if (horizon_bytes() && (renderer.horizon_unwanted || (!(renderer.frame_index & 15) && n64_heap_free() < HILLS_MODEL_HEAP_MARGIN)))
 	{
 		rspq_wait();
 		horizon_give_way(0);
+		/* (an open map's sky is shown over them alone) */
+		if (space.painted && !space.painted->window_count)
+			space_sky_unload();
 		/* (what was held back for want of that room is asked for again at
 		once: the gun's arms, pushed out for another model, were gone for
 		ARMS_HOLD_FRAMES) */
@@ -8967,7 +9106,7 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 		/* (the far hills behind all that is opaque) */
 		if (i == level.order_opaque && renderer.horizon)
 		{
-			draw_horizon(level.horizon, viewport);
+			draw_horizon(level.horizon, viewport, sight);
 			/* (then the decals on walls that are the hills' by now) */
 			if (level.decals_baked)
 				draw_far_decals();
@@ -9253,7 +9392,8 @@ void n64_render_view(const struct n64_view *view)
 	apply_fog();
 	if (!blank_frame)
 	{
-		draw_sky(view);
+		if (!open_sky_shown())
+			draw_sky(view);
 		draw_space_sky(view);
 	}
 	rdpq_set_env_color(RGBA32(0xFF, 0xFF, 0xFF, 0xFF));
@@ -9945,13 +10085,14 @@ then take them (matrices_take). The room is renderer.matrix_room, or the hills'
 for an object past the game's range. The views are drawn one after the other:
 without a limit the scenery of the first took the room of the last one's own
 weapon and arms, or of a player there. So everything but these and the vehicles
-(body) leaves the room that those still to come took in the last frame */
+(body) leaves the room that those still to come took in the last frame. (Past the
+range a body is a player alone) */
 static int matrices_fit(int count, int share, int body)
 {
 	int kept = body ? 0 : renderer.body_matrices_last + BODY_MATRICES_SPARE - renderer.body_matrices;
 
 	if (object_past_range)
-		return horizon_matrices_fit(count, share);
+		return horizon_matrices_fit(count, share, body);
 	count += renderer.matrix_count;
 	return count <= renderer.matrix_room / share && count + kept <= renderer.matrix_room;
 }
@@ -9962,7 +10103,7 @@ static T3DMat4FP *matrices_take(int count, int body)
 	T3DMat4FP *taken;
 
 	if (object_past_range)
-		return horizon_matrices_take(count);
+		return horizon_matrices_take(count, body);
 	taken = renderer.matrices[renderer.frame_index % FRAMES_IN_FLIGHT] + renderer.matrix_count;
 	renderer.matrix_count += count;
 	renderer.body_matrices += body ? count : 0;
@@ -11624,17 +11765,19 @@ says so, once in sixty frames */
 static __attribute__((cold, noinline)) void matrices_missing(const struct n64_object *object, int count, int body)
 {
 	static unsigned long said;
+	int far = object_past_range;
 
 	/* (a shot: its dot, n64_projectile_dot_next) */
 	lowest_refused = object->lowest;
-	if (!body || object_past_range)
+	if (!body || (far && !level.horizon))
 		return;
-	renderer.body_matrices += count;
+	*(far ? &level.horizon->player_matrices : &renderer.body_matrices) += count;
 	if (said && renderer.frame_index - said < 60)
 		return;
 	said = renderer.frame_index;
 	debugf("n64: frame matrices full: model %d not drawn in view %d (%d of its %d wanted, %d in use)\n",
-		object->model_tag_index, renderer.view_count, count, renderer.matrix_room, renderer.matrix_count);
+		object->model_tag_index, renderer.view_count, count,
+		far ? level.horizon->matrix_room : renderer.matrix_room, far ? level.horizon->matrix_count : renderer.matrix_count);
 }
 
 static void render_object(const struct n64_object *object)
@@ -11697,7 +11840,8 @@ static void render_object(const struct n64_object *object)
 			size *= size;
 			if (size < least * least * distance_squared)
 				return;
-			far = model->far_count && size < far_pixels * far_pixels * distance_squared;
+			far = model->far_cards ? horizon_far_tree(distance_squared) :
+				model->far_count && size < far_pixels * far_pixels * distance_squared;
 		}
 	}
 	/* (the frustum is the drawn eye's: the centre moved as far, so that the
@@ -11715,16 +11859,19 @@ static void render_object(const struct n64_object *object)
 	if (node_count <= 0)
 		return;
 	/* (one that an earlier view of this frame drew has its matrices) */
-	int body = object->tier <= N64_TIER_ACTOR || renderer.first_person;
+	int body = object_past_range ? object->biped : object->tier <= N64_TIER_ACTOR || renderer.first_person;
 
 	if (!matrices_fit(model->node_count, 1, body) && (long_drawing || !matrices_made(object->key)))
 	{
 		matrices_missing(object, model->node_count, body);
 		return;
 	}
-	/* (for the game it is in view all the same, and its model is kept, as
-	before) */
+	/* (for the game it is in view all the same, and within its range its model
+	is kept, as before) */
 	hidden = object_hidden(object, model - models.models, model);
+	if (object_past_range &&
+		(hidden || (object->tier == N64_TIER_ACTOR && renderer.view_total == 1 && vehicle_hidden(object))))
+		return;
 	/* (the view models kept: the weapon, not the arms, n64_render_game.c;
 	on the PC Expansion cartridge only the arms rank with decoration in a
 	first-person view) */

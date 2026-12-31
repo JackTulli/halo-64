@@ -617,6 +617,11 @@ void n64_render_keep_model(int model_tag_index);
 an object that is in the view (its n64_object.key) */
 extern int n64_object_poses_wait;
 void n64_object_pose_wanted(long object_index);
+/* the empty vehicle at rest that an object (n64_object.key) is or is a part
+of, and its sphere: its index, or NONE (-1) */
+long n64_parked_vehicle(long object_index, float *center, float *radius);
+/* whether the level stands between two points */
+int n64_level_between(const float *from, const float *to);
 /* whether a model is longer than its vertices' 16 bits reach (n64_render.c, long_objects) */
 int n64_render_model_long(int model_tag_index);
 /* the model tags of the objects in the world, each once (n64_render_game.c) */

@@ -26,12 +26,13 @@ static unsigned long n64_hud_recordings_room(void) { return 0; }
 static int model_give_way(unsigned long size) { return 0; }
 static unsigned long model_allocation(const struct model_record *model, unsigned long margin) { return model->bytes + margin; }
 static void model_not_tried(int index) { held++; }
-static void model_missing(int heap) { models.missing++; }
+static void model_missing(int heap, int tier) { models.missing++; }
 /* 0 refused, 1 loads, 2 goes on to drop a model */
 static int decide(int index, unsigned long size)
 {
 	const struct model_record *model = &one_model;
 	unsigned long margin = MODEL_HEAP_MARGIN;
+	const int tier = 4;
 
 	LOOP
 		return 2;

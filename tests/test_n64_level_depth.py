@@ -140,6 +140,29 @@ class LevelDepthTests(unittest.TestCase):
             rsp = -self.ours[0] + self.ours[1] / UNIT / distance
             self.assertAlmostEqual(cpu * STEPS / 2, rsp * STEPS / 2, delta=0.1)
 
+    def test_the_far_hills_stay_behind_the_level(self):
+        """a cell of the hills with the level's batches in it is drawn deeper by
+        the projection's last term alone (n64_horizon.h HORIZON_BEHIND): at every
+        place it is behind the level's own corner, by what the push is worth there"""
+        hills = (RENDERER.parent / "n64_horizon.h").read_text(encoding="latin-1")
+        behind, least = (float(re.search(rf"^#define {name} ([\d.]+)f$", hills, re.M)[1])
+                         for name in ("HORIZON_BEHIND", "HORIZON_LEAST"))
+        self.assertIn("projection.m[3][2] /= 1.f + HORIZON_BEHIND / horizon_from();", hills)
+        numbers = random.Random(5)
+        for part in 1.0, 0.5:
+            pushed = self.ours[0], self.ours[1] / (1 + behind / least)
+            for _ in range(1000):
+                eye = [numbers.uniform(-150, 150) * UNIT, numbers.uniform(-150, 150) * UNIT, numbers.uniform(-10, 10) * UNIT]
+                ahead, right, up, matrix = camera(eye, numbers.uniform(0, 6.3), numbers.uniform(-1, 1))
+                distance, aside, above = numbers.uniform(least, 150) * UNIT, numbers.uniform(-.6, .6), numbers.uniform(-.4, .4)
+                point = [round(eye[k] + distance * (ahead[k] + aside * right[k] + above * up[k])) for k in range(3)]
+                level = screen_depth(*corner(matrix, point, self.ours, part), part)[0]
+                hill = screen_depth(*corner(matrix, point, pushed, part), part)[0]
+                # (the depth's steps that the push is worth there)
+                worth = (pushed[1] - self.ours[1]) / distance * 0.5 * STEPS
+                self.assertGreater(worth, 0.1)
+                self.assertAlmostEqual((hill - level) / worth, 1, delta=0.01)
+
     def test_every_view_of_the_world_has_it(self):
         """the world's views, and the far objects' smaller space"""
         self.assertRegex(self.source, r"depth_from_w\(viewport, view->z_near \* WORLD_SCALE\);\n\tfit_projection\(viewport, view\);\n\tt3d_viewport_attach")

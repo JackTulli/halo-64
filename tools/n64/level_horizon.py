@@ -10,7 +10,7 @@ done the level has no horizon (NoHorizon) and is drawn as before.
 
 Near the eye the level's own batches are drawn. From a distance on the mesh
 stands for them. Its triangles are joined within MESH.error of the level
-(MESH.piece_error for structures; TEST_SLACK in horizon.c lets a point of a new
+(MESH.piece_error for structures, ROUGHER on some maps; TEST_SLACK in horizon.c lets a point of a new
 triangle be a tenth further off). That does not bound the finished mesh: after it
 the ground sinks wherever it lies above the level's, which would hide who stands
 there, and so do the cells' borders. Measured on Blood Gulch's finished mesh: the
@@ -45,6 +45,10 @@ The file, levels/<map>.hzn (big-endian):
     vertices  tiny3d T3DVertPacked, two a record
     strips    as the level's (level.py strip_chunks)
     pictures  the ground's CI4 texels and palette, then the textures' levels (I8)
+    skyline   how low the sky is seen (n64_painted_sky.h struct painted_skyline):
+              s16 the first column of blocks west and south; u16 how many each
+              way; by column s16 its lowest block, u16 the blocks up to its end;
+              by block 16 rows of heights, 4 bits each, by sector of the compass
 """
 
 import math
@@ -64,9 +68,9 @@ from .level import (MATERIAL_ALPHA_TEST, MATERIAL_COARSE_UV, MATERIAL_DETAIL, MA
 from .standins import sprite_texels
 from .toolpaths import run, tool
 
-VERSION = 1
+VERSION = 2
 # the maps that get one
-LEVELS = {"bloodgulch"}
+LEVELS = {"bloodgulch", "sidewinder", "icefields", "dangercanyon"}
 # the program that makes the mesh (in N64_TOOLS), and its source
 TOOL = "horizon"
 SOURCE = Path(__file__).parent / "level_horizon" / "horizon.c"
@@ -76,6 +80,15 @@ SOURCE = Path(__file__).parent / "level_horizon" / "horizon.c"
 # into the cells beside its own, how far the light on it may be off (of 1)
 Settings = namedtuple("Settings", "error piece_error seam cell distance reach light")
 MESH = Settings(0.45, 0.08, 4.5, 18.0, 18.0, 1.0, 0.15)
+# maps whose structures may be farther off: a third fewer triangles on Sidewinder and
+# 50 KB, on Ice Fields a quarter and 43 KB, the memory that their HUD at 640x240 is
+# short of. Nobody on their structures is hidden by it. On the others a person or a
+# weapon far away, one to three pixels large, would be now and then
+ROUGHER = {"icefields": 0.24, "sidewinder": 0.24}
+# with two players vehicles and scenery past the old range are drawn while so many
+# pixels large (of 240 lines). Without a line here 5 (n64_horizon.h). Those between
+# 5 and 8 took 3 ms of a frame at Sidewinder's longest views, in ares
+TWO_VIEWS_PIXELS = {"dangercanyon": 8, "icefields": 8, "sidewinder": 8}
 GROUND, PLAIN = -2, -1
 # a face is steep where its normal rises less than this (60 degrees and more)
 STEEP = 0.5
@@ -109,6 +122,8 @@ MAXIMUM_CELLS = 255
 # to work in
 ROW_ALONE, ROW_UNDER, ROW_OVER = 0, 1, 2
 ROWS = 7
+# the skyline's sectors (horizon.c SKY_SECTORS)
+SKY_SECTORS = 16
 # collision surfaces: a flag, and the sky's material
 SURFACE_TWO_SIDED = 1
 SKY_MATERIAL = -1
@@ -416,7 +431,7 @@ def corner_tones(level, i, lights, dimmed):
     return [known[tuple(colour)] for _, colour, _ in batch]
 
 
-def write_input(level, kept, tints, tops, lights, dimmed, starts, skies, path):
+def write_input(level, kept, tints, tops, lights, dimmed, starts, skies, path, settings=MESH):
     """horizon.c's input (little-endian); skies: the triangles that no one flies
     through"""
     points, corners, tones, kinds, structures, owners = [], [], [], [], [], []
@@ -447,7 +462,7 @@ def write_input(level, kept, tints, tops, lights, dimmed, starts, skies, path):
             structures.append(int(kind == PLAIN and not is_tiled(flags)))
             owners.append(i)
     with open(path, "wb") as file:
-        file.write(struct.pack("<4s4i7d", b"HZN1", len(kinds), level.batch_count, len(starts), len(skies), *MESH))
+        file.write(struct.pack("<4s4i7d", b"HZN2", len(kinds), level.batch_count, len(starts), len(skies), *settings))
         for form, values in (("d", points), ("d", corners), ("d", tones), ("i", kinds), ("i", structures), ("i", owners),
                              ("f", [c for start in starts for c in start]),
                              ("d", [c for triangle in skies for point in triangle for c in point])):
@@ -511,6 +526,17 @@ class Mesh:
             self.triangles.append((kinds[source], cell, corners))
         links = file.read(owners * self.cell_count)
         self.links = [[c for c in range(self.cell_count) if links[o * self.cell_count + c]] for o in range(owners)]
+
+
+def read_skyline(file):
+    """horizon.c's skyline (put_skyline), after its mesh, as the level's file has it"""
+    head = struct.unpack("<4i", file.read(16))
+    columns, rows = b"", b""
+    for _ in range(head[2] * head[3]):
+        low, count = struct.unpack("<2i", file.read(8))
+        rows += file.read(count * SKY_SECTORS)
+        columns += struct.pack(">hH", low if count else 0, len(rows) // SKY_SECTORS)
+    return struct.pack(">2h2H", *head) + columns + bytes(a << 4 | b for a, b in zip(rows[0::2], rows[1::2]))
 
 
 def joined_corners(mesh):
@@ -800,8 +826,8 @@ def pack_pictures(picture, kept, levels, at):
     return pictures, textures
 
 
-def write(level, mesh, kept, lights, tiles, path):
-    """the file; returns what is in it"""
+def write(level, mesh, skyline, kept, lights, tiles, path, pixels=0):
+    """the file; returns what is in it. pixels: TWO_VIEWS_PIXELS"""
     if mesh.cell_count > MAXIMUM_CELLS:
         raise ValueError("a level too large for a horizon")
     picture, low, size = ground_map(level, tiles)
@@ -817,14 +843,15 @@ def write(level, mesh, kept, lights, tiles, path):
         offsets.append(at)
         at = (at + len(block) + 15) & ~15
     pictures, blocks[3] = pack_pictures(picture, kept, levels, at)
-    out = bytearray(struct.pack(">4sHHI4H8I", b"H64H", VERSION, level.batch_count, level.check(), mesh.cell_count, count,
-                                len(kept), GROUND_SHIFT, *offsets, at))
-    for offset, block in zip(offsets + [at], blocks + [pictures]):
+    last = (at + len(pictures) + 15) & ~15
+    out = bytearray(struct.pack(">4sHHI4H9IH", b"H64H", VERSION, level.batch_count, level.check(), mesh.cell_count, count,
+                                len(kept), GROUND_SHIFT, *offsets, at, last, pixels))
+    for offset, block in zip(offsets + [at, last], blocks + [pictures, skyline]):
         out += b"\0" * (offset - len(out)) + block
     out += b"\0" * (-len(out) % 16)
     path.write_bytes(out)
     return {"cells": mesh.cell_count, "batches": count, "triangles": len(mesh.triangles), "textures": len(kept),
-            "bytes": len(out)}
+            "skyline": len(skyline), "bytes": len(out)}
 
 
 def start_places(xmap, definitions):
@@ -862,13 +889,15 @@ def make(xmap, definitions, filesystem, name):
     tops, lights = texture_tops(level, kept, tints, dimmed), texture_lights(level, kept, dimmed)
     with tempfile.TemporaryDirectory() as work:
         program, source, made = mesh_program(work), Path(work) / "level", Path(work) / "mesh"
+        settings = MESH._replace(piece_error=ROUGHER.get(name.removesuffix("-low"), MESH.piece_error))
         kinds = write_input(level, kept, tints, tops, lights, dimmed, start_places(xmap, definitions),
-                            sky_triangles(xmap), source)
+                            sky_triangles(xmap), source, settings)
         run_or_leave([program, str(source), str(made)])
         with open(made, "rb") as file:
-            mesh = Mesh(file, kinds)
+            mesh, skyline = Mesh(file, kinds), read_skyline(file)
         whole = Path(work) / target.name
-        stats = write(level, mesh, kept, lights, read_tiles(folder / f"{name}.tiles"), whole)
+        stats = write(level, mesh, skyline, kept, lights, read_tiles(folder / f"{name}.tiles"), whole,
+                      TWO_VIEWS_PIXELS.get(name.removesuffix("-low"), 0))
         # (level 1, as the maps: the only one the game starts a decompressor for)
         run([tool("mkasset"), "-c", "1", "-o", folder.as_posix(), whole.as_posix()], check=True, capture_output=True)
     stats["on the cartridge"] = target.stat().st_size

@@ -443,7 +443,9 @@ static int n64_hud_view_models_wait(void) { return 0; }
 static int n64_hud_packed(void) { return 1; }
 static int first_person_model(int index) { return 0; }
 static int lowest_held(int index) { return 0; }
-static void drop_model(int index) { dropped++; }
+static unsigned long hills;
+static unsigned long horizon_bytes(void) { return hills; }
+static void drop_model(int index);
 static void push_out_drop(int index) { dropped++; }
 static int push_out_can(int index, int tier, unsigned long needed) { return 0; }
 static int push_out_may(int i, int index, int tier, int queued) { return 0; }
@@ -451,7 +453,12 @@ static int push_out_before(int i, int oldest) { return 0; }
 static int push_out_choice(int index, int tier) { return -1; }
 static int push_out_for_piece(int index, int tier, unsigned long size) { return 0; }
 static int switched_view_model(int index) { return -1; }
-static void model_missing(int out_of_heap) { refusals++; }
+static void model_missing(int out_of_heap, int tier)
+{
+	refusals++;
+	if (out_of_heap)
+		renderer.horizon_unwanted = 1;
+}
 static void model_not_tried(int index) { not_tried++; }
 static void refuse_model_load(int index, int failed) { refusals++; }
 static void rspq_wait(void) {}
@@ -465,13 +472,19 @@ static sprite_t *acquire_texture(int texture)
 	return models.sprites[texture];
 }
 #define calloc(count, size) room((count) * (size))
-""" + "".join(define(RENDER, name) for name in ("MODEL_HEAP_MARGIN", "PROJECTILE_MODEL_MARGIN", "FAR_MODEL_MARGIN", "PUSH_HOLD_FRAMES",
-            "FRAMES_IN_FLIGHT", "FIRST_PASS_FRAMES", "VIEW_MODEL_HEAP_MARGIN", "CUSTOM_VIEW_MODEL_HEAP_MARGIN")) + functions(RENDER, "model_allocation", "model_give_way", "texture_give_way") + load + r"""
+""" + "".join(define(RENDER, name) for name in ("MODEL_HEAP_MARGIN", "HILLS_MODEL_HEAP_MARGIN", "PROJECTILE_MODEL_MARGIN", "FAR_MODEL_MARGIN", "PUSH_HOLD_FRAMES",
+            "FRAMES_IN_FLIGHT", "FIRST_PASS_FRAMES", "VIEW_MODEL_HEAP_MARGIN", "CUSTOM_VIEW_MODEL_HEAP_MARGIN")) + functions(RENDER, "model_allocation", "model_give_way", "texture_give_way", "far_only_model") + load + r"""
 #undef calloc
 static struct { int model_count, texture_count; } header = {1, 1};
-static struct model_record model = {24 * 1024, 6 * 1024, 1, 0, 0, "a"};
+static struct model_record model = {24 * 1024, 6 * 1024, 1, 0, 0, "a"}, pair[2] = {{24 * 1024, 6 * 1024, 1, 0, 0, "a"}, {24 * 1024, 6 * 1024, 1, 0, 0, "b"}};
 static struct model_batch batch;
-static struct loaded_model loaded;
+static struct loaded_model loaded, both[2];
+static void drop_model(int index)
+{
+	dropped++;
+	models.loaded[index].data = NULL, models.loaded[index].far_bytes = 0;
+	heap += 30 * 1024, piece += 30 * 1024;
+}
 static sprite_t *sprite;
 static unsigned long texture;
 /* the heap free for a model that needs all of it but `under` bytes */
@@ -488,8 +501,47 @@ static int load_beside(int tier, long under, long largest, int beside)
 	return load_model(0, tier < 0 ? N64_TIER_OBSTACLE : tier, 0);
 }
 static int load(int tier, long under, long largest) { return load_beside(tier, under, largest, 0); }
+/* a near model that is `under` bytes short of its room, the margin for a level
+with hills or without, beside a model drawn in this frame: by an object past the
+game's range alone (its bytes: far) or by a near one */
+static int load_at(int tier, int hills_there, long under, unsigned long far, int age)
+{
+	load_beside(N64_TIER_OBSTACLE, 0, 0, 0);
+	memset(both, 0, sizeof(both));
+	header.model_count = 2, models.models = pair, models.loaded = both;
+	both[1].data = (void *)&batch, both[1].last_drawn = renderer.frame_index - age, both[1].far_bytes = far;
+	sprite = NULL, models.loaded_bytes = models.texture_bytes = 0;
+	hills = hills_there ? 100 * 1024 : 0, renderer.horizon_unwanted = dropped = refusals = 0;
+	heap = model_allocation(&model, hills ? HILLS_MODEL_HEAP_MARGIN : MODEL_HEAP_MARGIN) - under;
+	piece = heap, spare = displays = score = tracers = 0;
+	int in = load_model(0, tier, 0);
+	header.model_count = 1, hills = 0;
+	return in;
+}
+static int load_with(int hills_there, long under, unsigned long far) { return load_at(N64_TIER_OBSTACLE, hills_there, under, far, 0); }
 int main(void)
 {
+	need_texture = 2048;
+	/* (far hills there: the smaller margin; without them the whole one) */
+	EXPECT(MODEL_HEAP_MARGIN - HILLS_MODEL_HEAP_MARGIN == 32 * 1024);
+	EXPECT(load_with(1, 0, 0) == 1 && !dropped && !renderer.horizon_unwanted);
+	EXPECT(load_with(0, 0, 0) == 1 && !dropped && !renderer.horizon_unwanted);
+	EXPECT(load_with(0, 1, 0) == 0 && !dropped && refusals == 1);
+	/* (a byte short: a model that only far objects have goes, and the hills stay) */
+	EXPECT(load_with(1, 1, 30 * 1024) == 1 && dropped == 1 && !refusals && !renderer.horizon_unwanted);
+	/* (still short after it: the hills are asked for) */
+	EXPECT(load_with(1, 30 * 1024 + 1, 30 * 1024) == 0 && dropped == 1 && refusals == 1 && renderer.horizon_unwanted);
+	/* (a model that the last frame drew, and one of the frame before: only the second goes, only for a body, and only over hills) */
+	for (int k = 0; k < 8; k++)
+	{
+		int hills_there = k & 1, body = k >> 1 & 1, age = 1 + (k >> 2);
+
+		EXPECT(load_at(body ? N64_TIER_ACTOR : N64_TIER_OBSTACLE, hills_there, 1, 0, age) == (k == 7) && dropped == (k == 7));
+	}
+	EXPECT(load_at(N64_TIER_OBSTACLE, 0, 1, 0, FRAMES_IN_FLIGHT + 1) == 1 && dropped == 1);
+	/* (the other one is a near object's too: it stays, and the hills go) */
+	EXPECT(load_with(1, 1, 0) == 0 && !dropped && refusals == 1 && renderer.horizon_unwanted);
+	dropped = renderer.horizon_unwanted = 0;
 	for (int tier = -2; tier <= N64_TIER_OBSTACLE; tier++)
 	{
 		if (!tier)
@@ -527,6 +579,78 @@ int main(void)
         for cartridge in ("", "#define HALO_N64_PC_EXPANSION\n", "#define HALO_N64_PC_EXPANSION\n#define HALO_N64_CUSTOM_MAPS\n"):
             with self.subTest(cartridge=cartridge):
                 self.run_program(cartridge + code)
+
+    def test_the_hills_stay_when_a_view_jumps(self):
+        """the far hills give their memory back for a body, a gun or an item without room in the second frame in a row, for
+        scenery when that lasts longer than the frames in flight, for arms that are pushed out twice"""
+        code = r"""
+static struct { struct loaded_model { int arms; unsigned long texture_refused; } *loaded; int missing, pushed_out; } models;
+static struct { unsigned long frame_index, short_first, short_last; int horizon_unwanted; } renderer = {1000};
+static int loading_far, dropped;
+static unsigned long hills = 1;
+enum { N64_TIER_FIRST_PERSON, N64_TIER_ACTOR, N64_TIER_ITEM, N64_TIER_OBSTACLE, N64_TIER_DECORATION };
+static unsigned long horizon_bytes(void) { return hills; }
+static void drop_model(int index) { dropped++; }
+""" + "".join(define(RENDER, name) for name in ("FRAMES_IN_FLIGHT", "ARMS_HOLD_FRAMES")) + functions(RENDER, "model_missing", "push_out_drop") + r"""
+/* something without room in so many frames in a row: whether the hills go */
+static int without_room(int tier, int frames)
+{
+	renderer.frame_index += 10, renderer.horizon_unwanted = 0;
+	for (int i = 0; i < frames; i++, renderer.frame_index++)
+		model_missing(1, tier), model_missing(1, tier);
+	return renderer.horizon_unwanted;
+}
+/* the arms pushed out so many frames after the last time: whether the hills go; how long they are not asked for */
+static int arms(int later, int *held)
+{
+	static struct loaded_model loaded[2] = {{1}, {0}};
+
+	models.loaded = loaded, renderer.frame_index += later, renderer.horizon_unwanted = 0;
+	push_out_drop(1), push_out_drop(0);
+	*held = loaded[0].texture_refused - renderer.frame_index;
+	return renderer.horizon_unwanted;
+}
+int main(void)
+{
+	int held;
+
+	for (int tier = 0; tier <= N64_TIER_DECORATION; tier++)
+	{
+		renderer.frame_index += 10, renderer.horizon_unwanted = 0;
+		model_missing(0, tier), EXPECT(!renderer.horizon_unwanted);
+		loading_far = 1, model_missing(1, tier), loading_far = 0, EXPECT(!renderer.horizon_unwanted);
+		model_missing(1, tier), model_missing(1, tier), EXPECT(!renderer.horizon_unwanted && models.missing == 3 * (tier + 1));
+	}
+	/* (what the frames in flight drew is droppable in the frame after them, for the first three tiers one frame after it) */
+	for (int tier = 0; tier <= N64_TIER_DECORATION; tier++)
+	{
+		int frames = tier <= N64_TIER_ITEM ? 1 : FRAMES_IN_FLIGHT + 2;
+
+		EXPECT(!without_room(tier, 1) && !without_room(tier, frames) && without_room(tier, frames + 1) && !without_room(tier, 1));
+	}
+	/* (a body after scenery that already waits) */
+	EXPECT(!without_room(N64_TIER_OBSTACLE, 2)), model_missing(1, N64_TIER_ACTOR), EXPECT(renderer.horizon_unwanted);
+	/* (every other frame is no shortage that lasts) */
+	renderer.horizon_unwanted = 0;
+	for (int i = 0; i < 60; i++)
+		renderer.frame_index += 2, model_missing(1, N64_TIER_OBSTACLE);
+	EXPECT(!renderer.horizon_unwanted);
+	/* (the arms: back after the frames in flight; two players' in one jump are one time; again within 100 frames: the hills go) */
+	EXPECT(!arms(0, &held) && held == FRAMES_IN_FLIGHT + 2 && !arms(1, &held) && arms(20, &held));
+	EXPECT(!arms(ARMS_HOLD_FRAMES / 3, &held) && arms(ARMS_HOLD_FRAMES / 3 - 1, &held) && !arms(5000, &held));
+	/* (no hills: as without them) */
+	hills = 0, arms(5000, &held), EXPECT(held == ARMS_HOLD_FRAMES && dropped == 2 * 7);
+	return 0;
+}
+"""
+        self.run_program(code)
+        for wrong in (("renderer.short_last + 1 <", "0 &&"), (": FRAMES_IN_FLIGHT + 1)", ": FRAMES_IN_FLIGHT)"),
+                      ("tier <= N64_TIER_ITEM ? 0 :", ""), ("? 0 : F", "? 1 : F"), ("before && since > FRAMES_IN_FLIGHT + 2 &&", "before &&"),
+                      ("horizon_bytes() ? FRAMES_IN_FLIGHT + 2 :", "")):
+            with self.subTest(wrong=wrong):
+                self.assertIn(wrong[0], code)
+                with self.assertRaises(AssertionError):
+                    self.run_program(code.replace(*wrong))
 
     def test_nothing_else_is_refused_room_while_they_are_in(self):
         self.run_program(r"""
@@ -702,6 +826,87 @@ int main(void)
             with self.subTest(name=name):
                 body = functions(RENDER, name)
                 self.assertLess(body.index("n64_hud_release_spare();"), body.index(counted))
+
+    def test_the_hud_at_640_and_the_far_hills(self):
+        """the hills go where the HUD's surfaces need their room, and only there"""
+        self.run_program(r"""
+#define debugf(...) ((void)0)
+#define DISPLAY_GAME_HIGH 2
+#define DEPTH_16_BPP 2
+#define GAMMA_NONE 0
+#define FMT_RGBA16 0
+#define INTERLACE_OFF 0
+typedef struct { int width, height, interlaced; } resolution_t;
+typedef struct { void *buffer; int stride, height; } surface_t;
+typedef struct { int free; } heap_stats_t;
+static surface_t hud3d, game_zbuf;
+static int screen_width, screen_height, hud_scale_x, hud_scale_y, hud_clear_frames, display_mode, home_in_use;
+static struct { void *horizon; } level;
+/* a heap by its free bytes, none of its pieces larger than piece; the hills in it */
+static long heap, piece, hills;
+static const long need = 500 * 1024;
+static int given;
+static unsigned long n64_heap_free(void) { return heap; }
+static unsigned long display_own_blocks(void) { return 0; }
+static unsigned long hud_detail_models_room(void) { return need; }
+static void *n64_map_home_free_part(unsigned long *size) { return *size = 0, NULL; }
+static unsigned long n64_map_held(void) { return 0; }
+static void n64_map_held_lend(long bytes) {}
+static void n64_display_lend(void *home, unsigned long size) {}
+static unsigned long horizon_bytes(void) { return level.horizon ? hills : 0; }
+static int horizon_give_way(unsigned long bytes)
+{
+	if (!level.horizon || horizon_bytes() < bytes)
+		return 0;
+	heap += hills, piece = heap, level.horizon = NULL, given++;
+	return 1;
+}
+static void *heap_piece(size_t size)
+{
+	if (heap < (long)size || piece < (long)size)
+		return NULL;
+	return malloc(1);
+}
+static int wide_display_filters(int width, int interlaced) { return 0; }
+static void display_init(resolution_t size, int depth, int buffers, int gamma, int filters) {}
+static surface_t surface_alloc(int format, int width, int height) { return (surface_t){&heap, width * 2, height}; }
+static void game_display_close(void) {}
+static int n64_rdram_banks(void *at, unsigned long size) { return 0; }
+static void zbuf_apart(int banks, int other) {}
+static void n64_hud_forget_recordings(void) {}
+static unsigned long hud_sprite_room(int rows, unsigned long more) { return 0; }
+static void n64_hud_set_wide(int on, unsigned long room) {}
+static void sys_get_heap_stats(heap_stats_t *stats) { stats->free = heap; }
+""" + between(RENDER, "static const unsigned long hud_surfaces[4]", "/* what they take from the heap") + define(RENDER, "HILLS_IN_HEADROOM") +
+            functions(RENDER, "hud_surfaces_on_heap", "hud_detail_held") + "#define malloc heap_piece\n" +
+            functions(RENDER, "try_hud_detail") + r"""
+/* `over` bytes past what the surfaces and the models need, the largest piece, hills
+of so many bytes: 1 the HUD at 640x240, and 2 the hills are there still */
+static int choice(long over, long largest, long bytes)
+{
+	unsigned long none = 0;
+
+	heap = hud_surfaces_on_heap(&none) + need + over, piece = largest ? largest : heap;
+	hills = bytes, level.horizon = bytes ? &hills : NULL, given = 0;
+	int made = try_hud_detail();
+	return made + (level.horizon ? 2 : 0);
+}
+int main(void)
+{
+	/* (room beside them, or short by no more than the hills' part of the headroom) */
+	EXPECT(choice(0, 0, 0) == 1 && choice(-1, 0, 0) == 0);
+	EXPECT(choice(0, 0, 150 * 1024) == 3 && choice(-150 * 1024, 0, 150 * 1024) == 3);
+	EXPECT(choice(-HILLS_IN_HEADROOM, 0, HILLS_IN_HEADROOM + 1024) == 3);
+	/* (short by more: they go where that is enough, and only there) */
+	EXPECT(choice(-HILLS_IN_HEADROOM - 1, 0, HILLS_IN_HEADROOM + 1024) == 1 && given == 1);
+	EXPECT(choice(-150 * 1024 - 1, 0, 150 * 1024) == 2 && !given);
+	/* (no piece for a surface, with room in all or without: once more without them) */
+	EXPECT(choice(0, 200 * 1024, 150 * 1024) == 1 && given == 1);
+	EXPECT(choice(-1024, 200 * 1024, 150 * 1024) == 1 && given == 1);
+	EXPECT(choice(0, 200 * 1024, 0) == 0 && !given);
+	return 0;
+}
+""")
 
     def test_a_missing_font_stops_nothing(self):
         with tempfile.TemporaryDirectory() as folder:
