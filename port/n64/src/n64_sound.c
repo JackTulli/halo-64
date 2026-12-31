@@ -49,6 +49,11 @@ output ends on silence before it and starts again from silence after it
 /* the game's voices */
 #define FIRST_VOICE 2
 #define VOICE_COUNT 12
+/* the bank's files kept open, with the voices' own (file_exchange): some 380
+bytes each; fewer on a map that leaves less memory than this */
+#define KEPT_COUNT 32
+#define KEPT_COUNT_TIGHT 16
+#define KEPT_TIGHT_HEAP (512 * 1024)
 /* a voice's highest pitch (its buffer is sized for it) */
 #define MAXIMUM_PITCH 2.0f
 /* a round's sounds fading in after its hold (n64_sound_hold) */
@@ -95,7 +100,21 @@ static struct
 		float volume, pan, pitch;
 		/* the bank's file its wav is, and looped or not (n64_voice_play) */
 		int file, loop;
+		/* the channel's volume as last set */
+		float left, right;
+		/* started, not read yet (voices_begin): its file and loop, and the
+		channel's volume before it */
+		int waits, next_file, next_loop, priority;
+		float from_left, from_right;
 	} voices[VOICE_COUNT];
+	/* the open files that no voice has: when each was given back (kept_clock) */
+	struct
+	{
+		wav64_t *wav;
+		int file, loop;
+		unsigned long given;
+	} kept[KEPT_COUNT];
+	unsigned long kept_clock;
 	/* how many voices were started, stolen (statistics); the CPU's time
 feeding the mixer, starting voices (counter ticks) */
 	unsigned long started, stolen, refused;
@@ -125,7 +144,11 @@ void n64_sound_initialize(void)
 	audio_init(sound.crunchy ? CRUNCHY_RATE : SOUND_RATE, AUDIO_INIT_LATENCY_MS(150));
 	mixer_init(FIRST_VOICE + VOICE_COUNT);
 	for (int i = 0; i < VOICE_COUNT; i++)
+	{
 		mixer_ch_set_limits(FIRST_VOICE + i, 16, SOUND_RATE * MAXIMUM_PITCH, 0);
+		/* (mixer_init's) */
+		sound.voices[i].left = sound.voices[i].right = 1.0f;
+	}
 	/* (at CRUNCHY_RATE the mixer steps through each 22,050 Hz sample at its
 	rate x pitch over the output's: the same pitch and length. A voice's
 	limit is its highest rate as ever; the music's pair, whose limit is the
@@ -213,6 +236,8 @@ void n64_music_start(void)
 	music_play("rom:/music/title_in.wav64");
 }
 
+static void voices_begin(void);
+
 /* Before a game's load (n64_music_stop, as the game starts): the output
 ends on silence, what the mixer gives faded out over one buffer, then a
 buffer of silence. The load feeds the mixer nothing for seconds, and the
@@ -227,6 +252,7 @@ static void sound_end_on_silence(void)
 	int length = audio_get_buffer_length();
 	short *buffer = audio_write_begin();
 
+	voices_begin();
 	mixer_poll(buffer, length);
 	for (int i = 0; i < length; i++)
 	{
@@ -284,6 +310,7 @@ void n64_sound_poll(void)
 {
 	if (!sound.ready)
 		return;
+	voices_begin();
 	/* a track done: the next loop version (a random one, not the one just
 	played) */
 	if (sound.music_on && !mixer_ch_playing(MUSIC_CHANNEL))
@@ -371,6 +398,8 @@ void n64_sound_poll(void)
 
 /* ---------- the game's sounds */
 
+static wav64_t *file_open(int file, int loop);
+
 int n64_sound_load_map(const char *map_name)
 {
 	char path[64];
@@ -406,6 +435,17 @@ int n64_sound_load_map(const char *map_name)
 	if (n64_packs)
 		sound.pack_bank = open("rom:/snd/pack.bank", O_RDONLY);
 #endif
+	/* (any files: their blocks, nearly all of one size, are made now, below what
+	the game loads later, and for each file opened later another is closed:
+	it can take that one's block) */
+	int count = n64_heap_free() < KEPT_TIGHT_HEAP ? KEPT_COUNT_TIGHT : KEPT_COUNT;
+	for (int i = 0; i < count && i < sound.file_count; i++)
+	{
+		sound.kept[i].wav = file_open(i, 0);
+		sound.kept[i].file = i;
+		sound.kept[i].loop = 0;
+		sound.kept[i].given = 0;
+	}
 	debugf("n64: %d sounds for %s\n", sound.file_count, map_name);
 	return 1;
 }
@@ -420,6 +460,12 @@ void n64_sound_unload_map(void)
 			wav64_close(sound.voices[i].wav);
 			sound.voices[i].wav = NULL;
 		}
+	}
+	for (int i = 0; i < KEPT_COUNT; i++)
+	{
+		if (sound.kept[i].wav)
+			wav64_close(sound.kept[i].wav);
+		sound.kept[i].wav = NULL;
 	}
 	free(sound.offsets);
 	sound.offsets = NULL;
@@ -445,7 +491,7 @@ static int voice_slot(long voice)
 	int slot = (int)(voice & 0xFF);
 
 	if (voice < 0 || slot >= VOICE_COUNT || sound.voices[slot].generation != (unsigned short)(voice >> 8) ||
-		!sound.voices[slot].wav)
+		(!sound.voices[slot].wav && !sound.voices[slot].waits))
 		return -1;
 	return slot;
 }
@@ -461,6 +507,8 @@ static void voice_volume(int slot, float volume, float pan)
 		right *= 1.0f + 0.7f * (pan < -1.0f ? -1.0f : pan);
 	if (sound.paused)
 		left = right = 0.0f;
+	sound.voices[slot].left = left;
+	sound.voices[slot].right = right;
 	mixer_ch_set_vol(FIRST_VOICE + slot, left, right);
 }
 
@@ -468,11 +516,167 @@ static void voice_pitch(int slot, float pitch)
 {
 	wav64_t *wav = sound.voices[slot].wav;
 
+	if (sound.voices[slot].waits)
+		return; /* (set as it begins: voices_begin) */
 	if (pitch > MAXIMUM_PITCH)
 		pitch = MAXIMUM_PITCH;
 	if (pitch < 0.25f)
 		pitch = 0.25f;
 	mixer_ch_set_freq(FIRST_VOICE + slot, wav->wave.frequency * pitch);
+}
+
+/* the voice that has the file loaded and does not play it, slot itself
+first; -1: none */
+static int voice_loaded(int slot, int file, int loop)
+{
+	int reuse = -1;
+
+	for (int i = 0; i < VOICE_COUNT; i++)
+	{
+		if (sound.voices[i].wav && sound.voices[i].file == file && sound.voices[i].loop == loop &&
+			(i == slot || !mixer_ch_playing(FIRST_VOICE + i)))
+		{
+			reuse = i;
+			if (i == slot)
+				break;
+		}
+	}
+	return reuse;
+}
+
+/* a file of the map's list, from its bank; NULL: it cannot be read */
+static wav64_t *file_open(int file, int loop)
+{
+	wav64_t *wav;
+#ifdef HALO_N64_MAP_PACKS
+	int bank = bank_of(sound.offsets[file]);
+
+	if (bank < 0)
+		return NULL;
+	lseek(bank, (off_t)(sound.offsets[file] & 0x7FFFFFFF), SEEK_SET);
+#else
+	int bank = sound.bank;
+
+	lseek(bank, (off_t)sound.offsets[file], SEEK_SET);
+#endif
+	wav = wav64_loadfd(bank, "sfx", &(wav64_loadparms_t){ .streaming_mode = WAV64_STREAMING_FULL });
+	if (wav)
+		wav64_set_loop(wav, loop);
+	return wav;
+}
+
+/* The voice gives its file back and takes the one it plays next. A game plays
+the same few files again and again (1,700 opened in a minute on Chill Out
+with 5 bots), and to open one costs reads from the cartridge, an allocation
+and the codec's setup, to close one a wait for the mixer: 0.35 ms together.
+So the files given back stay open, and only one that is not there is read,
+for the one given back longest ago. The files' samples are not kept: each
+voice streams them as ever */
+static void file_exchange(int slot, int file, int loop)
+{
+	wav64_t *wav = sound.voices[slot].wav;
+	int place = -1;
+
+	for (int i = 0; i < KEPT_COUNT; i++)
+	{
+		if (!sound.kept[i].wav)
+			continue;
+		if (sound.kept[i].file == file && sound.kept[i].loop == loop)
+		{
+			place = i;
+			break;
+		}
+		if (place < 0 || sound.kept[i].given < sound.kept[place].given)
+			place = i;
+	}
+	if (place >= 0 && sound.kept[place].file == file && sound.kept[place].loop == loop)
+		sound.voices[slot].wav = sound.kept[place].wav;
+	else
+	{
+		if (place >= 0)
+			wav64_close(sound.kept[place].wav);
+		else if (wav)
+			wav64_close(wav), wav = NULL;
+		sound.voices[slot].wav = file_open(file, loop);
+	}
+	if (place >= 0)
+	{
+		sound.kept[place].wav = wav;
+		sound.kept[place].file = sound.voices[slot].file;
+		sound.kept[place].loop = sound.voices[slot].loop;
+		sound.kept[place].given = ++sound.kept_clock;
+	}
+	sound.voices[slot].file = file;
+	sound.voices[slot].loop = loop;
+}
+
+/* the voice's channel has its file; FALSE: it cannot be read */
+static int voice_load(int slot, int file, int loop)
+{
+	unsigned long start = TICKS_READ();
+	int reuse = voice_loaded(slot, file, loop);
+
+	/* The same sound again (a gun's every shot, footsteps, impacts): its
+	file still loaded in this voice or another that has stopped is taken
+	as it is -- the other voice gets this one's in exchange, its old
+	handles made stale -- instead of closed and loaded again from the
+	cartridge (two DMAs, an allocation and the codec's setup a sound) */
+	if (reuse >= 0 && reuse != slot)
+	{
+		wav64_t *wav = sound.voices[slot].wav;
+		int old_file = sound.voices[slot].file, old_loop = sound.voices[slot].loop;
+
+		mixer_ch_stop(FIRST_VOICE + reuse);
+		sound.voices[slot].wav = sound.voices[reuse].wav;
+		sound.voices[reuse].wav = wav;
+		sound.voices[reuse].file = old_file;
+		sound.voices[reuse].loop = old_loop;
+		sound.voices[slot].file = file;
+		sound.voices[slot].loop = loop;
+		sound.voices[reuse].generation++;
+	}
+	if (reuse < 0)
+		file_exchange(slot, file, loop);
+	sound.close_ticks += TICKS_READ() - start;
+	return sound.voices[slot].wav != NULL;
+}
+
+/* A sound that is not loaded waits, silent, until the mixer's next feed: a
+shotgun's 15 pellets start 15 sounds of impact in one tick, and all but the
+last four were read from the cartridge (two DMAs, an allocation and the
+codec's setup) only to be replaced by the next ones, before a sample of them
+was mixed. Its channel plays this meanwhile, so that it is taken for what it
+is (mixer_ch_alloc: priority, loudness, age). */
+static short const silence[8] __attribute__((aligned(16)));
+static waveform_t waiting = {
+	.name = "waiting", .bits = 16, .channels = 1, .frequency = SOUND_RATE / 2,
+	.len = sizeof(silence) / sizeof(silence[0]), .mem = silence,
+};
+
+/* before each feed of the mixer: the waiting voices begin, as they would
+have at once: each one's volume goes from what its channel's was */
+static void voices_begin(void)
+{
+	for (int i = 0; i < VOICE_COUNT; i++)
+	{
+		int channel = FIRST_VOICE + i;
+
+		if (!sound.voices[i].waits)
+			continue;
+		sound.voices[i].waits = 0;
+		if (mixer_ch_playing_waveform(channel) != &waiting)
+			continue; /* (stopped or taken meanwhile) */
+		mixer_ch_stop(channel);
+		if (!voice_load(i, sound.voices[i].next_file, sound.voices[i].next_loop))
+			continue;
+		unsigned long start = TICKS_READ();
+		wav64_play(sound.voices[i].wav, channel);
+		mixer_ch_set_priority(channel, sound.voices[i].priority);
+		voice_pitch(i, sound.voices[i].pitch);
+		mixer_ch_set_vol_ramp(channel, sound.voices[i].from_left, sound.voices[i].from_right, 0);
+		voice_volume(i, sound.voices[i].volume, sound.voices[i].pan);
+		sound.play_ticks += TICKS_READ() - start;
+	}
 }
 
 long n64_voice_play(int file, float volume, float pan, float pitch, int priority, int loop)
@@ -496,67 +700,23 @@ long n64_voice_play(int file, float volume, float pan, float pitch, int priority
 	if (sound.voices[slot].wav && mixer_ch_playing(channel))
 		sound.stolen++;
 	mixer_ch_stop(channel);
-	/* The same sound again (a gun's every shot, footsteps, impacts): its
-	file still loaded in this voice or another that has stopped is taken
-	as it is -- the other voice gets this one's in exchange, its old
-	handles made stale -- instead of closed and loaded again from the
-	cartridge (two DMAs, an allocation and the codec's setup a sound) */
+	if (voice_loaded(slot, file, loop) >= 0)
 	{
-		int reuse = -1;
-
-		for (int i = 0; i < VOICE_COUNT; i++)
-		{
-			if (sound.voices[i].wav && sound.voices[i].file == file && sound.voices[i].loop == loop &&
-				(i == slot || !mixer_ch_playing(FIRST_VOICE + i)))
-			{
-				reuse = i;
-				if (i == slot)
-					break;
-			}
-		}
-		if (reuse >= 0 && reuse != slot)
-		{
-			wav64_t *wav = sound.voices[slot].wav;
-			int old_file = sound.voices[slot].file, old_loop = sound.voices[slot].loop;
-
-			mixer_ch_stop(FIRST_VOICE + reuse);
-			sound.voices[slot].wav = sound.voices[reuse].wav;
-			sound.voices[reuse].wav = wav;
-			sound.voices[reuse].file = old_file;
-			sound.voices[reuse].loop = old_loop;
-			sound.voices[slot].file = file;
-			sound.voices[slot].loop = loop;
-			sound.voices[reuse].generation++;
-		}
-		if (reuse < 0 && sound.voices[slot].wav)
-		{
-			wav64_close(sound.voices[slot].wav);
-			sound.voices[slot].wav = NULL;
-		}
+		if (!voice_load(slot, file, loop))
+			return -1;
+		sound.voices[slot].waits = 0;
+		wav64_play(sound.voices[slot].wav, channel);
 	}
-	unsigned long opened = TICKS_READ();
-	sound.close_ticks += opened - start;
-	if (!sound.voices[slot].wav)
+	else
 	{
-#ifdef HALO_N64_MAP_PACKS
-		int bank = bank_of(sound.offsets[file]);
-
-		if (bank < 0)
-			return -1;
-		lseek(bank, (off_t)(sound.offsets[file] & 0x7FFFFFFF), SEEK_SET);
-		sound.voices[slot].wav = wav64_loadfd(bank, "sfx",
-#else
-		lseek(sound.bank, (off_t)sound.offsets[file], SEEK_SET);
-		sound.voices[slot].wav = wav64_loadfd(sound.bank, "sfx",
-#endif
-			&(wav64_loadparms_t){ .streaming_mode = WAV64_STREAMING_FULL });
-		if (!sound.voices[slot].wav)
-			return -1;
-		sound.voices[slot].file = file;
-		sound.voices[slot].loop = loop;
-		wav64_set_loop(sound.voices[slot].wav, loop);
+		sound.voices[slot].waits = 1;
+		sound.voices[slot].from_left = sound.voices[slot].left;
+		sound.voices[slot].from_right = sound.voices[slot].right;
+		sound.voices[slot].next_file = file;
+		sound.voices[slot].next_loop = loop;
+		sound.voices[slot].priority = priority;
+		mixer_ch_play(channel, &waiting);
 	}
-	wav64_play(sound.voices[slot].wav, channel);
 	mixer_ch_set_priority(channel, priority);
 	voice_pitch(slot, pitch);
 	voice_volume(slot, volume, pan);
@@ -565,7 +725,7 @@ long n64_voice_play(int file, float volume, float pan, float pitch, int priority
 	sound.voices[slot].pitch = pitch;
 	sound.voices[slot].generation++;
 	sound.started++;
-	sound.play_ticks += TICKS_READ() - opened;
+	sound.play_ticks += TICKS_READ() - start;
 	return slot | ((long)sound.voices[slot].generation << 8);
 }
 
@@ -604,7 +764,8 @@ int n64_voice_playing(long voice)
 	int slot = voice_slot(voice);
 
 	return slot >= 0 && mixer_ch_playing(FIRST_VOICE + slot) &&
-		mixer_ch_playing_waveform(FIRST_VOICE + slot) == &sound.voices[slot].wav->wave;
+		mixer_ch_playing_waveform(FIRST_VOICE + slot) ==
+			(sound.voices[slot].waits ? &waiting : &sound.voices[slot].wav->wave);
 }
 
 void n64_voice_stop_all(void)
@@ -628,7 +789,7 @@ static void sound_quiet(int reason, int quiet)
 	sound.paused = paused;
 	for (int i = 0; i < VOICE_COUNT; i++)
 	{
-		if (sound.voices[i].wav)
+		if (sound.voices[i].wav || sound.voices[i].waits)
 			voice_volume(i, sound.voices[i].volume, sound.voices[i].pan);
 	}
 }
@@ -667,7 +828,7 @@ void n64_sound_statistics(unsigned long *started, unsigned long *stolen, unsigne
 	*started = sound.started;
 	*stolen = sound.stolen;
 	*refused = sound.refused;
-	debugf("sound cpu: mixer %lu ms, closing %lu ms, opening %lu ms\n", sound.poll_ticks / (TICKS_PER_SECOND / 1000),
+	debugf("sound cpu: mixer %lu ms, files %lu ms, starting %lu ms\n", sound.poll_ticks / (TICKS_PER_SECOND / 1000),
 		sound.close_ticks / (TICKS_PER_SECOND / 1000), sound.play_ticks / (TICKS_PER_SECOND / 1000));
 	if (sound.level_samples)
 	{
