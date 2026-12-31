@@ -86,7 +86,8 @@ def whole(table):
             # (the part about the objects)
             part, words = (end + 3) & ~3, (cells + 31) // 32
             pieces, squares, object_rows, object_bytes = struct.unpack_from(">4H", table, part)
-            if object_bytes != (pieces + squares + 7) // 8:
+            hills, = struct.unpack_from(">H", table, part + 22)
+            if object_bytes != (pieces + squares + hills + 7) // 8:
                 return False
             end = part + 28 + 6 * words + 12 * pieces + 6 * table[part + 20] * table[part + 21] + object_rows * object_bytes
         return len(table) == end
