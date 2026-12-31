@@ -1147,15 +1147,27 @@ boolean scenario_load(
 	boolean result = FALSE;
 
 #ifdef HALO_N64
-	/* (not at the first map: its load gives the heap what the game state's buffer
-	does not use, once (n64_game_state_trim, 53 KB), so all later maps find more
-	than it did, and the message came at each of them. From the second map on
-	the free memory here is the same to the byte, and a difference is a loss) */
+	/* (only loads that find the same free memory by design are compared, so that a
+	difference is a loss from map to map:
+	- not the first: it gives the heap what the game state's buffer does not use,
+	once (n64_game_state_trim, 53 KB), and the message came at every later map;
+	- Firefight and the campaign's levels, whose path search has its memory before
+	the load (n64_firefight_begin, n64_campaign_begin), among themselves) */
+	static struct memory_status path_search_status = { (unsigned long)-1, 0 };
 	extern long n64_map_generation;
+	extern int n64_firefight_active(void);
+	boolean path_search = n64_firefight_active() != 0;
+#ifdef HALO_N64_CAMPAIGN
+	extern int n64_campaign_active(void);
+
+	path_search = path_search || n64_campaign_active();
+#endif
 
 	if (n64_map_generation)
-#endif
+		check_memory_status(path_search ? &path_search_status : scenario_memory_status_attributed, "scenario_load");
+#else
 	check_memory_status(scenario_memory_status_attributed, "scenario_load");
+#endif
 	global_scenario_index = scenario_tags_load(name);
 	if (global_scenario_index != NONE)
 	{
