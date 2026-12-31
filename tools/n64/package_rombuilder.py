@@ -53,11 +53,9 @@ REPO = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO))
 from tools.n64 import program_modules  # noqa: E402
 from tools.n64.invader_tools import INVADER_TOOLS  # noqa: E402
-from tools.n64.rombuilder import BuildError, check_module_files, elf_symbols  # noqa: E402
+from tools.n64.rombuilder import BuildError, TOOLS, check_module_files, elf_symbols  # noqa: E402
 from tools.n64.version import VERSION  # noqa: E402
 NAME = "Halo64RomBuilder"
-# (mkasset compresses every cartridge's maps: compress_map.py)
-TOOLS = ("mksprite", "audioconv64", "mkdfs", "n64tool", "ed64romconfig", "mkasset")
 # a cartridge's program, beside its modules (program_modules.py)
 PROGRAM = ("halo.elf.stripped", "halo.elf.sym")
 # this repository's own (a level's far hills: level_horizon.py)
@@ -186,7 +184,10 @@ def main():
     libdragon_license = args.tools / "libdragon-LICENSE.md"
     # (level.py takes other textures without its choices, and does not say so)
     texture_choices = REPO / "tools" / "n64" / "texture_choices.json"
-    for path in (libdragon_license, texture_choices):
+    # (nor campaign.py without a level's edits: its squads and placements)
+    campaign_edits = REPO / "campaign_edits"
+    levels = json.loads((REPO / "port" / "n64" / "port.json").read_text(encoding="utf-8")).get("campaign", {}).get("maps", [])
+    for path in (libdragon_license, texture_choices, *(campaign_edits / f"{level}.json" for level in levels)):
         if not path.is_file():
             parser.error(f"missing file: {path}")
     palette = args.invader / "src" / "bitmap" / "p8" / "p8_palette"
@@ -312,6 +313,8 @@ def main():
             "--add-data", f"{payload}{os.pathsep}payload",
             # (the texture picker's choices, beside level.py, which reads them)
             "--add-data", f"{source / 'tools' / 'n64' / texture_choices.name}{os.pathsep}tools/n64",
+            # (where campaign.py looks: beside the tools folder)
+            "--add-data", f"{campaign_edits}{os.pathsep}campaign_edits",
             "--collect-all", "tkinterdnd2", "--collect-all", "sv_ttk",
             "--collect-submodules", "tools.n64",
             *[f"--hidden-import=tools.n64.{m}" for m in CONVERTERS],

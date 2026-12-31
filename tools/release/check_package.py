@@ -70,7 +70,7 @@ KINDS = {"dll": WINDOWS, "pyd": WINDOWS, "exe": WINDOWS, "lib": starts(b"!<arch>
 # the names that may be there (KINDS has their kinds, by extension or whole name; the others are text). The files of
 # this repository and of the Linux steps:
 OURS = [re.compile(pattern) for pattern in (
-    PAYLOAD + r"(port\.json|version\.txt)", r"_internal/tools/n64/texture_choices\.json",
+    PAYLOAD + r"(port\.json|version\.txt)", r"_internal/(tools/n64/texture_choices|campaign_edits/[a-z0-9]+)\.json",
     r"(invader|libdragon)-LICENSE\.md", r"(custom-edition-tools|sd-card)-NOTICE\.txt", r"online-kit-licenses/[^/]+\.(md|txt)",
     PAYLOAD + r"elf/[^/]+/(halo\.(elf\.stripped|elf\.sym|msym)|[^/]+\.dso)", PAYLOAD + r"(bin|ce-tools)/[^/]+\.exe",
     PAYLOAD + r"art/([^/]+\.png|gametype/[^/]+\.png|hudzoom/[^/]+\.bin)",
@@ -96,6 +96,7 @@ def expected(programs, tools, version, tables=None):
     files = {f"{PAYLOAD}port.json": (REPO / "port" / "n64" / "port.json").read_bytes(),
              f"{PAYLOAD}version.txt": f"{version}\n".encode(),
              "_internal/tools/n64/texture_choices.json": (REPO / "tools" / "n64" / "texture_choices.json").read_bytes(),
+             **{f"_internal/campaign_edits/{path.name}": path.read_bytes() for path in (REPO / "campaign_edits").glob("*.json")},
              "custom-edition-tools-NOTICE.txt": (REPO / "tools" / "n64" / "invader_lite" / "NOTICE").read_bytes(),
              "sd-card-NOTICE.txt": package.sd_card_notice(),
              "invader-LICENSE.md": (tools / "invader" / "LICENSE.md").read_bytes(),

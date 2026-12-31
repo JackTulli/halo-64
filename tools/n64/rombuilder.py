@@ -65,6 +65,8 @@ import struct
 import time
 from pathlib import Path
 
+from . import toolpaths
+
 REPO = Path(__file__).resolve().parent.parent.parent
 
 # the cartridges (port/n64/port.json's: the multiplayer one's maps, the
@@ -256,6 +258,14 @@ def left_bytes(work):
     return size
 
 
+def remove(folder):
+    """a work folder with all in it (Windows leaves a file with the read-only
+    mark, and the folder with it)"""
+    for path in folder.rglob("*"):
+        toolpaths.writable(path)
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 @contextlib.contextmanager
 def cleared(work, log):
     """the work folder without the folders of builds that were killed: nobody
@@ -266,7 +276,7 @@ def cleared(work, log):
     try:
         for folder in left_behind(work) if door else ():
             log(f"removing {folder.name}: the work files of an earlier build that was cut off")
-            shutil.rmtree(folder, ignore_errors=True)
+            remove(folder)
         yield
     finally:
         if door:
@@ -494,6 +504,10 @@ def worker_environment(font=None):
     return env
 
 
+# libdragon's tools that a build runs (the package's bin folder)
+TOOLS = ("mksprite", "audioconv64", "mkdfs", "n64tool", "ed64romconfig", "mkasset")
+
+
 def tool(name):
     root = payload_root()
     if root:
@@ -540,6 +554,7 @@ def kit_copy(folder, name, write):
     copy = folder / KIT_COPY
     try:
         write(copy)
+        toolpaths.writable(copy)
         os.replace(copy, folder / name)
     finally:
         copy.unlink(missing_ok=True)
@@ -798,9 +813,12 @@ class RomBuilder:
             raise BuildError("conversion jobs must be a positive integer")
         if not self.cartridges or any(c not in CARTRIDGES for c in self.cartridges):
             raise BuildError("choose at least one supported cartridge")
-        # (every cartridge's maps are compressed: compress_map.py)
-        if not Path(tool("mkasset")).is_file():
-            raise BuildError("compressing the maps needs libdragon's mkasset tool; include it in N64_TOOLS")
+        # (now, not after the first maps or at the build's end)
+        gone = [path for path in map(Path, map(tool, TOOLS)) if not path.is_file()]
+        if gone:
+            raise BuildError(f"the builder is missing {', '.join(path.name for path in gone)} (in {gone[0].parent}). " +
+                             ("An antivirus program may have removed it: allow it there, or unpack the download again."
+                              if payload_root() else "They are libdragon's tools: include them in N64_TOOLS."))
         if "sd_maps" in self.cartridges and "map_packs" not in self.config:
             raise BuildError("this builder cannot put the maps on an SD card")
         if any(self.with_pc(c) for c in self.cartridges):
@@ -929,16 +947,31 @@ class RomBuilder:
 
     def run(self):
         try:
-            return self._run()
+            with toolpaths.patient_files():
+                return self._run()
         except (ValueError, OSError) as error:
-            raise BuildError(str(error)) from error
+            raise BuildError(self.with_advice(str(error), isinstance(error, PermissionError))) from error
         finally:
             self.source.close()
+
+    def with_advice(self, error, refused):
+        """an error's words, after what to do when Windows refused a file (the
+        reason stays the last line: prepare_custom_again)"""
+        if not refused or not toolpaths.WINDOWS:
+            return error
+        return ("Windows refused a file, which is named below. Another program, often a virus scanner, may have it open: "
+                f"close that program and build again. If it is refused again, delete the builder's work folder, {self.work}: "
+                f"the builder makes it again.\n\n{error}")
 
     def _run(self):
         started = time.time()
         self.check()
-        self.output.mkdir(parents=True, exist_ok=True)
+        # (the ROM is written there at the build's end: a folder that takes no
+        # file, a protected one of Windows' say, is told before the conversions)
+        self.try_folder(self.output, "choose another folder for the ROMs")
+        for folder in (self.work, self.work / "logs", self.work / "receipts"):
+            self.try_folder(folder, f"it is the builder's own. Delete {self.work} (another user of this computer, or a "
+                                    "start as administrator, may have made it): the builder makes it again")
         self.total = 0
         for cartridge in self.cartridges:
             # (the online cartridge with the multiplayer one: their files once)
@@ -960,7 +993,7 @@ class RomBuilder:
             self.total += WEIGHTS["disc"]
         self.log(f"{self.source.describe()}; {self.jobs} conversion(s) at a time; work folder {self.work}")
         if not self.font:
-            self.log("(no Halo.ttf font installed: the menu's logo is drawn without its 64)")
+            self.log("(the Halo.ttf font is not installed. The build does not need it: only the 64 in the menu's logo is left out)")
         made = []
         # (before this build has a folder: where the system only imitates such a
         # lock, NFS, a second look at a file of one's own opens it. A disk that
@@ -995,10 +1028,24 @@ class RomBuilder:
         finally:
             if mark:
                 mark.close()
-            shutil.rmtree(self.input_stage, ignore_errors=True)
+            remove(self.input_stage)
         self.report(1.0, "Done")
         self.log(f"done in {(time.time() - started) / 60:.1f} minutes: " + ", ".join(str(m) for m in made))
         return made
+
+    @staticmethod
+    def try_folder(folder, advice):
+        """a folder that takes no file ends the build now, with what to do"""
+        # (not by tempfile: before Python 3.13.6 it tries names there for ever)
+        trial = folder / f".halo64-{os.getpid()}.tmp"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            trial.write_bytes(b"")
+        except OSError as error:
+            raise BuildError(f"nothing can be written in {folder}: {advice} ({error})") from error
+        # (whether it goes says nothing: a virus scanner may have it open)
+        with contextlib.suppress(OSError):
+            trial.unlink()
 
     def provide_maps(self):
         maps = self.input_stage / "xbox"
@@ -1256,11 +1303,12 @@ class RomBuilder:
                         changed = True
                 continue
             changed |= not target.is_file() or target.read_bytes() != module.read_bytes()
-            shutil.copy2(module, target)
+            # (copyfile: without the read-only mark that the package may have)
+            shutil.copyfile(module, target)
             if name == "hudzoom.dso":
                 (folder / "hudzoom").mkdir(exist_ok=True)
                 for texture in sorted(hud_zoom_textures().glob("*.bin")):
-                    shutil.copy2(texture, folder / "hudzoom" / texture.name)
+                    shutil.copyfile(texture, folder / "hudzoom" / texture.name)
         return changed
 
     def kit_files(self, maps):
@@ -1325,8 +1373,10 @@ class RomBuilder:
             path = folder / name
             if name.lower() not in ours and in_kit(folder, name) and (path.is_file() or path.is_symlink()):
                 path.unlink()
+                # (a folder that still holds others stays; asking Windows would be a refusal to wait for)
                 with contextlib.suppress(OSError):
-                    path.parent.rmdir()
+                    if not any(path.parent.iterdir()):
+                        path.parent.rmdir()
         for name, source in new.items():
             self.check_cancel()
             target = folder / name
@@ -1543,7 +1593,7 @@ class RomBuilder:
                           f"probably full. {free / (1 << 20):.0f} MB are free for {made.parent}. Make room there and "
                           "build again.")
 
-    def make_rom(self, cartridge, dfs, label, publish=os.replace):
+    def make_rom(self, cartridge, dfs, label, publish=lambda made, rom: os.replace(made, rom)):
         """the ROM: the cartridge's program, its symbols, the program's symbols
         for its modules, the files; publish(its finished
         file, its name) puts it in its place"""
@@ -1601,9 +1651,13 @@ class RomBuilder:
         (a worker writes its own log)"""
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         cwd = None if getattr(sys, "frozen", False) else str(REPO)
-        process = subprocess.Popen(command, cwd=cwd, env=worker_environment(self.font),
-                                   stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=flags)
+        try:
+            process = subprocess.Popen(command, cwd=cwd, env=worker_environment(self.font),
+                                       stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=flags)
+        except OSError as error:
+            # (Windows' own words do not say which program)
+            raise BuildError(f"{command[0]} did not start: {error}") from error
         with self.lock:
             self.processes.add(process)
         return process
@@ -1652,7 +1706,7 @@ class RomBuilder:
                 self.log(line)
         if code != 0:
             tail = "\n".join(text_out.splitlines()[-12:])
-            raise BuildError(f"{text} failed (code {code}):\n{tail}")
+            raise BuildError(self.with_advice(f"{text} failed (code {code}):\n{tail}", "PermissionError" in tail))
 
     def run_parallel(self, tasks, keep_going=False, jobs=None):
         """the tasks, a few at a time (jobs, else self.jobs); the first error
@@ -1782,19 +1836,20 @@ def run_worker(arguments):
         print(f"no such converter: {module}")
         return 2
     try:
-        if module == "compress_map":
-            if len(rest) != 1:
-                print("compress_map worker expects exactly one generated map path")
-                return 2
-            # Keep the existing Ninja CLI/helper unchanged: it is a global
-            # converter dependency. The installer only needs this function.
-            from .compress_map import compress
-            compress(Path(rest[0]))
-            return 0
-        target = importlib.import_module(f"tools.n64.{module}")
-        sys.argv = [f"tools.n64.{module}", *rest]
-        result = target.main()
-        return result if isinstance(result, int) else 0
+        with toolpaths.patient_files():
+            if module == "compress_map":
+                if len(rest) != 1:
+                    print("compress_map worker expects exactly one generated map path")
+                    return 2
+                # Keep the existing Ninja CLI/helper unchanged: it is a global
+                # converter dependency. The installer only needs this function.
+                from .compress_map import compress
+                compress(Path(rest[0]))
+                return 0
+            target = importlib.import_module(f"tools.n64.{module}")
+            sys.argv = [f"tools.n64.{module}", *rest]
+            result = target.main()
+            return result if isinstance(result, int) else 0
     except SystemExit as exit:
         return exit.code if isinstance(exit.code, int) else 1
     except BaseException:  # noqa: BLE001 (the worker's own report)

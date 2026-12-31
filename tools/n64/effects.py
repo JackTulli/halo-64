@@ -34,6 +34,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from . import toolpaths
 from .bitmaps import bitmap_images, decode
 
 MAGIC = b"N64F"
@@ -558,7 +559,7 @@ class PopPictures:
                 temporary = picture_path.with_name(f".{picture_path.name}.{os.getpid()}")
                 try:
                     temporary.write_bytes(data)
-                    os.replace(temporary, picture_path)
+                    toolpaths.replace_shared(temporary, picture_path)
                 finally:
                     # (no half-written file left behind when the write fails)
                     temporary.unlink(missing_ok=True)

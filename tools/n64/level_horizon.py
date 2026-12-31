@@ -475,7 +475,7 @@ def run_or_leave(command):
     try:
         result = run(command, capture_output=True)
     except OSError as error:
-        raise NoHorizon(f"{command[0]} did not start: {error}") from error
+        raise NoHorizon(error.strerror or str(error)) from error  # (run's words: which program did not start)
     if result.returncode:
         said = result.stderr.decode("utf-8", "replace").strip()
         raise NoHorizon(f"{command[0]} failed ({result.returncode}): {said or 'it gave no message'}")

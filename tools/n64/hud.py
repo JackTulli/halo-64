@@ -1046,7 +1046,7 @@ class HudExporter:
             self.cache.mkdir(parents=True, exist_ok=True)
             part = kept.with_suffix(f".{os.getpid()}.png")
             made.save(part)
-            os.replace(part, kept)
+            toolpaths.replace_shared(part, kept)
         return made
 
     @staticmethod
