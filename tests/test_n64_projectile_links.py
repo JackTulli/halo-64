@@ -16,7 +16,7 @@ READERS = ("cluster_get_first_noncollideable_object", "cluster_get_next_noncolli
 CONNECTIONS = ("object_disconnect_from_map", "object_reconnect_to_map", "object_get_first_cluster", "object_get_next_cluster",
     "objects_in_clusters_by_indices", "objects_in_sphere", "objects_disconnect_from_structure_bsp",
     "objects_reconnect_to_structure_bsp", "objects_initialize_for_new_map")
-MOVES = ("n64_projectile_translate_in_clusters", "object_translate", "n64_object_translate_in_place")
+MOVES = ("n64_projectile_translate_in_clusters", "n64_object_reconnect_moved", "object_translate", "n64_object_translate_in_place")
 SAVES = ("game_state_call_before_save_procs", "game_state_call_before_load_procs", "game_state_call_after_load_procs",
     "game_state_save", "game_state_revert")
 COMPILER = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
@@ -533,6 +533,7 @@ class ProjectileLinksTests(unittest.TestCase):
             ("object_reconnect_to_map", later, ";"),
             ("object_reconnect_to_map", "n64_projectile_links_make();", ";"),
             ("objects_in_sphere", "n64_projectile_links_make_in_sphere(center, radius);", ";"),
+            ("n64_object_reconnect_moved", "n64_projectile_links_make();", ";"),
             ("n64_object_translate_in_place", "n64_projectile_links_make();", ";"),
             ("n64_projectile_translate_in_clusters", later, ";"),
             ("notes", "n64_clustered_projectiles_forget();", ";"),

@@ -81,6 +81,16 @@ void n64_cluster_partition_refresh(
 #endif
 
 
+#ifdef HALO_N64
+void n64_cluster_partition_move(
+	struct cluster_partition *partition,
+	long datum_index,
+	long *first_cluster_reference,
+	real_point3d const *position,
+	float radius,
+	struct location const *location);
+#endif
+
 /* ---------- globals */
 
 #ifdef HALO_N64

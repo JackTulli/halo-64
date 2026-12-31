@@ -4350,6 +4350,76 @@ static void attachments_new(
 	return;
 }
 
+#ifdef HALO_N64
+/* object_disconnect_from_map and object_reconnect_to_map of an object that has
+moved already (n64_cluster_partition_move). A projectile goes through both: its
+links are made later (n64_projectile_link_later), and its last note must not
+outlive the move */
+static void n64_object_reconnect_moved(
+	long object_index,
+	struct location const *location)
+{
+	struct object_header_datum *header = object_header_get(object_index);
+	struct object_datum *object = header->datum;
+	struct location bounding_sphere_location;
+
+	if (object->object.parent_object_index != NONE || header->type == _object_type_projectile)
+	{
+		object_disconnect_from_map(object_index);
+		object_reconnect_to_map(object_index, location);
+		return;
+	}
+	n64_object_map_connections += 2;
+	if (n64_still_objects[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (NUMBER_OF_N64_STILL_OBJECTS - 1)].object_index == object_index)
+		n64_still_objects[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (NUMBER_OF_N64_STILL_OBJECTS - 1)].object_index = NONE;
+
+	if (!location)
+	{
+		scenario_location_from_point(&bounding_sphere_location, &object->object.bounding_sphere_center);
+		if (bounding_sphere_location.cluster_index == NONE)
+			scenario_location_from_point(&bounding_sphere_location, &object->object.position);
+		location = &bounding_sphere_location;
+	}
+	if (location->cluster_index != NONE)
+	{
+		object->object.location = *location;
+		header->cluster_index = object->object.location.cluster_index;
+	}
+	SET_FLAG(object->object.flags, _object_outside_of_map_bit, location->cluster_index == NONE);
+	SET_FLAG(header->flags, _object_header_child_bit, FALSE);
+	/* (the projectiles that moved before it come before it in the lists) */
+	if (!TEST_FLAG(object->object.flags, _object_has_collision_model_bit))
+		n64_projectile_links_make();
+	n64_cluster_partition_move(
+		TEST_FLAG(object->object.flags, _object_has_collision_model_bit) ?
+			&collideable_object_cluster_partition :
+			&noncollideable_object_cluster_partition,
+		object_index,
+		&object->object.first_cluster_reference_index,
+		&object->object.bounding_sphere_center,
+		object->object.bounding_sphere_radius,
+		&object->object.location);
+
+	if (TEST_FLAG(header->flags, _object_header_automatically_deactivate_bit))
+	{
+		object_deactivate(object_index);
+		if (header->cluster_index != NONE && BIT_VECTOR_TEST_FLAG(players_get_combined_pvs(), header->cluster_index))
+			object_activate(object_index);
+		else if (TEST_FLAG(object->object.flags, _object_deleted_when_deactivated_bit))
+		{
+			/* (as the reconnect does it: between its two ends) */
+			SET_FLAG(object->object.flags, _object_connected_to_map_bit, FALSE);
+			SET_FLAG(header->flags, _object_header_connected_to_map_bit, FALSE);
+			object_delete(object_index);
+		}
+	}
+	SET_FLAG(object->object.flags, _object_connected_to_map_bit, TRUE);
+	SET_FLAG(header->flags, _object_header_connected_to_map_bit, TRUE);
+
+	return;
+}
+#endif
+
 void object_set_position(
 	long object_index,
 	real_point3d const *position,
@@ -4358,7 +4428,9 @@ void object_set_position(
 {
 	struct object_datum *object = object_get(object_index);
 
+#ifndef HALO_N64
 	object_disconnect_from_map(object_index);
+#endif
 
 	if (position)
 	{
@@ -4386,7 +4458,11 @@ void object_set_position(
 	}
 
 	object_compute_node_matrices(object_index);
+#ifdef HALO_N64
+	n64_object_reconnect_moved(object_index, NULL);
+#else
 	object_reconnect_to_map(object_index, NULL);
+#endif
 
 	return;
 }
@@ -4589,10 +4665,13 @@ void object_translate(
 	{
 		return;
 	}
-#endif
+	object->object.position = *new_position;
+	n64_object_reconnect_moved(object_index, new_location);
+#else
 	object_disconnect_from_map(object_index);
 	object->object.position = *new_position;
 	object_reconnect_to_map(object_index, new_location);
+#endif
 
 	return;
 }

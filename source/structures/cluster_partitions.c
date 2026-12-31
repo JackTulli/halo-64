@@ -485,6 +485,45 @@ void n64_cluster_partition_refresh(
 }
 #endif
 
+#ifdef HALO_N64
+/* cluster_partition_disconnect and cluster_partition_reconnect of a datum that
+has moved. Most stay in the clusters that they were in, and then their
+references stay too: two of them for each cluster were given back and taken
+anew at every move */
+void n64_cluster_partition_move(
+	struct cluster_partition *partition,
+	long datum_index,
+	long *first_cluster_reference,
+	real_point3d const *position,
+	float radius,
+	struct location const *location)
+{
+	short cluster_indices[64];
+	short cluster_count = structure_clusters_in_sphere(
+		location->cluster_index,
+		position,
+		radius,
+		NUMBEROF(cluster_indices),
+		cluster_indices);
+
+	if (cluster_count <= NUMBEROF(cluster_indices) &&
+		n64_cluster_partition_reconnect_in_place(
+			partition,
+			datum_index,
+			*first_cluster_reference,
+			cluster_indices,
+			cluster_count))
+	{
+		n64_cluster_partition_changed(partition, datum_index);
+		return;
+	}
+	cluster_partition_disconnect(partition, datum_index, first_cluster_reference);
+	cluster_partition_reconnect(partition, datum_index, first_cluster_reference, position, radius, location);
+
+	return;
+}
+#endif
+
 long cluster_partition_get_first_datum(
 	struct cluster_partition const *partition,
 	long *reference_index,

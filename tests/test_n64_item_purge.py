@@ -120,6 +120,7 @@ static void datum_delete(struct data_array *data, int index)
 /* (what a new match can also clear: kept lists and counts that no function here reads) */
 #define n64_still_objects_forget() ((void)0)
 #define n64_clustered_projectiles_forget() ((void)0)
+#define n64_projectile_links_forget() ((void)0)
 int n64_view_total;
 void n64_objects_seen_reset(void) {}
 #define game_engine_running() FALSE
