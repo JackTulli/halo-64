@@ -661,10 +661,11 @@ static void test_rays(void)
 			v.forward[0] = c * cosf(tilt), v.forward[1] = s * cosf(tilt), v.forward[2] = sinf(tilt);
 			v.up[0] = -c * sinf(tilt), v.up[1] = -s * sinf(tilt), v.up[2] = cosf(tilt);
 			/* (or a corner of the view about at the point, the eye up to 0.4
-			units from it, in half of these most of that to its side) */
+			units from it, in half of these most of that to its side; never at
+			the point, where there is no direction to it) */
 			if (i & 8)
 			{
-				away = RANDOM(0.f, 0.4f);
+				away = RANDOM(0.0001f, 0.4f);
 				turn = i & 16 ? RANDOM(-3.2f, 3.2f) : rand() % 4 * 1.5707963f;
 				v.eye[0] = at[0] - away * RANDOM(0.02f, i & 64 ? 0.3f : 3.f);
 				v.eye[1] = at[1] + away * cosf(turn);

@@ -177,9 +177,16 @@ running notebook. Paths are relative to `source/`.
   `standin_pending`.
 - A sight table (`level_sight.py`) and the hills work together: the table leaves
   out batches and objects of the level, and a cell of the mesh when it hides every
-  batch that the cell stands for (`horizon_cell_hidden`). A cell with one large
-  batch in sight is drawn whole. The level's file is the same with hills and
-  without, so the table's check takes it.
+  batch that the cell stands for (`horizon_cell_hidden`), or when it hides the cell
+  itself: one large batch in sight often shows nothing of a cell. For that
+  `level_sight.py objects` gives each cell a bit of its own. It proves hidden the
+  mesh's triangles there and those of the level that the cell stands for
+  (`sight_targets`): the mesh lies now over the level, now under it. The level's file
+  is the same with hills and without, so the table's check takes it; the cells' bits
+  hold for one mesh only (`mesh_check`: its triangles' places, not its light, which
+  may differ a little from one computer to another) and are not used with another;
+  the converter then says so. (Light that differs by more can make another mesh: it
+  has a part in which edges the simplifier takes away.)
 - With one view an empty vehicle at rest past the old range is not drawn while the
   ground hides it (`vehicle_hidden`): six lines through the level's collision, to
   its highest point, its middle, both sides and halfway to them, asked again when the
@@ -757,8 +764,9 @@ frustum, far limit and clusters work as before.
   `level_sight.py objects` adds (`struct sight_objects`): a bit for the box
   about each piece of the map's scenery, each of its lamps and each place where
   a weapon or other item lies; one for each 12 x 12 units of ground with the 1.4
-  units of air over it, for what moves (none with `--still`); a row for each
-  cell. An object is left out when the true box about its model, with its pose
+  units of air over it, for what moves (none with `--still`); one for each cell of
+  the level's far hills, where the file tree has them; a row for each cell. An
+  object is left out when the true box about its model, with its pose
   and what it holds, lies wholly in places proven hidden. The box of a piece
   hides only scenery, devices, and weapons, equipment and garbage that nobody
   holds (`still`, `struct n64_object`: n64_render_game.c sets it; the objects of
@@ -784,7 +792,7 @@ frustum, far limit and clusters work as before.
 - To make them: build once, then `python -m tools.n64.level_sight make <map
   file> build/n64/filesystem sight_tables`, then `objects --still` with the same
   three (and once more with `--low`), then write the build's rules and build
-  again. `convert.py` takes what fits the level from the repository's
+  again. Where only a level's far hills changed, `objects` alone is enough. `convert.py` takes what fits the level from the repository's
   `sight_tables` (not in git: they are made from the game's maps), in the build
   and when the ROM Builder runs from the repository. The ROM Builder's package
   carries tables only with `package_rombuilder.py --sight-tables <folder>`; the

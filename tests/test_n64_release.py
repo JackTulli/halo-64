@@ -588,8 +588,9 @@ class ProgramsTests(unittest.TestCase):
         self.assertGreater(min(map(said.index, applied)), said.index(f"n64/libdragon: git checkout {unix.LIBDRAGON_COMMIT}"))
 
 
-def made_up(seed, objects=False, batches=20):
-    """a sight table of no level, with the objects' part or without, as tools/n64/level_sight.py makes one"""
+def made_up(seed, objects=False, batches=20, hills=0):
+    """a sight table of no level, with the objects' part or without, as tools/n64/level_sight.py makes one; hills: the far
+    hills' cells in that part"""
     cells, rows, row_bytes = (2, 3, 2), 3, (batches + 7) // 8
     table = struct.pack(">4s2HI6f6H", b"H64V", 1, batches, seed, *[0.0] * 3, *[0.25] * 3, *cells, rows, row_bytes, 0)
     table += bytes(cell % (rows + 1) for cell in range(12)) + bytes([seed]) * (rows * row_bytes)
@@ -597,9 +598,10 @@ def made_up(seed, objects=False, batches=20):
         return table
     table = table[:4] + b"\0\2" + table[6:]
     pieces, ground = [[0, 0, 0, 64, 64, 64]] * 3, {(0, 0): [0, 0, 0, 768, 768, 90], (1, 2): [768, 1536, 0, 1536, 2304, 90]}
-    raw = struct.pack("<5i3f", *cells, len(pieces) + len(ground), 2, *[0.0] * 3) + b"".join(
-        struct.pack("<i", cell) + bytes([seed]) for cell in (1, 7))
-    return table + bytes(-len(table) % 4) + level_sight.objects_part(raw, table, pieces, (0.0, 0.0), (2, 3), ground)
+    raw = struct.pack("<5i3f", *cells, len(pieces) + len(ground) + hills, 2, *[0.0] * 3) + b"".join(
+        struct.pack("<i", cell) + bytes([seed]) * ((len(pieces) + len(ground) + hills + 7) // 8) for cell in (1, 7))
+    return table + bytes(-len(table) % 4) + level_sight.objects_part(raw, table, pieces, (0.0, 0.0), (2, 3), ground,
+                                                                    hills=(0x89ABCDEF, [([0, 0, 0, 64, 64, 64], [])] * hills))
 
 
 CURL = r"""#!/bin/bash
@@ -703,7 +705,7 @@ class SightTableTests(Repository):
 
     def test_a_whole_table(self):
         """its own numbers give its length"""
-        for table in self.TABLES.values():
+        for table in (*self.TABLES.values(), made_up(4, True, hills=81)):
             self.assertTrue(sight_tables.whole(table))
             for wrong in (table + b"\0", table[:-1], table[:46], b"", b"H64T" + table[4:],
                           # (as convert.py puts it on a cartridge)
@@ -713,8 +715,12 @@ class SightTableTests(Repository):
                 self.assertFalse(sight_tables.whole(wrong))
         table = made_up(1, True)
         part = len(made_up(1)) + 3 & ~3
-        for at in (1, 3, 5, 7, 20, 21):
+        for at in (1, 3, 5, 7, 20, 21, 23):
             self.assertFalse(sight_tables.whole(table[:part + at] + bytes([table[part + at] + 9]) + table[part + at + 1:]))
+        # (a count of the hills' cells that the rows have no room for, or too much)
+        table = made_up(4, True, hills=81)
+        for wrong in 0, 72, 90, 65535:
+            self.assertFalse(sight_tables.whole(table[:part + 22] + struct.pack(">H", wrong) + table[part + 24:]))
 
     def test_no_tables_named(self):
         self.pinned.write_text("# nothing yet\nzip: none\n")

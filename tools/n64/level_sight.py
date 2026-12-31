@@ -33,8 +33,12 @@ adds to the map's table what the level hides of the objects on it
 (object_hidden there): a bit for the box about each piece of its scenery and
 about each place where a weapon or other item lies until it is taken; and one
 for each GROUND x GROUND units of its ground with the air over it, for what
-moves (not with --still). The same tool proves them hidden, as if they were
-batches of the level that hide nothing themselves.
+moves (not with --still). And, where the file tree has the level's far hills
+(level_horizon.py), a bit for each cell of them: such a cell stands for many
+batches, of which often one is seen where nothing of the cell itself is. The same
+tool proves all these hidden, as if they were batches of the level that hide
+nothing themselves. Far hills that another converter made are drawn as if they
+had no bit.
 
     python -m tools.n64.level_sight refine <map file> <file tree> <tables> <minutes>
         [--least <cost>] [--rows N] [--low] [--threads N] [--keep <folder>]
@@ -418,6 +422,20 @@ def install(filesystem, name, tables):
         print(f"{name} sight tables: {size} bytes")
 
 
+def check_hills(filesystem, name, tables, mesh):
+    """says when a level's table (install) has bits for the cells of other far hills
+    than the ones made here (level_horizon.py mesh_check): the game then does
+    without them"""
+    if not (Path(filesystem) / "levels" / f"{name}.vis").is_file():
+        return
+    table = (Path(tables) / f"{name}.vis").read_bytes()
+    if struct.unpack_from(">H", table, 4)[0] != 2 or not is_whole(table):
+        return
+    count, other = struct.unpack_from(">HI", table, (table_end(table) + 3 & ~3) + 22)
+    if count and other != mesh:
+        print(f"{name}: its sight table was made with other far hills: their cells' bits are not used")
+
+
 class ObjectsLevel(Level):
     """a level with more batches after its own, which are no cover"""
 
@@ -646,9 +664,10 @@ def boxes_about(cell, table, boxes):
     return [i for i, box in enumerate(boxes) if all(box[k] <= high[k] * 64 and box[3 + k] >= low[k] * 64 for k in range(3))]
 
 
-def objects_part(raw, table, piece_boxes, origin, count, ground, size=GROUND):
+def objects_part(raw, table, piece_boxes, origin, count, ground, size=GROUND, hills=(0, ())):
     """what a table's file has past its rows, from the tool's (sight_table.c
-    write_targets): n64_render.c struct sight_objects"""
+    write_targets): n64_render.c struct sight_objects. hills: level_horizon.py
+    sight_targets"""
     *cells, targets, rows = struct.unpack_from("<5i", raw)
     if cells != list(struct.unpack_from(">3H", table, 36)) or \
             struct.unpack_from("<3f", raw, 20) != struct.unpack_from(">3f", table, 12):
@@ -658,7 +677,7 @@ def objects_part(raw, table, piece_boxes, origin, count, ground, size=GROUND):
         first = 32 + i * (4 + row_bytes)
         made[struct.unpack_from("<i", raw, first)[0]] = bytearray(raw[first + 4:first + 4 + row_bytes])
     for cell in made:
-        for i in boxes_about(cell, table, piece_boxes + list(ground.values())):
+        for i in boxes_about(cell, table, piece_boxes + list(ground.values()) + [box for box, _ in hills[1]]):
             made[cell][i // 8] |= 0x80 >> i % 8
     words, before = [0] * ((total + 31) // 32), []
     for cell in made:
@@ -666,7 +685,8 @@ def objects_part(raw, table, piece_boxes, origin, count, ground, size=GROUND):
     for word in words:
         before.append(before[-1] + last if before else 0)
         last = bin(word).count("1")
-    out = struct.pack(">4H3f2B6x", len(piece_boxes), len(ground), len(made), row_bytes, *origin, 1 / size, *count)
+    out = struct.pack(">4H3f2BHI", len(piece_boxes), len(ground), len(made), row_bytes, *origin, 1 / size, *count,
+                      len(hills[1]), hills[0])
     out += struct.pack(f">{len(words)}I", *words) + b"".join(struct.pack(">6h", *box) for box in piece_boxes)
     numbers = {square: len(piece_boxes) + i for i, square in enumerate(ground)}
     for x in range(count[0]):
@@ -698,6 +718,8 @@ def is_whole(table):
 
 def add_objects(map_path, filesystem, tables, low=False, threads=3, still=False, keep=None):
     from .convert import open_map
+    from .level_horizon import sight_targets
+    from .standins import _dca
     from .tagdefs import TagDefinitions
     xmap, definitions = open_map(map_path), TagDefinitions()
     name = f"{xmap.name}{'-low' if low else ''}"
@@ -715,16 +737,20 @@ def add_objects(map_path, filesystem, tables, low=False, threads=3, still=False,
                                    item_places(xmap, definitions, models, floors))))[:MOST_PIECES]
     origin, count, ground = ((0.0, 0.0), (0, 0), {}) if still else ground_squares(floors)
     targets = list(air_batches(boxes + list(ground.values())))
+    file = Path(filesystem) / "levels" / f"{name}.hzn"
+    hills = sight_targets(_dca(file.read_bytes()), level) if file.is_file() else (0, ())
+    # (a cell of which nothing is drawn counts as a box of air)
+    targets += [(MATERIAL_TRANSPARENT, box, faces) if faces else next(air_batches([box])) for box, faces in hills[1]]
     cell = [round(1 / per_unit) for per_unit in struct.unpack_from(">2f", table, 28)]
     with tempfile.TemporaryDirectory() as work:
         write_input(xmap, definitions, ObjectsLevel(data, targets), Path(work) / "level")
         print(f"{name}: ", end="", flush=True)
         run_tool(build_tool(work), Path(work) / "level", Path(work) / "rows", cell, 1, threads, 1, len(targets), keep=keep,
                  name=f"{name}-objects")
-        part = objects_part((Path(work) / "rows").read_bytes(), table, boxes, origin, count, ground)
+        part = objects_part((Path(work) / "rows").read_bytes(), table, boxes, origin, count, ground, hills=hills)
     table = table[:4] + struct.pack(">H", 2) + table[6:]
     path.write_bytes(table + bytes(-len(table) % 4) + part)
-    print(f"{name}: {len(boxes)} pieces, {len(ground)} squares, {len(part)} bytes")
+    print(f"{name}: {len(boxes)} pieces, {len(ground)} squares, {len(hills[1])} cells of far hills, {len(part)} bytes")
 
 
 def refine(map_path, filesystem, tables, minutes, low=False, threads=3, keep=None, least=300, rows=255):

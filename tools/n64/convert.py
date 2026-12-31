@@ -965,6 +965,7 @@ def main():
                 stats = level_horizon.make(xmap, repacker.defs, args.filesystem, name)
                 hills.add(name)
                 print(f"{name} horizon: " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+                level_sight.check_hills(args.filesystem, name, args.sight_tables, stats["mesh"])
             except level_horizon.NoHorizon as why:
                 print(f"{name} horizon: none, this level ends in fog as before: {why}")
         from .models import FIRST_PERSON_SHAPES, FIRST_PERSON_SHAPES_SPLIT, ModelConverter
