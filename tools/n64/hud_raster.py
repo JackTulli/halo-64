@@ -31,7 +31,8 @@ import operator
 from PIL import Image
 
 
-# how this module draws: one more with each change of what it draws. An image
+# how this module draws, and hud_shield.py with it: one more with each change of
+# what they draw. An image
 # kept by an earlier conversion is used again only where this number, a part of
 # its name, is the same (hud.py). Not the module's text: the ROM Builder's
 # package has none

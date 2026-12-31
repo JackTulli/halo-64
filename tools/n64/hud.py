@@ -79,7 +79,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageFilter
 
-from . import hud_cards, hud_panels, hud_raster, hud_reticles, toolpaths
+from . import hud_cards, hud_panels, hud_raster, hud_reticles, hud_shield, toolpaths
 from .bitmaps import bitmap_images, decode
 from .level import MKSPRITE, share_file
 from .walk import Walker
@@ -417,6 +417,8 @@ class HudExporter:
         # split screen's cards: their parts' images (hud_cards.find) and the
         # drawings' places on each set's sprite, once it is made
         self.cards, self.card_places = {}, {}
+        # split screen's shield bar, its two images (hud_shield.find)
+        self.shield = {}
         # the reticles' images, their cells (hud_reticles.find), and the map's
         # fields that change with the HUD's sprites: (a record's address, its
         # field) -> bytes (convert.py override_bytes)
@@ -472,6 +474,7 @@ class HudExporter:
             print(f"warning: {self.map_name}: the HUD's {' and '.join(unknown)} panel is not Halo's: its glyph and "
                   f"count stay as the map has them", file=sys.stderr)
         self.reticles, self.changed = hud_reticles.find(self, bitmaps, fingerprint)
+        self.shield = hud_shield.find(self, lambda img, form, meter: fingerprint(meter_channels(img, form) if meter else img))
         additive = self.additive_crosshairs(uses) if self.custom else set()
         # (the teammates' markers' bitmap, hud.c hud_n64_draw_players: the
         # globals' multiplayer HUD bitmap, which no HUD tag reaches; converted
@@ -692,7 +695,7 @@ class HudExporter:
             return ("slots", *self.slots[tag.index, index])
         boxes = hud_raster.whole(self.rectangles(tag, index, img), *img.size)
         if "meter" in tag.name:
-            return "meter", boxes
+            return "shield fill" if (tag.index, index) in self.shield else "meter", boxes
         if tag.name.endswith("hud_counter_numbers"):
             self.digits_set = self.digits_set or hud_raster.digits_known(boxes)
             return "digits", boxes
@@ -702,7 +705,7 @@ class HudExporter:
             return "bar", ()
         if tag.name.endswith("hud_unit_backgrounds") and fingerprint(img) in hud_raster.TRACKERS:
             return "tracker", tuple(boxes) if len(boxes) > 1 else ()
-        return "shape", tuple(boxes) if len(boxes) > 1 else ()
+        return "shield frame" if (tag.index, index) in self.shield else "shape", tuple(boxes) if len(boxes) > 1 else ()
 
     def keeps_lines(self, image, img, scales):
         """whether an averaged image (its texels: img) keeps its thin lines
@@ -909,6 +912,23 @@ class HudExporter:
             return []
         return list(range(first, first + n))
 
+    def sequence_sprite(self, tag, sequence):
+        """(the image's number, the rectangle: left, top, right, bottom of 1) that
+        a bitmap's sequence of one sprite draws, None of any other"""
+        bf, sf, pf = ({fl.name: o for o, fl in self.defs.fields(name)}
+                      for name in ("Bitmap", "BitmapGroupSequence", "BitmapGroupSprite"))
+        count, pointer = struct.unpack("<iI", self.map.read(tag.address + bf["bitmap group sequence"], 8))
+        if not 0 <= sequence < count:
+            return None
+        n, sprite = struct.unpack("<iI", self.map.read(
+            pointer + sequence * self.defs.size("BitmapGroupSequence") + sf["sprites"], 8))
+        if n != 1:
+            return None
+        left, right, top, bottom = struct.unpack("<ffff", self.map.read(sprite + pf["left"], 16))
+        if not all(math.isfinite(v) for v in (left, right, top, bottom)):
+            return None
+        return struct.unpack("<h", self.map.read(sprite + pf["bitmap index"], 2))[0], (left, top, right, bottom)
+
     def rectangles(self, tag, index, img):
         """the distinct sprite rectangles of a bitmap's sequences on its image
         index, in the image's texels (left, top, right, bottom)"""
@@ -1056,8 +1076,10 @@ class HudExporter:
                 with Image.open(kept) as made:
                     return made.convert("RGBA")
         kind, boxes = art
-        if kind == "meter":
+        if kind in ("meter", "shield fill"):
             made = hud_raster.meter(img, across, boxes)
+            if kind == "shield fill":
+                made = hud_shield.longer_fill(made, across)
         elif kind == "digits":
             made = bleed(unpremultiply(hud_raster.digits(img, across, boxes)))
         else:
@@ -1065,7 +1087,7 @@ class HudExporter:
                 return bleed(unpremultiply(hud_raster.shape(img, halve(img, True, full_width, squeezed))))
 
             made = draw(img)
-            if kind in ("shape", "tracker"):
+            if kind in ("shape", "tracker", "shield frame"):
                 made = hud_raster.own_texels(img, made, boxes, across, draw)
             if kind == "words" and not full_width:
                 # (letters of two pixels and a half in WIDESCREEN: averaged)
@@ -1075,6 +1097,8 @@ class HudExporter:
                 made = hud_raster.hollow_bar(img, made, across)
             if kind == "tracker":
                 made = hud_raster.range_label(made, across)
+            if kind == "shield frame":
+                made = hud_shield.longer(made, across, False)
         if kept:
             # (several maps' converters share the folder: a file appears whole)
             self.cache.mkdir(parents=True, exist_ok=True)
