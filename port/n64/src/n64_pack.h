@@ -4,8 +4,8 @@ N64_PACK.H
 Map packs: a cartridge's maps in files on the flash cart's SD card
 (tools/n64/map_pack.py makes both from a cartridge's files). The cartridge
 keeps what its maps share and has the file maps/pack.base: a line for each
-map with a pack, its folder and its pack's key ("bloodgulch MP17-..."). Each
-map's pack is
+map with a pack, its folder, its pack's key and the room its image needs in
+memory ("bloodgulch MP17-... 2791040"). Each map's pack is
 
     HALO64/<map>.h64    the front, 64 KB: the header below, the CRC-32 of
                         each 64 KB of the data
@@ -16,14 +16,8 @@ be played. At a game's start its map's pack is copied into the cart's free
 memory, behind the ROM, in large pieces, and its files are "rom:/..." files
 as the cartridge's own (n64_romfs.c). It stays there until another map's.
 
-What was copied is summed (a CRC-32 of each 64 KB), so that a bad copy or a
-bad read is told and never played:
-- not the blocks with sounds alone (the header's "late" bits). Their samples
-  cannot stop the program; a sound's head can, and is summed when the sound
-  is played (n64_sound.c);
-- a pack that was found good since the N64 was switched on, whose file has
-  not changed its size or place on the card: every eighth block, others each
-  time. One bad block, and all are summed again.
+All that was copied is summed there, each time (a CRC-32 of each 64 KB), so
+that a bad copy or a bad read is told and never played.
 
 A pack's key is made of what is in it and of what its map takes from the
 cartridge (map_pack.py): a pack stays good with a later cartridge as long as
@@ -41,15 +35,11 @@ with HALO_N64_MAP_PACKS alone; the other cartridges have nothing of it.
 
 /* (as the menu's list of a cartridge's maps/custom.list) */
 #define N64_PACK_LIMIT 24
-#define N64_PACK_VERSION 3
+#define N64_PACK_VERSION 4
 #define N64_PACK_FRONT 65536
 #define N64_PACK_BLOCK 65536
 #define N64_PACK_BLOCKS 960
 #define N64_PACK_CRCS 512
-#define N64_PACK_LATE_BYTES 120 /* N64_PACK_BLOCKS / 8 */
-/* a pack's sound: its head, and before it 16 bytes with the head's CRC-32 */
-#define N64_PACK_SOUND_HEAD 264
-#define N64_PACK_SOUND_GUARD 16
 
 /* 512 bytes, big-endian */
 struct n64_pack_header
@@ -58,13 +48,11 @@ struct n64_pack_header
 	uint32_t version;
 	uint32_t file_bytes; /* the front and the data */
 	uint32_t blocks; /* the data's */
-	uint32_t image_bytes; /* the room the map's image needs in memory */
+	uint32_t image_bytes; /* the room the map's image needs in memory: maps/pack.base's */
 	uint32_t crcs_crc; /* of the blocks' CRC-32s */
 	char folder[32]; /* "bloodgulch" */
 	char key[32]; /* the map's in the cartridge's maps/pack.base */
-	/* the blocks with sounds alone, bit block & 7 of byte block / 8 */
-	uint8_t late[N64_PACK_LATE_BYTES];
-	uint8_t unused[296];
+	uint8_t unused[416];
 	uint32_t header_crc; /* of the 508 bytes before it */
 };
 _Static_assert(sizeof(struct n64_pack_header) == 512, "a pack's header is 512 bytes");
@@ -90,17 +78,13 @@ struct n64_packs
 	where that pack's data is, a bus address */
 	int loaded;
 	uint32_t data;
-	uint32_t loads;
 	/* by the menu's list of maps */
 	struct n64_pack
 	{
 		uint8_t state;
-		/* a first load's time, in tenths of a second (an estimate) */
+		/* a load's time, in tenths of a second (an estimate) */
 		uint8_t wait;
 		uint32_t image_bytes;
-		/* the place and size its file had on the card when all of it was
-		found good; 0: not yet */
-		uint32_t good;
 #ifndef N64_STRIP_TEST_FLAGS
 		/* (testing: a pack in the ROM file itself) */
 		uint32_t rom;
@@ -128,7 +112,8 @@ struct n64_pack_entries
 
 /* ---------- the program's side (n64_pack.c) */
 
-/* where a map's key is in the text of maps/pack.base, or NULL */
+/* where a map's key is in the text of maps/pack.base (behind it a blank and
+the image's room), or NULL */
 const char *n64_pack_key(const char *base, const char *folder);
 /* the packs; NULL on a cartridge that takes none */
 extern struct n64_packs *n64_packs;

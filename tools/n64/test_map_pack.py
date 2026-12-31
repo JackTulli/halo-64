@@ -106,7 +106,12 @@ class MapPacks(unittest.TestCase):
 
         with mock.patch.object(map_pack.subprocess, "run", mkdfs), contextlib.redirect_stdout(io.StringIO()):
             map_pack.make_packs(self.root, out, [], "mkdfs")
-        keys = dict(line.split(" ") for line in (out / "fs/maps/pack.base").read_text().splitlines())
+        lines = [line.split(" ") for line in (out / "fs/maps/pack.base").read_text().splitlines()]
+        keys = {m: key for m, key, _ in lines}
+        # (the room of its image, 1000 bytes and 24 that the converter left out: on the cartridge as in the pack)
+        for m, _, room in lines:
+            self.assertEqual(room, "1024")
+            self.assertEqual(struct.unpack_from(">I", (out / "HALO64" / f"{m}.h64").read_bytes(), 20)[0], 1024)
         for m, key in keys.items():
             self.assertRegex(key, "^MP17-[0-9a-f]{16}$")
             self.assertEqual((out / "HALO64" / f"{m}.h64").read_bytes()[60:92].rstrip(b"\0").decode(), key)
@@ -141,7 +146,7 @@ class MapPacks(unittest.TestCase):
     def test_the_file(self):
         sounds = bytes(range(256)) * 1024
         image = dfs_image({"maps/one.map": b"m" * 100000, map_pack.SOUND_BANK: sounds, "maps/one.anims": b"a" * 70000})
-        data, summed = map_pack.pack_file(image, "one", "MP17-0123456789abcdef", 1024)
+        data = map_pack.pack_file(image, "one", "MP17-0123456789abcdef", 1024)
         blocks = len(data) // 65536 - 1
         self.assertEqual(len(data) % 65536, 0)
         self.assertEqual(data[65536:65536 + len(image)], image)
@@ -149,14 +154,11 @@ class MapPacks(unittest.TestCase):
         crcs = data[512:512 + 4 * blocks]
         for i in range(blocks):
             self.assertEqual(struct.unpack_from(">I", crcs, 4 * i)[0], zlib.crc32(data[65536 * (i + 1):65536 * (i + 2)]))
-        late = {i for i in range(960) if data[92 + (i >> 3)] >> (i & 7) & 1}
-        self.assertEqual(late, {2, 3, 4})
-        self.assertEqual(summed, (blocks - 3) * 65536)
 
     @unittest.skipUnless(COMPILER, "no C compiler")
     def test_the_programs_header(self):
         fields = {"magic": 0, "version": 8, "file_bytes": 12, "blocks": 16, "image_bytes": 20, "crcs_crc": 24, "folder": 28,
-                  "key": 60, "late": 92, "header_crc": 508}
+                  "key": 60, "unused": 92, "header_crc": 508}
         work = self.root / "c"
         work.mkdir()
         lines = "\n".join(f'printf("{f} %zu\\n", offsetof(struct n64_pack_header, {f}));' for f in fields)
@@ -178,13 +180,13 @@ int main(int count, char **given)
 	for (int i = 2; i < count; i++)
 	{
 		const char *key = n64_pack_key(given[1], given[i]);
-		printf("%.*s|", key ? (int)strcspn(key, "\\n") : 2, key ? key : "--");
+		printf("%.*s|", key ? (int)strcspn(key, " \\n") : 2, key ? key : "--");
 	}
 	return 0;
 }
 """)
         subprocess.run([COMPILER, str(work / "a.c"), "-o", str(work / "a")], check=True)
-        text = "carousel MP17-1\nchillout MP17-2\nwizard MP17-3\n"
+        text = "carousel MP17-1 1024\nchillout MP17-2 99\nwizard MP17-3 7\n"
         found = subprocess.run([str(work / "a"), text, "carousel", "wizard", "chill", "chillout", "izard", "MP17-1", ""],
                                check=True, capture_output=True, text=True).stdout
         self.assertEqual(found, "MP17-1|MP17-3|--|MP17-2|--|--|--|")

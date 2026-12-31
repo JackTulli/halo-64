@@ -432,39 +432,11 @@ void n64_sound_unload_map(void)
 }
 
 #ifdef HALO_N64_MAP_PACKS
-/* a map pack's sound: its head as it was made (n64_pack.h: the pack's sounds
-are not summed at its load, and the player stops the program at a bad head) */
-static int pack_sound_good(unsigned long offset)
-{
-	unsigned char data[N64_PACK_SOUND_GUARD + N64_PACK_SOUND_HEAD] __attribute__((aligned(16)));
-	unsigned long crc = 0xFFFFFFFF;
-
-	lseek(sound.pack_bank, (off_t)(offset - N64_PACK_SOUND_GUARD), SEEK_SET);
-	if (read(sound.pack_bank, data, sizeof(data)) != (int)sizeof(data))
-		return 0;
-	/* (a CRC-32, four bits at a time: 16 words of table) */
-	for (int i = N64_PACK_SOUND_GUARD; i < (int)sizeof(data); i++)
-	{
-		static const unsigned long nibble[16] = {
-			0x00000000, 0x1DB71064, 0x3B6E20C8, 0x26D930AC, 0x76DC4190, 0x6B6B51F4, 0x4DB26158, 0x5005713C,
-			0xEDB88320, 0xF00F9344, 0xD6D6A3E8, 0xCB61B38C, 0x9B64C2B0, 0x86D3D2D4, 0xA00AE278, 0xBDBDF21C};
-
-		crc ^= data[i];
-		crc = crc >> 4 ^ nibble[crc & 15];
-		crc = crc >> 4 ^ nibble[crc & 15];
-	}
-	if (~crc == *(unsigned long *)data)
-		return 1;
-	debugf("n64: a sound of the map pack is damaged (at %lu)\n", offset);
-	return 0;
-}
-
 /* the bank that a place in the map's table is in, or -1: the cartridge's, or
 (the top bit) the pack's */
 static int bank_of(unsigned long place)
 {
-	return !(place >> 31) ? sound.bank :
-		sound.pack_bank >= 0 && pack_sound_good(place & 0x7FFFFFFF) ? sound.pack_bank : -1;
+	return place >> 31 ? sound.pack_bank : sound.bank;
 }
 #endif
 

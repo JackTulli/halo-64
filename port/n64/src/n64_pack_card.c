@@ -96,8 +96,6 @@ static __attribute__((optimize("O2"))) uint32_t crc_of(const void *data, uint32_
 static FATFS volume;
 static struct { uint32_t first, sector, count; } parts[MAXIMUM_PARTS];
 static int part_count;
-/* the file's size and its place on the card, in one number (not 0) */
-static uint32_t part_mark;
 static DWORD links[2 * MAXIMUM_PARTS + 2];
 static uint64_t card_opened;
 
@@ -148,8 +146,9 @@ static void card_close(void)
 		return;
 	}
 	__cart_begin();
-	if (__sc_sync())
-		return;
+	/* (whatever the last command's end was, an error or none at all: the
+	registers are shut in any case) */
+	__sc_sync();
 	io_write(SC_DATA0_REG, SC_CFG_ROM_WRITE);
 	io_write(SC_DATA1_REG, 0);
 	io_write(SC_COMMAND_REG, SC_CONFIG_SET);
@@ -181,7 +180,6 @@ static const char *card_parts(FIL *file)
 	uint32_t at = 0;
 
 	part_count = 0;
-	part_mark = 1;
 	links[0] = sizeof(links) / sizeof(links[0]);
 	file->cltbl = links;
 	switch (f_lseek(file, CREATE_LINKMAP))
@@ -204,10 +202,8 @@ static const char *card_parts(FIL *file)
 		parts[part_count].first = at;
 		parts[part_count].sector = sector;
 		parts[part_count++].count = count;
-		part_mark = (part_mark * 31 + (uint32_t)sector) * 31 + (uint32_t)count;
 		at += count;
 	}
-	part_mark = (part_mark * 31 + (uint32_t)f_size(file)) | 1;
 	return at >= (f_size(file) + CARD_SECTOR - 1) / CARD_SECTOR ? NULL : "THE MAP'S FILE IS NOT COMPLETE: COPY IT AGAIN";
 }
 
@@ -260,22 +256,21 @@ static void feed(void)
 
 /* ---------- a pack's header */
 
-static int summed_at_first(const struct n64_pack_header *header)
-{
-	int blocks = 0;
-
-	for (uint32_t i = 0; i < header->blocks; i++)
-		blocks += !(header->late[i >> 3] >> (i & 7) & 1);
-	return blocks;
-}
-
 /* whether a pack is the one that the cartridge's list names for this map */
 static int key_good(const struct n64_pack_header *header, int map)
 {
 	const char *key = n64_pack_key(base, n64_menu_map_folder(map));
-	size_t length = key ? strcspn(key, "\r\n") : 0;
+	size_t length = key ? strcspn(key, " \r\n") : 0;
 
 	return length && length < sizeof(header->key) && !strncmp(header->key, key, length) && !header->key[length];
+}
+
+/* the room its map's image needs, as the cartridge's list says */
+static uint32_t image_bytes(int map)
+{
+	const char *key = n64_pack_key(base, n64_menu_map_folder(map));
+
+	return key ? strtoul(key + strcspn(key, " \r\n"), NULL, 10) : 0;
 }
 
 /* what a file with this header and size is (N64_PACK_FOUND...) as a map's
@@ -298,6 +293,10 @@ static int header_state(const struct n64_pack_header *header, int map, uint64_t 
 		header->blocks > N64_PACK_BLOCKS || header->file_bytes != N64_PACK_FRONT + header->blocks * N64_PACK_BLOCK ||
 		header->file_bytes != file_bytes)
 		return N64_PACK_BAD;
+	/* (the maps' home is as large as the largest says: only as the cartridge
+	knows it) */
+	if (header->image_bytes != image_bytes(map))
+		return N64_PACK_BAD;
 	return room > room_end || header->blocks * N64_PACK_BLOCK > room_end - room ? N64_PACK_LARGE : N64_PACK_FOUND;
 }
 
@@ -310,7 +309,7 @@ static void note(int map, const struct n64_pack_header *header, uint64_t file_by
 		return;
 	pack->image_bytes = header->image_bytes;
 	/* (19 MB a second from the card on CART_SC, 4.3 for the sums) */
-	pack->wait = (uint8_t)(header->file_bytes / 1900000 + summed_at_first(header) * N64_PACK_BLOCK / 430000 + 1);
+	pack->wait = (uint8_t)(header->file_bytes / 1900000 + header->file_bytes / 430000 + 1);
 }
 
 /* ---------- the module's entries */
@@ -417,14 +416,6 @@ static void find(struct n64_packs *program)
 	debugf("n64: packs: %s; %lu ms\n", packs->status, (unsigned long)TICKS_TO_MS(get_ticks() - card_opened));
 }
 
-/* whether a block is summed at this load (n64_pack.h) */
-static int due(const struct n64_pack_header *header, uint32_t block, int samples)
-{
-	if (header->late[block >> 3] >> (block & 7) & 1)
-		return 0;
-	return !samples || !block || (block + packs->loads) % 8 == 0;
-}
-
 static const char *load_checked(int map, uint8_t *memory, void (*progress)(float))
 {
 	static const char *const states[] = { [N64_PACK_OTHER] = "THE MAP'S FILE IS FOR ANOTHER VERSION OF HALO 64",
@@ -436,7 +427,7 @@ static const char *load_checked(int map, uint8_t *memory, void (*progress)(float
 	const uint32_t *crcs = (void *)(front + N64_PACK_CRCS);
 	uint32_t data = room, rom = 0;
 	const char *wrong;
-	int state, samples;
+	int state;
 
 #ifndef N64_STRIP_TEST_FLAGS
 	rom = pack->rom;
@@ -446,7 +437,6 @@ static const char *load_checked(int map, uint8_t *memory, void (*progress)(float
 		data_cache_hit_writeback_invalidate(front, FRONT_BYTES);
 		dma_read(front, rom, FRONT_BYTES);
 		data = rom + N64_PACK_FRONT;
-		part_mark = rom | 1;
 	}
 	else
 	{
@@ -467,19 +457,14 @@ static const char *load_checked(int map, uint8_t *memory, void (*progress)(float
 	state = header_state(header, map, rom ? header->file_bytes : f_size(&file));
 	if (state != N64_PACK_FOUND)
 		return states[state];
-	/* (the maps' home was made for the pack that was there at boot) */
-	if (header->image_bytes != pack->image_bytes)
-		return "THE MAP'S FILE HAS CHANGED: SWITCH OFF AND ON";
 	if (crc_of(crcs, header->blocks * 4) != header->crcs_crc)
 		return states[N64_PACK_BAD];
 	if (!rom && (wrong = card_parts(&file)))
 		return wrong;
 	feed();
-	samples = pack->good == part_mark;
-	pack->good = 0;
-	/* Each block goes into the cart's memory, a piece at a time, and those due
-	are summed there. One (coming) comes in while the one before it (there) is
-	summed, from a piece to the next too */
+	/* Each block goes into the cart's memory, a piece at a time, and is summed
+	there. One (coming) comes in while the one before it (there) is summed, from
+	a piece to the next too */
 	for (uint32_t at = 0, copied = 0, there = NONE, redone = NONE, buffer = 0; at <= header->blocks;)
 	{
 		uint32_t coming = at++, sum = there;
@@ -487,22 +472,17 @@ static const char *load_checked(int map, uint8_t *memory, void (*progress)(float
 
 		if (coming == header->blocks)
 			coming = NONE;
-		else
+		else if (coming == copied)
 		{
-			if (coming == copied)
-			{
-				uint32_t count = header->blocks - copied < PIECE_BLOCKS ? header->blocks - copied : PIECE_BLOCKS;
+			uint32_t count = header->blocks - copied < PIECE_BLOCKS ? header->blocks - copied : PIECE_BLOCKS;
 
-				if (progress)
-					progress((float)copied / header->blocks);
-				if (!rom && !card_to_cart(N64_PACK_FRONT + copied * N64_PACK_BLOCK, count * N64_PACK_BLOCK,
-					data + copied * N64_PACK_BLOCK))
-					return "THE SD CARD CANNOT BE READ";
-				copied += count;
-				feed();
-			}
-			if (!due(header, coming, samples))
-				continue;
+			if (progress)
+				progress((float)copied / header->blocks);
+			if (!rom && !card_to_cart(N64_PACK_FRONT + copied * N64_PACK_BLOCK, count * N64_PACK_BLOCK,
+				data + copied * N64_PACK_BLOCK))
+				return "THE SD CARD CANNOT BE READ";
+			copied += count;
+			feed();
 		}
 		check = get_ticks();
 		dma_wait();
@@ -520,28 +500,21 @@ static const char *load_checked(int map, uint8_t *memory, void (*progress)(float
 		{
 			again++;
 			there = NONE;
-			/* (a sample wrong: nothing about this pack is known any more) */
-			if (samples)
-				samples = at = copied = 0;
 			/* (wrong once: its piece read again, in case the card or the bus
 			slipped; wrong twice: the file is) */
-			else if (redone == sum / PIECE_BLOCKS)
+			if (redone == sum / PIECE_BLOCKS)
 			{
 				dma_wait();
 				return states[N64_PACK_BAD];
 			}
-			else
-			{
-				redone = sum / PIECE_BLOCKS;
-				at = copied = redone * PIECE_BLOCKS;
-			}
+			redone = sum / PIECE_BLOCKS;
+			at = copied = redone * PIECE_BLOCKS;
 		}
 		check_us += TICKS_TO_US(get_ticks() - check);
 		feed();
 	}
 	if (progress)
 		progress(1);
-	pack->good = part_mark;
 	packs->data = data;
 	return NULL;
 }
@@ -553,7 +526,6 @@ static int load(struct n64_packs *program, int map, void (*progress)(float))
 	const char *wrong;
 
 	start(program);
-	packs->loads++;
 	if (!packs->lent && !own)
 		return 0;
 	wrong = load_checked(map, packs->lent ? packs->lent : own, progress);

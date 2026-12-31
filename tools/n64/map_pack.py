@@ -9,7 +9,7 @@ program's modules. Written, for all its maps or those named:
 
     <out>/fs               the tree that stays on the cartridge: without the
                            packs' files, with maps/pack.base, a line for each
-                           pack: its map and its key
+                           pack: its map, its key and its map's room in memory
     <out>/HALO64/<map>.h64 the packs
 
 A pack holds what no other map uses: the map's own files (named after it),
@@ -24,10 +24,7 @@ places). The program refuses a pack whose key is not the one in maps/pack.base:
 a pack stays good with every later ROM for which this tool would make the same
 pack, whatever else has changed there.
 
-The program sums a pack's 64 KB blocks at a load, but not those with sounds
-alone (the header's "late" bits): a sound's samples cannot stop the program,
-and its head is summed when it is played (a CRC-32 of the first 264 bytes in
-the 16 bytes before it).
+The program sums all of a pack at each load (a CRC-32 of each 64 KB block).
 """
 
 import argparse
@@ -45,10 +42,9 @@ from .prune import listed
 
 FRONT = BLOCK = 65536
 HEADER = CRCS = 512
-VERSION = 3
+VERSION = 4
 MOST_BLOCKS = 960
 SOUND_BANK = "snd/pack.bank"
-SOUND_HEAD, SOUND_GUARD = 264, 16
 # the lists a map names shared files in (prune.py): where they are, what the
 # files are called
 LISTS = {"tex": ".sprite", "hud": ".sprite", "mdl": ".bin"}
@@ -145,14 +141,11 @@ def sound_tables(root, maps):
     return tables, {a: bank[a:b] for a, b in zip(starts, starts[1:])}
 
 
-def make_bank(sounds, offsets, guard=False):
-    """(the bank of these sounds, {old offset: new offset}); guard: each with
-    its head's CRC-32 before it"""
+def make_bank(sounds, offsets):
+    """(the bank of these sounds, {old offset: new offset})"""
     bank, places = bytearray(), {}
     for offset in sorted(offsets):
         bank += bytes(-len(bank) % 16)
-        if guard:
-            bank += struct.pack(">I", zlib.crc32(sounds[offset][:SOUND_HEAD])) + bytes(SOUND_GUARD - 4)
         places[offset] = len(bank)
         bank += sounds[offset]
     return bytes(bank), places
@@ -185,31 +178,21 @@ def dfs_files(data):
     return files
 
 
-def late_blocks(data):
-    """the blocks of a pack's image with bytes of its sounds alone"""
-    offset, size = dfs_files(data).get(SOUND_BANK, (0, 0))
-    return set(range((offset + BLOCK - 1) // BLOCK, (offset + size) // BLOCK))
-
-
 def pack_file(image, folder, key, room):
-    """a pack: (its bytes, the bytes summed at a first load)"""
+    """a pack's bytes; room: its map's in memory"""
     image += bytes(-len(image) % BLOCK)
-    blocks, late = len(image) // BLOCK, late_blocks(image)
+    blocks = len(image) // BLOCK
     if blocks > MOST_BLOCKS:
         raise SystemExit(f"{folder}: too large for a pack")
     crcs = b"".join(struct.pack(">I", zlib.crc32(image[i:i + BLOCK])) for i in range(0, len(image), BLOCK))
-    bits = bytearray(MOST_BLOCKS // 8)
-    for i in late:
-        bits[i >> 3] |= 1 << (i & 7)
     names = [n.encode() for n in (folder, key)]
     if any(len(n) > 31 for n in names):
         raise SystemExit(f"{folder}: a name is too long for a pack")
-    header = struct.pack(f">8s5I32s32s{len(bits)}s", b"H64PACK1", VERSION, FRONT + len(image), blocks, room,
-                         zlib.crc32(crcs), *names, bytes(bits))
+    header = struct.pack(">8s5I32s32s", b"H64PACK1", VERSION, FRONT + len(image), blocks, room, zlib.crc32(crcs), *names)
     header += bytes(HEADER - 4 - len(header))
     header += struct.pack(">I", zlib.crc32(header))
     front = header + crcs
-    return front + bytes(FRONT - len(front)) + image, (blocks - len(late)) * BLOCK
+    return front + bytes(FRONT - len(front)) + image
 
 
 def make_packs(root, out, chosen, mkdfs):
@@ -240,14 +223,14 @@ def make_packs(root, out, chosen, mkdfs):
     (fs / "snd" / "sounds.bank").write_bytes(bank)
     for m in kept:
         write_table(fs / "snd" / f"{m}.ofs", tables[m], places)
-    keys = {}
+    keys, rooms = {}, {}
     for m, files in packs.items():
         with tempfile.TemporaryDirectory(dir=out) as work:
             tree, dfs = Path(work) / "fs", Path(work) / "pack.dfs"
             for f in files:
                 (tree / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(root / f, tree / f)
-            own, own_places = make_bank(sounds, set(tables[m]) - stay_sounds, guard=True)
+            own, own_places = make_bank(sounds, set(tables[m]) - stay_sounds)
             if own:
                 (tree / SOUND_BANK).write_bytes(own)
             write_table(tree / "snd" / f"{m}.ofs", tables[m], places, own_places)
@@ -255,12 +238,12 @@ def make_packs(root, out, chosen, mkdfs):
             subprocess.run([str(mkdfs), str(dfs), str(tree)], check=True, stdout=subprocess.DEVNULL)
             if not file_system_whole(dfs):
                 raise SystemExit(f"{m}: its files are not complete: the disk is probably full")
-            data, summed = pack_file(dfs.read_bytes(), m, keys[m], image_bytes(root / "maps" / f"{m}.map"))
+            rooms[m] = image_bytes(root / "maps" / f"{m}.map")
+            data = pack_file(dfs.read_bytes(), m, keys[m], rooms[m])
         (card / f"{m}.h64").write_bytes(data)
-        print(f"{m}: {len(data)} bytes ({summed} summed at a first load), {len(files) + bool(own)} files, "
-              f"sounds {len(own)}, {keys[m]}")
+        print(f"{m}: {len(data)} bytes, {len(files) + bool(own)} files, sounds {len(own)}, {keys[m]}")
     (fs / "maps").mkdir(exist_ok=True)
-    text = "".join(f"{m} {keys[m]}\n" for m in sorted(keys))
+    text = "".join(f"{m} {keys[m]} {rooms[m]}\n" for m in sorted(keys))
     # (n64_pack_card.c reads it into 1 KB)
     if len(text) > 1023:
         raise SystemExit("too many maps for packs")

@@ -317,8 +317,8 @@ toolchain: [`port/n64/PC_EXPANSION_INTEGRATION.md`](port/n64/PC_EXPANSION_INTEGR
 
 One ROM, `halo-sd.z64`, plays all thirteen Xbox maps, and Halo PC's six too
 when you have them. Each map is a file on your flash cart's SD card, read
-when its game starts (about half a second more; nothing is read during a
-game). It is an extra choice: the other cartridges need no SD card and are
+when its game starts (half a second to a second more; nothing is read during
+a game). It is an extra choice: the other cartridges need no SD card and are
 made as before.
 
 **It was tried on a SummerCart64 only.** An EverDrive 64 was not tested.
@@ -332,10 +332,9 @@ made as before.
 
 After each new build, copy both again. A map's file goes with the ROM it was
 made with, and the game does not start one that belongs to another. It checks
-the file, all but the sounds' samples, when a map is played for the first time
-after switching on, and a part of it each time after that; a map whose file is
-found damaged does not start. The title says how many maps it found. A map
-that cannot be played is in the list with the reason:
+the whole file each time it reads it; a map whose file is damaged does not
+start. The title says how many maps it found. A map that cannot be played is
+in the list with the reason:
 
 | The menu says | What to do |
 |---|---|
