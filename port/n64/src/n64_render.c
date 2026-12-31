@@ -718,6 +718,10 @@ and dropped, least recently drawn first, past this size (a model drawn in
 the last frames in flight stays). A texture stays while a loaded model
 uses it: each batch's texture and render mode are recorded with it. */
 #define MODEL_CACHE_BYTES (448 * 1024)
+/* ... and how far past it a projectile's model may load (a few KB each): it
+drops no model for its room (load_model), so with the cache full a grenade in
+flight was a dot, however much heap was free */
+#define PROJECTILE_CACHE_BYTES (32 * 1024)
 /* heap a model load leaves free (the game's own allocations, rspq's) */
 #define MODEL_HEAP_MARGIN (96 * 1024)
 /* the heap the local player's view model's load leaves free on the PC
@@ -4994,9 +4998,10 @@ static int load_model(int index, int tier, int gun_first)
 	{
 		/* Count each shared texture once, using its actual asset buffer size.
 		Painted-panel subdivisions reuse textures across many batches. */
-		int in_budget = models.loaded_bytes + models.texture_bytes + size - (loading_far ? 0 : models.far_bytes) <= MODEL_CACHE_BYTES;
+		int in_budget = models.loaded_bytes + models.texture_bytes + size - (loading_far ? 0 : models.far_bytes) <=
+			MODEL_CACHE_BYTES + (loading_lowest && !loading_far ? PROJECTILE_CACHE_BYTES : 0);
 
-		/* (a projectile's model past the byte budget, or one of an object past
+		/* (a projectile's model past its byte budget, or one of an object past
 		the game's range: refused before the heap walks below, as it would be
 		after them) */
 		if ((loading_lowest || loading_far) && !in_budget)
@@ -5022,8 +5027,8 @@ static int load_model(int index, int tier, int gun_first)
 		if (short_of_heap && model_give_way(short_of_room ? needed - n64_heap_free() : size + 40))
 			continue;
 		/* (a projectile's model: only into room that no other model, no
-		margin and PROJECTILE_MODEL_MARGIN besides use, and only while the
-		model cache's byte budget has room -- it drops no model, and nothing
+		margin and PROJECTILE_MODEL_MARGIN besides use, and only while its
+		byte budget has room -- it drops no model, and nothing
 		gives way to it: the gun's, the HUD's and the obstacles' room first.
 		Held back for LOWEST_HOLD_FRAMES as a projectile's only (lowest_hold,
 		not texture_refused): an item or a carried weapon with the same

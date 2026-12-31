@@ -393,6 +393,7 @@ static struct { unsigned long frame_index; int players, horizon_unwanted; } rend
 enum { N64_TIER_FIRST_PERSON, N64_TIER_ACTOR, N64_TIER_ITEM, N64_TIER_OBSTACLE };
 #define RUN_HEAD 0x80
 #define MODEL_CACHE_BYTES (4 << 20)
+#define PROJECTILE_CACHE_BYTES 0
 #define debugf(...) ((void)0)
 /* a heap by its free bytes, none of its pieces larger than piece; the face and
 the scope in it (spare), the displays on the weapons (displays), the module of
