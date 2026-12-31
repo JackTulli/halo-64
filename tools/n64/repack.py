@@ -219,7 +219,10 @@ class Repacker:
                         target = None
                         if keep > 0:
                             start, relocs = len(self.image.data), len(self.image.relocs)
-                            target = self.image.alloc(len(blob), 8)
+                            # (elements of 16 bytes, the collision's planes and
+                            # vertices, each in one line of the data cache:
+                            # the game puts the image at a multiple of 16)
+                            target = self.image.alloc(len(blob), 16 if len(blob) == keep * 16 else 4)
                             self.image.put(target, blob)
                             self.count(tag, len(blob))
                             key = self.policy.share_key(tag, sub)
