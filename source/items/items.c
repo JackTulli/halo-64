@@ -594,6 +594,9 @@ boolean item_update(
 			struct collision_result collision;
 			real_vector3d new_velocity;
 			real_point3d new_position;
+#ifdef HALO_N64
+			boolean hit;
+#endif
 
 			new_velocity = item->object.translational_velocity;
 			if (!TEST_FLAG(
@@ -607,12 +610,26 @@ boolean item_update(
 			new_position.y = item->object.position.y + new_velocity.j;
 			new_position.z = item->object.position.z + new_velocity.k;
 
+#ifdef HALO_N64
+			/* (the ray walks the tick's item list when it can:
+			collisions.c, n64_collision_item_list_take) */
+			n64_collision_item_list_take(&item->object.position, &new_velocity);
+			hit = collision_test_line(
+				ITEM_UPDATE_COLLISION_TEST_FLAGS,
+				&item->object.position,
+				&new_position,
+				item->item.ignore_object_index,
+				&collision);
+			n64_collision_near_list_end();
+			if (hit)
+#else
 			if (collision_test_line(
 					ITEM_UPDATE_COLLISION_TEST_FLAGS,
 					&item->object.position,
 					&new_position,
 					item->item.ignore_object_index,
 					&collision))
+#endif
 			{
 				long impulse_sound_index;
 				real impact_scale;

@@ -265,6 +265,7 @@ void n64_collision_near_list_begin(
 	list->slop = 0.015625f +
 		(ABS(center->x) + ABS(center->y) + ABS(center->z) + radius)*(1.0f/8192.0f);
 	list->partition_changes = n64_cluster_partition_changes;
+	list->for_items = FALSE;
 	list->cluster_count = 0;
 	n64_near_list = ABS(center->x) + ABS(center->y) + ABS(center->z) + radius <= N64_NEAR_LIST_LIMIT ?
 		list :
@@ -277,6 +278,76 @@ void n64_collision_near_list_end(
 	n64_near_list = NULL;
 }
 
+/* An item on the map, with no parent and not at rest, casts one ray a tick
+from where it is to where it moves (items.c item_update); the ray walked
+every collideable object of the clusters it touches, and on a one-cluster
+level that is every collideable object of the map: Area 53's weapons placed
+below the level fall until the game removes them unowned. A tick's items
+take turns in objects_update, and items that take turns one after another
+can share one list: objects_update holds an item list on its stack during
+its main update loop. Before its ray, an item takes the list when the list
+is valid (made this tick, not dropped, its counter unchanged) and the ray's
+segment fits inside the list's sphere with the rounding margin; otherwise
+it makes the list again around the segment (N64_ITEM_LIST_ROOM of room).
+Each cluster's list is made on its first use; a cluster that does not fit,
+and a ray that fails the checks, walk in full as before. The list is not
+taken between rays, it is dropped before any object other than a weapon or
+equipment updates, and objects_update lets it go after its main loop. It
+leaves weapons and equipment out (an item's ray does not test them; the
+ray walk skips them before marking), and its cluster lists are made again
+after any reconnect or disconnect of the other collideable objects. Marks:
+the ray takes the list only while the marker, read before its session, is
+not negative: in the marker's first cycle, sessions 1 to 2^31; as above
+(n64_near_list), the marks it leaves unchanged cannot meet the marker again
+before session 2^32 - 1. */
+static struct n64_near_list *n64_item_list;
+static boolean n64_item_list_valid;
+static boolean n64_near_list_holds_segment(
+	struct n64_near_list const *list,
+	real_point3d const *point,
+	real_vector3d const *vector);
+
+/* (around a ray's segment: room for the items that fall near it this tick) */
+#define N64_ITEM_LIST_ROOM 16.0f
+
+void n64_collision_item_list_hold(
+	struct n64_near_list *list)
+{
+	n64_item_list = list;
+	n64_item_list_valid = FALSE;
+}
+
+void n64_collision_item_list_drop(
+	void)
+{
+	n64_item_list_valid = FALSE;
+}
+
+void n64_collision_item_list_take(
+	real_point3d const *point,
+	real_vector3d const *vector)
+{
+	struct n64_near_list *list = n64_item_list;
+
+	if (!list)
+		return;
+	n64_near_list = list;
+	if (!n64_item_list_valid ||
+		list->partition_changes != n64_cluster_partition_changes_for_items ||
+		!n64_near_list_holds_segment(list, point, vector))
+	{
+		real_point3d center;
+
+		center.x = point->x + vector->i*0.5f;
+		center.y = point->y + vector->j*0.5f;
+		center.z = point->z + vector->k*0.5f;
+		n64_collision_near_list_begin(list, &center, magnitude3d(vector)*0.5f + N64_ITEM_LIST_ROOM);
+		list->partition_changes = n64_cluster_partition_changes_for_items;
+		list->for_items = TRUE;
+		n64_item_list_valid = n64_near_list != NULL;
+	}
+}
+
 /* TRUE when the sphere lies wholly inside the near list's sphere */
 static boolean n64_near_list_holds_sphere(
 	real_point3d const *center,
@@ -285,23 +356,21 @@ static boolean n64_near_list_holds_sphere(
 	struct n64_near_list const *list = n64_near_list;
 	real room;
 
-	if (!list || global_object_marker < 0)
+	if (!list || list->for_items || global_object_marker < 0)
 		return FALSE;
 	room = list->radius - radius;
 	return room >= 0.0f && distance_squared3d(center, &list->center) <= room*room;
 }
 
-/* TRUE when the segment lies wholly inside the near list's sphere */
-static boolean n64_near_list_holds_vector(
+/* TRUE when the segment lies wholly inside the list's sphere */
+static boolean n64_near_list_holds_segment(
+	struct n64_near_list const *list,
 	real_point3d const *point,
 	real_vector3d const *vector)
 {
-	struct n64_near_list const *list = n64_near_list;
 	real_point3d end;
 	real room;
 
-	if (!list || global_object_marker < 0)
-		return FALSE;
 	/* (the ray's own sphere test, fast_vector_intersects_sphere, takes a
 	difference of large squares: it can pass a sphere a little beyond the
 	segment, by a part of the ray's length and of the coordinates' size; the
@@ -318,6 +387,27 @@ static boolean n64_near_list_holds_vector(
 		distance_squared3d(&end, &list->center) <= room*room;
 }
 
+/* TRUE when the ray lies wholly inside the near list's sphere, and an item
+list's ray tests neither weapons nor equipment */
+static boolean n64_near_list_holds_vector(
+	unsigned long flags,
+	real_point3d const *point,
+	real_vector3d const *vector)
+{
+	struct n64_near_list const *list = n64_near_list;
+
+	if (!list || global_object_marker < 0)
+		return FALSE;
+	if (list->for_items &&
+		(!(flags & _collision_test_objects_all_types_flags) ||
+			TEST_FLAG(flags, _collision_test_objects_weapons_bit) ||
+			TEST_FLAG(flags, _collision_test_objects_equipment_bit)))
+	{
+		return FALSE;
+	}
+	return n64_near_list_holds_segment(list, point, vector);
+}
+
 /* the near list's objects of a cluster (its count in *object_count), made on
 the cluster's first use; NULL: walk the cluster in full */
 static long const *n64_near_list_objects(
@@ -329,9 +419,11 @@ static long const *n64_near_list_objects(
 	long object_index;
 	short entry_index;
 
-	if (list->partition_changes != n64_cluster_partition_changes)
+	if (list->partition_changes !=
+		(list->for_items ? n64_cluster_partition_changes_for_items : n64_cluster_partition_changes))
 	{
-		list->partition_changes = n64_cluster_partition_changes;
+		list->partition_changes =
+			list->for_items ? n64_cluster_partition_changes_for_items : n64_cluster_partition_changes;
 		list->cluster_count = 0;
 	}
 	for (entry_index = 0; entry_index < list->cluster_count; entry_index++)
@@ -352,7 +444,8 @@ static long const *n64_near_list_objects(
 		object_index != NONE;
 		object_index = cluster_get_next_collideable_object(&reference_index))
 	{
-		struct object_datum const *object = object_header_get(object_index)->datum;
+		struct object_header_datum const *header = object_header_get(object_index);
+		struct object_datum const *object = header->datum;
 		real_point3d const *center = &object->object.bounding_sphere_center;
 		real radius = object->object.bounding_sphere_radius;
 		/* (the list's room, and the object's: its own size and place
@@ -360,6 +453,12 @@ static long const *n64_near_list_objects(
 		real reach = radius + list->radius + list->slop +
 			(ABS(center->x) + ABS(center->y) + ABS(center->z) + radius)*(1.0f/8192.0f);
 
+		/* (an item list leaves weapons and equipment out) */
+		if (list->for_items &&
+			TEST_FLAG(FLAG(_object_type_weapon) | FLAG(_object_type_equipment), header->type))
+		{
+			continue;
+		}
 		/* (an object with siblings is listed whatever its place: a query
 		walks them with it; and an object beyond the limit) */
 		if (object->object.next_object_index != NONE ||
@@ -722,7 +821,7 @@ boolean collision_test_vector(
 		{
 			long leaf_index;
 #ifdef HALO_N64
-			boolean near_list = n64_near_list_holds_vector(point, vector);
+			boolean near_list = n64_near_list_holds_vector(flags, point, vector);
 #endif
 
 			collision_log_usage(_collision_function_vector_objects);

@@ -98,6 +98,19 @@ static long *code_00180fa0(
 #ifdef HALO_N64
 extern struct cluster_partition light_cluster_partition;
 unsigned long n64_cluster_partition_changes;
+unsigned long n64_cluster_partition_changes_for_items;
+
+static void n64_cluster_partition_changed(
+	struct cluster_partition const *partition,
+	long datum_index)
+{
+	n64_cluster_partition_changes++;
+	if (partition == &collideable_object_cluster_partition &&
+		!TEST_FLAG(FLAG(_object_type_weapon) | FLAG(_object_type_equipment), object_header_get(datum_index)->type))
+	{
+		n64_cluster_partition_changes_for_items++;
+	}
+}
 #endif
 
 /* ---------- public code */
@@ -364,7 +377,7 @@ void cluster_partition_reconnect(
 	match_assert("c:\\halo\\SOURCE\\structures\\cluster_partitions.c", 0x73, location);
 
 #ifdef HALO_N64
-	n64_cluster_partition_changes++;
+	n64_cluster_partition_changed(partition, datum_index);
 #endif
 	cluster_count = structure_clusters_in_sphere(
 		location->cluster_index,
@@ -405,7 +418,7 @@ void cluster_partition_disconnect(
 	long cluster_reference_index = *first_cluster_reference;
 
 #ifdef HALO_N64
-	n64_cluster_partition_changes++;
+	n64_cluster_partition_changed(partition, datum_index);
 #endif
 	while (cluster_reference_index != NONE)
 	{

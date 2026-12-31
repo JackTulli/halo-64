@@ -6638,6 +6638,11 @@ void objects_update(
 	struct object_header_datum *object_header;
 
 	boolean dont_update_object = ((game_time_get()&1)!=0) && game_players_are_double_speed();
+#ifdef HALO_N64
+	/* (the falling items' rays share it while they take turns: collisions.c,
+	n64_collision_item_list_take) */
+	struct n64_near_list item_list;
+#endif
 
 	profile_enter(section);
 #ifdef HALO_N64
@@ -6709,6 +6714,9 @@ void objects_update(
 			cluster_count);
 	}
 
+#ifdef HALO_N64
+	n64_collision_item_list_hold(&item_list);
+#endif
 	object_header = (struct object_header_datum *)object_header_data->data;
 	for (i = 0; i<object_header_data->count; ++object_header)
 	{
@@ -6739,6 +6747,10 @@ void objects_update(
 					int const timed = n64_objects_timed();
 					unsigned long n64_start = timed ? n64_ticks() : 0;
 
+					/* (the falling items' list lasts while weapons and
+					equipment alone take turns) */
+					if (!TEST_FLAG(FLAG(_object_type_weapon) | FLAG(_object_type_equipment), object_header->type))
+						n64_collision_item_list_drop();
 					/* a holstered weapon off its turn: its own update only */
 					if (((game_time_get() + i) & 3) && n64_object_holstered(object_header) &&
 						!TEST_FLAG(object_header->flags, _object_header_do_not_update_bit))
@@ -6769,6 +6781,9 @@ void objects_update(
 		}
 		++i;
 	}
+#ifdef HALO_N64
+	n64_collision_item_list_hold(NULL);
+#endif
 
 	object_header = (struct object_header_datum *)object_header_data->data;
 	for (i = 0; i<object_header_data->count; ++object_header)

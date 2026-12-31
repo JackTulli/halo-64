@@ -87,6 +87,10 @@ void n64_cluster_partition_refresh(
 /* counts every reconnect and disconnect: when it has moved, a vehicle
 step's near list (collisions.c) drops its cluster lists at its next lookup */
 extern unsigned long n64_cluster_partition_changes;
+/* counts the reconnects and disconnects of collideable objects other than
+weapons and equipment, which a falling item's ray does not test: an item
+list (collisions.c) drops its cluster lists when it has moved */
+extern unsigned long n64_cluster_partition_changes_for_items;
 #endif
 
 /* ---------- public code */
