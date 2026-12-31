@@ -66,7 +66,7 @@ def write_lists(folder, new, count):
         exporter.count = count
         exporter.names = {kind: wide if "wide" in kind else names for kind, *_ in hud.SETS}
         exporter.bytes = {kind: 77 if count else 0 for kind in exporter.names}
-        exporter.art, exporter.meters = ({0: ("shape", ()), 1: ("meter", ()), 3: ("reticles", (), None)}, {1}) if count else ({}, set())
+        exporter.art, exporter.meters = ({0: ("shape", ()), 1: ("meter", ()), 3: ("reticles", (), None, False)}, {1}) if count else ({}, set())
         exporter.write_lists()
     else:
         (folder / "hud/a.list").write_text("".join(f"{n}\n" for n in names))
@@ -80,6 +80,7 @@ LISTS = r"""
 #define MAXIMUM_PLACES 8
 #define MAXIMUM_CARD_PARTS 16
 #define MAXIMUM_PACKED_SPRITES 8
+#define MAXIMUM_FINE 40
 static const char *folder;
 static float squeeze = 1.f;
 static struct
@@ -95,6 +96,9 @@ static struct
 	int card_count[2], card_sprite;
 	unsigned char sprite_wide[MAXIMUM_SPRITES], has_packed[MAXIMUM_SPRITES], whole[MAXIMUM_SPRITES];
 	struct { short image, sprite, s0, t0, s1, t1; } packed[MAXIMUM_PACKED_SPRITES];
+	unsigned long fine_images[8];
+	struct { unsigned char image, s0, t0, s1, t1, sheet; } fine_places[MAXIMUM_FINE];
+	unsigned char fine_count;
 } hud;
 static float n64_render_hud_squeeze(void) { return squeeze; }
 static int n64_read_numbers(const char *line, int *numbers, int count)
@@ -137,8 +141,10 @@ static struct
 	int recording, squeezed;
 	const void *tmem_pixels;
 	unsigned char split_of[MAXIMUM_SPRITES], sprite_wide[MAXIMUM_SPRITES];
-	unsigned long split_loaded;
-	unsigned short held[MAXIMUM_SPRITES];
+	unsigned long split_loaded, fine_bytes;
+	unsigned short held[MAXIMUM_SPRITES], fine_refused_at;
+	unsigned char fine_wanted, fine_drawn;
+	void *fine;
 	void *sprites[MAXIMUM_SPRITES];
 } hud;
 #define HUD_PACKING 1
@@ -147,12 +153,13 @@ static struct { rspq_block_t *block; } uploads[4];
 static int upload_count, blocks, seconds;
 static void rspq_block_free(rspq_block_t *block) { blocks--; }
 #define rdpq_call_deferred(function, argument) (function)(argument)
-/* (split screen's second sprites, of 2 KB, of images 7 and 9; 8 is a sprite that the HUD needs) */
+/* (split screen's second sprites, of 2 KB, of images 7 and 9; 8 is a sprite that the HUD needs; one player's fine
+reticle, of 2 KB) */
 static void sprite_free(void *sprite) { EXPECT(sprite != &hud.sprites[8] && !blocks); seconds--, heap += 2 * 1024; }
 static void load_seconds(void)
 {
 	hud.split_of[7] = 255, hud.split_of[9] = 1, hud.sprites[8] = &hud.sprites[8], hud.split_loaded = 4 * 1024;
-	hud.sprites[255] = hud.sprites[1] = &hud, seconds = 2, heap -= 4 * 1024;
+	hud.sprites[255] = hud.sprites[1] = hud.fine = &hud, hud.fine_bytes = 2 * 1024, seconds = 3, heap -= 6 * 1024;
 	upload_count = 3, blocks = 2, uploads[0].block = uploads[2].block = &hud;
 }
 /* (the live score's module and letters, 9 KB, and its recordings, 3 KB) */
@@ -221,7 +228,7 @@ static unsigned long module_bytes;
 #define N64_HUD_ZOOM_ENTRIES "entries"
 """ + define(ZOOM, "ZOOM_ROOM") + functions(ZOOM, "n64_hud_zoom_release", "n64_hud_zoom_give_back", "n64_hud_zoom_bytes") +
             define(HUD, "TEXT_FACE_ROOM") + between(HUD, "#define SPARE_GIVEN_BACK_VIEWS", "static __attribute__((cold)) void free_text_face") +
-            functions(HUD, "free_text_face", "free_split_sprites", "give_back_own_spare", "n64_hud_give_back_spare", "n64_hud_spare_bytes",
+            functions(HUD, "free_text_face", "fine_free", "free_second_sprites", "give_back_own_spare", "n64_hud_give_back_spare", "n64_hud_spare_bytes",
                       "spare_room", "n64_hud_give_back_score", "n64_hud_set_text_face", "n64_hud_release_spare") +
             functions(ZOOM, "n64_hud_zoom_prepare") + r"""
 static void *projectile_module, *projectile_full_module;
@@ -291,17 +298,17 @@ int main(void)
 	EXPECT(faces == 1 && modules == 1 && ready);
 	/* (the projectiles' module goes in the same call; the hold is longer) */
 	projectile_module = &projectiles, projectiles = 1, heap -= 7 * 1024;
-	/* (split screen's second sprites too, what was made from them first, and the
+	/* (split screen's second sprites and the fine reticle too, what was made from them first, and the
 	live score; not while a view's HUD is recorded) */
 	load_seconds(), load_score(), dropped = 0;
 	hud.recording = 1;
-	EXPECT(!n64_hud_give_back_spare() && seconds == 2 && spare_asked && n64_hud_spare_bytes() == whole - heap - 7 * 1024);
+	EXPECT(!n64_hud_give_back_spare() && seconds == 3 && spare_asked && n64_hud_spare_bytes() == whole - heap - 7 * 1024);
 	/* (the displays on the weapons count with them, and wait for no HUD) */
 	displays = 1, heap -= 17 * 1024;
-	EXPECT(n64_hud_spare_bytes() == whole - heap - 7 * 1024 && n64_hud_give_back_spare() && !displays && seconds == 2);
+	EXPECT(n64_hud_spare_bytes() == whole - heap - 7 * 1024 && n64_hud_give_back_spare() && !displays && seconds == 3);
 	hud.recording = -1, spare_asked = 0;
 	EXPECT(n64_projectiles_give_back() && !projectiles && !faces && !modules && !seconds && !score && dropped && heap == whole);
-	EXPECT(!upload_count && !hud.split_loaded && !hud.sprites[1] && !hud.sprites[255] && hud.sprites[8]);
+	EXPECT(!upload_count && !hud.split_loaded && !hud.sprites[1] && !hud.sprites[255] && hud.sprites[8] && !hud.fine && !hud.fine_bytes);
 	EXPECT(n64_hud_spare_hold == 2 * SPARE_GIVEN_BACK_VIEWS);
 	EXPECT(!n64_projectiles_give_back());
 	/* (the live score alone, for a display; not while a view's HUD is recorded) */
@@ -982,7 +989,7 @@ int main(int count, char **a)
 """, folder)
 
     def test_a_map_converted_before_the_redrawn_sets(self):
-        code = LISTS + functions(HUD, "set_path", "read_list", "read_set", "read_packed", "texels_across", "n64_hud_sprite_redrawn") + r"""
+        code = LISTS + functions(HUD, "set_path", "read_list", "open_fine", "read_fine", "read_set", "read_packed", "texels_across", "n64_hud_sprite_redrawn") + r"""
 int main(int count, char **a)
 {
 	folder = a[1], squeeze = atof(a[2]);
@@ -1027,7 +1034,7 @@ static void make_blip(void) {}
 static void release_sprites(void) {}
 static void n64_hud_release_spare(void) {}
 """ + LISTS.replace("} hud;", "\tstruct { void *buffer; } blip;\n\tint wide;\n} hud;") + functions(
-            HUD, "set_path", "read_list", "read_set", "read_packed", "n64_hud_release", "n64_hud_set_map", "n64_hud_set_wide") + r"""
+            HUD, "set_path", "read_list", "open_fine", "read_fine", "read_set", "read_packed", "n64_hud_release", "n64_hud_set_map", "n64_hud_set_wide") + r"""
 int main(int count, char **a)
 {
 	int images = atoi(a[3]);

@@ -49,8 +49,8 @@ def main():
         # <map>-low, the sets with better view models <map>[-low]-fp<n>)
         names = maps + [f"{m}-low" for m in maps]
         names += [f"{m}-fp{q}" for m in names for q in (1, 2)]
-        # (and the HUD's other sets, hud.py SETS)
-        names += [f"{m}{s}" for m in maps for s in ("-wide", "-ws", "-ws-wide")]
+        # (and the HUD's other sets, hud.py SETS, and its fine reticles)
+        names += [f"{m}{s}" for m in maps for s in ("-wide", "-ws", "-ws-wide", "-fine")]
         for m in names:
             listing = root / list_name.format(map=m)
             if listing.exists():

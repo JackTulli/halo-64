@@ -10,7 +10,10 @@ beside them where there is room (n64_hud_set_wide), drawn a texel a pixel
 across. The WIDESCREEN picture has sets of its own, three quarters as wide
 (<map>-ws.list): each is Halo's art made for the pixels it is drawn on.
 Halo's reticles are drawn a texel a pixel in all of them, and in split screen
-from sprites of their own (tools/n64/hud_reticles.py).
+from sprites of their own (tools/n64/hud_reticles.py). The one that a single
+player sees is drawn from a sprite for the display's pixels at 480 lines and
+between 320 and 640 across, and at 640x240 where the full-width set does not have
+it (fine_quad).
 
 An upright quad is a blit (rdpq handles bitmaps larger than TMEM by parts);
 a rotated one is textured triangles. A meter's texture is made on the CPU,
@@ -60,6 +63,8 @@ HUD_RETRY_VIEWS views later */
 #define MAXIMUM_PLACES 4
 /* the parts of split screen's cards (n64_hud_card) */
 #define MAXIMUM_CARD_PARTS 16
+/* the reticles of a map's HUDs (Halo's sheets: 17) */
+#define MAXIMUM_FINE 40
 /* (v0.6.6's meter slots, without HUD_PACKING) */
 #define METER_CACHE 12
 #define MAXIMUM_VIEWS 4
@@ -195,6 +200,22 @@ static struct
 	unsigned char split_wanted, left_out;
 	unsigned short split_refused_at;
 	unsigned long split_loaded;
+	/* one player: Halo's reticles, which have a sprite each for the pixels
+	of 480 lines and others (tools/n64/hud_reticles.py FINE_SETS): the images
+	that hold them, a bit each; each one's image, its rectangle in the
+	half-size set's texels, and whether the full-width sheet has that drawing
+	itself. The one sprite that is loaded, its set (fine_set), its reticle,
+	its left column and top row from the rectangle's middle in pixels, the
+	heap's bytes in it; the reticle that this view wanted (+1; 0 none:
+	fine_load at the view's end), and whether the view drew it */
+	unsigned long fine_images[MAXIMUM_SPRITES / 32];
+	struct { unsigned char image, s0, t0, s1, t1, sheet; } fine_places[MAXIMUM_FINE];
+	sprite_t *fine;
+	unsigned long fine_bytes;
+	signed char fine_x, fine_y;
+	unsigned char fine_count, fine_is, fine_is_set, fine_wanted, fine_drawn;
+	/* hud.views at the last that found no spare room (+1; 0 none) */
+	unsigned short fine_refused_at;
 	/* the panels' parts that stand elsewhere than Halo's units put them, or
 	draw a sprite of their own (n64_hud_place): the half-size set's */
 	struct { short x, y, across, sprite; } places[MAXIMUM_PLACES];
@@ -618,12 +639,15 @@ Without it, or without the face's file, Halo's text keeps hud_font */
 #define TEXT_FACE_ROOM(full) ((full) ? 10 * 1024 : 7 * 1024)
 
 /* the face, the scope's module (n64_hud_zoom_stub.c), LIVE SCORE's
-(n64_live_score_stub.c) and split screen's second sprites (split_load) are
-spare: given back where the heap is short (n64_hud_give_back_spare), and asked for again, as a face that found no room,
-after so many views (about 34 seconds with one view at
-30 frames a second), doubled with each give-back in a map */
+(n64_live_score_stub.c), split screen's second sprites (split_load) and one
+player's fine reticle (fine_load) are spare: given back where the heap is short
+(n64_hud_give_back_spare), and asked for again, as a face that found no room,
+after so many views (about 34 seconds with one view at 30 frames a second),
+doubled with each give-back in a map. The fine reticle has a hold of its own:
+where it alone went, the others are not held back */
 #define SPARE_GIVEN_BACK_VIEWS 1024
 unsigned short n64_hud_spare_hold;
+static unsigned short fine_hold;
 /* spare_asked: asked back while a view's HUD was recorded, which may draw
 with them: given at the next view's start */
 static unsigned char spare_gives, spare_asked;
@@ -637,32 +661,41 @@ static __attribute__((cold)) void free_text_face(void)
 	hud.tmem_pixels = NULL;
 }
 
-/* split screen's second sprites, the RSP and the RDP done with the recordings
-and the uploads made from them first: 1 if one was in. The first sprites are
-drawn until they are in again */
-static __attribute__((cold)) int free_split_sprites(void)
+/* the fine reticle's sprite, the RSP and the RDP done with it (or it was never
+drawn) */
+static __attribute__((cold)) void fine_free(void)
 {
-	int given = 0;
+	if (hud.fine)
+		sprite_free(hud.fine);
+	hud.fine = NULL;
+	hud.fine_bytes = 0;
+	hud.fine_wanted = hud.fine_drawn = 0;
+	hud.fine_refused_at = 0;
+}
 
+/* split screen's second sprites and one player's fine reticle, the RSP and the
+RDP done with the recordings and the uploads made from them first: 1 if one
+was in. The first sprites are drawn until they are in again */
+static __attribute__((cold)) int free_second_sprites(void)
+{
+	if (!hud.split_loaded && !hud.fine)
+		return 0;
+	n64_hud_forget_recordings();
+	for (int k = 0; k < upload_count; k++)
+	{
+		if (uploads[k].block)
+			rdpq_call_deferred((void (*)(void *))rspq_block_free, uploads[k].block);
+	}
+	upload_count = 0;
+	hud.tmem_pixels = NULL;
+	rspq_wait();
+	fine_free();
 	for (int i = 0; hud.split_loaded && i < MAXIMUM_SPRITES; i++)
 	{
 		int split = hud.split_of[i];
 
 		if (!split || !hud.sprites[split])
 			continue;
-		if (!given)
-		{
-			n64_hud_forget_recordings();
-			for (int k = 0; k < upload_count; k++)
-			{
-				if (uploads[k].block)
-					rdpq_call_deferred((void (*)(void *))rspq_block_free, uploads[k].block);
-			}
-			upload_count = 0;
-			hud.tmem_pixels = NULL;
-			rspq_wait();
-		}
-		given = 1;
 		sprite_free(hud.sprites[split]);
 		hud.sprites[split] = NULL;
 		hud.sprite_wide[split] = 0;
@@ -671,14 +704,18 @@ static __attribute__((cold)) int free_split_sprites(void)
 #endif
 	}
 	hud.split_loaded = 0;
-	return given;
+	return 1;
 }
 
 /* the HUD's own of what n64_hud_give_back_spare gives back */
 static __attribute__((cold)) int give_back_own_spare(void)
 {
-	int given = n64_hud_zoom_give_back() | n64_live_score_give_back() | free_split_sprites();
+	int split = hud.split_loaded != 0, reticle = hud.fine != NULL;
+	int given = n64_hud_zoom_give_back() | n64_live_score_give_back() | split;
 
+	free_second_sprites();
+	if (reticle)
+		fine_hold = SPARE_GIVEN_BACK_VIEWS;
 	if (text_face)
 	{
 		free_text_face();
@@ -691,18 +728,18 @@ static __attribute__((cold)) int give_back_own_spare(void)
 		if (spare_gives < 4)
 			spare_gives++;
 	}
-	return given;
+	return given | reticle;
 }
 
 /* the heap short, for a model, its texture, a HUD image, a recording, a
-module, an effect: the text's face, the scope, the live score and
-split screen's second sprites given back before anything is dropped or refused,
-with the projectiles' module (n64_projectiles_give_back) or, for what that
-module does not give way to, alone. The text is hud_font's until the hold is
-over, and a zoom that goes on has no picture. 1 if one was in. While a view's
-HUD is recorded, not until the next view's (spare_asked). The displays on the weapons
-with them at once, not with the next view's: they have a hold of their own
-(n64_weapon_details_stub.c) */
+module, an effect: the text's face, the scope, the live score, split screen's
+second sprites and the fine reticle given back before anything is dropped or
+refused, with the projectiles' module (n64_projectiles_give_back) or, for what
+that module does not give way to, alone. The text is hud_font's until the hold
+is over, and a zoom that goes on has no picture. 1 if one was in. While a
+view's HUD is recorded, not until the next view's (spare_asked). The displays on
+the weapons with them at once, not with the next view's: they have a hold of
+their own (n64_weapon_details_stub.c) */
 __attribute__((cold)) int n64_hud_give_back_spare(void)
 {
 	int displays = n64_weapon_details_give_back();
@@ -719,7 +756,7 @@ __attribute__((cold)) int n64_hud_give_back_spare(void)
 __attribute__((cold)) unsigned long n64_hud_spare_bytes(void)
 {
 	return (text_face ? text_face_bytes : 0) + n64_hud_zoom_bytes() + n64_live_score_bytes() + hud.split_loaded +
-		n64_weapon_details_bytes();
+		hud.fine_bytes + n64_weapon_details_bytes();
 }
 
 /* the live score alone, the last of them: before a display on a weapon goes,
@@ -777,6 +814,8 @@ __attribute__((cold)) void n64_hud_set_text_face(int small)
 	spare_asked = 0;
 	if (n64_hud_spare_hold)
 		n64_hud_spare_hold--;
+	if (fine_hold)
+		fine_hold--;
 	n64_render_hud_size(&width, &height);
 	full = height >= 480;
 	face = small < 0 || (width != 640 && (width != 320 || full)) ? -1 :
@@ -811,8 +850,8 @@ void n64_hud_release_spare(void)
 	n64_hud_set_text_face(-1);
 	n64_hud_zoom_release();
 	n64_live_score_release();
-	free_split_sprites();
-	n64_hud_spare_hold = 0;
+	free_second_sprites();
+	n64_hud_spare_hold = fine_hold = 0;
 	spare_gives = 0;
 }
 
@@ -990,6 +1029,7 @@ static void release_sprites(void)
 	push_out_reset(1);
 	hud.split_wanted = hud.split_loaded = 0;
 	hud.split_refused_at = 0;
+	fine_free();
 	hud.marker_sprite = -1;
 	hud.marker_bytes = 0;
 	hud.markers_refused_at = 0;
@@ -1591,6 +1631,7 @@ static void release_sprites(void)
 	push_out_reset(1);
 	hud.split_wanted = hud.split_loaded = 0;
 	hud.split_refused_at = 0;
+	fine_free();
 	hud.marker_sprite = -1;
 	hud.marker_bytes = 0;
 	hud.markers_refused_at = 0;
@@ -1743,6 +1784,46 @@ static __attribute__((cold)) int read_list(const char *kind, char **names, unsig
 	return count;
 }
 
+/* rom:/hud/<map>-fine.list (tools/n64/hud_reticles.py fine_sprites), or NULL */
+static __attribute__((cold)) FILE *open_fine(void)
+{
+	char path[64];
+
+	snprintf(path, sizeof(path), "rom:/hud/%s-fine.list", hud.map_name);
+	return fopen(path, "r");
+}
+
+/* its first lines, the map's reticles: "#<image> <s0> <t0> <s1> <t1> <whether
+the full-width sheet has the fine drawing>" each */
+static __attribute__((cold)) void read_fine(void)
+{
+	FILE *file = open_fine();
+	char line[64];
+	int n[6];
+
+	hud.fine_count = 0;
+	memset(hud.fine_images, 0, sizeof(hud.fine_images));
+	if (!file)
+		return;
+	while (hud.fine_count < MAXIMUM_FINE && fgets(line, sizeof(line), file) && line[0] == '#')
+	{
+		char *at = line + 1;
+
+		for (int i = 0; i < 6; i++)
+			n[i] = strtol(at, &at, 10);
+		if (n[0] < 0 || n[0] >= MAXIMUM_SPRITES)
+			break;
+		hud.fine_images[n[0] / 32] |= 1ul << n[0] % 32;
+		hud.fine_places[hud.fine_count].image = n[0];
+		hud.fine_places[hud.fine_count].s0 = n[1];
+		hud.fine_places[hud.fine_count].t0 = n[2];
+		hud.fine_places[hud.fine_count].s1 = n[3];
+		hud.fine_places[hud.fine_count].t1 = n[4];
+		hud.fine_places[hud.fine_count++].sheet = n[5];
+	}
+	fclose(file);
+}
+
 /* the map's half-size set, for the picture the game starts with */
 static __attribute__((cold)) void read_set(const char *map_name)
 {
@@ -1771,6 +1852,7 @@ static __attribute__((cold)) void read_set(const char *map_name)
 		pitch = 0;
 	}
 	hud.digit_pitch = (int)pitch;
+	read_fine();
 }
 
 /* the units from one digit of Halo's numbers to the next, for its own
@@ -2485,6 +2567,9 @@ void n64_hud_forget_recordings(void)
 static void view_count_changed(int count)
 {
 	push_out_reset(0);
+	/* (one player's: of no use to more) */
+	if (hud.fine && count > 1)
+		free_second_sprites();
 	if (count >= 0 && count < hud.view_count)
 		forget_recordings(count);
 }
@@ -2837,6 +2922,155 @@ static __attribute__((noinline)) void split_load(void)
 	hud.split_refused_at = hud.sprites[number] || !found ? 0 : (unsigned short)(hud.views + 1);
 }
 
+/* the sprites drawn for the display's pixels (tools/n64/hud_reticles.py
+FINE_SETS), by their set's letter; 0: none, the HUD's own sprites are (320
+across, or more than one player). Between 320 and 640 across a unit of the
+layout is 0.75 to 0.81 pixels: WIDESCREEN's of 640, three quarters; in
+WIDESCREEN it is 0.56 to 0.61 there, and none has that shape */
+static int fine_set(void)
+{
+	int width, height;
+
+	if (hud.view_count > 1 || !hud.fine_count)
+		return 0;
+	n64_render_hud_size(&width, &height);
+	if (width > 320 && width < 640)
+		return hud.squeezed ? 0 : height >= 480 ? 'w' : 'm';
+	return height >= 480 ? (hud.squeezed ? 'w' : 'f') : width == 640 && hud.wide ? (hud.squeezed ? 'x' : 'h') : 0;
+}
+
+/* whether an image holds reticles that have such sprites */
+static inline int fine_image(int image)
+{
+	return image >= 0 && image < MAXIMUM_SPRITES && hud.fine_images[image / 32] >> image % 32 & 1;
+}
+
+/* the reticle (+1) whose rectangle in this image has the point (s, t), texels
+of the half-size set; 0: none */
+static int fine_reticle(int image, float s, float t)
+{
+	for (int i = 0; fine_image(image) && i < hud.fine_count; i++)
+	{
+		if (hud.fine_places[i].image == image && s >= hud.fine_places[i].s0 && s < hud.fine_places[i].s1 &&
+			t >= hud.fine_places[i].t0 && t < hud.fine_places[i].t1)
+			return i + 1;
+	}
+	return 0;
+}
+
+/* whether that reticle's sprite is in; if not, it is noted for the view's end
+(fine_load), the first that the view asks for */
+static int fine_ready(int reticle, int set)
+{
+	if (hud.fine && hud.fine_is == reticle && hud.fine_is_set == set)
+		return 1;
+	if (!hud.fine_wanted)
+		hud.fine_wanted = (unsigned char)reticle;
+	return 0;
+}
+
+/* (n64_hud_zoom_stub.c) whether the HUD draws the reticle at this place of an
+image for the display's pixels: a zoomed view then shows that one too, not the
+scope module's 320x240 drawing, and nothing changes as a player zooms */
+int n64_hud_reticle_is_fine(int image, float s, float t)
+{
+	int set = fine_set(), reticle = set ? fine_reticle(image, s, t) : 0;
+
+	if (!reticle)
+		return 0;
+	if ((set == 'h' || set == 'x') && hud.fine_places[reticle - 1].sheet)
+		return hud_sprite(image) && hud.sprite_wide[image];
+	return fine_ready(reticle, set);
+}
+
+/* what the live score or the zoomed views' scope takes at most (SCORE_ROOM,
+ZOOM_ROOM): both matter more than the fine reticle */
+#define FINE_BESIDE (12 * 1024)
+
+/* (a view's end, its recording closed) the sprite that the view's reticle
+wanted, in the place of the last one's: one is held, for the reticle that is
+shown (of two in one view the one that is in stays). From spare room alone; it
+goes with split screen's second sprites (split_load) before anything
+is refused (n64_hud_give_back_spare), and its image's sprite is under it all
+the while. The view is recorded again in the next frame, with it */
+static __attribute__((noinline)) void fine_load(void)
+{
+	int reticle = hud.fine_wanted, drawn = hud.fine_drawn, set = fine_set(), dropped = hud.fine != NULL;
+	char line[64], path[64];
+	unsigned long bytes, before;
+	FILE *file;
+
+	hud.fine_wanted = hud.fine_drawn = 0;
+	if (!reticle || drawn || !set)
+		return;
+	if (hud.fine_refused_at && (unsigned short)(hud.views + 1 - hud.fine_refused_at) < HUD_RETRY_VIEWS)
+		return;
+	/* (the last reticle's: this view's recording is without it. Freed once
+	the RSP and the RDP are past the frames that have it) */
+	if (dropped)
+	{
+		const void *pixels = sprite_get_pixels(hud.fine).buffer;
+
+		for (int i = 0; i < upload_count; i++)
+		{
+			if (uploads[i].surface.buffer != pixels)
+				continue;
+			if (uploads[i].block)
+				rdpq_call_deferred((void (*)(void *))rspq_block_free, uploads[i].block);
+			uploads[i--] = uploads[--upload_count];
+		}
+		rdpq_call_deferred((void (*)(void *))sprite_free, hud.fine);
+		hud.fine = NULL;
+		hud.fine_bytes = 0;
+		hud.tmem_pixels = NULL;
+	}
+	if (hud.left_out || n64_hud_spare_hold || fine_hold || !(file = open_fine()))
+		return;
+	path[0] = 0;
+	while (fgets(line, sizeof(line), file))
+	{
+		/* (16 characters, "/", the set, the reticle, its place) */
+		if (line[0] != '#' && strlen(line) > 18 && line[17] == set)
+		{
+			char *at = line + 18;
+
+			if (strtol(at, &at, 10) == reticle - 1)
+			{
+				hud.fine_x = strtol(at, &at, 10);
+				hud.fine_y = strtol(at, &at, 10);
+				snprintf(path, sizeof(path), "rom:/hud/%.16s.sprite", line);
+				break;
+			}
+		}
+	}
+	fclose(file);
+	file = path[0] ? fopen(path, "rb") : NULL;
+	/* (without it: not asked for at each view) */
+	hud.fine_refused_at = (unsigned short)(hud.views + 1);
+	if (!file)
+		return;
+	bytes = sprite_bytes(file) + 1024;
+	fclose(file);
+	/* (not spare_room: the live score does not go for this, and at its load
+	FINE_BESIDE is left for that or for a scope) */
+	if (!n64_heap_has(bytes) || n64_heap_free() < bytes + N64_HUD_SPARE_MARGIN + FINE_BESIDE)
+	{
+		/* (the last one's room comes back within a frame or two) */
+		if (dropped)
+			hud.fine_refused_at = 0;
+		return;
+	}
+	before = n64_heap_free();
+	hud.fine = sprite_load(path);
+	if (!hud.fine)
+		return;
+	hud.fine_bytes = before - n64_heap_free();
+	hud.fine_is = (unsigned char)reticle;
+	hud.fine_is_set = (unsigned char)set;
+	hud.fine_refused_at = 0;
+	hud.view_frames[hud.view] = 0;
+}
+
 /* (n64_hud_game.c) the scores' table is drawn in this view's HUD */
 void n64_hud_table_drawn(void)
 {
@@ -2908,6 +3142,8 @@ void n64_hud_end(void)
 		n64_live_score_draw(hud.view);
 	if (hud.split_wanted)
 		split_load();
+	if (hud.fine_wanted || hud.fine_drawn)
+		fine_load();
 	hud.left_out = 0;
 	hud.ticks += TICKS_READ() - hud.begin_ticks;
 	if (!(++hud.views % 240))
@@ -3561,6 +3797,40 @@ int n64_hud_card_draw(int card, float left, float top, int place, int digit, uns
 	return 1;
 }
 
+/* one player: an upright quad of a reticle, drawn at its image's size, from the
+reticle's own sprite for the display's pixels, a texel a pixel about the quad's
+middle: 1. Else, or until that sprite is loaded, 0: from its image's, as every
+quad */
+static __attribute__((noinline)) int fine_quad(const struct n64_hud_quad *in)
+{
+	int set = fine_set(), reticle, x, y;
+	surface_t surface;
+
+	if (!set || in->meter)
+		return 0;
+	reticle = fine_reticle(in->sprite, (in->s[0] + in->s[2]) * 0.5f, (in->t[0] + in->t[2]) * 0.5f);
+	if (!reticle || ((set == 'h' || set == 'x') && hud.fine_places[reticle - 1].sheet) ||
+		fabsf(in->y[0] - in->y[1]) >= 0.5f || in->x[1] <= in->x[0] || in->s[1] <= in->s[0] || in->t[2] <= in->t[1] ||
+		fabsf(in->y[2] - in->y[1] - (in->t[2] - in->t[1]) * 2.f * n64_render_layout_scale_y()) >= 1.f ||
+		fabsf(in->x[1] - in->x[0] - (in->s[1] - in->s[0]) * 2.f * n64_render_layout_scale_x() *
+			n64_render_hud_squeeze()) >= 1.f)
+		return 0;
+	if (!fine_ready(reticle, set))
+		return 0;
+	surface = sprite_get_pixels(hud.fine);
+	x = floor_int((in->x[0] + in->x[1]) * 0.5f + 0.5f) + hud.fine_x;
+	y = floor_int((in->y[1] + in->y[2]) * 0.5f + 0.5f) + hud.fine_y;
+	set_state(n64_hud_dense ? _mode_dense : _mode_over, 1);
+	rdpq_set_prim_color(over_color(in->color));
+	load_texels(&surface, 0, 0, surface.width, surface.height);
+	rdpq_texture_rectangle_scaled(TILE0, x, y, x + surface.width, y + surface.height, 0, 0, surface.width,
+		surface.height);
+	hud.fine_drawn = 1;
+	hud.quads++;
+	hud.fast_quads++;
+	return 1;
+}
+
 void n64_hud_quad(const struct n64_hud_quad *in)
 {
 	struct n64_hud_quad halved;
@@ -3603,6 +3873,9 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 	}
 #endif
 	sprite_t *sprite = hud_sprite(in->sprite);
+	/* (the image's sprite stays in memory under it) */
+	if (hud.view_count <= 1 && fine_image(in->sprite) && fine_quad(in))
+		return;
 	unsigned long start = TICKS_READ();
 	const struct n64_hud_quad *quad = in;
 	struct n64_hud_quad full;

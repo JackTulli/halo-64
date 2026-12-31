@@ -21,9 +21,12 @@ Two panels' glyphs are set by hand at 320 across and stand a pixel or two
 from where Halo's units put them (hud_panels.py): the half-size lists begin
 with their places. The reticles are the zoomed views' own drawings, each in a
 cell of whole texels (hud_reticles.py), and their images have a second sprite
-for split screen, "/<the image's number>" after its name in the lists. Split
-screen's ammunition and grenades are cards of their own (hud_cards.py): the
-last sprite, "<" after its name, and its parts' places before the names.
+for split screen, "/<the image's number>" after its name in the lists. For the
+pictures of 480 lines each reticle has a sprite of its own, named by
+rom:/hud/<map>-fine.list (hud_reticles.fine_sprites), which no other list
+counts. Split screen's ammunition and grenades are cards of their own
+(hud_cards.py): the last sprite, "<" after its name, and its parts' places
+before the names.
 
 WIDESCREEN squeezes the picture to three quarters of its width, the HUD with
 it (n64_render_hud_squeeze): both sets again at three quarters across,
@@ -423,6 +426,8 @@ class HudExporter:
         # fields that change with the HUD's sprites: (a record's address, its
         # field) -> bytes (convert.py override_bytes)
         self.reticles, self.changed = {}, {}
+        # those of these images that a HUD draws otherwise than Halo's own (hud_reticles.kept)
+        self.reticles_kept = set()
         # the folder of the images drawn again, shared by the maps (their
         # HUDs are the same art, some seconds of work each); None: none
         self.cache = Path(cache) if cache else None
@@ -474,6 +479,7 @@ class HudExporter:
             print(f"warning: {self.map_name}: the HUD's {' and '.join(unknown)} panel is not Halo's: its glyph and "
                   f"count stay as the map has them", file=sys.stderr)
         self.reticles, self.changed = hud_reticles.find(self, bitmaps, fingerprint)
+        self.reticles_kept = hud_reticles.kept(self, bitmaps, self.reticles)
         self.shield = hud_shield.find(self, lambda img, form, meter: fingerprint(meter_channels(img, form) if meter else img))
         additive = self.additive_crosshairs(uses) if self.custom else set()
         # (the teammates' markers' bitmap, hud.c hud_n64_draw_players: the
@@ -554,6 +560,7 @@ class HudExporter:
             images += self.append_markers(markers, out, bf, size)
         self.append_split(out)
         self.append_cards(out)
+        self.write_fine(out)
         return images
 
     def append_cards(self, out):
@@ -596,6 +603,22 @@ class HudExporter:
             self.count += 1
         if self.count > first:
             self.write_lists()
+
+    def write_fine(self, out):
+        """the reticles' sprites for the finer pixels, and their list (hud_reticles.fine_sprites); no list on a map
+        without Halo's reticles"""
+        listing = self.out_dir / "hud" / f"{self.map_name}-fine.list"
+        listing.unlink(missing_ok=True)
+        if not self.reticles:
+            return
+        lines, sprites = hud_reticles.fine_sprites([
+            (self.numbers_of[at[0]][at[1]][0], cells, others or at in self.reticles_kept)
+            for at, (cells, others) in self.reticles.items()])
+        for k, (picture, place) in enumerate(sprites):
+            png = out / f"fine{k}.png"
+            self.save(picture, png, "IA8")
+            lines.append(share_file(png.with_suffix(".sprite"), self.out_dir / "hud", ".sprite") + place)
+        listing.write_text("".join(f"{line}\n" for line in lines), newline="\n")
 
     def append_markers(self, tag, out, bf, size):
         """the teammates' markers' images as the last sprites of the lists,
@@ -687,7 +710,8 @@ class HudExporter:
             return ("glyph", *self.glyphs[tag.index, index])
         if (tag.index, index) in self.reticles:
             cells, others = self.reticles[tag.index, index]
-            return "reticles", cells, tuple(hud_raster.whole(self.rectangles(tag, index, img), *img.size)) if others else None
+            rest = tuple(hud_raster.whole(self.rectangles(tag, index, img), *img.size)) if others else None
+            return "reticles", cells, rest, others or (tag.index, index) in self.reticles_kept
         if self.custom and not halo_image(img) or any(min(scale) < 0.75 for scale in scales) or \
                 tag.name.endswith(ANGLE_TICKS):
             return None
@@ -1067,7 +1091,7 @@ class HudExporter:
             # (what else the image has -- the zoom labels -- as before)
             sheet = Image.new("RGBA", (round(img.width * across), img.height // 2), (255, 255, 255, 0)) \
                 if art[2] is None else self.prepare(img, False, full_width, squeezed=squeezed, art=("shape", art[2]))
-            return hud_reticles.draw(sheet, art[1], full_width, squeezed)
+            return hud_reticles.draw(sheet, art[1], full_width, squeezed, others=art[3])
         kept = None
         if self.cache:
             key = repr((hud_raster.VERSION, img.size, across, art)).encode() + img.tobytes()
