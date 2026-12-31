@@ -1249,7 +1249,7 @@ enum { ROW_GAME_TYPE, ROW_MAP, ROW_SCORE, ROW_BOTS, ROW_OPTIONS, ROW_START, ROW_
 /* CONTENT OPTIONS' rows, in the page's order: its groups (content_groups):
 RULES, the match's own; UI, what the players' screens show of it, kept with
 the settings; EXTRAS, the optional modifiers */
-enum { CONTENT_WEAPONS, CONTENT_VEHICLES, CONTENT_SHIELDS, CONTENT_MARKERS, CONTENT_TRACKER,
+enum { CONTENT_WEAPONS, CONTENT_VEHICLES, CONTENT_SHIELDS, CONTENT_FRIENDLY, CONTENT_MARKERS, CONTENT_TRACKER,
 	CONTENT_SCORE, CONTENT_FEEDBACK, CONTENT_BIG_HEAD, CONTENT_PAINTBALL, CONTENT_BACK, CONTENT_COUNT };
 static const char *const weapon_sets[] = {"MAP DEFAULT", "PISTOL + AR",
 #ifdef HALO_N64_PC_EXPANSION
@@ -2483,6 +2483,16 @@ static __attribute__((cold, noinline)) int content_text(const void *context, int
 		text = vehicle_sets[vehicle_choices[vehicle_choice(c->vehicle_set)]];
 		break;
 	case CONTENT_SHIELDS: *label = "SHIELDS"; text = c->no_shields ? "OFF" : "ON"; break;
+	/* (no use without teams; the choice kept for the types with them) */
+	case CONTENT_FRIENDLY:
+		*label = "FRIENDLY FIRE";
+		if (!n64_menu_game_teams(c->game_type))
+		{
+			snprintf(value, size, "NO TEAMS");
+			return GROUP_FIXED;
+		}
+		text = c->no_friendly_fire ? "OFF" : "ON";
+		break;
 	/* (Screen Cheat: off, whatever was chosen; the choice kept for the
 	other game types) */
 	case CONTENT_MARKERS:
@@ -2526,13 +2536,13 @@ static __attribute__((cold, noinline)) const char *extra_pickups_help(const stru
 static void draw_content(const struct n64_menu_choice *c, int item)
 {
 	const char *help, *note = "OPTIONAL MODIFIERS; ORIGINAL WEAPON DAMAGE";
-	int vehicle = vehicle_choices[vehicle_choice(c->vehicle_set)];
+	int vehicle = vehicle_choices[vehicle_choice(c->vehicle_set)], teams = n64_menu_game_teams(c->game_type);
 
 	page("CONTENT OPTIONS", "MULTIPLAYER");
-	box(68, 80, 572, 362);
-	group_list(80, 560, 84, 356, 18, 20, content_groups, (int)(sizeof(content_groups) / sizeof(content_groups[0])),
+	box(68, 78, 572, 366);
+	group_list(80, 560, 82, 360, 18, 19, content_groups, (int)(sizeof(content_groups) / sizeof(content_groups[0])),
 		CONTENT_COUNT, item, content_text, c);
-	box(68, 372, 572, 424);
+	box(68, 374, 572, 426);
 	help = item == CONTENT_WEAPONS ?
 #ifdef HALO_N64_PC_EXPANSION
 		(c->weapon_set == N64_WEAPONS_PC_ADDITIVE ? extra_pickups_help(c) : "STARTING WEAPONS FOR PLAYERS AND BOTS") :
@@ -2542,6 +2552,9 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 		item == CONTENT_VEHICLES ? vehicle_help[vehicle] :
 		item == CONTENT_SHIELDS ? c->no_shields ? "NO SHIELDS: HITS TAKE HEALTH; HEALTH PACKS HEAL" :
 			"ENERGY SHIELDS FOR PLAYERS AND BOTS" :
+		item == CONTENT_FRIENDLY ? !teams ? "NO TEAMS IN THIS GAME TYPE: EVERYONE IS AN ENEMY" :
+			c->no_friendly_fire ? "A TEAMMATE'S HITS TAKE NO SHIELD AND NO HEALTH" :
+			"TEAMMATES CAN HURT EACH OTHER, AS IN HALO" :
 		item == CONTENT_MARKERS || item == CONTENT_TRACKER ? screen_cheat_chosen(c) ?
 			"SCREEN CHEAT HAS NO MOTION TRACKER AND NO MARKERS" : item == CONTENT_TRACKER ?
 			"THE MOTION TRACKER, FOR EVERY PLAYER AND BOT" : "A GREEN TRIANGLE OVER EACH TEAMMATE IN TEAM GAMES" :
@@ -2552,8 +2565,11 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 		item == CONTENT_PAINTBALL ? "COLORED IMPACTS AT EACH WEAPON'S DECAL SIZE" : "BACK TO GAME SETUP";
 	/* (the UI group's rows are kept in the settings record, as SETTINGS'
 	are: the rest of the page holds until power-off) */
-	if ((item == CONTENT_MARKERS || item == CONTENT_TRACKER) && screen_cheat_chosen(c))
+	if (((item == CONTENT_MARKERS || item == CONTENT_TRACKER) && screen_cheat_chosen(c)) ||
+		(item == CONTENT_FRIENDLY && !teams))
 		note = "YOUR CHOICE HOLDS IN THE OTHER GAME TYPES";
+	else if (item == CONTENT_FRIENDLY && c->no_friendly_fire)
+		note = "YOUR OWN STILL HURT YOU; BOTS PLAY BY THE SAME RULE";
 	else if (item == CONTENT_MARKERS)
 		note = "HALO'S FRIEND INDICATORS; SAVED WITH THE SETTINGS";
 	else if (item == CONTENT_TRACKER)
@@ -2566,8 +2582,8 @@ static void draw_content(const struct n64_menu_choice *c, int item)
 	else if (item == CONTENT_WEAPONS && c->weapon_set == N64_WEAPONS_PC_ADDITIVE)
 		note = "THE STARTING WEAPONS DO NOT CHANGE";
 #endif
-	text_centered(menu.small, SCREEN_W / 2, 394, TEXT_COLOR, help);
-	text_centered(menu.small, SCREEN_W / 2, 414, TEXT_DIM, note);
+	text_centered(menu.small, SCREEN_W / 2, 396, TEXT_COLOR, help);
+	text_centered(menu.small, SCREEN_W / 2, 416, TEXT_DIM, note);
 	hints("A, LEFT, RIGHT  CHANGE        B  BACK");
 }
 
@@ -3544,6 +3560,8 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 					c->enhanced_fx = c->enhanced_fx == N64_IMPACT_FX_ENHANCED ? N64_IMPACT_FX_ORIGINAL :
 						N64_IMPACT_FX_ENHANCED;
 				if (step && content == CONTENT_SHIELDS) c->no_shields = !c->no_shields;
+				if (step && content == CONTENT_FRIENDLY && n64_menu_game_teams(c->game_type))
+					c->no_friendly_fire = !c->no_friendly_fire;
 				if (step && content == CONTENT_MARKERS && !screen_cheat_chosen(c)) menu.no_markers = !menu.no_markers;
 				if (step && content == CONTENT_TRACKER && !screen_cheat_chosen(c)) menu.no_tracker = !menu.no_tracker;
 				if (step && content == CONTENT_SCORE) menu.no_live_score = !menu.no_live_score;

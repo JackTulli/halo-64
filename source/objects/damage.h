@@ -82,6 +82,12 @@ struct damage_network_state
 /* ---------- prototypes/DAMAGE.C */
 
 void damage_initialize(void);
+#ifdef HALO_N64
+extern long n64_damage_shooter;
+void n64_vehicle_moved_by(long vehicle_index, long player_index);
+boolean n64_shot_is_teammates(long projectile_index, long object_index);
+void n64_vehicle_moved_by_vehicle(long vehicle_index, long other_vehicle_index);
+#endif
 #ifdef HALO_LINUX
 void damage_set_network_state(long object_index, struct damage_network_state const *state);
 void damage_get_network_state(long object_index, struct damage_network_state *state);

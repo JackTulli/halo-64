@@ -2084,6 +2084,9 @@ static boolean player_handle_action(
 			player->action_object_index);
 		unit->unit.last_vehicle_index = player->action_object_index;
 		unit->unit.game_time_at_last_vehicle_exit = game_time_get();
+#ifdef HALO_N64
+		n64_vehicle_moved_by(player->action_object_index, unit->unit.player_index);
+#endif
 
 		if (fabs(target_vehicle->object.forward.k) > 0.70710677f)
 		{

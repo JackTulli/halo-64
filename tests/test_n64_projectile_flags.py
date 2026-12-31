@@ -208,6 +208,8 @@ void n64_flame_stops(long projectile, float const *position, float const *veloci
 void n64_flame_trail(float const *position, float const *velocity) { (void)position, (void)velocity; }
 void n64_flame_end(long stream, float const *position) { (void)stream, (void)position; }
 void n64_unit_burns(long unit, int hurt) { (void)unit, (void)hurt; }
+int n64_shot_is_teammates(long shot, long unit) { (void)shot, (void)unit; return 0; }
+long n64_damage_shooter = -1;
 void n64_sniper_ribbon(float const *from, float const *to) { (void)from, (void)to; }
 #define n64_projectile_moved(index, projectile, to) ((void)0)
 '''
@@ -500,7 +502,8 @@ class ProjectileFlagsTest(unittest.TestCase):
         # (n64_unit_burns: each tick, without a hurt; never one in flight)
         stand_in = 'void n64_unit_burns(long unit, int hurt) { (void)unit, (void)hurt; }'
         kind = '{ return index % 3 + 1; }'
-        condition = '	if (projectile->object.parent_object_index != NONE)\n		n64_unit_burns('
+        condition = ('	if (projectile->object.parent_object_index != NONE &&\n'
+                     '		!n64_shot_is_teammates(projectile_index, projectile->object.parent_object_index))\n		n64_unit_burns(')
         code = '#define HALO_N64\n' + self.code
         for text in (stand_in, kind, condition):
             self.assertEqual(code.count(text), 1)

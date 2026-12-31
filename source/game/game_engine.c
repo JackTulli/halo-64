@@ -7372,6 +7372,17 @@ real game_engine_get_damage_multiplier(
 	return result;
 }
 
+#ifdef HALO_N64
+/* the menu's FRIENDLY FIRE OFF (n64_game.c), in a game with teams: a
+teammate's hits take nothing (damage.c) */
+boolean game_engine_no_friendly_fire(
+	void)
+{
+	return game_engine && global_variant.universal_variant.teams &&
+		TEST_FLAG(global_variant.universal_variant.flags, _game_variant_n64_no_friendly_fire_bit);
+}
+#endif
+
 long game_engine_remap_vehicle(
 	long vehicle_definition_index)
 {

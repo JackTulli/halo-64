@@ -1327,6 +1327,9 @@ struct n64_menu_choice
 	/* SHIELDS OFF: Halo's own no-shields game option, for the whole game
 	(0, the default: shields on) */
 	int no_shields;
+	/* FRIENDLY FIRE OFF: in a game with teams a teammate's hits take nothing
+	(0, the default: on, as Halo's games are) */
+	int no_friendly_fire;
 	/* MOTION TRACKER OFF: Halo's OTHER PLAYERS ON RADAR off, for the whole
 	game (0, the default: on). The menu's CONTENT OPTIONS, kept with the
 	settings; not on the online cartridge */

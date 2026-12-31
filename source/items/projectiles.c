@@ -870,7 +870,8 @@ static __attribute__((noinline)) void n64_flame_tick(
 		n64_flame(projectile_index, (const float *)&projectile->object.position,
 			projectile->object.owner_object_index, game_time_get());
 	/* (it sticks to somebody: they burn until it goes out) */
-	if (projectile->object.parent_object_index != NONE)
+	if (projectile->object.parent_object_index != NONE &&
+		!n64_shot_is_teammates(projectile_index, projectile->object.parent_object_index))
 		n64_unit_burns(projectile->object.parent_object_index, FALSE);
 }
 
@@ -1711,6 +1712,9 @@ static void projectile_detonate(
 	object_get_orientation(projectile_index, &marker_forwards[0], &up);
 	marker_points[1] = marker_points[0];
 	marker_forwards[1] = *global_down3d;
+#ifdef HALO_N64
+	n64_damage_shooter = projectile->object.owner_player_index;
+#endif
 	effect_new_unattached_from_markers(
 		effect_definition_index,
 		projectile->object.owner_object_index,
@@ -1766,6 +1770,9 @@ static void projectile_detonate(
 			NULL,
 			TRUE);
 	}
+#ifdef HALO_N64
+	n64_damage_shooter = NONE;
+#endif
 
 	ai_handle_spatial_effect(
 		projectile_index,
