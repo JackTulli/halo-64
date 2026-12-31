@@ -62,11 +62,6 @@ class DisplayTests(unittest.TestCase):
         # (a file of another version has no displays for the program)
         self.assertIn(f"#define FILE_VERSION {displays.VERSION}\n", source)
         self.assertRegex(source, r"\(file\.version != FILE_VERSION && file\.version != FILE_VERSION - 1\) \|\|[^;]*\)\s*file\.count = 0;")
-        # (the models that the program asks for are those that have one)
-        stub = (ROOT / "port/n64/src/n64_weapon_details_stub.c").read_text()
-        names = re.findall(r'"([a-z ]+)"', re.search(r"names\[\]\[16\] = \{(.*?)\};", stub, re.S)[1])
-        self.assertEqual(names, ["assault rifle", "sniper rifle", *displays.GAUGES])
-        self.assertLess(max(map(len, names)), 16)
 
     def test_a_tile_shows_every_picture(self):
         # (the RDP takes T's low 8 bits: 256 rows of a tile; a second tile
@@ -221,21 +216,39 @@ class DisplayTests(unittest.TestCase):
             self.assertIsNone(displays.display(types.SimpleNamespace(displays={}, first_person={4}), tag))
 
     def test_a_rifle_too_many_keeps_its_parts(self):
-        # (the file holds five displays, the gauges' last: a rifle past them, a
+        # (the file holds six displays, the gauges' last: a rifle past them, a
         # Custom Edition map's, is drawn whole)
-        tags = [types.SimpleNamespace(index=i, name=f"weapons\\{i}\\fp", address=0) for i in range(3, 10)]
+        tags = [types.SimpleNamespace(index=i, name=f"weapons\\{i}\\fp", address=0) for i in range(3, 11)]
         shader = types.SimpleNamespace(name="weapons\\assault rifle\\fp\\shaders\\numbers", group_name="schi")
         converter = types.SimpleNamespace(
             displays={tag.index: (2 if tag.index == 3 else 0, b"small", b"large") for tag in tags},
-            first_person=set(range(3, 10)),
+            first_person=set(range(3, 11)),
             f=lambda name: {"shaders": 0}, block=lambda address: (1, 0),
             map=types.SimpleNamespace(tags=tags, tag=lambda datum: shader, read=lambda address, size: b"\0" * size))
-        self.assertEqual([displays.left_out(converter, tag) for tag in tags], [frozenset()] + [{0}] * 5 + [frozenset()])
+        self.assertEqual([displays.left_out(converter, tag) for tag in tags], [frozenset()] + [{0}] * 6 + [frozenset()])
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "map.dsp"
-            self.assertEqual(displays.write(converter, path)["displays"], 5)
-            self.assertEqual([displays.DISPLAY.unpack_from(path.read_bytes(), 16 + 20 * i)[0] for i in range(5)],
-                             [4, 5, 6, 7, 8])
+            self.assertEqual(displays.write(converter, path), {"displays": 6, "bytes": 136, "data bytes": 10})
+            data = path.read_bytes()
+            self.assertEqual([displays.DISPLAY.unpack_from(data, 16 + 20 * i)[0] for i in range(6)], [4, 5, 6, 7, 8, 9])
+            self.assertEqual(len(displays.shared(data)), 2)
+            # (five and fewer: the file has the length it always had, so that a
+            # map's pack on an SD card stays good)
+            for count in 5, 1:
+                converter.first_person = set(range(4, 4 + count))
+                self.assertEqual(displays.write(converter, path)["displays"], count)
+                self.assertEqual(path.stat().st_size, 116)
+
+    def test_the_program_knows_the_weapons(self):
+        """the program asks for a display of each weapon that the converter makes one of"""
+        source = (ROOT / "port/n64/src/n64_weapon_details_stub.c").read_text()
+        names = re.findall(r'"(.*?)"', re.search(r"names\[\]\[16\] = \{(.*?)\}", source, re.S)[1])
+        weapons = ["assault rifle", "sniper rifle", *displays.GAUGES, "plasma_cannon"]
+        self.assertEqual(len(weapons), 6)
+        for weapon in weapons:
+            self.assertTrue(displays._maker(types.SimpleNamespace(name=f"weapons\\{weapon}\\fp\\fp")))
+            self.assertEqual(sum(name in f"weapons\\{weapon}\\fp\\fp" for name in names), 1, weapon)
+        self.assertTrue(all(len(name) < 16 for name in names))
 
     def test_a_rifle_that_counts_otherwise_has_none(self):
         # (the program counts to 60 rounds and 8 headings: Halo's numeric
@@ -384,6 +397,155 @@ class GaugeTests(unittest.TestCase):
                         solid = struct.unpack_from(">H", data, palettes + step * 32 + texel(0, y) * 2)[0] & 1
                         self.assertEqual(solid, at > 0.5, (step, y))
 
+    def bars(self, change=None, windows=((1.0, 1.125, 1.5, 1.875), (1.0, 1.0, 2.0, 1.03125)), nodes=(7, 7), more=(), broken=(), peak=False):
+        """the PC maps' fuel rod gun's data from two maps: a bar that ends in the
+        middle, and rows that are lit farther and farther to the left; change:
+        {(which map, field): value}; windows: u, v from and to of each; more:
+        names of further parts; broken: an error that reading a map ends with;
+        peak: the battery's upper fifth is a flat triangle"""
+        names = ["map u scale", "map v scale", "map u offset", "map v offset", "map rotation", "u animation scale",
+                 "v animation scale"]
+        words = ["u animation source", "v animation source", "u animation function", "v animation function",
+                 "rotation animation function"]
+        fields = {name: 4 * i for i, name in enumerate(names + words)} | {"map": 64, "maps": 0}
+        # (across, along: 0.8 of the map's height, the lit part's edge goes from the right to the left)
+        battery, heat = Image.new("RGB", (256, 16)), Image.new("RGB", (64, 64))
+        battery.paste((0, 255, 0), (0, 4, 128, 12))
+        for y in range(64):
+            heat.paste((0, 0, 255), (64 - y * 64 // 52, y, 64, y + 1))
+        raws = []
+        for number, own in enumerate(({"u animation source": 2, "u animation scale": 0.5},
+                                      {"v animation source": 1, "v animation scale": 0.8})):
+            values = {"map u scale": 1.0, "map v scale": 1.0} | own | \
+                {field: v for (n, field), v in (change or {}).items() if n == number}
+            raw = bytearray(96)
+            for name, at in fields.items():
+                if name in values:
+                    struct.pack_into("<f" if name in names else "<H", raw, at, values[name])
+            struct.pack_into("<I", raw, 76, number + 1)
+            raws.append(bytes(raw))
+        square = lambda top, node, u0, v0, u1, v1: ([(node, (0.0, y, z + top), (u, v), 1.0, (1.0, 0.0, 0.0)) for z, v in ((0.0, v0), (1.0, v1))
+                                               for y, u in ((0.0, u0), (1.0, u1))], [(0, 1, 2), (1, 3, 2)])
+        parts = {("fp_plasmacannon_ammo_display", 0): (types.SimpleNamespace(address=0), *square(2.0, nodes[0], *windows[0])),
+                 ("fp_plasmacannon_heat_display", 0): (types.SimpleNamespace(address=1000), *square(0.0, nodes[1], *windows[1]))}
+        parts |= {name: parts["fp_plasmacannon_heat_display", 0] for name in more}
+        if peak:
+            u0, v0, u1, v1 = windows[0]
+            own = [(nodes[0], (0.0, y, z + 2.0), (u0 + y * (u1 - u0), v0 + z * (v1 - v0)), 1.0, (1.0, 0.0, 0.0))
+                   for y, z in ((0.0, 0.0), (1.0, 0.0), (0.0, 0.8), (1.0, 0.8), (0.5, 1.0))]
+            parts["fp_plasmacannon_ammo_display", 0] = types.SimpleNamespace(address=0), own, [(0, 1, 2), (1, 3, 2), (2, 3, 4)]
+        converter = types.SimpleNamespace(
+            pack_pair=models.ModelConverter.pack_pair, f=lambda name: fields, defs=types.SimpleNamespace(size=lambda name: 96),
+            block=lambda at: (1, at),
+            map=types.SimpleNamespace(read=lambda at, size: raws[at // 1000][at % 1000:at % 1000 + size],
+                                      tag=lambda datum: {1: battery, 2: heat}.get(datum)))
+        with mock.patch.multiple(displays, bitmap_images=lambda _, tag, defs: [tag], decode=mock.Mock(side_effect=broken or (lambda _, image, most: image))):
+            return displays._bars(converter, parts)
+
+    def test_the_fuel_rod_guns_bars(self):
+        """at each value what Halo's maps show, slid by the weapon's functions:
+        the battery's end goes to the left, the heat comes from the right"""
+        kind, *made = self.bars()
+        self.assertEqual(kind, displays.GAUGE_KIND)
+        for data, size in zip(made, ((32, 4), (64, 8))):
+            self.assertTrue(self.whole(data))
+            numbers = displays.GAUGE.unpack_from(data)
+            # (the battery's 30 colours are two parts', the weapon's second function; the heat is its first)
+            self.assertEqual(numbers[:11], (1, 1, 0, 0, 3, 0, 7, 8, 4, size[0], 2 * size[1]))
+            self.assertEqual(numbers[24], displays.NEARER_BARS)
+            width, picture, palettes = size[0], *numbers[17:19]
+
+            def colour(step, x, y):
+                at = data[picture + y * width + x]
+                return struct.unpack_from(">H", data, palettes + ((at >> 4) * displays.STEPS + step) * 32 + (at & 15) * 2)[0]
+
+            for step in range(displays.STEPS):
+                value = step / (displays.STEPS - 1)
+                middle = size[1] // 2
+                green = [colour(step, x, middle) for x in range(width)]
+                blue = [colour(step, x, size[1] + middle) for x in range(width)]
+                # (a colour stands for as much as two or three columns)
+                lit = lambda row, shift: sum((v >> shift & 31) / 31 for v in row) / width
+                self.assertAlmostEqual(lit(green, 6), 1 - value, delta=0.06)
+                self.assertAlmostEqual(lit(blue, 1), min(1, value * 0.8 * 64 / 52), delta=0.08)
+                # (lit from its left end, from its right end; what has no light is open)
+                self.assertTrue(step == 31 or green[0] & 1 or value > 0.9)
+                self.assertTrue(all(v & 1 for v in green if v >> 6 & 31) and all(v & 1 for v in blue if v >> 1 & 31))
+                self.assertTrue(all(not v & 1 for v in green + blue if not v >> 1))
+            self.assertEqual({v & 1 for x in range(width) for v in [colour(31, x, middle)]}, {0})
+            self.assertLess(sum(colour(0, x, size[1] + middle) & 1 for x in range(width)), 4)
+            self.assertEqual({v & 1 for x in range(width) for v in [colour(31, x, size[1] + middle)]}, {1})
+            # (on its place: u goes with y, v with z, each bar in its own rows)
+            self.assertEqual(numbers[6], 7)
+            points = [struct.unpack_from(">3h", data, displays.GAUGE.size + n // 2 * 32 + n % 2 * 8) +
+                      struct.unpack_from(">2h", data, displays.GAUGE.size + n // 2 * 32 + 24 + n % 2 * 4) for n in range(8)]
+            self.assertEqual(len(set(points)), 8)
+            scale = max(p[1] for p in points)
+            for _, y, z, u, v in points:
+                top = z >= 2 * scale
+                self.assertAlmostEqual((u / 32 + 0.5) / width, y / scale, places=3)
+                self.assertAlmostEqual(v / 32, (0 if top else size[1]) + (z / scale - 2 * top) * (size[1] - 1), places=1)
+
+    def test_the_painted_bars_leave_the_gun(self):
+        """no bar twice: both parts are in no model of the gun; the gun of a map
+        author, whose bars have no display, keeps them; the weapon's other
+        glow stays"""
+        shaders = [types.SimpleNamespace(name=f"weapons\\plasma_cannon\\fp\\{name}", group_name=group) for name, group in
+                   (("fp_plasmacannon", "soso"), ("fp_plasmacannon_electronics", "schi"),
+                    ("fp_plasmacannon_ammo_display", "schi"), ("fp_plasmacannon_heat_display", "schi"))]
+        gun = types.SimpleNamespace(index=7, name="weapons\\plasma_cannon\\fp\\fp", address=0)
+        for made, gone in (((displays.GAUGE_KIND, b"small", b"large"), {2, 3}), (None, set())):
+            converter = types.SimpleNamespace(
+                displays={7: made}, first_person={7}, f=lambda name: {"shaders": 0}, block=lambda address: (4, 0),
+                map=types.SimpleNamespace(tags=[gun], tag=lambda datum: shaders[datum],
+                                          read=lambda address, size: struct.pack("<I", address // 32)))
+            self.assertEqual(displays.left_out(converter, gun), gone)
+        # (another weapon with a part of that name: its gauge does not show it)
+        gun.name = "weapons\\plasma rifle\\fp\\fp"
+        converter.displays[7] = displays.GAUGE_KIND, b"small", b"large"
+        self.assertEqual(displays.left_out(converter, gun), set())
+
+    def test_bars_that_are_not_halos(self):
+        """a map author's fuel rod gun whose maps go otherwise has none"""
+        for change in ({(0, "u animation source"): 0}, {(0, "u animation source"): 5}, {(0, "v animation source"): 1},
+                       {(1, "v animation function"): 2}, {(1, "map v offset"): 0.5}, {(0, "map u scale"): 2.0},
+                       {(1, "v animation scale"): 1.5}):
+            self.assertIsNone(self.bars(change), change)
+        # (slid back, or by no number: it would stand still or be empty)
+        for scale in (-0.5, float("nan")):
+            for which, field in ((0, "u animation scale"), (1, "v animation scale")):
+                self.assertIsNone(self.bars({(which, field): scale}), scale)
+        battery, heat = (1.0, 1.125, 1.5, 1.875), (1.0, 1.0, 2.0, 1.03125)
+        self.assertIsNotNone(self.bars(windows=(battery, heat)))
+        # (more than the map once; no height; on two nodes; twice; a map that cannot be read)
+        self.assertIsNone(self.bars(windows=((1.0, 1.0, 1.5, 3.0), heat)))
+        self.assertIsNone(self.bars(windows=(battery, (1.0, 1.0, 3.0, 1.03125))))
+        self.assertIsNone(self.bars(windows=((1.0, 1.5, 1.5, 1.5), heat)))
+        self.assertIsNone(self.bars(windows=((1.0, float("nan"), 1.5, 1.875), heat)))
+        self.assertIsNone(self.bars(nodes=(7, 9)))
+        self.assertIsNone(self.bars(more=[("fp_plasmacannon_heat_display", 1)]))
+        self.assertIsNotNone(self.bars(more=[("fp_plasmacannon_electronics", 0)]))
+        self.assertIsNone(self.bars(broken=ValueError))
+
+    def test_a_window_just_before_a_whole_number(self):
+        """a bar that begins a little before its map's repeat shows that repeat"""
+        exact, before = (self.bars(windows=((1.0, 1.0, 1.5, 1.875), (u, 1.0, 2.0, 1.03125))) for u in (1.0, 0.999))
+        for a, b in zip(exact[1:], before[1:]):
+            numbers = displays.GAUGE.unpack_from(a)
+            self.assertEqual(a[numbers[17]:], b[numbers[17]:])
+
+    def test_the_small_bars_are_as_large(self):
+        """a smaller picture, but not less of the weapon: a corner between two of
+        its rows stays"""
+        def spans(data):
+            numbers = displays.GAUGE.unpack_from(data)
+            points = [struct.unpack_from(">3h", data, displays.GAUGE.size + n // 2 * 32 + n % 2 * 8) for n in range(numbers[7])]
+            return [(min(own), max(own)) for own in zip(*points)]
+        for peak in (False, True):
+            _, small, large = self.bars(peak=peak)
+            self.assertEqual(spans(small), spans(large))
+            self.assertEqual(displays.GAUGE.unpack_from(small)[7:9], (8 + peak, 4 + peak))
+
     def test_a_picture_fits_beside_its_palettes(self):
         """a map's own weapon with more meters has 8 bits a texel: 2 KB still"""
         for *sizes, _ in (gauge[:3] for gauge in displays.GAUGES.values()):
@@ -496,6 +658,7 @@ class ReaderTests(unittest.TestCase):
         count = re.search(r"int count = (.*?);\n", source)[1]
         small = re.search(r"\t\tif \((high < .*?)\)\n\t\t\tdigits = 0;", source)[1]
         program = """
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -506,7 +669,9 @@ typedef struct rspq_block_s rspq_block_t;
 static struct { const float *functions; } n64_weapon_display;
 static uint8_t data[8192];
 static uint32_t has;
+static int listed;
 """ + cut("struct display_file\n", "\n};\n") + "enum { RIFLE, SNIPER, GAUGE };\n" + \
+            re.search(r"#define DISPLAYS .*\n", source)[0] + re.search(r"#define DISPLAYS_ROOM .*\n", source)[0] + \
             cut("struct rifle\n", "\n};\n") + "#define TRACE 6\n#define DIAL 4\n" + cut("struct sniper\n", "\n};\n") + \
             "#define GAUGE_STEPS 32\n" + cut("struct gauge\n", "\n};\n") + """
 static struct display_file file;
@@ -514,9 +679,12 @@ struct shown { void *data, *place; const char *end; };
 static int file_read(void *to, uint32_t at, uint32_t size, int shared)
 {
 	/* (4: a file of its own, by its name; 3: a place in the map's) */
-	if (shared != (file.version == 4) || at != (shared ? 0xFEDCBA98 : 48))
+	if (listed)
+		shared = shared ? -1 : file.version == 4, at = shared < 0 ? has : at;
+	else if (shared != (file.version == 4) || at != (shared ? 0xFEDCBA98 : 48))
 		return 0;
-	at = 0;
+	else
+		at = 0;
 	if (at + size > has)
 		return 0;
 	memcpy(to, data + at, size);
@@ -537,7 +705,7 @@ static void *n64_weapon_details_take(unsigned long size)
 }
 #define data_cache_hit_writeback(data, size)
 """ + re.search(r"#define DATA_MOST .*\n", source)[0] + re.search(r"#define FILE_VERSION .*\n", source)[0] + cut("static float weapon_value(", "\n}\n") + cut("static int gauge_whole(", "\n}\n") + \
-            cut("static int display_read(", "\n}\n") + """
+            cut("static void list_read(", "\n}\n") + cut("static int display_read(", "\n}\n") + """
 struct view { float pixels_per_unit; };
 int main(void)
 {
@@ -559,6 +727,19 @@ int main(void)
 				scanf("%2hhx", &data[i]);
 			found = display_read(&shown, &entry, 0);
 			printf("%d %d\\n", found, found > 0 ? (int)(shown.end - (char *)shown.data) : 0);
+		}
+		/* the map's list, the bytes that the file has, and those: the displays that it names */
+		else if (what == 'l')
+		{
+			scanf("%u", &has);
+			for (uint32_t i = 0; i < has; i++)
+				scanf("%2hhx", &data[i]);
+			memset(&file, 0, sizeof(file));
+			listed = 1, list_read(), listed = 0;
+			printf("%d", file.count);
+			for (int i = 0; i < file.count; i++)
+				printf(" %d", file.entries[i].model);
+			printf("\\n");
 		}
 		/* a function's value: the count of 100, and it as the meters take it */
 		else if (what == 'c')
@@ -620,6 +801,22 @@ int main(void)
                                     ((0, displays.RIFLE.size), (1, displays.SNIPER.size))]), [1, 1])
         # (an older map pack's, in the map's own file)
         self.assertEqual(self.read([(displays.VERSION - 1, 2, len(d), d) for d in self.gauges]), [1, 1])
+
+    def test_the_list(self):
+        """five displays, six, more than the program knows, a list cut short,
+        another converter's"""
+        def said(count, version=displays.VERSION, size=None, magic=b"N64W"):
+            entries = b"".join(struct.pack("<HBx4I", 40 + i, 2, 0, 0, 0, 0) for i in range(count))
+            data = (magic + struct.pack("<HH", version, count) + bytes(8) + entries).ljust(displays.FILE_BYTES, b"\0")
+            data = data[:size]
+            return self.ask([f"l {len(data)} {data.hex()}"])[0]
+
+        named = lambda count: " ".join(map(str, [count, *range(40, 40 + count)]))
+        for count in range(displays.DISPLAYS + 1):
+            self.assertEqual(said(count), named(count))
+            self.assertEqual(said(count, version=displays.VERSION - 1), named(count))
+        self.assertEqual({said(displays.DISPLAYS + 1), said(5, size=115), said(6, size=135), said(6, size=116),
+                          said(2, version=displays.VERSION + 1), said(2, version=displays.VERSION - 2), said(2, magic=b"N64X")}, {"0"})
 
     def test_none_as_large_as_that(self):
         self.assertEqual(self.read([(displays.VERSION, 0, size, bytes(8000)) for size in

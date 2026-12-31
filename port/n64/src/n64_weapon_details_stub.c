@@ -2,12 +2,12 @@
 N64_WEAPON_DETAILS_STUB.C
 
 The details that Halo draws on some weapons apart from their models -- the
-displays of the assault, sniper and plasma rifles, of the plasma pistol and the
-flamethrower, the glow of a charged one and of a thrown plasma grenade -- are a
-module, rom:/weapons.dso (n64_weapon_details.c). Here, the program's part: what
-the game has to draw in a view, and the module, loaded when a view first shows
-such a weapon in its player's hands, or a glow, only into room the heap has
-besides the model cache's margin. When no view drew a detail for a while, all
+displays of the assault, sniper and plasma rifles, of the plasma pistol, the
+flamethrower and the fuel rod gun, the glow of a charged pistol and of a thrown
+plasma grenade -- are a module, rom:/weapons.dso (n64_weapon_details.c). Here,
+the program's part: what the game has to draw in a view, and the module, loaded
+when a view first shows such a weapon in its player's hands, or a glow, only
+into room the heap has besides the model cache's margin. When no view drew a detail for a while, all
 of it is given back; and at once when anything else needs memory (a model that
 finds no room: first of all, n64_render.c model_give_way; the rest: with the
 HUD's text face, n64_hud_give_back_spare). While it is out nothing is drawn but a plasma grenade's dot; the next detail asks for it again, after a
@@ -177,9 +177,9 @@ SMALL void *n64_weapon_details_take(unsigned long bytes)
 cost least) */
 SMALL int n64_weapon_has_display(int model, const char *name)
 {
-	/* (those that the converter makes: tools/n64/displays.py) */
-	static const char names[][16] = {"assault rifle", "sniper rifle", "plasma rifle", "plasma pistol",
-		"flamethrower"};
+	/* (those that the converter makes: tools/n64/displays.py; "plasma ": the
+	rifle and the pistol) */
+	static const char names[][16] = {"assault rifle", "sniper rifle", "plasma ", "plasma_cannon", "flamethrower"};
 	int k = model & 7;
 
 	if (known[k].model != model + 1)

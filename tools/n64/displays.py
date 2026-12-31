@@ -2,18 +2,19 @@
 
 Some of Halo's weapons have a screen that the player reads: the assault rifle's
 number of rounds and compass, the sniper rifle's moving trace and dial, the
-plasma rifle's heat gauge, the plasma pistol's ring of charge. Their shaders pick a frame of a bitmap from the
-weapon's function values (numeric), mix several maps that move with the time,
-or light the part of a map that is under such a value (meter), which a model's
-batch on the N64 cannot do (models.py). Each weapon's display is written here,
+plasma rifle's heat gauge, the plasma pistol's ring of charge, the fuel rod
+gun's bars of battery and heat. Their shaders pick a frame of a bitmap from the
+weapon's function values (numeric), slide a map by one, mix several maps that
+move with the time, or light the part of a map that is under such a value
+(meter), which a model's batch on the N64 cannot do (models.py). Each weapon's display is written here,
 small, and models.py leaves its parts out of the model:
 
     fx/<map>.dsp
         header (16 bytes): 'N64W', u16 version, u16 display count, 8 bytes 0
-        five displays (20 bytes each; the rest 0): u16 the first-person
-            model's tag index, u8 its kind (0 the assault rifle's, 1 the
-            sniper rifle's, 2 a gauge), u8 0, u32 the CRC-32 of its data with
-            the small and with the large pictures, their sizes
+        five displays (20 bytes each; the rest 0), or six: u16 the
+            first-person model's tag index, u8 its kind (0 the assault rifle's,
+            1 the sniper rifle's, 2 a gauge), u8 0, u32 the CRC-32 of its data
+            with the small and with the large pictures, their sizes
     fx/dsp-<CRC-32>.bin
         a display's data, small or large, which the maps share: what is
             below, then the pictures, a rifle's I4, in one column 16 texels
@@ -71,8 +72,14 @@ each), of the picture and of the palettes (a meter's STEPS after the one's
 before it, then the digits'), and what the digits count to; f32 the digits'
 height at a distance of 1 at rest, their middle's place; u8 the steps of tiny3d's
 depth that it is drawn nearer than the weapon, 7 bytes 0; then the points, tiny3d's packed pairs, as in the models (models.py).
+
+The PC maps' fuel rod gun's two bars are such parts too: Halo adds a map's light
+to the weapon, and slides the map with the battery's age or with the heat, so a
+texel is open where its light is none at a value. The battery has 30 colours: of
+two parts, the second without triangles.
 """
 
+import math
 import os
 import struct
 import zlib
@@ -83,11 +90,11 @@ from PIL import Image, ImageChops
 from .bitmaps import bitmap_images, decode
 
 MAGIC, VERSION = b"N64W", 4
-# the displays that the file holds
-DISPLAYS = 5
+# the displays that the file holds, and its room for them where there are fewer
+DISPLAYS, ROOM = 6, 5
 RIFLE_KIND, SNIPER_KIND, GAUGE_KIND = range(3)
 DISPLAY = struct.Struct(">HBx4I")
-FILE_BYTES = 16 + DISPLAYS * DISPLAY.size
+FILE_BYTES = 16 + ROOM * DISPLAY.size
 RIFLE = struct.Struct(">6I4B16b228s48f")
 CELL = struct.Struct(">BBbb")
 SNIPER = struct.Struct(">32s140s4B30f20f")
@@ -163,11 +170,15 @@ GAUGES = {"plasma rifle": ((64, 32), (128, 32), (0.06, 0.08, 0.18)),
 # the screen at a distance of 1, at rest
 PANEL_DIGITS, PANEL_HEAT = "ft numbers", "ft heat_display"
 PANEL_LIGHT, PANEL_UPRIGHT, PANEL_HIGH = (1.2, 1.3, 1.3), (0.46, 0.72, 0.82), 0.0307
+# the PC maps' fuel rod gun's bars: their parts' shaders, their colours
+CANNON = {"fp_plasmacannon_ammo_display": 30, "fp_plasmacannon_heat_display": 15}
 # tiny3d's steps of depth that a gauge is nearer than the weapon (as the models'
-# layers), and one on a screen, whose glass is not quite flat on the N64
-NEARER, NEARER_SCREEN = 2, 14
-# a texel covered less than this is left open
-LEAST_COVER = 0.2
+# layers), and one on a screen, whose glass is not quite flat on the N64; the
+# fuel rod gun's bars lie in a hollow, before which the N64's fewer triangles
+# go straight on (55 steps at most in its six forms, 4 mm)
+NEARER, NEARER_SCREEN, NEARER_BARS = 2, 14, 60
+# a texel covered less than this is left open; one of a bar's with less light
+LEAST_COVER, LEAST_LIGHT = 0.2, 0.04
 # how far a gauge's mesh of fewer triangles may be from Halo's, of its size
 MESH_ERROR = 0.01
 
@@ -778,6 +789,95 @@ def _panel(converter, parts, under):
     return None if None in made else (GAUGE_KIND, made[0], made[1])
 
 
+def _sliding(converter, shader):
+    """the map that a chicago shader slides with one of the weapon's functions:
+    (the function, how far across and along at 1, the map); None: not so"""
+    fields, size = converter.f(CHICAGO_MAP), converter.defs.size(CHICAGO_MAP)
+    count, pointer = converter.block(shader.address + converter.f(CHICAGO)["maps"])
+    if count != 1:
+        return None
+    raw = converter.map.read(pointer, size)
+    whole = lambda name: struct.unpack_from("<H", raw, fields[name])[0]
+    number = lambda name: struct.unpack_from("<f", raw, fields[name])[0]
+    sources = [whole(f"{axis} animation source") for axis in "uv"]
+    functions = [whole(f"{axis} animation function") for axis in ("u", "v", "rotation")]
+    bitmap = converter.map.tag(struct.unpack_from("<I", raw, fields["map"] + 12)[0])
+    images = bitmap_images(converter.map, bitmap, converter.defs) if bitmap is not None else []
+    if not images or any(functions) or sorted(sources)[0] or not 1 <= sum(sources) <= 4 or \
+            [number(f"map {name}") for name in ("u scale", "v scale", "u offset", "v offset", "rotation")] != [1, 1, 0, 0, 0]:
+        return None
+    try:
+        image = decode(converter.map, images[0], 4096).convert("RGB")
+    except (ValueError, OSError):
+        return None
+    return sum(sources) - 1, [number(f"{axis} animation scale") if source else 0.0 for axis, source in zip("uv", sources)], image
+
+
+def _bars(converter, parts):
+    """the PC maps' fuel rod gun's: its battery, whose map slides to the left as
+    it is used up, and its heat, whose map slides through its rows"""
+    if {key for key in parts if key[0] in CANNON} != {(name, 0) for name in CANNON}:
+        return None
+    bars = []
+    for (name, groups) in CANNON.items():
+        shader, vertices, triangles = parts[name, 0]
+        found = _sliding(converter, shader)
+        if found is None or not triangles:
+            return None
+        # (its window in the map, from the map's repeat that it begins in; it
+        # never leaves that: what is slid past the map's end would begin again)
+        used = [vertices[i][2] for i in sorted({i for t in triangles for i in t})]
+        if not all(math.isfinite(uv[k]) for uv in used for k in (0, 1)):
+            return None
+        ends = [(min(uv[k] for uv in used), max(uv[k] for uv in used)) for k in (0, 1)]
+        first = [math.floor(low + 0.01) for low, _ in ends]
+        window = [(low - f, high - f) for (low, high), f in zip(ends, first)]
+        if not all(low < high and low + min(slide, 0.0) >= -0.01 and high + max(slide, 0.0) <= 1.01
+                   for (low, high), slide in zip(window, found[1])):
+            return None
+        bars.append((*found, vertices, triangles, window, first, groups))
+    if len({v[0] for bar in bars for v in bar[3]}) != 1:
+        return None
+    made = [_bars_data(converter, bars, size) for size in ((32, 4), (64, 8))]
+    return None if None in made else (GAUGE_KIND, made[0], made[1])
+
+
+def _bars_data(converter, bars, size):
+    """the bars' data with a picture of that size for each, one under the other"""
+    width, height = size
+    built = []
+    for number, (function, slide, image, vertices, triangles, window, first, groups) in enumerate(bars):
+        (u0, u1), (v0, v1) = window
+        # (a column has its share of the window; the rows' middles go from its
+        # top to its bottom, so that the filter takes nothing of the other bar)
+        half = (v1 - v0) / (height - 1) / 2
+        seen = []
+        for step in range(STEPS):
+            du, dv = (s * step / (STEPS - 1) for s in slide)
+            box = [min(max(at, 0.0), 1.0) * n for at, n in
+                   zip((u0 + du, v0 + dv - half, u1 + du, v1 + dv + half), image.size * 2)]
+            seen.append(list(image.resize(size, Image.BOX, box=box).getdata()))
+        texels = [[seen[step][i] for step in range(STEPS)] for i in range(width * height)]
+        # (alike: as bright at every third value)
+        bright = [tuple(round(sum(light) / 255, 2) for light in own[::3]) for own in texels]
+        of = means(bright, (1,) * len(bright[0]), groups)
+        members = [[own for own, g in zip(texels, of) if g == group] for group in range(max(of) + 1)]
+        colours = [[tuple(sum(own[step][k] for own in group) / len(group) / 255 for k in range(3)) if group else (0.0,) * 3
+                    for step in range(STEPS)] for group in members]
+        on = [(*v[:2], tuple((n + (v[2][k] - f - low) / (high - low) * m) / whole for k, f, (low, high), n, m, whole in
+                             ((0, first[0], window[0], 0, width, width),
+                              (1, first[1], window[1], number * height + 0.5, height - 1, len(bars) * height))), *v[3:])
+              for v in vertices]
+        # (as finely for the small picture: its mesh is as large on the weapon)
+        lit = [((x + 0.5) / 64, (number * height + 0.5 + y / 7 * (height - 1)) / (len(bars) * height)) for y in range(8) for x in range(64)]
+        for k in range(0, groups, 15):
+            built.append((function, on, [] if k else fewer(on, triangles, lit),
+                          {number * width * height + i: g - k + 1 for i, g in enumerate(of) if k <= g < k + 15},
+                          b"".join(_packed([(0.0, 0.0, 0.0, 0)] + [(*c[step], max(c[step]) > LEAST_LIGHT) for c in colours[k:k + 15]], 16)
+                                   for step in range(STEPS))))
+    return _gauge_data(converter, bars[0][3][0][0], built, (width, len(bars) * height), NEARER_BARS)
+
+
 def fewer(vertices, triangles, lit):
     """a mesh's triangles that show a lit place of its picture ((u, v)), and of
     those fewer, a point drawn into another as long as each such place stays
@@ -827,7 +927,7 @@ def _maker(tag):
     """what makes the display of a model, by its name: a rifle's function, or a
     row of GAUGES; None: it has none"""
     name = tag.name.lower()
-    return _rifle if "assault rifle" in name else _sniper if "sniper rifle" in name else \
+    return _rifle if "assault rifle" in name else _sniper if "sniper rifle" in name else _bars if "plasma_cannon" in name else \
         next((gauge for part, gauge in GAUGES.items() if part in name), None)
 
 
@@ -866,7 +966,8 @@ def left_out(converter, tag):
     if made is None or all(tag.index != other.index for other, _ in written(converter)):
         return frozenset()
     # (the meters' parts are in no model: models.py shader_texture)
-    names = {RIFLE_KIND: RIFLE_PARTS, SNIPER_KIND: SNIPER_PARTS, GAUGE_KIND: (PANEL_DIGITS, PANEL_HEAT)}[made[0]]
+    names = CANNON if _maker(tag) is _bars else \
+        {RIFLE_KIND: RIFLE_PARTS, SNIPER_KIND: SNIPER_PARTS, GAUGE_KIND: (PANEL_DIGITS, PANEL_HEAT)}[made[0]]
     count, pointer = converter.block(tag.address + converter.f("Model")["shaders"])
     shaders = [converter.map.tag(struct.unpack("<I", converter.map.read(pointer + i * 32 + 12, 4))[0])
                for i in range(count)]
@@ -887,7 +988,7 @@ def write(converter, path):
     table = b"".join(DISPLAY.pack(tag.index, kind, *(share(path.parent, d) for d in data), *map(len, data))
                      for tag, (kind, *data) in made)
     path.write_bytes((MAGIC + struct.pack(">HH", VERSION, len(made)) + b"\0" * 8 + table).ljust(FILE_BYTES, b"\0"))
-    return {"displays": len(made), "bytes": FILE_BYTES,
+    return {"displays": len(made), "bytes": path.stat().st_size,
             "data bytes": sum({d: len(d) for _, (_, *data) in made for d in data}.values())}
 
 
@@ -913,5 +1014,5 @@ def shared(table):
     """the names (without .bin) of the data files that a map's file asks for"""
     if len(table) < FILE_BYTES or struct.unpack_from(">4sH", table) != (MAGIC, VERSION):
         return set()
-    return {f"dsp-{crc:08x}" for i in range(min(struct.unpack_from(">H", table, 6)[0], DISPLAYS))
+    return {f"dsp-{crc:08x}" for i in range(min(struct.unpack_from(">H", table, 6)[0], (len(table) - 16) // DISPLAY.size))
             for crc in DISPLAY.unpack_from(table, 16 + i * DISPLAY.size)[2:4]}
