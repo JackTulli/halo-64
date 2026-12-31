@@ -404,8 +404,6 @@ static struct
 	/* SHIELD FLARE: 0 off, 1 simple, 2 standard
 	(n64_render_set_shield_flare) */
 	int shield_flare;
-	/* HUD STYLE 64: the HUD redrawn for the N64 (n64_hud_set_style) */
-	int hud_style;
 	/* ZOOM SHADE (the HUD's zoomed views): N64_ZOOM_SHADE_*, one of
 	zoom_shades (n64_hud_set_zoom_shade) */
 	int zoom_shade;
@@ -1324,7 +1322,7 @@ static const char *const difficulties[4] = {"EASY", "NORMAL", "HEROIC", "LEGENDA
 each from its first row. TEAMMATE MARKERS is on the online cartridge's
 alone: the other cartridges have it in CONTENT OPTIONS (its UI group) */
 enum { SETTING_CHUNKY, SETTING_HUD, SETTING_VIDEO, SETTING_WIDESCREEN, SETTING_HUD_INSET, SETTING_ANTIALIAS,
-	SETTING_DEDITHER, SETTING_FIELD_OF_VIEW, SETTING_HUD_STYLE, SETTING_ZOOM_SHADE, SETTING_MARKERS, SETTING_ANIMATIONS,
+	SETTING_DEDITHER, SETTING_FIELD_OF_VIEW, SETTING_ZOOM_SHADE, SETTING_MARKERS, SETTING_ANIMATIONS,
 	SETTING_PARTICLES, SETTING_PROJECTILES, SETTING_SHIELD_FLARE, SETTING_DECALS, SETTING_VIEW_MODEL, SETTING_ARMS,
 	SETTING_TERRAIN, SETTING_STANDINS, SETTING_SOUND_QUALITY, SETTING_COUNTER, SETTING_BACK, SETTING_COUNT };
 /* (the speed measure's answer kept in the record: none yet, fast, slow) */
@@ -1469,12 +1467,13 @@ static __attribute__((cold)) void settings_pack(unsigned char *bytes)
 	of range: its default) */
 	bytes[14] = (unsigned char)(menu.terrain_detail | (menu.standard_video != 0) << 6 | (menu.no_markers != 0) << 7);
 	/* (byte 15, a bit each, 0 in the records kept before them: DECALS off,
-	ANTI-ALIASING on, DEDITHER on, HUD RESOLUTION STANDARD, HUD STYLE 64,
-	bit 4; OBSTACLE STAND-INS off, bit 5, so that a record from before the
-	row reads on; ZOOM SHADE in bits 6 and 7, N64_ZOOM_SHADE_*: 0, AUTO, in
-	the records kept before it) */
+	ANTI-ALIASING on, DEDITHER on, HUD RESOLUTION STANDARD; bit 4 not used:
+	a setting that is gone, HUD STYLE, 1 in some records; OBSTACLE STAND-INS
+	off, bit 5, so that a record from before the row reads on; ZOOM SHADE in
+	bits 6 and 7, N64_ZOOM_SHADE_*: 0, AUTO, in the records kept before
+	it) */
 	bytes[15] = (unsigned char)((menu.no_decals != 0) | (menu.antialias != 0) << 1 | (menu.dedither != 0) << 2 |
-		(menu.hud_standard != 0) << 3 | (menu.hud_style != 0) << 4 | (menu.no_standins != 0) << 5 |
+		(menu.hud_standard != 0) << 3 | (menu.no_standins != 0) << 5 |
 		(menu.zoom_shade & 3) << 6);
 	/* (FIELD OF VIEW in degrees after the controllers', 0 in the records
 	kept before it: the default) */
@@ -1594,7 +1593,6 @@ static __attribute__((cold)) int settings_unpack(const unsigned char *bytes)
 	menu.dedither = (bytes[15] >> 2) & 1;
 	menu.hud_standard = (bytes[15] >> 3) & 1;
 	menu.no_standins = (bytes[15] >> 5) & 1;
-	menu.hud_style = (bytes[15] >> 4) & 1;
 	/* (a value the row does not offer: AUTO) */
 	menu.zoom_shade = zoom_shade_step((bytes[15] >> 6) & 3, 0);
 	menu.field_of_view = bytes[40] >= FOV_MINIMUM && bytes[40] <= FOV_MAXIMUM && !(bytes[40] % FOV_STEP) ?
@@ -2266,10 +2264,6 @@ static __attribute__((cold, noinline)) int setting_text(const void *context, int
 		label = "HIGH DETAIL VIDEO";
 		snprintf(value, size, "%s", menu.standard_video ? "STANDARD" : "SAFE");
 		break;
-	case SETTING_HUD_STYLE:
-		label = "HUD STYLE";
-		snprintf(value, size, "%s", menu.hud_style ? "64" : "ORIGINAL");
-		break;
 	case SETTING_ZOOM_SHADE:
 		label = "ZOOM SHADE";
 		/* (AUTO with the look it chose; AUTO alone until the first
@@ -2381,7 +2375,6 @@ static void draw_settings(int item)
 	static const char *const help[SETTING_COUNT][2] = {
 		[SETTING_CHUNKY] = {"MEDIUM 256 ACROSS, CHUNKY HALF, HIGH 640X240,", "ULTRA 480I (LESS WHERE THE MAP LEAVES NO ROOM)"},
 		[SETTING_VIDEO] = {"SAFE AVOIDS A FREEZE SOME FAST SYSTEMS SHOW AT", "HIGH DETAIL 3D OR HUD (LESS SMOOTHING, NO DEDITHER)"},
-		[SETTING_HUD_STYLE] = {"ORIGINAL: HALO'S OWN HUD; 64: HALO'S HUD REDRAWN", "FOR THE N64'S SCREEN (LARGER TEXT AND NUMBERS)"},
 		[SETTING_ZOOM_SHADE] = {"OUTSIDE A ZOOMED SCOPE: BLEND SHADES (SLOWER),", "DITHER STIPPLES; AUTO MEASURES THE DRAWING SPEED"},
 		[SETTING_FIELD_OF_VIEW] = {"HOW WIDE YOU SEE IN FIRST PERSON, IN DEGREES", "ACROSS (70 AS IN HALO; WIDER DRAWS MORE: SLOWER)"},
 		[SETTING_ANIMATIONS] = {"HALF: POSES, YOUR GUN'S TOO, AT HALF THE RATE", "(HALVED AGAIN WITH 3 OR 4 PLAYERS)"},
@@ -3594,8 +3587,6 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 					menu.hud_standard = !menu.hud_standard;
 				if (setting == SETTING_VIDEO && (pad->left || pad->right || pad->pressed.a))
 					menu.standard_video = !menu.standard_video;
-				if (setting == SETTING_HUD_STYLE && (pad->left || pad->right || pad->pressed.a))
-					menu.hud_style = !menu.hud_style;
 				if (setting == SETTING_ZOOM_SHADE && pad->left)
 					menu.zoom_shade = zoom_shade_step(menu.zoom_shade, -1);
 				else if (setting == SETTING_ZOOM_SHADE && (pad->right || pad->pressed.a))
@@ -3919,9 +3910,9 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			TEAMMATE MARKERS on, as they keep their shields) */
 			n64_render_set_markers(c->firefight || !menu.no_markers);
 			c->no_tracker = TRACKER_ROW && menu.no_tracker;
-			/* (no such row on the online cartridge: HUD STYLE 64's readout is
-			there as it was) */
-			n64_live_score_on = ONLINE_CARTRIDGE || !menu.no_live_score;
+			/* (none on the online cartridge, which has no such row: an online
+			game's scores are the Link's, on START's page) */
+			n64_live_score_on = !ONLINE_CARTRIDGE && !menu.no_live_score;
 			n64_projectiles_set_mode(menu.projectiles);
 			n64_render_set_shield_flare(menu.shield_flare);
 			n64_paint_set_decals(!menu.no_decals);
@@ -3930,7 +3921,6 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			n64_render_set_high_detail(menu.chunky == RESOLUTION_ULTRA ? N64_DETAIL_ULTRA :
 				menu.chunky == RESOLUTION_HIGH ? N64_DETAIL_HIGH : 0);
 			n64_render_set_hud_detail(!CAMPAIGN_CARTRIDGE && !menu.hud_standard);
-			n64_hud_set_style(menu.hud_style);
 			n64_hud_set_zoom_shade(menu.zoom_shade);
 			/* (the system's speed, which the AUTO rows follow, measured as
 			the first game starts, from the latest second of frames; kept from

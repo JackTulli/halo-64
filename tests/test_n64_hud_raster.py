@@ -451,7 +451,7 @@ class SetTest(unittest.TestCase):
             self.assertEqual(len(list(Path(folder, "kept").iterdir())), 1)
 
     def test_sets(self):
-        self.assertEqual([name for name, *_ in hud.SETS], ["", "-wide", "-ws", "-ws-wide", "-64", "-64-wide"])
+        self.assertEqual([name for name, *_ in hud.SETS], ["", "-wide", "-ws", "-ws-wide"])
 
     def test_prune_keeps_every_set(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -462,10 +462,10 @@ class SetTest(unittest.TestCase):
                 (sprites / f"{name}.sprite").write_bytes(b"x")
             for (kind, *_), name in zip(hud.SETS, names):
                 (sprites / f"a{kind}.list").write_text(f"#12\n{name}*\n")
-            (sprites / "a.list").write_text(f"#10\n{names[0]}\n{names[6]}*\n{names[7]}+\n{names[8]}/0\n")
+            (sprites / "a.list").write_text(f"#10\n{names[0]}\n{names[4]}*\n{names[5]}+\n{names[6]}/0\n")
             subprocess.run([sys.executable, "-m", "tools.n64.prune", folder, "a"], check=True, capture_output=True,
                            cwd=Path(__file__).resolve().parents[1])
-            self.assertEqual(sorted(p.stem for p in sprites.glob("*.sprite")), names[:9])
+            self.assertEqual(sorted(p.stem for p in sprites.glob("*.sprite")), names[:7])
 
 
 if __name__ == "__main__":

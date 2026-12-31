@@ -1,5 +1,5 @@
 """The reticles for the HUD's own sheets (hud_reticles.py), written by
-tools/n64/hud64/hud64_gen.py --sheet from the drawings of hud64_reticles.py
+tools/n64/hudzoom/hud_zoom_gen.py --sheet from the drawings of hud_zoom_art.py
 beside it: do not edit. ART[name][pixels a native texel, across]: (the aim
 pixel's column, its row, ((alpha of 255, the rows, each pixel's column its
 bit, in hex), ...)), the faint parts first."""

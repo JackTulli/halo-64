@@ -2195,7 +2195,7 @@ void n64_render_hud_rect(int *x0, int *y0, int *x1, int *y1)
 }
 
 /* the size of the display the HUD is drawn in, in or before the HUD's
-phase (HUD STYLE 64 picks its set by it) */
+phase (the HUD's modules pick their files by it) */
 void n64_render_hud_size(int *width, int *height)
 {
 	if (hud3d.buffer)
@@ -3304,7 +3304,7 @@ static __attribute__((cold, noinline)) void try_high_detail(void)
 	heap_stats_t heap;
 
 	tried_high_detail = 1;
-	/* (HUD STYLE ORIGINAL's text face and scope out of the count) */
+	/* (the HUD's text face and scope out of the count) */
 	n64_hud_release_spare();
 	display_hills = level.horizon != NULL;
 	if (want_hud_detail && !want_high_detail && !hud_detail_may_fit())
@@ -4394,7 +4394,7 @@ static void view_models_give_way(void)
 	unsigned long free, back;
 	int chosen = -1;
 
-	/* (HUD STYLE ORIGINAL's text face and scope before a view model) */
+	/* (the HUD's text face and scope before a view model) */
 	if (renderer.frame_index < models.give_way_held || !n64_hud_view_model_room(~0UL) || n64_hud_give_back_spare())
 		return;
 	for (int i = 0; i < models.header->model_count; i++)
@@ -4884,9 +4884,9 @@ static void model_boxes(int index)
 
 /* room for a model's texture that found no piece: the projectiles' module
 given back first, n64_particles.c (for an object past the game's range only
-HUD STYLE ORIGINAL's text face and scope), then the teammates' markers'
-sprite, n64_hud.c. Not that for a projectile's model's texture: such a model
-takes spare room only; nor for a texture never loaded, whose bytes are not
+the HUD's text face and scope), then the teammates' markers' sprite,
+n64_hud.c. Not that for a projectile's model's texture: such a model takes
+spare room only; nor for a texture never loaded, whose bytes are not
 known, nor one larger than the sprite: a texture loaded before, its bytes
 kept, that the sprite's could hold. 1 if something was given back */
 static __attribute__((cold, noinline)) int texture_give_way(int texture, int tries)
@@ -4899,9 +4899,9 @@ static __attribute__((cold, noinline)) int texture_give_way(int texture, int tri
 
 /* heap for a model of that size: the projectiles' module given back first,
 n64_particles.c, then the teammates' markers' sprite, n64_hud.c. Nothing gives
-way to a projectile's model or to one past the game's range but HUD STYLE
-ORIGINAL's text face and scope, which rank below every model, and the displays
-on the weapons. Those go first and alone (n64_weapon_details_stub.c), the
+way to a projectile's model or to one past the game's range but the HUD's
+text face and scope, which rank below every model, and the displays on the
+weapons. Those go first and alone (n64_weapon_details_stub.c), the
 live score alone before them: the model is tried again before anything else
 goes */
 static __attribute__((cold, noinline)) int model_give_way(unsigned long size)
@@ -5538,7 +5538,7 @@ __attribute__((cold)) void n64_render_many_players(void)
 	if (renderer.matrices_many_asked || renderer.matrix_count || renderer.players < 2)
 		return;
 	renderer.matrices_many_asked = 1;
-	/* (HUD STYLE ORIGINAL's text face and scope are room that is free to them) */
+	/* (the HUD's text face and scope are room that is free to them) */
 	if (n64_heap_free() + n64_hud_spare_bytes() < sizeof(T3DMat4FP) * MATRICES_MANY * FRAMES_IN_FLIGHT + MATRICES_MANY_SPARE)
 		return;
 	for (int i = 0; i < FRAMES_IN_FLIGHT; i++)

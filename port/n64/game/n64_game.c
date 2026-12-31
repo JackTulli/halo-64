@@ -206,7 +206,7 @@ static void n64_game_start(
 		!n64_choice.firefight && n64_choice.no_friendly_fire);
 	/* MOTION TRACKER OFF: Halo's OTHER PLAYERS ON RADAR off (game_engine.c:
 	no player or bot on any tracker; the menu's game types then draw no
-	tracker at all, in either HUD STYLE; the bots sense none, n64_bots.c).
+	tracker at all; the bots sense none, n64_bots.c).
 	Firefight keeps its tracker */
 	if (!n64_choice.firefight && n64_choice.no_tracker)
 		variant.universal_variant.flags &= ~FLAG(_game_variant_draw_object_in_motion_sensor_bit);
@@ -1593,9 +1593,6 @@ static void *n64_map_load(
 
 	if (n64_map.image && !strcmp(n64_map.name, name))
 		return n64_map.image + n64_map.header.tag_header_offset;
-	/* (HUD STYLE 64's module, if still loaded, given back before the map's
-	image: it loads again with the map's first 64 HUD, n64_hud64_prepare) */
-	n64_hud64_module_end();
 	/* (the bots' too: it can lie where this image goes, n64_map_held_bots) */
 	n64_bots_module_end();
 	if (n64_map.image)
@@ -1784,9 +1781,7 @@ void n64_game_free_map(
 	until the next map's is made, above where this one was, and splits the
 	memory the next image wants in one piece) */
 	n64_hud_release();
-	/* (HUD STYLE 64's module with it, when loaded; the bots' too, with
-	their path search's memory) */
-	n64_hud64_module_end();
+	/* (the bots' module with it, and their path search's memory) */
 	n64_bots_module_end();
 	n64_screen_cheat_module_end();
 	n64_particles_release();

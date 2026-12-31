@@ -325,7 +325,7 @@ def font_glyphs(xmap, defs, tag):
 
 
 HUD_FONTS = ("ui\\large_ui", "ui\\small_ui")
-# the HUD's faces of Halo's two HUD fonts (n64_hud.c HUD STYLE ORIGINAL), at
+# the HUD's faces of Halo's two HUD fonts (n64_hud.c n64_hud_set_text_face), at
 # the N64's own pixels: 320 or 640 across at 240 lines, 640 at 480 ("480"),
 # and three quarters of the width in WIDESCREEN ("-ws")
 HUD_FACES = {f"{face}{'-ws' if squeezed else ''}": (across * (0.75 if squeezed else 1.0), lines)

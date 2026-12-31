@@ -9,9 +9,8 @@ the game has to draw in a view, and the module, loaded when a view first shows
 such a weapon in its player's hands, or a glow, only into room the heap has
 besides the model cache's margin. When no view drew a detail for a while, all
 of it is given back; and at once when anything else needs memory (a model that
-finds no room: first of all, n64_render.c model_give_way; the rest: with HUD
-STYLE ORIGINAL's text face, n64_hud_give_back_spare). While it is out nothing
-is drawn but a plasma grenade's dot; the next detail asks for it again, after a
+finds no room: first of all, n64_render.c model_give_way; the rest: with the
+HUD's text face, n64_hud_give_back_spare). While it is out nothing is drawn but a plasma grenade's dot; the next detail asks for it again, after a
 while (DETAILS_AWAY).
 */
 
@@ -135,8 +134,8 @@ SMALL static void score_no_use(void)
 	n64_live_score_return();
 }
 
-/* HUD STYLE ORIGINAL's text face, scope and split screen's reticles are free to
-the module, as to all that is not theirs (n64_hud_spare_bytes): given back
+/* the HUD's text face, scope and split screen's reticles are free to the
+module, as to all that is not theirs (n64_hud_spare_bytes): given back
 where it has its room, in all and at the heap's end, only with them. Whether
 they lie at the end shows once they are gone: if not, not again in this map.
 The live score goes with them: not where it could not come back.

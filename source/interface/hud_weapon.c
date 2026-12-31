@@ -434,29 +434,18 @@ static void render_grenade_hud(
 /* a panel's count, drawn where 320 pixels across have room for it
 (n64_hud_game.c) */
 extern void n64_hud_game_place(point2d const *offset);
-/* HUD STYLE 64 (port/n64/game/n64_hud64_game.c): the view's values handed
-over, the design drawing them */
-extern int n64_hud64_active;
-extern void n64_hud64_game_weapon(long weapon_index, boolean heat_hot);
-extern void n64_hud64_game_grenades(long unit_index, unsigned long fill, unsigned long edge);
-extern int n64_hud64_game_crosshair(long bitmap_tag, short sequence, short frame, point2d const *offset,
-	point2d const *placed, real scale, int red);
-extern int n64_hud64_game_crosshair_taken(long bitmap_tag, short sequence, point2d const *offset);
-/* a zoomed view's scope drawn with HUD STYLE ORIGINAL, its reticle with it
+/* a zoomed view's scope drawn, its reticle with it
 (port/n64/game/n64_hud_zoom_stub.c) */
 extern int n64_hud_zoom_on;
 extern int n64_hud_zoom_crosshair(long bitmap_tag, short sequence, short frame, point2d const *offset,
 	point2d const *placed, real scale, int red);
 
-/* HUD STYLE 64 draws the ammunition itself: of the weapon HUD it keeps
-only the zoom parts -- the elements that follow the zoom level (the
+/* A weapon HUD's zoom parts: the elements that follow the zoom level (the
 sniper's angle ticks) and the numbers shown only when zoomed (its range
-readouts) -- as ORIGINAL draws them. Where the style drew the sniper's
-window, whose side frames stand for the angle ticks, it leaves out the
-stock angle ticks only (n64_hud64_scope_frames, n64_hud64.c
-n64_hud64_scope): a map's own zoom elements keep Halo's drawing */
-static boolean weapon_hud_zoom_parts_only;
-extern int n64_hud64_scope_frames;
+readouts). Where the scope's window is drawn, whose side frames stand for
+the angle ticks (n64_hud_zoom_frames), the stock angle ticks are left out: a
+map's own zoom elements keep Halo's drawing */
+extern int n64_hud_zoom_frames;
 
 enum
 {
@@ -675,24 +664,6 @@ static void render_grenade_hud(
 	{
 		hud_state->last_grenade_flash_time = NONE;
 	}
-
-#ifdef HALO_N64
-	/* (HUD STYLE 64: the counts, where Halo shows its panel, and the
-	panel's colours as Halo's would be -- its background's and its count
-	panel's: the disabled colour with none of the selected type left. Not
-	Halo's flashing from the flash cutoff, the selected type's last grenade:
-	HUD 64 flashes a type's slot on its own events, n64_hud64_game.c) */
-	if (n64_hud64_active)
-	{
-		struct hud_color_definition const *fill = &definition->background.colors;
-		struct hud_color_definition const *edge = &definition->grenade_count_panel.background.colors;
-
-		n64_hud64_game_grenades(unit_index,
-			TEST_FLAG(draw_flags, _hud_draw_disabled_bit) ? fill->disabled_color : fill->color,
-			TEST_FLAG(draw_flags, _hud_draw_disabled_bit) ? edge->disabled_color : edge->color);
-		goto finished;
-	}
-#endif
 
 	if (definition->background.interface_bitmap.index != NONE)
 	{
@@ -1136,16 +1107,11 @@ static void n64_weapon_hud_sprites(
 	{
 		struct weapon_hud_interface_definition *definition = weapon_hud_interface_definition_get(hud_index);
 
-		/* (with HUD STYLE 64 the weapon's meters, count panels and type icons
-		are the style's: of them only the zoom parts, which Halo still draws
-		zoomed -- render_weapon_hud -- and the crosshair) */
 		for (i = 0; !crosshairs_only && i < definition->meters.count; i++)
 		{
 			struct weapon_hud_meter_element *element =
 				TAG_BLOCK_GET_ELEMENT(&definition->meters, i, struct weapon_hud_meter_element);
 
-			if (n64_hud64_active && !hud_multitexture_overlays_follow_zoom(&element->meter_element.multitexture_overlays))
-				continue;
 			if (weapon_hud_element_shown(definition, &element->header, FALSE, map_type_flags))
 				n64_weapon_sequence(element->meter_element.meter_bitmap.index, element->meter_element.sequence_index, mark);
 		}
@@ -1157,15 +1123,14 @@ static void n64_weapon_hud_sprites(
 			char const *name = bitmap_index != NONE ? tag_get_name(bitmap_index) : NULL;
 
 			if (TEST_FLAG(element->header.runtime_flags, _hud_element_runtime_invalid_bit) ||
-				!TEST_FLAG(map_type_flags, element->header.use_on_map_type) ||
-				(n64_hud64_active && !hud_multitexture_overlays_follow_zoom(&element->static_element.multitexture_overlays)))
+				!TEST_FLAG(map_type_flags, element->header.use_on_map_type))
 				continue;
 			if (!mark)
 				n64_load_panel_first(bitmap_index, element->static_element.sequence_index);
 			else if (name && !strstr(name, "outline"))
 				hud_draw_n64_mark_sequence_carried(bitmap_index, element->static_element.sequence_index);
 		}
-		for (i = 0; !crosshairs_only && !n64_hud64_active && i < definition->overlays.count; i++)
+		for (i = 0; !crosshairs_only && i < definition->overlays.count; i++)
 		{
 			struct weapon_hud_overlays_element *element =
 				TAG_BLOCK_GET_ELEMENT(&definition->overlays, i, struct weapon_hud_overlays_element);
@@ -1197,12 +1162,6 @@ static void n64_weapon_hud_sprites(
 					(!mark && TEST_FLAG(item->flags, _hud_crosshair_not_on_default_zoom_bit) && zoom <= 0) ||
 					(!mark && TEST_FLAG(item->flags, _hud_crosshair_only_on_default_zoom_bit) && zoom != 0) ||
 					item->sequence_index < 0)
-					continue;
-				/* (HUD STYLE 64: an item the style draws from its own art
-				needs no sprite of Halo's -- n64_hud64_game.c) */
-				if (n64_hud64_active &&
-					n64_hud64_game_crosshair_taken(element->crosshairs.bitmap.index, item->sequence_index,
-						&item->placement.offset))
 					continue;
 				if (!TEST_FLAG(item->flags, _hud_crosshair_not_a_sprite_bit))
 				{
@@ -1286,9 +1245,7 @@ void hud_weapon_n64_load_critical_first(
 	if (weapon_index != NONE && weapon_index != own_weapon_index)
 		n64_weapon_hud_sprites(hud_index, map_type_flags, FALSE, crosshair, 0, TRUE);
 	/* (the grenades, as render_grenade_hud draws them: not for a vehicle's
-	driver or gunner, nor with a weapon of the unit's own that throws none;
-	with HUD STYLE 64 the panel is the style's) */
-	if (!n64_hud64_active)
+	driver or gunner, nor with a weapon of the unit's own that throws none) */
 	{
 		short grenade_type = unit_get_current_grenade_type(player->unit_index);
 		long grenade_hud = grenade_type == NONE ? NONE : TAG_BLOCK_GET_ELEMENT(
@@ -1574,16 +1531,14 @@ static void crosshairs_draw(
 #endif
 #ifdef HALO_N64
                                     if (sequence && (frame_index < 0 || frame_index >= sequence->sprites.count)) continue;
-									/* (HUD STYLE 64: the style's own art for Halo's
+									/* (a zoomed view: the scopes' own art for Halo's
 									reticles, their zoom labels and the overheat dots,
-									where it has one -- n64_hud64_game.c; anything else,
-									a Custom Edition map's own reticles among them, is
-									Halo's quad below. Red: the aim state's flash, over
-									an enemy. A zoomed view with HUD STYLE ORIGINAL:
-									that art too, n64_hud_zoom_stub.c) */
-									if ((n64_hud64_active || n64_hud_zoom_on) &&
-										(n64_hud64_active ? n64_hud64_game_crosshair : n64_hud_zoom_crosshair)(
-											element->crosshairs.bitmap.index, item->sequence_index,
+									where there is one -- n64_hud_zoom_stub.c; anything
+									else, a Custom Edition map's own reticles among them,
+									is Halo's quad below. Red: the aim state's flash,
+									over an enemy) */
+									if (n64_hud_zoom_on &&
+										n64_hud_zoom_crosshair(element->crosshairs.bitmap.index, item->sequence_index,
 											frame_index, &item->placement.offset, &golden_placement.offset, scale,
 											state_index == _crosshair_state_aim &&
 												TEST_FLAG(item->flags, _hud_crosshair_flashes_bit) &&
@@ -2048,8 +2003,7 @@ static void render_weapon_hud(
 		{
 #ifdef HALO_N64
 			zoom_part = hud_multitexture_overlays_follow_zoom(&element->static_element.multitexture_overlays);
-			if ((weapon_hud_zoom_parts_only && !zoom_part) ||
-				(zoom_part && n64_hud64_scope_frames && weapon_hud_angle_ticks(&element->static_element)))
+			if (zoom_part && n64_hud_zoom_frames && weapon_hud_angle_ticks(&element->static_element))
 				continue;
 			if (zoom_part)
 				zoom_parts_window(&render.camera.window_bounds);
@@ -2082,8 +2036,6 @@ static void render_weapon_hud(
 
 #ifdef HALO_N64
 			zoom_part = hud_multitexture_overlays_follow_zoom(&element->meter_element.multitexture_overlays);
-			if (weapon_hud_zoom_parts_only && !zoom_part)
-				continue;
 			if (zoom_part)
 				zoom_parts_window(&render.camera.window_bounds);
 #endif
@@ -2121,8 +2073,6 @@ static void render_weapon_hud(
 
 #ifdef HALO_N64
 			zoom_part = TEST_FLAG(element->number_element.number_flags, _weapon_hud_number_show_only_when_zoomed_bit);
-			if (weapon_hud_zoom_parts_only && !zoom_part)
-				continue;
 #endif
 			if (TEST_FLAG(
 				element->weapon_flags,
@@ -2196,10 +2146,6 @@ static void render_weapon_hud(
 		if (!TEST_FLAG(element->runtime_flags, _hud_element_runtime_invalid_bit) &&
 			TEST_FLAG(map_type_flags, element->use_on_map_type))
 		{
-#ifdef HALO_N64
-			if (weapon_hud_zoom_parts_only)
-				continue;
-#endif
 			state_index = element->state_type;
 			hud_draw_weapon_overlays(
 				local_player_index,
@@ -2389,12 +2335,6 @@ void hud_render_weapon_interface(
 			weapon_index,
 			&weapon_state);
 		hud_index = definition->weapon.interface_definition.hud_interface.index;
-#ifdef HALO_N64
-		/* (HUD STYLE 64: the ammunition handed over, not drawn) */
-		/* (the heat red from the weapon HUD's flash cutoff, or overheated) */
-		n64_hud64_game_weapon(weapon_index, weapon_state.overheated || (hud_index != NONE &&
-			weapon_state.heat * 100.0f >= (real)weapon_hud_interface_definition_get(hud_index)->flash_cutoffs.heat));
-#endif
 		if (hud_index != NONE)
 		{
 			crosshairs_draw(
@@ -2402,12 +2342,6 @@ void hud_render_weapon_interface(
 				weapon_index,
 				hud_index,
 				&weapon_state);
-#ifdef HALO_N64
-			/* (HUD STYLE 64: only the zoom parts, and only zoomed -- unzoomed
-			ORIGINAL draws them faded out) */
-			weapon_hud_zoom_parts_only = n64_hud64_active;
-			if (!n64_hud64_active || player_control_get_zoom_level(player->local_player_index) != NONE)
-#endif
 			render_weapon_hud(
 				hud_index,
 				player->local_player_index,
@@ -2416,9 +2350,6 @@ void hud_render_weapon_interface(
 				NULL,
 				NULL,
 				NULL);
-#ifdef HALO_N64
-			weapon_hud_zoom_parts_only = FALSE;
-#endif
 			play_weapon_hud_sounds(
 				player->local_player_index,
 				hud_index,
@@ -2450,9 +2381,9 @@ void hud_render_weapon_interface(
 /* ---------- private code */
 
 #ifdef HALO_N64
-/* (HUD STYLE 64) a static element on the stock sniper rifle's angle
-ticks' bitmap: where the style drew the sniper's window, its side frames
-stand for it. A map's own zoom elements use other bitmaps */
+/* a static element on the stock sniper rifle's angle ticks' bitmap: where
+the scope's window is drawn (n64_hud_zoom_stub.c), its side frames stand for
+it. A map's own zoom elements use other bitmaps */
 static boolean weapon_hud_angle_ticks(
 	struct static_hud_element_definition const *element)
 {
@@ -2462,9 +2393,9 @@ static boolean weapon_hud_angle_ticks(
 		!strcmp(tag_get_name(bitmap_index), "weapons\\sniper rifle\\bitmaps\\angle_ticks_black");
 }
 
-/* The weapon HUD's zoom parts -- the sniper rifle's angle ticks (in HUD
-STYLE 64 only where the style draws no window of its own), its range
-readouts and a map's own zoom elements -- hang from a corner of the
+/* The weapon HUD's zoom parts -- the sniper rifle's angle ticks (only where
+no scope's window is drawn), its range readouts and a map's own zoom
+elements -- hang from a corner of the
 view's window, Halo's title-safe part, at the distances that line them
 up with the scope on the Xbox, whose frame is 48,36,592,444
 (rasterizer_xbox.c). The N64's frame is wider, 16,12,624,468
@@ -2476,8 +2407,8 @@ its frame: the views' outer edges on the frame, those between views 4
 units in, and the right edge 4 units in for a view in the left column),
 about the aim point, as hud_calculate_point centres the crosshairs: they
 keep the Xbox's distances from it. The HUD's inset does not move them.
-render_weapon_hud puts it in place for each zoom part, in both styles; the
-rest of the weapon HUD keeps the view's window */
+render_weapon_hud puts it in place for each zoom part; the rest of the
+weapon HUD keeps the view's window */
 static void zoom_parts_window(
 	rectangle2d *window)
 {

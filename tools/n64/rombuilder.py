@@ -233,21 +233,19 @@ def elf_files(cartridge):
 
 
 # the modules a program may have beside it, each in the ROM's files as it is:
-# HUD STYLE 64's (rom:/hud64.dso), the projectiles' tracers, trails and
-# glows (rom:/projectiles.dso), PROJECTILES FULL's long contrails
-# (rom:/projectiles_full.dso), the bots' (rom:/bots.dso; for games with
-# objectives rom:/bots_objectives.dso), SCREEN CHEAT's
-# (rom:/screencheat.dso), the main menu's CONTROLS and CONTROL STYLE pages'
-# (rom:/menupages.dso), the title's stars' (rom:/titlestars.dso) and the
-# loading screen's (rom:/loading.dso)
-MODULES = ("hud64.dso", "projectiles.dso", "projectiles_full.dso", "bots.dso", "bots_objectives.dso", "screencheat.dso",
+# the projectiles' tracers, trails and glows (rom:/projectiles.dso),
+# PROJECTILES FULL's long contrails (rom:/projectiles_full.dso), the bots'
+# (rom:/bots.dso; for games with objectives rom:/bots_objectives.dso),
+# SCREEN CHEAT's (rom:/screencheat.dso), the main menu's CONTROLS and CONTROL
+# STYLE pages' (rom:/menupages.dso), the title's stars' (rom:/titlestars.dso)
+# and the loading screen's (rom:/loading.dso)
+MODULES = ("projectiles.dso", "projectiles_full.dso", "bots.dso", "bots_objectives.dso", "screencheat.dso",
            "menupages.dso", "titlestars.dso", "loading.dso")
 
 # (and the displays' on the player's own weapons)
 MODULES += ("weapons.dso",)
 
-# (and HUD STYLE ORIGINAL's zoomed views', and the map packs' reader of the SD
-# card)
+# (and the zoomed views', and the map packs' reader of the SD card)
 MODULES += ("hudzoom.dso", "pack.dso")
 
 # (and the postgame carnage report's)
@@ -264,8 +262,7 @@ def module_files(cartridge):
     """the modules built with the cartridge's own program (MODULES), and that
     program's symbols, which a module is linked against when it loads (the
     ROM's .msym, port/n64/src/n64_module.c): (modules, symbols), or None for
-    a program built without them (it then draws HUD STYLE ORIGINAL and no
-    tracers)"""
+    a program built without them (it then draws no tracers)"""
     elf, _ = elf_files(cartridge)
     return check_module_files(elf.parent)
 
@@ -351,11 +348,12 @@ def screen_cheat_emblem():
     return root / "art" / "gametype" / "screen-cheat.png" if root else REPO / "assets" / "gametype" / "screen-cheat.png"
 
 
-def hud64_textures():
-    """HUD STYLE 64's textures (rom:/hud64/c*.bin): assets/hud64, written by
-    tools/n64/hud64/hud64_gen.py; project-original art, no Halo data"""
+def hud_zoom_textures():
+    """the zoomed views' scopes and reticles (rom:/hudzoom/*.bin):
+    assets/hudzoom, written by tools/n64/hudzoom/hud_zoom_gen.py;
+    project-original art, no Halo data"""
     root = payload_root()
-    return root / "art" / "hud64" if root else REPO / "assets" / "hud64"
+    return root / "art" / "hudzoom" if root else REPO / "assets" / "hudzoom"
 
 
 def worker_environment(font=None):
@@ -997,7 +995,7 @@ class RomBuilder:
 
     def add_modules(self, folder, cartridge):
         """the modules' files in a cartridge's tree, before it is packed: the
-        modules of the cartridge's program (MODULES) and HUD STYLE 64's
+        modules of the cartridge's program (MODULES) and the zoomed views'
         textures. True if the tree's modules changed"""
         files = module_files(cartridge)
         modules = files[0] if files else []
@@ -1015,10 +1013,10 @@ class RomBuilder:
                 continue
             changed |= not target.is_file() or target.read_bytes() != module.read_bytes()
             shutil.copy2(module, target)
-            if name == "hud64.dso":
-                (folder / "hud64").mkdir(exist_ok=True)
-                for texture in sorted(hud64_textures().glob("c*.bin")):
-                    shutil.copy2(texture, folder / "hud64" / texture.name)
+            if name == "hudzoom.dso":
+                (folder / "hudzoom").mkdir(exist_ok=True)
+                for texture in sorted(hud_zoom_textures().glob("*.bin")):
+                    shutil.copy2(texture, folder / "hudzoom" / texture.name)
         return changed
 
     def write_online_kit(self, maps):
@@ -1161,8 +1159,8 @@ class RomBuilder:
             packed_fs = sd / "fs"
             self.step(WEIGHTS["pack"], f"The maps' files made ({label})")
         # The pooled tree is already final; do not prune or modify it here
-        # (only the modules' files are added: the program's modules and HUD
-        # STYLE 64's textures, which no effect record names).
+        # (only the modules' files are added: the program's modules and the
+        # zoomed views' textures, which no effect record names).
         self.add_modules(packed_fs, rom_cartridge or cartridge)
         dfs = variant / "halo.dfs"
         self.pack_files(f"Packing the files ({label})", dfs, packed_fs)
@@ -1237,8 +1235,8 @@ class RomBuilder:
                           "build again.")
 
     def make_rom(self, cartridge, dfs, label, publish=os.replace):
-        """the ROM: the cartridge's program, its symbols, (HUD STYLE 64) the
-        program's symbols for the module, the files; publish(its finished
+        """the ROM: the cartridge's program, its symbols, the program's symbols
+        for its modules, the files; publish(its finished
         file, its name) puts it in its place"""
         config = self.config.get("map_packs" if cartridge == "sd_maps" else cartridge, self.config)
         elf, symbols = elf_files(cartridge)

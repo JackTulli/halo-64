@@ -89,19 +89,6 @@ symbols in this file:
 #include "units/unit_definitions.h"
 #include "units/units.h"
 
-#ifdef HALO_N64
-#include "../../port/n64/src/n64.h"
-
-/* HUD STYLE 64 (port/n64/game/n64_hud64_game.c): the view's values handed
-over, the design drawing them */
-extern int n64_hud64_active;
-extern void n64_hud64_game_unit(long unit_index, struct unit_hud_interface_definition const *definition,
-	long player_index, long script_flags, struct n64_hud64_unit_state *state);
-extern int n64_hud64_game_crosshair(long bitmap_tag, short sequence, short frame, point2d const *offset,
-	point2d const *placed, real scale, int red);
-
-#endif
-
 /* ---------- constants */
 
 enum
@@ -177,14 +164,6 @@ typedef char unit_hud_globals_size_assert[
 	sizeof(struct unit_hud_globals) == 0x164 ? 1 : -1];
 typedef char hud_scripted_globals_size_assert[
 	sizeof(struct hud_scripted_globals) == 0x4 ? 1 : -1];
-#ifdef HALO_N64
-/* (HUD STYLE 64's module reads and sets the state's start as its own
-struct n64_hud64_unit_state, port/n64/src/n64.h) */
-typedef char n64_hud64_unit_state_assert[
-	offsetof(struct unit_hud_state, last_health_flash_time) ==
-		offsetof(struct n64_hud64_unit_state, last_health_flash_time) &&
-	offsetof(struct unit_hud_state, fade_time) == offsetof(struct n64_hud64_unit_state, fade_time) ? 1 : -1];
-#endif
 typedef char hud_messaging_parameters_definition_size_assert[
 	sizeof(struct hud_messaging_parameters_definition) == 0x120 ? 1 : -1];
 typedef char hud_waypoint_definition_size_assert[
@@ -812,8 +791,7 @@ void hud_unit_n64_load_meters_first(
 		return;
 	definition = unit_hud_interface_definition_get(hud_index);
 	player_index = local_player_get_player_index(player->local_player_index);
-	/* (each where hud_render_unit_interface draws it; with HUD STYLE 64 the
-	shield and health are the style's, n64_hud64_active) */
+	/* (each where hud_render_unit_interface draws it) */
 	/* (the HUD's frame and the meters' panels: decoration, given back first
 	for a critical sprite) */
 	hud_draw_n64_mark_sequence_decoration(definition->background.interface_bitmap.index,
@@ -822,10 +800,10 @@ void hud_unit_n64_load_meters_first(
 		definition->shield_meter.background.sequence_index);
 	hud_draw_n64_mark_sequence_decoration(definition->health_meter.background.interface_bitmap.index,
 		definition->health_meter.background.sequence_index);
-	if (!n64_hud64_active && game_engine_has_shield(player_index) &&
+	if (game_engine_has_shield(player_index) &&
 		!TEST_FLAG(unit_hud_globals->script_flags, _hud_panel_shield_dont_show_bit))
 		n64_load_first(definition->shield_meter.meter.meter_bitmap.index, definition->shield_meter.meter.sequence_index);
-	if (!n64_hud64_active && !TEST_FLAG(unit_hud_globals->script_flags, _hud_panel_health_dont_show_bit))
+	if (!TEST_FLAG(unit_hud_globals->script_flags, _hud_panel_health_dont_show_bit))
 		n64_load_first(definition->health_meter.meter.meter_bitmap.index, definition->health_meter.meter.sequence_index);
 	if (!TEST_FLAG(unit_hud_globals->script_flags, _hud_panel_motion_sensor_dont_show_bit) &&
 		game_engine_hud_draw_motion_sensor(player_index))
@@ -956,20 +934,6 @@ void hud_render_unit_interface(
 			{
 				struct unit_hud_interface_definition *hud_definition =
 					unit_hud_interface_definition_get(unit_hud_indices[unit_count]);
-#ifdef HALO_N64
-				/* (HUD STYLE 64: the player's own shield and health handed
-				over -- the style's module works out what Halo's drawing below
-				shows of them, their colours and flashes, n64_hud64_game.c; the
-				motion sensor drawn as ORIGINAL draws it, its art, its place and
-				its blips, as the player knows it. A vehicle's panel stays
-				Halo's) */
-				if (unit_count == 0 && n64_hud64_active)
-				{
-					n64_hud64_game_unit(unit_indices[0], hud_definition, player_index, unit_hud_globals->script_flags,
-						(struct n64_hud64_unit_state *)hud_state);
-					goto motion_sensor;
-				}
-#endif
 
 				if (hud_definition->background.interface_bitmap.index != NONE)
 				{
@@ -983,16 +947,6 @@ void hud_render_unit_interface(
 						draw_flags,
 						_hud_draw_in_multiplayer_bit,
 						local_player_count() > 1);
-#ifdef HALO_N64
-					/* (HUD STYLE 64: a seat's mark -- the Warthog driver's,
-					anchored at the view's centre -- from the style's own art,
-					n64_hud64_game.c) */
-					if (!n64_hud64_active || TEST_FLAG(draw_flags, _hud_draw_disabled_bit) ||
-						hud_definition->absolute_placement.corner != _hud_anchor_center ||
-						!n64_hud64_game_crosshair(hud_definition->background.interface_bitmap.index,
-							hud_definition->background.sequence_index, 0, &hud_definition->background.placement.offset,
-							&hud_definition->background.placement.offset, 1.0f, FALSE))
-#endif
 					hud_draw_static_element(
 						local_player_index,
 						&hud_definition->absolute_placement,
@@ -1212,9 +1166,6 @@ void hud_render_unit_interface(
 					hud_state->last_body_vitality = hud_unit->object.body_vitality;
 				}
 
-#ifdef HALO_N64
-			motion_sensor:
-#endif
 				if (unit_count == 0 &&
 					!TEST_FLAG(
 						unit_hud_globals->script_flags,
@@ -1224,20 +1175,6 @@ void hud_render_unit_interface(
 					struct hud_absolute_placement_definition absolute_placement;
 					short draw_flags = 0;
 					point2d corner;
-#ifdef HALO_N64
-					/* (HUD STYLE 64: the tracker at the style's place, its every
-					draw moved by whole pixels -- n64_hud64.c tracker_box) */
-					extern void n64_hud64_game_tracker_shift(int *dx, int *dy);
-					extern void n64_hud_game_shift(int dx, int dy);
-
-					if (n64_hud64_active)
-					{
-						int dx, dy;
-
-						n64_hud64_game_tracker_shift(&dx, &dy);
-						n64_hud_game_shift(dx, dy);
-					}
-#endif
 
 					absolute_placement.corner = _hud_anchor_bottom_left;
 					SET_FLAG(
@@ -1280,40 +1217,18 @@ void hud_render_unit_interface(
 						&corner);
 					if (hud_definition->motion_sensor.foreground.interface_bitmap.index != NONE)
 					{
-#ifdef HALO_N64
-						/* (HUD STYLE 64: without Halo's small range label, which
-						it draws itself off the tracker -- n64_hud64_game.c; not
-						in a frame that shows Halo's own label) */
-						extern void n64_hud64_game_tracker_clip(point2d const *center);
-
-						if (n64_hud64_active)
-							n64_hud64_game_tracker_clip(&corner);
-#endif
 						hud_draw_static_element(
 							local_player_index,
 							&absolute_placement,
 							&hud_definition->motion_sensor.foreground,
 							draw_flags,
 							NONE);
-#ifdef HALO_N64
-						if (n64_hud64_active)
-							n64_hud64_game_tracker_clip(NULL);
-#endif
 					}
 					motion_sensor_draw_screen(
 						local_player_index,
 						local_player_count() > 1,
 						&corner);
-#ifdef HALO_N64
-					/* (always: no later draw keeps the tracker's move) */
-					n64_hud_game_shift(0, 0);
-#endif
 				}
-#ifdef HALO_N64
-				/* (HUD STYLE 64: the rest of the panel not drawn, as before) */
-				if (unit_count == 0 && n64_hud64_active)
-					continue;
-#endif
 
 				{
 					struct auxilary_panel_definition *auxilary_panel = &hud_definition->auxilary_panel;

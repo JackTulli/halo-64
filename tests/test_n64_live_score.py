@@ -369,7 +369,6 @@ static long score_of(long index, short whose)
 	return sum;
 }
 int n64_firefight_active(void) { return 0; }
-int n64_hud_style(void) { return 0; }
 /* (a heap by its free bytes: the module takes 6000, its letters 3000) */
 static unsigned long heap = 1 << 20;
 static int face;
@@ -461,7 +460,6 @@ typeof(render) render;
 typeof(game_engine) game_engine;
 unsigned short n64_hud_spare_hold;
 int n64_firefight_active(void) { return 0; }
-int n64_hud_style(void) { return 0; }
 static long hole, piece, under, top, face, end_taken;
 static int score_at_top, came, went, displays;
 
@@ -748,7 +746,8 @@ class Game(unittest.TestCase):
 class Kept(unittest.TestCase):
     """the settings' record: n64_menu.c's own code, from ZOOM SHADE's values to the reading of the record"""
 
-    def test_record(self):
+    def run_record(self, main, *arguments):
+        """main with n64_menu.c's code and the settings it names; what it printed, by lines"""
         text = (SOURCE / "n64_menu.c").read_text(encoding="utf-8")
         code = text[text.index("static const int zoom_shades[]"):text.index("static __attribute__((cold)) void settings_load")]
         fields = sorted(set(re.findall(r"\bmenu\.(\w+)", code)))
@@ -764,18 +763,27 @@ class Kept(unittest.TestCase):
 #define TRACKER_ROW 1
 #define debugf(...)
 static struct {{ int {", ".join(fields)}; }} menu;
+static void settings_print(void) {{ {"".join(f'printf("{f} %d ", menu.{f});' for f in fields)} }}
 struct n64_controls n64_controls[4];
 void n64_render_set_dedither(int on) {{}}
 int n64_player_name_count(void) {{ return 0; }}
 const char *n64_player_name(int index) {{ return ""; }}
 {code}
-int main(void)
+int main(int count, char **a)
 {{
 	unsigned char bytes[SAVED_BYTES];
+{main}
+	return 0;
+}}
+""")
+            subprocess.run([COMPILER, "-w", "-I", work, "-I", SOURCE, work / "a.c", "-o", work / "a"], check=True)
+            return subprocess.run([work / "a", *arguments], check=True, capture_output=True, text=True).stdout.splitlines()
 
+    def test_record(self):
+        out = self.run_record("""
 	/* (each of the two bits past the players' colours alone, with every colour's bit set) */
 	for (int k = 0; k < 4; k++)
-	{{
+	{
 		memset(&menu, 0, sizeof(menu));
 		for (int p = 0; p < 4; p++)
 			n64_controls[p].colour = 16;
@@ -784,13 +792,54 @@ int main(void)
 		menu.no_live_score = menu.no_tracker = -1;
 		printf("%d ", settings_unpack(bytes));
 		printf("%d %d %d %d\\n", menu.no_live_score, menu.no_tracker, bytes[46] >> 4, n64_controls[3].colour);
-	}}
-	return 0;
-}}
+	}
 """)
-            subprocess.run([COMPILER, "-w", "-I", work, "-I", SOURCE, work / "a.c", "-o", work / "a"], check=True)
-            out = subprocess.run([work / "a"], check=True, capture_output=True, text=True).stdout
-        self.assertEqual(out.splitlines(), ["1 0 0 0 16", "1 1 0 2 16", "1 0 1 1 16", "1 1 1 3 16"])
+        self.assertEqual(out, ["1 0 0 0 16", "1 1 0 2 16", "1 0 1 1 16", "1 1 1 3 16"])
+
+    def test_records_of_older_versions(self):
+        """records that versions 0.8.0's and 0.9.0's own code wrote, no setting at its default, HUD STYLE 64 among them (byte
+        15's bit 4, a setting that is gone): every other setting reads as it was, and is kept again without that bit"""
+        read = """
+	for (int i = 0; i < SAVED_BYTES; i++)
+	{
+		unsigned value;
+
+		sscanf(a[1] + 2 * i, "%2x", &value);
+		bytes[i] = (unsigned char)value;
+	}
+	if (count > 2)
+		bytes[15] ^= 16, bytes[SAVED_BYTES - 1] = saved_checksum(bytes, SAVED_BYTES);
+	printf("%d\\n", settings_unpack(bytes));
+	settings_print();
+	for (int p = 0; p < 4; p++)
+	{
+		const struct n64_controls *c = &n64_controls[p];
+
+		printf("\\n%d %d %d %d %d %d %d %d %d", c->scheme, c->toggle_crouch, c->inverted, c->swap_fire, c->stick_speed, c->c_speed,
+			c->no_rumble, c->partner, c->colour);
+	}
+	memset(bytes, 0xAA, SAVED_BYTES);
+	settings_pack(bytes);
+	printf("\\n");
+	for (int i = 0; i < SAVED_BYTES; i++)
+		printf("%02x", bytes[i]);
+"""
+        start = "4836345301030101810001040151c1"
+        for version, end, tracker in (("0.8.0", "03f7", 0), ("0.9.0", "13e7", 1)):
+            record = start + "770101010102fe0200010003000001000101ff09000000fc004b010001c890" + end
+            for flipped in ((), ("without",)):
+                with self.subTest(version=version, flipped=flipped):
+                    out = self.run_record(read, record, *flipped)
+                    self.assertEqual(out[0], "1")
+                    words = out[1].split()
+                    self.assertEqual({k: int(v) for k, v in zip(words[::2], words[1::2])}, {
+                        "antialias": 1, "arms": 1, "chunky": 3, "dedither": 1, "field_of_view": 75, "fps_counter": 1,
+                        "half_animation": 1, "hud_inset": 4, "hud_standard": 0, "no_decals": 1, "no_live_score": 0,
+                        "no_markers": 1, "no_particles": 1, "no_standins": 1, "no_tracker": tracker, "projectiles": 2,
+                        "shield_flare": 0, "sound_measure": 1, "sound_quality": 1, "standard_video": 1, "terrain_detail": 1,
+                        "view_model": 1, "widescreen": 1, "zoom_shade": 1})
+                    self.assertEqual(out[2:6], ["1 1 1 1 2 -2 1 0 8", "2 0 1 0 3 0 0 0 6", "0 1 0 1 1 -1 0 0 4", "9 0 0 0 -4 0 0 0 7"])
+                    self.assertEqual(out[6][:-2], start + "67" + record[32:-2])
 
 
 class Builder(unittest.TestCase):

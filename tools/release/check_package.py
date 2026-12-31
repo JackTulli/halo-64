@@ -55,12 +55,17 @@ def text(data):
     return b"\0" not in data
 
 
+def textures(data):
+    """the zoomed views', which begin with their length (hudzoom/hud_zoom_gen.py)"""
+    return data[:4] == len(data).to_bytes(4, "big")
+
+
 WINDOWS = starts(b"MZ")
 KINDS = {"dll": WINDOWS, "pyd": WINDOWS, "exe": WINDOWS, "lib": starts(b"!<arch>\n"), "so": starts(b"\x7fELF"),
          "dylib": starts(b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"), "png": starts(b"\x89PNG\r\n\x1a\n"), "gif": starts(b"GIF8"),
          "ico": starts(b"\0\0\1\0"), "zip": python_archive,
          "stripped": starts(b"\x7fELF"), "sym": starts(b"SYMT"), "msym": starts(b"MSYM"), "dso": starts(b"DSO1"),
-         "bin": starts(b"H64T"), "vis": sight_tables.whole, "halo64-link": starts(b"\x7fELF"), "chupathingyce-server": starts(b"\x7fELF"),
+         "bin": textures, "vis": sight_tables.whole, "halo64-link": starts(b"\x7fELF"), "chupathingyce-server": starts(b"\x7fELF"),
          "p8_palette": lambda data: len(data) == 1024}
 # the names that may be there (KINDS has their kinds, by extension or whole name; the others are text). The files of
 # this repository and of the Linux steps:
@@ -68,7 +73,7 @@ OURS = [re.compile(pattern) for pattern in (
     PAYLOAD + r"(port\.json|version\.txt)", r"_internal/tools/n64/texture_choices\.json",
     r"(invader|libdragon)-LICENSE\.md", r"(custom-edition-tools|sd-card)-NOTICE\.txt", r"online-kit-licenses/[^/]+\.(md|txt)",
     PAYLOAD + r"elf/[^/]+/(halo\.(elf\.stripped|elf\.sym|msym)|[^/]+\.dso)", PAYLOAD + r"(bin|ce-tools)/[^/]+\.exe",
-    PAYLOAD + r"art/([^/]+\.png|gametype/[^/]+\.png|hud64/[^/]+\.bin)",
+    PAYLOAD + r"art/([^/]+\.png|gametype/[^/]+\.png|hudzoom/[^/]+\.bin)",
     PAYLOAD + r"sight_tables/[a-z0-9_]+(-low)?\.vis",
     PAYLOAD + r"invader/(include/invader/hek/fourcc\.hpp|src/bitmap/p8/p8_palette|src/tag/hek/definition/[^/]+\.json)",
     PAYLOAD + r"online-kit/([^/]+/)*([^/]+\.(bat|exe|md|py|sh|txt)|halo64-link|chupathingyce-server)")]
@@ -109,7 +114,7 @@ def expected(programs, tools, version, tables=None):
     files.update(files_in(tools / "online-kit" / "link" / "licenses", "online-kit-licenses/"))
     splatter = "paint-splatter-original.png"
     files[f"{PAYLOAD}art/{splatter}"] = (REPO / "assets" / "paintball" / splatter).read_bytes()
-    for name in ("hud64", "gametype"):
+    for name in ("hudzoom", "gametype"):
         files.update(files_in(REPO / "assets" / name, f"{PAYLOAD}art/{name}/"))
     if tables and tables.is_dir():
         files.update(files_in(tables, f"{PAYLOAD}sight_tables/"))

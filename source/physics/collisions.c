@@ -2008,8 +2008,8 @@ static struct n64_pill_cache *n64_pill_cache_get(
 		unsigned long size = N64_PILL_CACHES_MORE * sizeof(struct n64_pill_cache);
 
 		n64_pill_caches_more_asked = TRUE;
-		/* (once more after HUD STYLE ORIGINAL's text face and scope, which rank
-		below them, are given back) */
+		/* (once more after the HUD's text face and scope, which rank below
+		them, are given back) */
 		do
 		{
 			if (n64_heap_has(size) && n64_heap_free() >= size + N64_PILL_CACHES_SPARE)

@@ -1,17 +1,16 @@
 /*
 N64_HUD_ZOOM_STUB.C
 
-HUD STYLE ORIGINAL's zoomed views, the resident part: the scope's picture
-(the pistol's and the rocket launcher's circle, the sniper rifle's window:
-what is outside darkened as ZOOM SHADE says), its reticle and labels, the
-same as HUD STYLE 64's. Halo draws them with a screen effect and large
-masks the N64's HUD does not have. The code is a module, rom:/hudzoom.dso
-(port/n64/src/n64_hud_zoom.c): loaded, with its textures, by the first view
-that zooms, only into room that leaves N64_HUD_SPARE_MARGIN free -- else
-the view zooms as before, without the picture: no model is dropped for it --
-and given back with the map, when HUD STYLE 64 takes the HUD, or where a
-model or a HUD image finds the heap short (n64_hud.c
-n64_hud_give_back_spare).
+The zoomed views, the resident part: the scope's picture (the pistol's and
+the rocket launcher's circle, the sniper rifle's window: what is outside
+darkened as ZOOM SHADE says), its reticle and labels. Halo draws them with a
+screen effect and large masks the N64's HUD does not have. The code is a
+module, rom:/hudzoom.dso (port/n64/src/n64_hud_zoom.c): loaded, with its
+textures, by the first view that zooms, only into room that leaves
+N64_HUD_SPARE_MARGIN free -- else the view zooms without the picture: no
+model is dropped for it -- and given back with the map, or where a model or a
+HUD image finds the heap short (n64_hud.c n64_hud_give_back_spare). And ZOOM
+SHADE's setting.
 */
 
 #include "cseries.h"
@@ -33,15 +32,15 @@ n64_hud_give_back_spare).
 /* (main.c's, libdragon's) */
 extern short main_get_window_count(void);
 extern void rspq_wait(void);
-/* (n64_hud64_stub.c's: the sniper's side frames stand for the weapon HUD's
-angle ticks, hud_weapon.c) */
-extern int n64_hud64_scope_frames;
 /* (n64_hud.c's) */
 extern int n64_hud_sprite_redrawn(int number);
 
 /* this view's scope drawn: hud_weapon.c gives its crosshairs to
 n64_hud_zoom_crosshair first */
 int n64_hud_zoom_on;
+/* this view's scope is the sniper's window, whose side frames stand for the
+weapon HUD's angle ticks: hud_weapon.c leaves those out */
+int n64_hud_zoom_frames;
 
 static void *module;
 static const struct n64_hud_zoom_entries *entry;
@@ -51,7 +50,42 @@ static unsigned long module_bytes;
 without the room */
 static int ready, refused;
 
-/* the module and its textures given back (the map's end, HUD STYLE 64) */
+/* ---------- the setting (Settings: ZOOM SHADE; n64_menu.c) */
+
+/* ZOOM SHADE AUTO's choice where the RDP blends slowly: one place, so that
+another look can take it */
+#define ZOOM_SHADE_SLOW N64_ZOOM_SHADE_DITHER
+
+static int zoom_shade = N64_ZOOM_SHADE_AUTO;
+
+/* (Settings: ZOOM SHADE, n64_menu.c; applied as a game starts) */
+void n64_hud_set_zoom_shade(
+	int shade)
+{
+	zoom_shade = shade >= N64_ZOOM_SHADE_AUTO && shade <= N64_ZOOM_SHADE_BLEND ? shade : N64_ZOOM_SHADE_AUTO;
+	return;
+}
+
+/* AUTO's look: BLEND or the slow choice, by the system's speed
+(n64_render_slow: the measure of the latest second of frames before the
+first game; the menu shows it once made), made now if not yet */
+int n64_hud_zoom_shade_auto(
+	void)
+{
+	return n64_render_slow() ? ZOOM_SHADE_SLOW : N64_ZOOM_SHADE_BLEND;
+}
+
+/* (the module's, at each zoomed view) the setting, AUTO made its look: the
+same all game */
+int n64_hud_zoom_shade(
+	void)
+{
+	return zoom_shade != N64_ZOOM_SHADE_AUTO ? zoom_shade : n64_hud_zoom_shade_auto();
+}
+
+/* ---------- the module */
+
+/* the module and its textures given back (the map's end) */
 void n64_hud_zoom_release(
 	void)
 {
@@ -96,7 +130,7 @@ void n64_hud_zoom_prepare(
 	unsigned long before;
 	void *address;
 
-	n64_hud_zoom_on = n64_hud64_scope_frames = ready = 0;
+	n64_hud_zoom_on = n64_hud_zoom_frames = ready = 0;
 	if (player_control_get_zoom_level(local_player_index) == NONE)
 	{
 		refused &= ~view;
@@ -129,13 +163,14 @@ void n64_hud_zoom_scope(
 	int drawn = ready ? entry->scope(tag_get_name(mask_tag), local_player_count() > 1) : 0;
 
 	n64_hud_zoom_on = drawn != 0;
-	n64_hud64_scope_frames = drawn == 2;
+	n64_hud_zoom_frames = drawn == 2;
 	return;
 }
 
-/* (hud_weapon.c, with n64_hud_zoom_on) n64_hud64_game_crosshair's
-arguments: TRUE if the item is drawn; not a map author's image under Halo's
-name */
+/* (hud_weapon.c, with n64_hud_zoom_on) a crosshair item: its bitmap tag, its
+sequence and frame, its offset in its tag and the one it is placed at, in the
+layout's units; red over an enemy. TRUE if it is drawn; not a map author's
+image under Halo's name */
 int n64_hud_zoom_crosshair(
 	long bitmap_tag,
 	short sequence,

@@ -11,9 +11,9 @@ inside a pixel: one pixel thick here, two there.
 So each reticle has a cell of its own in its image (SHEETS): whole texels in
 every set, its middle the aim pixel, where the zoomed views draw theirs. In it
 stands the zoomed view's own drawing (hud_reticle_art.py, from
-hud64/hud64_reticles.py, which HUD STYLE 64 draws too), and the map's sprite
-rectangle becomes the cell (HudExporter.changed). An element is centred on its
-rectangle, so it stays where Halo has it.
+hudzoom/hud_zoom_art.py), and the map's sprite rectangle becomes the cell
+(HudExporter.changed). An element is centred on its rectangle, so it stays
+where Halo has it.
 
 Split screen draws a reticle at half its size, one texel of two: a ring would
 be dots. So each image has a second sprite, half as large, with the zoomed

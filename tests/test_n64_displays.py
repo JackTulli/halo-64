@@ -702,7 +702,7 @@ static int n64_heap_has_pieces(unsigned long first, int count, unsigned long eac
 {
 	return first <= piece ? each <= piece - first || each <= end : first <= end && (each <= piece || each <= end - first);
 }
-/* (HUD STYLE ORIGINAL's text face, scope and split screen's reticles, and the live score, at the heap's end) */
+/* (the HUD's text face, scope and split screen's reticles, and the live score, at the heap's end) */
 static unsigned long n64_hud_spare_bytes(void) { return spare + score; }
 static unsigned long n64_live_score_bytes(void) { return score; }
 static int n64_hud_give_back_score(void) { return score ? room += score, end += score, score = 0, 1 : 0; }
@@ -799,7 +799,7 @@ int main(void)
         self.assertEqual(self.run_stub(f"r {self.room - 1} h 600 r {self.room} h 121"), ["0 0"] * 3 + ["1 0"])
 
     def test_the_huds_spare_is_free_to_it(self):
-        """HUD STYLE ORIGINAL's text face, its scope and split screen's
+        """the HUD's text face, its scope and split screen's
         reticles stay where there is room beside them, and where they would
         not make it either"""
         for free, spare, loads, left in ((self.room, 7000, 1, 7000), (self.room - 1, 7000, 1, 0), (self.room - 7000, 7000, 1, 0),

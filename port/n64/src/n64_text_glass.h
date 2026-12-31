@@ -1,4 +1,4 @@
-/* See-through letters, for HUD STYLE ORIGINAL's notices: as Halo's are, at what
+/* See-through letters, for the HUD's notices: as Halo's are, at what
 the N64's pixels need to stay readable -- the letter lets 30 % of the picture
 through, its edge none. An IA4 texel is 3 bits of brightness and one that says
 drawn; the same texels read as CI4 find both numbers in this palette (IA16),

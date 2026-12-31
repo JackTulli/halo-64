@@ -1,9 +1,9 @@
 /*
 N64_HUD_ZOOM_MODULE.H
 
-A zoomed view with HUD STYLE ORIGINAL (n64_hud_zoom_stub.c): the interface
-of its module, rom:/hudzoom.dso (port/n64/src/n64_hud_zoom.c). Both halves
-include this; no other header needed.
+A zoomed view (n64_hud_zoom_stub.c): the interface of its module,
+rom:/hudzoom.dso (port/n64/src/n64_hud_zoom.c). Both halves include this; no
+other header needed.
 */
 
 #ifndef N64_HUD_ZOOM_MODULE_H
@@ -24,8 +24,9 @@ struct n64_hud_zoom_entries
 	where its side frames stand for the weapon HUD's angle ticks */
 	int (*scope)(const char *mask, int split);
 	/* a crosshair item drawn, with the scope drawn before it in this view:
-	n64_hud64_reticle's arguments, the bitmap tag by its name. 0: Halo's
-	own quad */
+	its bitmap tag's name, its sequence and frame, its offset in its tag, how
+	far from that it is placed (the layout's units, scaled), 2 to 4 players,
+	over an enemy. 0: Halo's own quad */
 	int (*reticle)(const char *bitmap, int sequence, int frame, int ox, int oy, float gx, float gy, int split, int red);
 };
 

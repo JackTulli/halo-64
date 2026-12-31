@@ -2,11 +2,11 @@
 N64_MODULE.C
 
 A module: code and data in the ROM, loaded into the heap while they are
-wanted and given back after (HUD STYLE 64's, rom:/hud64.dso:
-port/n64/game/n64_hud64_stub.c). The file is libdragon's DSO format (its
+wanted and given back after (the live score's, rom:/score.dso:
+port/n64/game/n64_live_score_stub.c). The file is libdragon's DSO format (its
 n64dso tool: tools/n64_build.py), loaded with the part of libdragon's
 dlopen (its src/dlfcn.c) that this program's modules need. dlopen itself,
-linked in, keeps about 6 KB of the program in memory with either style; it
+linked in, keeps about 6 KB of the program in memory at all times; it
 also keeps a list of modules, runs constructors, registers unwind tables
 and names the module in backtraces, none of which a module here needs.
 
