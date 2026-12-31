@@ -170,6 +170,7 @@ static void object_compute_function_values(long object_index);
 static void object_compute_change_colors(long object_index);
 #ifdef HALO_N64
 static void n64_vehicle_pose_made(long object_index, struct object_datum const *object);
+static void n64_vehicle_pose_make(long object_index, struct object_datum *object);
 #endif
 
 /* ---------- globals */
@@ -206,6 +207,9 @@ struct cluster_partition collideable_object_cluster_partition;
 /* whether any device of this map ever left its pose for later
 (_device_n64_pose_waits_bit) */
 int n64_object_poses_wait;
+/* the vehicle whose pose waits for the end of its update
+(n64_vehicle_set_position); NONE: no vehicle's does */
+static long n64_vehicle_pose_waits = NONE;
 #endif
 
 boolean debug_object_garbage_collection;
@@ -1722,7 +1726,11 @@ static void n64_device_pose_make(
 	struct device_datum *device);
 
 #define N64_POSE_ASKED(index, datum) \
-	if (n64_object_poses_wait && \
+	if (n64_vehicle_pose_waits == (index)) \
+	{ \
+		n64_vehicle_pose_make((index), (struct object_datum *)(datum)); \
+	} \
+	else if (n64_object_poses_wait && \
 		TEST_FLAG(_object_mask_device, (datum)->object.type) && \
 		TEST_FLAG(((struct device_datum *)(datum))->device.flags, _device_n64_pose_waits_bit)) \
 	{ \
@@ -1919,6 +1927,10 @@ void object_start_interpolation(
 
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 1523, !TEST_FLAG(_object_mask_cannot_interpolate, object->object.type));
 
+#ifdef HALO_N64
+	/* (it starts from the orientations of the last pose) */
+	N64_POSE_ASKED(object_index, object);
+#endif
 	memcpy(
 		object_header_block_get(object_index, &object->object.original_node_orientations),
 		object_header_block_get(object_index, &object->object.node_orientations),
@@ -3108,6 +3120,10 @@ void object_compute_node_matrices(
 		TEST_FLAG(_object_mask_cannot_interpolate, object->object.type) ?
 		cannot_interpolate_node_orientations_storage :
 		(real_orientation *)N64_OBJECT_BLOCK(object, node_orientations);
+
+	/* (this pose waits no longer) */
+	if (n64_vehicle_pose_waits == object_index)
+		n64_vehicle_pose_waits = NONE;
 	if (object->object.type == _object_type_biped)
 	{
 		/* (its last pose's matrices are still there: port/n64/game/n64_body_smooth.c) */
@@ -4658,6 +4674,8 @@ static struct n64_vehicle_pose
 	boolean looks;
 	real turn, speed, wheel;
 	byte suspension[8];
+	boolean root_stands; /* (nothing but its place moves its root node: n64_vehicle_root_stands) */
+	real_orientation root;
 } n64_vehicle_poses[12];
 
 static struct n64_vehicle_pose *n64_vehicle_pose_get(
@@ -4683,9 +4701,92 @@ static struct n64_vehicle_pose *n64_vehicle_pose_get(
 	return make ? free_pose : NULL;
 }
 
+#define N64_ANIMATION_MOVES_ROOT(animation) \
+	((((animation)->nodes_with_translation_flags[0] | (animation)->nodes_with_rotation_flags[0] | \
+		(animation)->nodes_with_scale_flags[0]) & 1) != 0)
+
 /* (whether it looks about, unit_preprocess_node_orientations) */
 #define N64_VEHICLE_LOOKS(vehicle) \
 	((vehicle)->unit.current_weapon_index != NONE || (vehicle)->unit.player_index != NONE)
+
+/* whether the animations of a vehicle leave its root node alone: those laid
+over its pose, all of its graph's, and the one that it plays now */
+static boolean n64_vehicle_root_stands(
+	struct object_datum const *object)
+{
+	static struct
+	{
+		long map_generation;
+		long graph_index;
+		boolean stands;
+	} graphs[8];
+	extern long n64_map_generation;
+	long const graph_index = object_definition_get(object->definition_index)->object.animation_graph.index;
+	struct animation_graph const *graph;
+	struct animation const *animation;
+	short slot, index;
+
+	if (graph_index == NONE)
+		return object->object.animation.animation_graph_index == NONE;
+	if (object->object.animation.animation_graph_index != graph_index)
+		return FALSE;
+	graph = animation_graph_definition_get(graph_index);
+	slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(graph_index) & (NUMBEROF(graphs) - 1);
+	if (graphs[slot].graph_index != graph_index || graphs[slot].map_generation != n64_map_generation + 1)
+	{
+		graphs[slot].graph_index = graph_index;
+		graphs[slot].map_generation = n64_map_generation + 1;
+		graphs[slot].stands = TRUE;
+		for (index = 0; index < graph->animations.count; index++)
+		{
+			animation = TAG_BLOCK_GET_ELEMENT(&graph->animations, index, struct animation);
+			if (animation->type != _animation_base && N64_ANIMATION_MOVES_ROOT(animation))
+				graphs[slot].stands = FALSE;
+		}
+	}
+	if (!graphs[slot].stands)
+		return FALSE;
+	if (object->object.animation.state.index == NONE)
+		return TRUE;
+	animation = TAG_BLOCK_GET_ELEMENT(&graph->animations, object->object.animation.state.index, struct animation);
+
+	return !N64_ANIMATION_MOVES_ROOT(animation) && !TEST_FLAG(animation->flags, _animation_world_relative_bit);
+}
+
+/* what the pose is made from: noted, or given back to the vehicle */
+static void n64_vehicle_pose_inputs(
+	struct n64_vehicle_pose *pose,
+	struct vehicle_datum *vehicle,
+	boolean give_back)
+{
+#define N64_POSE_INPUT(noted, input) \
+	if (give_back) \
+		csmemcpy(&(input), &(noted), sizeof(noted)); \
+	else \
+		csmemcpy(&(noted), &(input), sizeof(noted));
+
+	N64_POSE_INPUT(pose->position, vehicle->object.position)
+	N64_POSE_INPUT(pose->forward, vehicle->object.forward)
+	N64_POSE_INPUT(pose->up, vehicle->object.up)
+	N64_POSE_INPUT(pose->translational_velocity, vehicle->object.translational_velocity)
+	N64_POSE_INPUT(pose->scale, vehicle->object.scale)
+	N64_POSE_INPUT(pose->animation_graph_index, vehicle->object.animation.animation_graph_index)
+	N64_POSE_INPUT(pose->animation, vehicle->object.animation.state)
+	N64_POSE_INPUT(pose->functions, vehicle->object.outgoing_function_values)
+	N64_POSE_INPUT(pose->aiming, vehicle->unit.aiming_vector)
+	N64_POSE_INPUT(pose->looking, vehicle->unit.looking_vector)
+	N64_POSE_INPUT(pose->seat_acceleration, vehicle->unit.seat_acceleration)
+	N64_POSE_INPUT(pose->mouth_aperture, vehicle->unit.mouth_aperture)
+	N64_POSE_INPUT(pose->unit_animation, vehicle->unit.animation)
+	N64_POSE_INPUT(pose->emotion, vehicle->unit.override_emotion_animation_index)
+	N64_POSE_INPUT(pose->turn, vehicle->vehicle.turn)
+	N64_POSE_INPUT(pose->speed, vehicle->vehicle.speed)
+	N64_POSE_INPUT(pose->wheel, vehicle->vehicle.wheel)
+	N64_POSE_INPUT(pose->suspension, vehicle->vehicle.suspension)
+#undef N64_POSE_INPUT
+
+	return;
+}
 
 static void n64_vehicle_pose_made(
 	long object_index,
@@ -4705,25 +4806,124 @@ static void n64_vehicle_pose_made(
 	}
 	pose->object_index = object_index;
 	pose->time = time;
-	pose->position = object->object.position;
-	pose->forward = object->object.forward;
-	pose->up = object->object.up;
-	pose->translational_velocity = object->object.translational_velocity;
-	pose->scale = object->object.scale;
-	pose->animation_graph_index = object->object.animation.animation_graph_index;
-	pose->animation = object->object.animation.state;
-	csmemcpy(pose->functions, object->object.outgoing_function_values, sizeof(pose->functions));
-	pose->aiming = vehicle->unit.aiming_vector;
-	pose->looking = vehicle->unit.looking_vector;
-	pose->seat_acceleration = vehicle->unit.seat_acceleration;
-	pose->mouth_aperture = vehicle->unit.mouth_aperture;
-	pose->unit_animation = vehicle->unit.animation;
-	pose->emotion = vehicle->unit.override_emotion_animation_index;
+	n64_vehicle_pose_inputs(pose, (struct vehicle_datum *)object, FALSE);
 	pose->looks = N64_VEHICLE_LOOKS(vehicle);
-	pose->turn = vehicle->vehicle.turn;
-	pose->speed = vehicle->vehicle.speed;
-	pose->wheel = vehicle->vehicle.wheel;
-	csmemcpy(pose->suspension, vehicle->vehicle.suspension, sizeof(pose->suspension));
+	if (object_definition_get(object->definition_index)->object.model.index == NONE)
+		pose->root_stands = FALSE;
+	/* (n64_vehicle_set_position's own: what it stands on is known) */
+	else if (n64_vehicle_pose_waits != object_index)
+	{
+		pose->root_stands = n64_vehicle_root_stands(object);
+		pose->root = *(real_orientation const *)N64_OBJECT_BLOCK(object, node_orientations);
+	}
+
+	return;
+}
+
+extern int n64_half_animation_rate; /* (below) */
+
+/* object_set_position for a vehicle's step (physics_update_new), whose pose
+object_update makes at the end of the vehicle's update, once its wheels, its
+suspension and its animations have moved on as well. It was made here too, and
+most of the time nothing read that one. Here the vehicle gets its root node,
+which is all that its place on the map takes, and what the rest of the pose is
+made from is kept (n64_vehicle_poses): whatever asks for its nodes before the
+end of the update gets the pose that was made here (N64_POSE_ASKED). */
+void n64_vehicle_set_position(
+	long object_index,
+	real_point3d const *position,
+	real_vector3d const *forward,
+	real_vector3d const *up)
+{
+	struct object_datum *object = object_get(object_index);
+	struct object_definition const *definition = object_definition_get(object->definition_index);
+	struct n64_vehicle_pose const *pose = n64_vehicle_pose_get(object_index, game_time_get(), FALSE);
+	struct unit_animation const *animation = &((struct vehicle_datum const *)object)->unit.animation;
+	real_matrix4x3 *root = (real_matrix4x3 *)N64_OBJECT_BLOCK(object, node_matrices);
+	real_matrix4x3 matrix, turn;
+	real_point3d center;
+
+	/* (the seat's animations as in the last pose: a pose also notes how the
+	seat aims, unit_preprocess_node_orientations) */
+	if (!pose || !pose->root_stands || pose->scale != object->object.scale ||
+		pose->animation.index != object->object.animation.state.index ||
+		object->object.animation.animation_graph_index != definition->object.animation_graph.index ||
+		pose->unit_animation.flags != animation->flags ||
+		pose->unit_animation.seat_index != animation->seat_index ||
+		pose->unit_animation.weapon_index != animation->weapon_index ||
+		pose->unit_animation.aiming_screen_index != animation->aiming_screen_index ||
+		pose->unit_animation.looking_screen_index != animation->looking_screen_index ||
+		pose->unit_animation.aiming_with_euler_screen != animation->aiming_with_euler_screen ||
+		pose->unit_animation.looking_with_euler_screen != animation->looking_with_euler_screen ||
+		pose->looks != N64_VEHICLE_LOOKS((struct vehicle_datum const *)object) ||
+		object->object.parent_object_index != NONE ||
+		object->object.animation.interpolation_frame_count ||
+		TEST_FLAG(object->object.flags, _object_do_not_recompute_node_matrices_bit) ||
+		n64_half_animation_rate)
+	{
+		object_set_position(object_index, position, forward, up);
+		return;
+	}
+	object_disconnect_from_map(object_index);
+	object->object.position = *position;
+	object->object.forward = *forward;
+	object->object.up = *up;
+
+	/* (object_compute_node_matrices' own sums, for its first node) */
+	matrix4x3_rotation_from_vectors(&turn, &object->object.forward, &object->object.up);
+	if (TEST_FLAG(object->object.flags, _object_mirrored_bit))
+	{
+		turn.left.i = -turn.left.i;
+		turn.left.j = -turn.left.j;
+		turn.left.k = -turn.left.k;
+	}
+	if (definition->object.physics.index != NONE)
+	{
+		struct physics_definition const *physics = physics_definition_get(definition->object.physics.index);
+
+		set_real_point3d(&center, -physics->center_of_mass.x, -physics->center_of_mass.y, -physics->center_of_mass.z);
+		matrix4x3_translation(&matrix, &center);
+		matrix4x3_multiply(&turn, &matrix, &turn);
+	}
+	matrix4x3_translation(&matrix, &definition->object.origin_offset);
+	matrix4x3_multiply(&turn, &matrix, &turn);
+	matrix4x3_translation(&matrix, &object->object.position);
+	matrix4x3_multiply(&matrix, &turn, root);
+	matrix4x3_from_orientation(&matrix, &pose->root);
+	matrix4x3_multiply(root, &matrix, root);
+	matrix4x3_transform_point(root, &definition->object.bounding_offset, &object->object.bounding_sphere_center);
+	object->object.bounding_sphere_radius = definition->object.bounding_radius;
+	if (object->object.scale > 0.f)
+		object->object.bounding_sphere_radius *= object->object.scale;
+
+	n64_vehicle_pose_waits = object_index;
+	n64_vehicle_pose_made(object_index, object);
+	object_reconnect_to_map(object_index, NULL);
+
+	return;
+}
+
+/* the pose that n64_vehicle_set_position left: from what the vehicle was then */
+static void n64_vehicle_pose_make(
+	long object_index,
+	struct object_datum *object)
+{
+	struct vehicle_datum *vehicle = (struct vehicle_datum *)object;
+	struct n64_vehicle_pose *pose = n64_vehicle_pose_get(object_index, game_time_get(), FALSE);
+	struct n64_vehicle_pose now;
+	short const interpolation = object->object.animation.interpolation_frame_count;
+
+	n64_vehicle_pose_waits = NONE;
+	if (!pose)
+		return;
+	n64_vehicle_pose_inputs(&now, vehicle, FALSE);
+	n64_vehicle_pose_inputs(pose, vehicle, TRUE);
+	object->object.animation.interpolation_frame_count = 0;
+
+	object_compute_node_matrices(object_index);
+
+	n64_vehicle_pose_inputs(&now, vehicle, TRUE);
+	object->object.animation.interpolation_frame_count = interpolation;
 
 	return;
 }
@@ -4787,7 +4987,8 @@ static boolean n64_vehicle_unmoved(
 	long time = game_time_get();
 	struct n64_vehicle_pose *pose = n64_vehicle_pose_get(object_index, time, FALSE);
 
-	if (!pose)
+	/* (or it waits, n64_vehicle_set_position) */
+	if (!pose || n64_vehicle_pose_waits == object_index)
 		return FALSE;
 	pose->time = time;
 
@@ -4946,6 +5147,7 @@ void n64_object_poses_forget(
 	csmemset(n64_last_poses, NONE, sizeof(n64_last_poses));
 	csmemset(n64_vehicle_poses, 0, sizeof(n64_vehicle_poses));
 	n64_object_poses_wait = TRUE;
+	n64_vehicle_pose_waits = NONE;
 
 	return;
 }

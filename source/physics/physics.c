@@ -1264,9 +1264,17 @@ static void physics_compute_unit_collisions(
 	struct collision_model_instance collision_instance;
 	struct physics_instance vehicle_physics;
 	long object_indices[2048];
+#ifdef HALO_N64
+	/* (the instance takes the vehicle's nodes, whose pose may wait for the end
+	of its update, n64_vehicle_set_position: made when a biped is near) */
+	boolean const model_instance_valid = object_definition_get(
+		object_get(vehicle_index)->definition_index)->object.collision_model.index != NONE;
+	boolean model_instance_made = FALSE;
+#else
 	boolean model_instance_valid = collision_model_instance_new(
 		&collision_instance,
 		vehicle_index);
+#endif
 	struct unit_datum *vehicle;
 	short object_count;
 	short object_number;
@@ -1299,6 +1307,10 @@ static void physics_compute_unit_collisions(
 				"c:\\halo\\SOURCE\\physics\\physics.c",
 				669,
 				model_instance_valid);
+#ifdef HALO_N64
+			if (!TEST_FLAG(biped->object.damage_flags, _object_dead_bit) && !model_instance_made)
+				model_instance_made = collision_model_instance_new(&collision_instance, vehicle_index);
+#endif
 			if (!TEST_FLAG(biped->object.damage_flags, _object_dead_bit))
 				physics_compute_biped_collision(&collision_instance, object_index);
 			break;
@@ -1568,7 +1580,11 @@ void physics_update_new(
 
 			if (!found_collision)
 			{
+#ifdef HALO_N64
+				n64_vehicle_set_position(instance->object_index, &position, &forward, &up);
+#else
 				object_set_position(instance->object_index, &position, &forward, &up);
+#endif
 				break;
 			}
 			else

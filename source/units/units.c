@@ -3105,6 +3105,8 @@ void unit_get_center_of_mass(
 	struct object_marker body_marker;
 
 #ifdef HALO_N64
+	/* (a vehicle's pose first, if it waits: objects.c, n64_vehicle_set_position) */
+	object_get_node_matrices(unit_index);
 	if (n64_unit_body_marker_position(object_get(unit_index), center_of_mass))
 		return;
 #endif
