@@ -44,9 +44,13 @@ parts (refine_cell), for so many minutes, the cells first where that costs a
 player the most: such batches x how much of the cell's floor people get to.
 Nothing else is taken out of a row, so the table is right whenever the time is
 up. It ends sooner on SIGTERM or SIGINT, after the cells it is at, and with
---least when the last LAST_CELLS cells gained less than that each (triangles
-and 11 for each batch: not_proven_cost). With --from it begins with a table that was made from the same level and
-cells: what that one hides stays hidden, and no cell of it is proven anew.
+--least when the last LAST_CELLS cells gained less than that on average
+(triangles and 11 for each batch: not_proven_cost). With --from it begins with
+a table that was made from the same level and cells: what that one hides stays
+hidden, and no cell of it is proven anew. The kept cells have only what this
+tool proved or saw, not what came from that table (TAKEN). The rows are joined
+again, so a cell that shares one can draw more than before, up to MORE of its
+cost (join_rows).
 */
 
 #include <float.h>
@@ -79,6 +83,10 @@ cells: what that one hides stays hidden, and no cell of it is proven anew.
 /* ... and its steps: twice this the first time, twice as many each time after */
 #define REFINE_STEPS 10000L
 #define LAST_CELLS 20
+/* so many times what a cell cost in the table of --from it costs at most when
+the rows are joined again, as long as that leaves few enough rows. Without this one place of Damnation in 400 went
+from 19 to 37 ms, and the mean gained only 4 % more */
+#define MORE 1.2
 /* the exact box test (solid_box) for parts up to this half size */
 #define EXACT_SIZE .51f
 /* steps of the proof for a group of batches, a batch's first try, and its
@@ -113,7 +121,9 @@ enum
 {
 	HIDDEN,
 	SEEN,
-	NOT_PROVEN
+	NOT_PROVEN,
+	/* hidden only because the table of --from says so */
+	TAKEN
 };
 
 /* the input (tools/n64/level_sight.py write_input) */
@@ -1980,6 +1990,8 @@ static int cells_done;
 time is worth (-1: not known yet) */
 static uint8_t *cell_refined;
 static double *cell_worth, refine_seconds = -1;
+/* --from: what each cell may cost once the rows are joined */
+static double *cell_most;
 static time_t count_said;
 
 static uint32_t record_sum(
@@ -2016,6 +2028,11 @@ static void open_keep(
 			good += size;
 			if (record[4] > 1 && refine_seconds < 0)
 				continue;
+			/* (what an earlier run took from its table is not proven: this
+			run's may be another one, made because that one was wrong) */
+			for (int b = 0; b < batch_count; b++)
+				if (record[5 + b] == TAKEN)
+					record[5 + b] = NOT_PROVEN;
 			cells_done += !cell_done[cell];
 			cell_done[cell] = 1;
 			cell_open[cell] = record[4] & 1;
@@ -2167,16 +2184,21 @@ static void read_table(
 
 		if (row < 0 || row >= rows)
 			continue;
-		/* (a kept cell: hidden is what either has hidden) */
+		/* (a kept cell has what was proven and what a ray saw; one that was
+		kept as without open air has nothing) */
 		for (int b = 0; b < batch_count; b++)
 		{
 			uint8_t *state = &cell_rows[(size_t)cell * batch_count + b];
 
-			if (!(data[total + (size_t)row * row_bytes + (b >> 3)] & 0x80 >> (b & 7)))
-				*state = HIDDEN;
-			else if (!cell_done[cell])
+			if (!cell_open[cell])
 				*state = NOT_PROVEN;
+			if (*state == NOT_PROVEN && !(data[total + (size_t)row * row_bytes + (b >> 3)] & 0x80 >> (b & 7)))
+				*state = TAKEN;
 		}
+		cell_most[cell] = 0;
+		for (int b = 0; b < batch_count; b++)
+			if (data[total + (size_t)row * row_bytes + (b >> 3)] & 0x80 >> (b & 7))
+				cell_most[cell] += (batch_size[b] + 11) * MORE;
 		cells_done += !cell_done[cell];
 		cell_open[cell] = cell_done[cell] = 1;
 		taken++;
@@ -2366,15 +2388,17 @@ static int by_row(
 	return memcmp(*(uint8_t *const *)a, *(uint8_t *const *)b, row_width);
 }
 
-/* the triangles that joining two rows adds, by how much each row is used */
+/* the triangles that joining two rows adds, by how much each row is used; no
+end of them if the joined row costs more than most */
 static double joining_cost(
 	const uint8_t *a,
 	const uint8_t *b,
 	double weight_a,
 	double weight_b,
+	double most,
 	const double *batch_cost)
 {
-	double added_a = 0, added_b = 0;
+	double added_a = 0, added_b = 0, both = 0;
 
 	for (int i = 0; i < batch_count; i++)
 	{
@@ -2382,8 +2406,10 @@ static double joining_cost(
 			added_a += batch_cost[i];
 		else if (a[i] && !b[i])
 			added_b += batch_cost[i];
+		else if (a[i])
+			both += batch_cost[i];
 	}
-	return weight_a * added_a + weight_b * added_b;
+	return both + added_a + added_b > most ? INFINITY : weight_a * added_a + weight_b * added_b;
 }
 
 /* sorts out equal rows, joins the rest down to limit; row_of: each listed
@@ -2395,7 +2421,9 @@ static int join_rows(
 {
 	uint8_t **sorted = allocate(cells_listed * sizeof(*sorted));
 	double *weight = allocate(cells_listed * sizeof(double)), *cost, *batch_cost = allocate(batch_count * sizeof(double));
-	int *joined = allocate(cells_listed * sizeof(int)), count = 0, alive, kept = 0;
+	double *most = allocate(cells_listed * sizeof(double)), *own = allocate(cells_listed * sizeof(double));
+	int *joined = allocate(cells_listed * sizeof(int)), count = 0, alive, kept = 0, passed = 0;
+	double worst = 0;
 
 	for (int b = 0; b < batch_count; b++)
 		batch_cost[b] = batch_size[b] + 11;
@@ -2405,6 +2433,8 @@ static int join_rows(
 	for (int i = 0; i < cells_listed; i++)
 		if (!count || memcmp(sorted[count - 1], sorted[i], batch_count))
 			sorted[count++] = sorted[i];
+	for (int i = 0; i < count; i++)
+		most[i] = INFINITY;
 	for (int i = 0; i < cells_listed; i++)
 	{
 		int low = 0, high = count - 1;
@@ -2420,6 +2450,7 @@ static int join_rows(
 		}
 		row_of[i] = low;
 		weight[low] += cell_use[cell_list[i]];
+		most[low] = own[low] = fmin(most[low], cell_most[cell_list[i]]);
 	}
 	/* (copies: the cells' own rows stay) */
 	for (int i = 0; i < count; i++)
@@ -2434,7 +2465,7 @@ static int join_rows(
 	for (int i = 0; i < count; i++)
 		for (int j = 0; j < count; j++)
 			cost[(size_t)i * count + j] = i == j ? INFINITY :
-				joining_cost(sorted[i], sorted[j], weight[i], weight[j], batch_cost);
+				joining_cost(sorted[i], sorted[j], weight[i], weight[j], fmin(most[i], most[j]), batch_cost);
 	for (alive = count; alive > limit; alive--)
 	{
 		size_t best = 0;
@@ -2445,9 +2476,37 @@ static int join_rows(
 				best = i;
 		a = best / count;
 		b = best % count;
+		if (isinf(cost[best]))
+		{
+			/* (each two cost too much, and the rows' number counts more: one
+			pair by weight alone, and the limit stays for the others) */
+			double least = INFINITY, both = 0;
+
+			for (int i = 0; i < count; i++)
+				for (int j = i + 1; j < count; j++)
+				{
+					double added = joined[i] == i && joined[j] == j ?
+						joining_cost(sorted[i], sorted[j], weight[i], weight[j], INFINITY, batch_cost) : INFINITY;
+
+					if (added < least)
+					{
+						least = added;
+						a = i;
+						b = j;
+					}
+				}
+			for (int i = 0; i < batch_count; i++)
+				if (sorted[a][i] || sorted[b][i])
+					both += batch_cost[i];
+			worst = fmax(worst, both / fmin(own[a], own[b]) * MORE);
+			most[a] = most[b] = both;
+			passed++;
+		}
 		for (int i = 0; i < batch_count; i++)
 			sorted[a][i] |= sorted[b][i];
 		weight[a] += weight[b];
+		most[a] = fmin(most[a], most[b]);
+		own[a] = fmin(own[a], own[b]);
 		for (int i = 0; i < count; i++)
 		{
 			if (joined[i] == b)
@@ -2457,7 +2516,7 @@ static int join_rows(
 		for (int i = 0; i < count; i++)
 			if (i != a && joined[i] == i)
 				cost[(size_t)a * count + i] = cost[(size_t)i * count + a] =
-					joining_cost(sorted[a], sorted[i], weight[a], weight[i], batch_cost);
+					joining_cost(sorted[a], sorted[i], weight[a], weight[i], fmin(most[a], most[i]), batch_cost);
 	}
 	for (int i = 0; i < count; i++)
 	{
@@ -2472,8 +2531,12 @@ static int join_rows(
 	}
 	for (int c = 0; c < cells_listed; c++)
 		row_of[c] = -1 - row_of[c];
+	if (passed)
+		fprintf(stderr, "sight_table: too few rows: %d joined that cost more than %.1f times what they did, up to %.2f\n", passed, MORE, worst);
 	free(cost);
 	free(weight);
+	free(most);
+	free(own);
 	free(joined);
 	free(sorted);
 	free(batch_cost);
@@ -2518,7 +2581,7 @@ static void write_table(
 	{
 		list[i] = cell_rows + (size_t)cell_list[i] * batch_count;
 		for (int b = 0; b < batch_count; b++)
-			list[i][b] = list[i][b] != HIDDEN;
+			list[i][b] = list[i][b] != HIDDEN && list[i][b] != TAKEN;
 	}
 	rows = join_rows(list, row_of, limit);
 	for (int i = 0; i < count; i++)
@@ -2707,6 +2770,9 @@ int main(
 	cell_done = allocate(total);
 	cell_refined = allocate(total);
 	cell_worth = allocate(total * sizeof(double));
+	cell_most = allocate(total * sizeof(double));
+	for (size_t i = 0; i < total; i++)
+		cell_most[i] = INFINITY;
 	if (keep_path)
 		open_keep(keep_path, key, total);
 	count_said = time(NULL);
@@ -2746,7 +2812,7 @@ int main(
 				if (batch_follows[b] || !cell_open[cell_list[i]] || (b < first_target && first_target < batch_count))
 					continue;
 				all++;
-				hidden += state == HIDDEN;
+				hidden += state == HIDDEN || state == TAKEN;
 				not_proven += state == NOT_PROVEN;
 			}
 		}

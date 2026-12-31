@@ -702,10 +702,15 @@ frustum, far limit and clusters work as before.
   table hide more: what a cell draws though no ray sees it is tried again with
   parts of 1/8, 1/16 and 1/32 unit (`make` stops at 1/4), the cells first where
   that costs a player the most (triangles and 11 a batch, x the floor in the
-  cell). It only takes bits out, each by the same proof, so the table is right
-  whenever it stops: when the time is up, on Ctrl-C, or when 20 cells in a row
-  gained little (`--least`). With `--keep <folder>` it goes on another time. The
-  objects' part stays as it is.
+  cell). What it leaves out is proven as `make`'s is, so the table is right
+  whenever it stops: when the time is up, on Ctrl-C, or when the last 20 cells
+  gained little (`--least`). A refined cell needs a row of its own: with more than
+  `--rows` (give the number that the table was made with) the most alike are
+  joined again, and a cell where people's eyes hardly get can draw up to a fifth
+  more than in the table that the run began with (`MORE`). It writes over its
+  table: keep a copy of `make`'s one, and go on another time from that with the
+  same `--keep <folder>`, because a run on a refined table can add a fifth to the
+  fifth. The objects' part stays as it is.
 - `carry <old file tree> build/n64/filesystem <old tables> sight_tables` takes
   tables over to the same levels cut into other batches, in seconds: the proof
   is of triangles, not of batches. A new batch is left out where each of its

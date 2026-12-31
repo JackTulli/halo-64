@@ -37,14 +37,20 @@ moves (not with --still). The same tool proves them hidden, as if they were
 batches of the level that hide nothing themselves.
 
     python -m tools.n64.level_sight refine <map file> <file tree> <tables> <minutes>
-        [--least <cost>] [--low] [--threads N] [--keep <folder>]
+        [--least <cost>] [--rows N] [--low] [--threads N] [--keep <folder>]
 
 makes the map's table hide more, for so many minutes: what a cell draws though
 no ray sees it is tried again with smaller parts, the cells first where that
-costs a player the most. Nothing that was hidden is drawn again, and the
-objects' part stays as it is. It ends sooner when 20 cells in a row gain less
-than <cost> each (300: a batch costs its triangles and 11), or on Ctrl-C. With
---keep the next run goes on from there.
+costs a player the most. The objects' part stays as it is. A cell that hides
+more needs a row of its own; when there are more than --rows, the most alike
+are joined again, those first where people's eyes hardly get, and such a cell
+can draw more than before: up to a fifth more than in the table that the run
+began with, as long as that leaves few enough rows (the tool says so if not).
+It writes over its table: keep a copy of `make`'s one, and go on another time
+from that with the same --keep, else a fifth can come to each fifth. It ends
+sooner when the last 20 cells gained less than <cost> on average (300: a batch
+costs its triangles and 11), or on Ctrl-C. With --keep the next run goes on
+from there: only what this tool proved is kept, not what the table had.
 
     python -m tools.n64.level_sight carry <old file tree> <file tree> <tables> <new tables>
 
@@ -53,17 +59,17 @@ seconds, where a converter only cut a level's triangles into other batches: a
 new batch is left out of a cell if each of its triangles is hidden there. Two
 rules say which are: a batch that is unchanged as a whole keeps its own bits;
 for any other, a triangle that several old batches have (an overlay's, a twin)
-is hidden only where all of these are. No
-proof is made, so a level whose triangles moved, or hide what they did not or
-the other way about, needs `make` again, and says so. The objects' part goes
-with the rows: the level hides them, and that is the same.
+is hidden only where all of these are. No proof is made, so a level whose
+triangles moved, or hide what they did not or the other way about, needs `make`
+again, and says so. The objects' part goes with the rows: the level hides them,
+and that is the same.
 
 A large open level takes hours. With --keep each finished cell goes to a file
-in <folder> (a few MB a level at most), and the same command goes on from
-there after a stop, to the same table byte for byte. Cells of another level,
-tool or setting are not taken. The files stay until somebody removes the
-folder. With or without it, while it proves the cells, the tool says how many
-are done, at most every 30 seconds."""
+in <folder> (a few MB a level at most), and the same command goes on from there
+after a stop, with `make` and `objects` to the same table byte for byte. Cells
+of another level, tool or setting are not taken. The files stay until somebody
+removes the folder. With or without it, while it proves the cells, the tool
+says how many are done, at most every 30 seconds."""
 
 import argparse
 import hashlib
@@ -676,6 +682,20 @@ def table_end(table):
     return 48 + cells[0] * cells[1] * cells[2] + rows * row_bytes
 
 
+def is_whole(table):
+    """whether nothing of a table's file is missing, its objects' part with it"""
+    if len(table) < 48 or len(table) < table_end(table):
+        return False
+    if struct.unpack_from(">H", table, 4)[0] != 2:
+        return True
+    first = (table_end(table) + 3) & ~3
+    if len(table) < first + 28:
+        return False
+    pieces, _, rows, row_bytes, *_, x, y = struct.unpack_from(">4H3f2B", table, first)
+    words = (math.prod(struct.unpack_from(">3H", table, 36)) + 31) // 32
+    return len(table) >= first + 28 + words * 6 + pieces * 12 + x * y * 6 + rows * row_bytes
+
+
 def add_objects(map_path, filesystem, tables, low=False, threads=3, still=False, keep=None):
     from .convert import open_map
     from .tagdefs import TagDefinitions
@@ -707,7 +727,7 @@ def add_objects(map_path, filesystem, tables, low=False, threads=3, still=False,
     print(f"{name}: {len(boxes)} pieces, {len(ground)} squares, {len(part)} bytes")
 
 
-def refine(map_path, filesystem, tables, minutes, low=False, threads=3, keep=None, least=300):
+def refine(map_path, filesystem, tables, minutes, low=False, threads=3, keep=None, least=300, rows=255):
     from .convert import open_map
     from .tagdefs import TagDefinitions
     xmap, definitions = open_map(map_path), TagDefinitions()
@@ -727,7 +747,7 @@ def refine(map_path, filesystem, tables, minutes, low=False, threads=3, keep=Non
         # (Ctrl-C is the tool's: it ends the cells it is at and writes the table)
         interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
-            run_tool(program, source, made, cell, 255, threads, keep=keep, name=f"{name}-refined",
+            run_tool(program, source, made, cell, rows, threads, keep=keep, name=f"{name}-refined",
                      options=("--from", before, "--refine", minutes, "--least", least))
         finally:
             signal.signal(signal.SIGINT, interrupt)
@@ -736,8 +756,10 @@ def refine(map_path, filesystem, tables, minutes, low=False, threads=3, keep=Non
             # (its rows are by the cell's number: they need no row of the table)
             new = new[:4] + struct.pack(">H", 2) + new[6:]
             new += bytes(-len(new) % 4) + table[(end + 3) & ~3:]
-        made.write_bytes(new)
-        shutil.move(made, path)
+        # (in one step: a stop here leaves the one or the other)
+        beside = path.with_suffix(".new")
+        beside.write_bytes(new)
+        os.replace(beside, path)
 
 
 def placed_triangles(level):
@@ -756,6 +778,8 @@ def carried(table, old, new):
     is all there still: a cover that is gone, or that hides now what it did not,
     refuses. A new batch without an old one's triangles, or with one more, is
     drawn (None)"""
+    if not is_whole(table):
+        raise ValueError("its sight table is cut off")
     if not fits(table, old):
         raise ValueError("its sight table was made from another conversion")
     owners, whole, there = {}, {}, set()
@@ -839,7 +863,8 @@ def main():
     command.add_argument("filesystem", type=Path)
     command.add_argument("tables", type=Path)
     command.add_argument("minutes", type=float, help="0: only what --keep has")
-    command.add_argument("--least", type=float, default=300, help="it ends when 20 cells in a row gain less cost than this each")
+    command.add_argument("--least", type=float, default=300, help="it ends when the last 20 cells gained less cost than this on average")
+    command.add_argument("--rows", type=int, default=255, help="1 to 255, as with make")
     command.add_argument("--low", action="store_true", help="the lighter level's table")
     command.add_argument("--threads", type=int, default=3)
     command.add_argument("--keep", type=Path, help="a folder for the refined cells: a start again goes on from there")
@@ -852,7 +877,7 @@ def main():
     if args.command == "carry":
         raise SystemExit(not carry(args.old_filesystem, args.filesystem, args.tables, args.new_tables))
     if args.command == "refine":
-        refine(args.map, args.filesystem, args.tables, args.minutes, args.low, args.threads, args.keep, args.least)
+        refine(args.map, args.filesystem, args.tables, args.minutes, args.low, args.threads, args.keep, args.least, args.rows)
     elif args.command == "objects":
         add_objects(args.map, args.filesystem, args.tables, args.low, args.threads, args.still, args.keep)
     else:

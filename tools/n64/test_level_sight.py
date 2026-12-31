@@ -23,8 +23,8 @@ from . import level_sight
 from .level import (MATERIAL_ALPHA_TEST, MATERIAL_DOUBLE, MATERIAL_FALLS, MATERIAL_MIST, MATERIAL_SLIDE,
                     MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_WATER)
 from .level_sight import (AT_REST, MODEL_SCALE, NO_GROUND, PACKED_STEPS, TOOL, Level, air_batches, boxes_about, build_tool,
-                          carried, cover_flags, cropped, fits, ground_squares, item_box, model_boxes, objects_part, packed,
-                          packed_rows, piece_box, run_tool, table_end)
+                          carried, cover_flags, cropped, fits, ground_squares, is_whole, item_box, model_boxes, objects_part,
+                          packed, packed_rows, piece_box, run_tool, table_end)
 from .models import transform_point
 
 ROOM_A, WALL_A, ROOM_B = range(3)
@@ -841,6 +841,9 @@ class CarryTests(unittest.TestCase):
         points = [(number, 0, 0), (number, 640, 0), (number, 0, 640)]
         return points[turn:] + points[:turn]
 
+    # (the head, one cell in the words, its place, its row; no pieces, no ground)
+    OBJECTS = struct.pack(">4H3f2B6xIHB", 0, 0, 1, 1, 0, 0, 1, 0, 0, 1 << 30, 0, 0x80)
+
     def table(self, level, *rows, part=b""):
         """by cell the batches that are seen from it"""
         size = (level.batch_count + 7) // 8
@@ -860,7 +863,7 @@ class CarryTests(unittest.TestCase):
         self.batches = [(self.OPAQUE, [t(0), t(1)]), (self.OPAQUE, [t(2), t(3)]), (self.GLASS, [t(4), t(5)])] + \
             [(self.OPAQUE, [t(10 + i)]) for i in range(6)]
         self.old = level_of(self.batches)
-        self.made = self.table(self.old, {0, 4}, {1, 2, 8}, part=b"objects' part")
+        self.made = self.table(self.old, {0, 4}, {1, 2, 8}, part=self.OBJECTS)
 
     def test_the_same_level_has_the_same_table(self):
         self.assertEqual(carried(self.made, self.old, self.old)[0], self.made)
@@ -881,13 +884,19 @@ class CarryTests(unittest.TestCase):
         self.assertEqual(sources, [[1, 3], [0, 1], [0], [4, 5, 6, 7], [2], [2], [8], [2], [2], [2]])
         self.assertTrue(fits(table, new) and not fits(table, self.old))
         self.assertEqual(table[12:44] + table[48:51], self.made[12:44] + self.made[48:51])
-        self.assertEqual((table_end(table) % 4 != 0, table[(table_end(table) + 3) & ~3:]), (True, b"objects' part"))
+        self.assertEqual((table_end(table) % 4 != 0, table[(table_end(table) + 3) & ~3:]), (True, self.OBJECTS))
 
     def test_a_triangle_of_two_batches_is_seen_where_one_is(self):
         t = self.triangle
         level = level_of([*self.batches, (self.OPAQUE, [t(0), t(20)])])
         new = level_of([(self.OPAQUE, [t(1)]), (self.OPAQUE, [t(0)]), (self.OPAQUE, [t(20), t(0)]), *self.batches[1:]])
         self.assertEqual(self.rows(carried(self.table(level, {0}, {9}, {4}), level, new)[0]), [{0, 1}, {1, 2}, {6}])
+
+    def test_a_table_that_is_cut_off_is_not_carried(self):
+        for table in self.made, self.table(self.old, {0}, {1}):
+            self.assertEqual([length for length in range(len(table) + 1) if is_whole(table[:length])], [len(table)])
+            with self.assertRaisesRegex(ValueError, "cut off"):
+                carried(table[:-1], self.old, self.old)
 
     def test_what_is_new_is_drawn(self):
         t = self.triangle
@@ -1226,7 +1235,7 @@ class SightTableTests(RowsTests):
                 while "cells from" not in tool.stderr.readline():
                     self.assertIsNone(tool.poll())
                 tool.send_signal(signal.SIGTERM)
-            _, said = tool.communicate()
+            self.said, said = tool.communicate()
         self.assertEqual(tool.returncode != 0, fails, said)
         return said if fails else made.read_bytes()
 
@@ -1286,8 +1295,9 @@ class SightTableTests(RowsTests):
             file.unlink(missing_ok=True)
         options = "--keep", keep, "key", "--from", path, "--refine"
         self.assertEqual(self.run_on(data, *options, 0), rough)
-        # (stopped: a whole table all the same)
-        early, before = (self.hidden(table) for table in (self.run_on(data, *options, 1, stop=True), rough))
+        # (stopped at once and not after 20 minutes: a whole table all the same)
+        early, before = (self.hidden(table) for table in (self.run_on(data, *options, 20, stop=True), rough))
+        self.assertLessEqual(int(re.search(r"(\d+) cells refined", self.said).group(1)), len(before) // 2, self.said)
         self.assertEqual(early.keys(), before.keys())
         self.assertTrue(all(before[cell] <= early[cell] for cell in before))
         # (when nothing gains enough)
@@ -1298,36 +1308,82 @@ class SightTableTests(RowsTests):
         self.assertEqual(count, sorted(set(count)))
         self.assertEqual(self.run_on(data, *options, 0), fine)
         self.assertEqual(self.run_on(data, "--keep", keep, "key"), self.run_on(data))
-        # (hidden is what the table or a kept cell has hidden)
-        for table, made in (fine, fine), (rough, fine):
-            path.write_bytes(table)
-            self.assertEqual(self.run_on(data, "--keep", other, "key", "--from", path, "--refine", 0), made)
+        # (what is hidden in the table, and what was proven for a kept cell)
+        path.write_bytes(fine)
+        self.assertEqual(self.run_on(data, "--keep", other, "key", "--from", path, "--refine", 0), fine)
 
-    def test_what_no_eye_sees_is_joined_first(self):
-        """four kinds of rows and room for three: those of the cells that an
-        eye is in stay, though fewer triangles are between them"""
-        data = level(door=True)
+    def test_what_a_table_hides_is_not_kept_as_proven(self):
+        """a wrong table was refined, then the right one with the same folder"""
+        data, _, rough, path = self.refining()
+        keep = Path(self.folder.name) / "wrong"
+        keep.unlink(missing_ok=True)
+        count, size = struct.unpack_from(">2H", rough, 42)
+        path.write_bytes(rough[:-count * size] + bytes(count * size))
+        options = "--keep", keep, "key", "--from", path, "--refine", 0
+        self.assertTrue(all(len(hidden) == struct.unpack_from(">H", rough, 6)[0]
+                            for hidden in self.hidden(self.run_on(data, *options)).values()))
+        path.write_bytes(rough)
+        self.assertEqual(self.run_on(data, *options), rough)
+        # (what a ray saw in an earlier run is drawn, whatever the table says)
+        keep.unlink()
+        self.run_on(data, *options)
+        path.write_bytes(rough[:-count * size] + bytes(count * size))
+        self.assertTrue(all(len(hidden) < struct.unpack_from(">H", rough, 6)[0]
+                            for hidden in self.hidden(self.run_on(data, *options)).values()))
+        # (a cell that was kept as without open air has nothing proven)
+        kept, batches = keep.read_bytes(), struct.unpack_from(">H", rough, 6)[0]
+        closed = b"key\n"
+        for at in range(4, len(kept), 9 + batches):
+            record, check = kept[at:at + 4] + bytes(1 + batches), 2166136261
+            for byte in record:
+                check = (check ^ byte) * 16777619 & 0xFFFFFFFF
+            closed += record + struct.pack("=I", check)
+        keep.write_bytes(closed)
+        path.write_bytes(rough)
+        self.assertEqual(self.run_on(data, *options), rough)
+
+    def joined(self, data, kinds):
+        """four kinds of rows, two for the cells that an eye is in and two for
+        those above, and room for three: by cell (whether it is above, the
+        batches of its kind, those that are drawn from it in the end)"""
         table = bytearray(self.run_on(data))
-        cells = struct.unpack_from(">3H", table, 36)
-        total = math.prod(cells)
-        kinds = [{ROOM_A, WALL_A, ROOM_B}, {ROOM_A, ROOM_B}, {ROOM_A}, {ROOM_B}]
+        cells, batches = struct.unpack_from(">3H", table, 36), struct.unpack_from(">H", table, 6)[0]
+        size, total = (batches + 7) // 8, math.prod(cells)
         path = Path(self.folder.name) / "four.vis"
         for i in range(total):
             if table[48 + i]:
                 table[48 + i] = 1 + i % cells[2] * 2 + i // cells[2] % 2
-        table[48 + total:] = bytes(sum(0x80 >> b for b in kind) for kind in kinds)
+        table[48 + total:] = b"".join(sum(1 << size * 8 - 1 - b for b in kind).to_bytes(size, "big") for kind in kinds)
         struct.pack_into(">H", table, 42, 4)
         path.write_bytes(table)
         source, made = Path(self.folder.name) / "in", Path(self.folder.name) / "made.vis"
-        subprocess.run([str(self.program), "--from", str(path), str(source), str(made), "4", "2", "3", "2"], check=True,
-                       capture_output=True)
-        hidden = self.hidden(made.read_bytes())
-        self.assertEqual({cell % cells[2] for cell in hidden}, {0, 1})
-        for cell, b in hidden.items():
-            shown, kind = {ROOM_A, WALL_A, ROOM_B} - b, kinds[cell % cells[2] * 2 + cell // cells[2] % 2]
-            self.assertLessEqual(kind, shown)
-            if not cell % cells[2]:
-                self.assertEqual(shown, kind)
+        self.said = subprocess.run([str(self.program), "--from", str(path), str(source), str(made), "4", "2", "3", "2"], check=True,
+                                   capture_output=True, text=True).stderr
+        made = made.read_bytes()
+        self.assertEqual(struct.unpack_from(">H", made, 42)[0], 3)
+        cells = [(cell % cells[2], kinds[cell % cells[2] * 2 + cell // cells[2] % 2], set(range(batches)) - hidden)
+                 for cell, hidden in self.hidden(made).items()]
+        self.assertEqual({above for above, _, _ in cells}, {0, 1})
+        self.assertTrue(all(kind <= drawn for _, kind, drawn in cells))
+        return cells
+
+    def test_what_no_eye_sees_is_joined_first(self):
+        """though fewer triangles are between the rows of the cells below"""
+        for above, kind, drawn in self.joined(level(door=True), [{ROOM_A, WALL_A, ROOM_B}, {ROOM_A, ROOM_B}, {ROOM_A}, {ROOM_B}]):
+            if not above:
+                self.assertEqual(drawn, kind)
+
+    def test_no_cell_costs_much_more_than_before(self):
+        """the rows above would cost twice as much: those below are joined"""
+        air = [(x, 2, 2, x + 1, 3, 3) for x in range(2, 14)]
+        everything = set(range(3 + len(air)))
+        for above, kind, drawn in self.joined(level(door=True, air=air), [everything, everything - {5}, {ROOM_A}, {ROOM_B}]):
+            self.assertEqual(drawn, kind if above else everything)
+        self.assertNotIn("too few rows", self.said)
+        # (every two would: the number of rows counts more)
+        for above, kind, drawn in self.joined(level(door=True, air=air), [{ROOM_A}, {ROOM_B}, {WALL_A, 3, 4}, {5, 6, 7}]):
+            self.assertEqual(drawn, {WALL_A, 3, 4, 5, 6, 7} if above else kind)
+        self.assertIn("too few rows: 1 joined", self.said)
 
     def test_a_table_of_another_level_is_not_refined(self):
         data, _, rough, path = self.refining()
