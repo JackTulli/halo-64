@@ -114,14 +114,20 @@ both is out: that nightly is the candidate.
    tables themselves never go into the repository. Never replace a zip on the page
    or take one away: older commits name it.
 2. **The order of the program's functions** (`port/n64/order/`). It is last,
-   because every change to the program makes it older. Every run of the release
-   builds counts how many functions are still on their place, for each of the six
-   programs, and warns under 95 %. A nightly goes out all the same. For a stable
-   version, make the order again for each program that the warning names, from a
-   build with `tools/n64_build.py --release` (a developer build is another
-   program). The steps are in the text of `tools/n64/function_order.py`. After
-   another such build, with the new files, this must end with exit code 0 for each
-   cartridge that has one:
+   because every change to the program makes it older. A stable version needs a new
+   order in every case: `make`, from new snapshots, for each file in that folder,
+   from a build with `tools/n64_build.py --release` (a developer build is another
+   program). After every later change to the program, up to the candidate, `refill`
+   each file, from another such build. The steps are in the text of
+   `tools/n64/function_order.py`.
+
+   Every run of the release builds counts how many functions are still on their
+   place, for each of the six programs, and warns under 95 %. A nightly goes out all
+   the same. **A refill ends that warning and satisfies `check`, but it is no new
+   order:** a function that is new since `make` has no place. The first lines of an
+   order file tell its age: after a refill they say how many functions are left of
+   those that `make` placed. After another such build, with the new files, this must
+   end with exit code 0 for each cartridge that has one:
 
    ```sh
    python3 -m tools.n64.function_order check port/n64/order/multiplayer.ld --elf build/n64/halo.elf
