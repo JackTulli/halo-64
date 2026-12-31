@@ -59,8 +59,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from .level import (MATERIAL_ALPHA_TEST, MATERIAL_DETAIL, MATERIAL_DOUBLE, MATERIAL_OVERLAY, MATERIAL_TILED,
-                    MATERIAL_TRANSPARENT, MAXIMUM_BATCH_VERTICES, strip_chunks)
+from .level import (MATERIAL_ALPHA_TEST, MATERIAL_COARSE_UV, MATERIAL_DETAIL, MATERIAL_DOUBLE, MATERIAL_OVERLAY,
+                    MATERIAL_TILED, MATERIAL_TRANSPARENT, MAXIMUM_BATCH_VERTICES, strip_chunks)
 from .standins import sprite_texels
 from .toolpaths import run, tool
 
@@ -146,17 +146,22 @@ class Surfaces:
             name = data[textures + i * 28:textures + i * 28 + 24].split(b"\0")[0].decode()
             self.textures.append((name, *struct.unpack_from(">HH", data, textures + i * 28 + 24)))
         self.materials = [struct.unpack_from(">hH", data, materials + i * 4) for i in range(material_count)]
-        # by batch: (texture, flags, corners (position, colour, st), triangles)
+        # how much finer than 1/32 texel a material's coordinates are (level.py
+        # UV_SHIFT: in the header, if the tables leave it the room)
+        finer = 1 << (data[64] if textures > 64 else 0)
+        # by batch: (texture, flags, corners (position, colour, st in 1/32
+        # texel), triangles)
         self.records = []
         for i in range(self.batch_count):
             material, count, _, pair, strips = struct.unpack_from(">HBBII", data, self.batches + i * 24)
             corners = []
+            step = 1 if self.materials[material][1] & (MATERIAL_TILED | MATERIAL_COARSE_UV) else finer
             for v in range(count):
                 # (vertices in pairs of 32 bytes: position 8 each, colour, st)
                 at, second = vertices + (pair + v // 2) * 32, v % 2
                 corners.append((struct.unpack_from(">3h", data, at + second * 8),
                                 [c / 255 for c in struct.unpack_from(">3B", data, at + 16 + second * 4)],
-                                struct.unpack_from(">2h", data, at + 24 + second * 4)))
+                                tuple(c / step for c in struct.unpack_from(">2h", data, at + 24 + second * 4))))
             self.records.append((*self.materials[material], corners, strip_triangles(data, indices + strips)))
         self.walls = steep_textures(self.records)
 

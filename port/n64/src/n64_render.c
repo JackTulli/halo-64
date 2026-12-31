@@ -201,6 +201,10 @@ mean colour of the wall under it -- its texture the coverage alone (I4), x a
 gain, its colour on the vertices (tools/n64/level_decals.py ADD_BLEND) */
 #define MATERIAL_DECAL_ADD MATERIAL_SHIELD
 #define LEVEL_DECAL_ADD(flags) (LEVEL_DECAL(flags) && ((flags) & MATERIAL_DECAL_ADD))
+/* a level material's copy for the triangles too wide for finer texture
+coordinates (material_tile_shift). The models' MATERIAL_SKY bit, no level
+material's (tools/n64/level.py coarse_wide_triangles) */
+#define MATERIAL_COARSE_UV MATERIAL_SKY
 /* a nearer layer (MATERIAL_NEARER) in tiny3d's depth steps: the panels sit
 1/64 to 1/16 unit out, a fifth of a step 18 units away; each vertex's
 depth is rounded to a whole step, so one step was not always enough */
@@ -258,9 +262,10 @@ struct level_header
 	uint16_t owner_total, slide_count;
 	/* (version 5, a streamed level: its chunks, level_chunk) */
 	uint32_t stream_offset;
-	/* (only in the file of a level with a ground mist, MATERIAL_MISTY: its
-	colour) */
-	uint8_t unused, mist[3];
+	/* (not in every file: a level's with finer texture coordinates, by so many
+	steps (tools/n64/level.py UV_SHIFT), or with a ground mist, MATERIAL_MISTY:
+	its colour. The first table follows the header) */
+	uint8_t uv_shift, mist[3];
 };
 
 /* A streamed level (version 5: a campaign level, too big to keep in memory
@@ -332,6 +337,8 @@ static struct
 	uint8_t *data;
 	/* (data in the maps' home: n64_map_held_take) */
 	uint8_t data_held;
+	/* (the header's, 0 in a file without it) */
+	uint8_t uv_shift;
 	struct level_header *header;
 	struct level_texture *textures;
 	struct level_material *materials;
@@ -6404,6 +6411,7 @@ __attribute__((cold)) int n64_render_load_level(const char *map_name, int low)
 	data_cache_hit_writeback_invalidate(level.data, resident);
 
 	level.header = (struct level_header *)level.data;
+	level.uv_shift = level.header->textures_offset < sizeof(struct level_header) ? 0 : level.header->uv_shift;
 	if (level.header->version == 5)
 	{
 		if (!file_span(resident, level.header->stream_offset, 1, 4) ||
@@ -7075,6 +7083,15 @@ static void slide_level_material(int index)
 			level.textures[texture].height);
 }
 
+/* how many steps coarser a level material's texture tiles are taken: its
+texture coordinates are so many steps finer than 1/32 texel (tools/n64/level.py
+material_shift). Not the tiled terrain's, whose detail goes by the RDP's level
+of detail, nor the triangles' that are too wide */
+static int material_tile_shift(const struct level_material *material)
+{
+	return material->flags & (MATERIAL_TILED | MATERIAL_COARSE_UV) ? 0 : level.uv_shift;
+}
+
 /* a material's mode and texture: recorded the first time it is used (the
 CPU's work of working out the RDP's modes and texture upload, once) */
 static void set_material(int index)
@@ -7132,12 +7149,17 @@ level is loaded as I8 by LOAD_TILE into rows padded to the word, and that is
 the one odd case on the path the smudges took -- far away, where the small
 levels are sampled, never up close. The levels are uploaded here down to
 smallest texels a side only, the RDP told of those alone; returns how many
-(rdpq_mode_mipmap's count, the base level with them) */
+(rdpq_mode_mipmap's count, the base level with them).
+The RDP takes the level of detail from the coordinates as they are, before a
+tile's shift: with coordinates shift steps finer (material_tile_shift) it takes
+a level so many further on. So the first level has shift tiles more, of the same
+texels in TMEM, and each level is drawn where it was */
 #define DETAIL_SMALLEST 16
 
-static int detail_upload(sprite_t *sprite, int smallest)
+static int detail_upload(sprite_t *sprite, int smallest, int shift)
 {
-	rdpq_texparms_t parms = {.s.repeats = REPEAT_INFINITE, .t.repeats = REPEAT_INFINITE};
+	rdpq_texparms_t parms = {.s = {.repeats = REPEAT_INFINITE, .scale_log = shift},
+		.t = {.repeats = REPEAT_INFINITE, .scale_log = shift}};
 	surface_t pixels = sprite_get_pixels(sprite);
 	int levels = 1;
 
@@ -7148,9 +7170,11 @@ static int detail_upload(sprite_t *sprite, int smallest)
 		pixels = sprite_get_lod_pixels(sprite, i);
 		if (!pixels.buffer || pixels.width < smallest || pixels.height < smallest)
 			break;
+		for (; levels <= shift; levels++)
+			rdpq_tex_reuse((rdpq_tile_t)((TILE0 + levels) & 7), &parms);
 		parms.s.scale_log++;
 		parms.t.scale_log++;
-		rdpq_tex_upload((rdpq_tile_t)((TILE0 + i) & 7), &pixels, &parms);
+		rdpq_tex_upload((rdpq_tile_t)((TILE0 + levels) & 7), &pixels, &parms);
 		levels++;
 	}
 	rdpq_tex_multi_end();
@@ -7204,7 +7228,7 @@ static void record_overlay(struct level_material *material)
 	rdpq_set_env_color(RGBA32(0, 0, 0, 255));
 	/* the levels down to 16x16, blended (two cycles, as rdpq does with a
 	sprite's mipmaps); an overlay of 4 KB (the texture picker's) has none */
-	detail_mipmap(detail_upload(level.sprites[material->texture], DETAIL_SMALLEST));
+	detail_mipmap(detail_upload(level.sprites[material->texture], DETAIL_SMALLEST, material_tile_shift(material)));
 	t3d_state_set_drawflags(T3D_FLAG_SHADED | T3D_FLAG_DEPTH | T3D_FLAG_TEXTURED |
 		(debug_cull_front ? T3D_FLAG_CULL_FRONT : T3D_FLAG_CULL_BACK));
 }
@@ -7367,12 +7391,15 @@ static void record_material(int index)
 	else if (textured && (material->flags & MATERIAL_DETAIL))
 	{
 		/* a detail map: its levels down to 16x16 (detail_upload), blended */
-		detail_mipmap(detail_upload(level.sprites[material->texture], DETAIL_SMALLEST));
+		detail_mipmap(detail_upload(level.sprites[material->texture], DETAIL_SMALLEST, material_tile_shift(material)));
 	}
 	else if (textured)
 	{
+		int shift = material_tile_shift(material);
+
 		upload_sprite(level.sprites[material->texture], &(rdpq_texparms_t){
-			.s.repeats = REPEAT_INFINITE, .t.repeats = REPEAT_INFINITE,
+			.s = {.repeats = REPEAT_INFINITE, .scale_log = shift},
+			.t = {.repeats = REPEAT_INFINITE, .scale_log = shift},
 		});
 	}
 	t3d_state_set_drawflags(T3D_FLAG_SHADED | (mist ? 0 : T3D_FLAG_DEPTH) |

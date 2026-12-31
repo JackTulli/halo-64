@@ -11,9 +11,9 @@ colour and two distant lights), against the vertex normal.
 
 The output file (big-endian):
 
-    header         'H64L', version, counts and offsets (struct below); in a level
-                   with a ground mist on its floor four bytes more: 0, the
-                   mist's colour (level_mist.py lay)
+    header         'H64L', version, counts and offsets (struct below); then, in a level
+                   with finer texture coordinates (UV_SHIFT) or a ground mist on its
+                   floor, four bytes more: that shift, the mist's colour (level_mist.py lay)
     textures[]     name[24] (rom:/tex/<map>/<name>.sprite), width, height
     materials[]    texture index, flags
     clusters[]     bounds min[3], max[3] (floats, world units), first batch, batch count,
@@ -59,6 +59,19 @@ GREYSCALE_TEXELS = 8192
 # they stay within half of it and half a repeat, inside s10.5's +-1024 (a
 # batch's first triangle is taken whatever its extent: up to ~2000 texels)
 GREYSCALE_UV_EXTENT = 832.0
+# A level's texture coordinates are 2^UV_SHIFT times finer than s10.5's 1/32
+# texel, and the renderer takes each level texture's tile that many steps
+# coarser (n64_render.c material_tile_shift): the same picture. The triangle
+# setup and the RDP divide a coordinate by the distance, at the polygon's
+# nearest corner's scale, so one step grows with the distance over the
+# polygon: near the eye a texture swam by a pixel and more as the eye moved.
+# With finer steps it moves that much less.
+# Not finer: the tiled terrain (MATERIAL_TILED), whose detail fades out by the
+# RDP's level of detail, which it takes from the coordinates as they are; a
+# triangle too wide for the finer range (MATERIAL_COARSE_UV); a mist's floor,
+# which has its own (level_mist.py FINER); a Custom Edition map's level, the
+# same bytes as before
+UV_SHIFT = 1
 VERSION = 4
 # a streamed level's chunks hold this much at most (the N64 reads one in
 # ~2 ms; a view needs ~90 KB of them, 230 KB at most in nine places of ten)
@@ -73,6 +86,10 @@ MATERIAL_UNTEXTURED = 8
 MATERIAL_CHANGE_COLOR = 16
 # a transparent model shader drawn as a cut-out glow (models.py glow_texture)
 MATERIAL_GLOW = 32
+# a level material's copy for triangles too wide for finer texture coordinates
+# (UV_SHIFT): these keep 1/32 texel. (The models' bit for a sky, which no level
+# material has)
+MATERIAL_COARSE_UV = 64
 # natural terrain: the texture is a detail map, the vertices carry the base
 # map's colour (LevelBuilder.terrain_materials)
 MATERIAL_DETAIL = 128
@@ -885,6 +902,10 @@ class LevelBuilder:
         # a material's texture size where its coordinates repeat with more
         # than its texture (level_mist.py lay)
         self.material_size = {}
+        # the coordinates' shift (UV_SHIFT; write), and by material its copy
+        # for triangles too wide for it (coarse_wide_triangles)
+        self.uv_shift = 0
+        self.coarse_copies = {}
 
     def fields(self, struct_name):
         return {f.name: o for o, f in self.defs.fields(struct_name)}
@@ -2591,6 +2612,11 @@ class LevelBuilder:
             if overlay_texture >= 0:
                 size = (max(size[0], self.textures[overlay_texture].width),
                         max(size[1], self.textures[overlay_texture].height))
+        # (of what uv_limit lets through, only a texture of 256 texels can be
+        # too wide for finer coordinates: centred on a whole repeat, half a
+        # repeat more)
+        shift = self.material_shift(material)
+        finer = shift and (uv_limit + max(size)) / 2 * (32 << shift) > 32767
         by_vertex = {}
         for t, tri in enumerate(triangles):
             for v in tri[1:]:
@@ -2633,7 +2659,8 @@ class LevelBuilder:
                         n_min[k] = min(n_min[k], v[2][k] * scale[k])
                         n_max[k] = max(n_max[k], v[2][k] * scale[k])
                 extent = max((n_max[0] - n_min[0]) * size[0], (n_max[1] - n_min[1]) * size[1])
-                if len(current_vertices) + best_new > MAXIMUM_BATCH_VERTICES or (current_tris and extent > uv_limit):
+                if len(current_vertices) + best_new > MAXIMUM_BATCH_VERTICES or (current_tris and (
+                        extent > uv_limit or finer and not self.fits_finer(material, current_vertices + list(tri[1:])))):
                     # the best does not fit: try the others once, else close
                     candidates.discard(best)
                     if not candidates & remaining:
@@ -2652,6 +2679,54 @@ class LevelBuilder:
                 remaining.discard(best)
             out.append((material, list(current_vertices), list(current_tris)))
         return out
+
+    def material_shift(self, material):
+        """how many steps finer than 1/32 texel a material's coordinates are
+        (UV_SHIFT; n64_render.c material_tile_shift)"""
+        coarse = self.materials[material][1] & (MATERIAL_TILED | MATERIAL_COARSE_UV) or material in self.material_size
+        return 0 if coarse else self.uv_shift
+
+    def fits_finer(self, material, corners):
+        """whether these corners' finer coordinates (UV_SHIFT), centred on a
+        whole repeat as write does it, all stay within s10.5's range: the
+        material's and its overlay's"""
+        for m in (material, self.overlay_of.get(material, material)):
+            texture = self.materials[m][0]
+            # (an untextured one's are never read)
+            if texture < 0 or not self.material_shift(m):
+                continue
+            steps = 32 << self.material_shift(m)
+            for k, side in enumerate((self.textures[texture].width, self.textures[texture].height)):
+                along = [v[2][k] * self.material_uv_scale[m][k] for v in corners]
+                low, high = min(along), max(along)
+                centre = round((low + high) / 2)
+                if max(high - centre, centre - low) * side * steps > 32767:
+                    return False
+        return True
+
+    def coarse_wide_triangles(self, surface_info):
+        """gives the triangles too wide for the finer coordinates to a copy of
+        their material that keeps 1/32 texel: past s10.5's range they would be
+        cut off, the texture smeared. (Cut up to fit, Damnation's long trims
+        alone were 6,800 triangles more.) Returns how many"""
+        moved = 0
+        for triangles in surface_info:
+            for i, (material, *corners) in enumerate(triangles or ()):
+                if self.material_shift(material) and not self.fits_finer(material, corners):
+                    triangles[i] = (self.coarse_material(material), *corners)
+                    moved += 1
+        return moved
+
+    def coarse_material(self, material):
+        """a material's copy with MATERIAL_COARSE_UV, its overlay's too"""
+        if material not in self.coarse_copies:
+            texture, flags = self.materials[material]
+            copy = self.coarse_copies[material] = self.add_material(
+                texture, flags | MATERIAL_COARSE_UV, self.material_shade[material], self.material_terrain[material],
+                self.material_uv_scale[material], self.material_tint[material])
+            if material in self.overlay_of:
+                self.overlay_of[copy] = self.coarse_material(self.overlay_of[material])
+        return self.coarse_copies[material]
 
     def decimate_triangles(self, triangles):
         """one material's triangles of a cluster, simplified within
@@ -2890,6 +2965,9 @@ class LevelBuilder:
         # the mist on its floor and on what stands in it (level_mist.py)
         if self.mist and not self.mist.fills_pit:
             misty += level_mist.lay(self, clusters, surface_info, self.mist)
+        # (all of the level's triangles are there now)
+        self.uv_shift = 0 if self.custom else UV_SHIFT
+        coarse = self.coarse_wide_triangles(surface_info)
         streamed = getattr(self, "streamed", False)
         # natural terrain's tiles: every terrain triangle, for the light
         # under each tile texel (the batches' own and their neighbours')
@@ -2977,6 +3055,7 @@ class LevelBuilder:
             # +-1024 texels, so a triangle may span up to ~2000 (from its
             # lowest whole coordinate, 1024 at most: Sidewinder's long trims
             # were clamped there, their texture smeared)
+            steps = 32 << self.material_shift(material)
             u0 = round((min(v[2][0] * su for v in verts) + max(v[2][0] * su for v in verts)) / 2)
             v0 = round((min(v[2][1] * sv for v in verts) + max(v[2][1] * sv for v in verts)) / 2)
             if tiled:
@@ -2989,8 +3068,8 @@ class LevelBuilder:
                     return [max(-32768, min(32767, int(round(c * POSITION_SCALE)))) for c in v[0]]
 
                 def st(v):
-                    return [max(-32768, min(32767, int(round((v[2][0] * su - u0) * tw * 32)))),
-                            max(-32768, min(32767, int(round((v[2][1] * sv - v0) * th * 32))))]
+                    return [max(-32768, min(32767, int(round((v[2][0] * su - u0) * tw * steps)))),
+                            max(-32768, min(32767, int(round((v[2][1] * sv - v0) * th * steps))))]
 
                 def rgba(v):
                     light = v[3]
@@ -3036,7 +3115,7 @@ class LevelBuilder:
             hi = [max(p[k] for p in positions) for k in range(3)]
             chunk_records.append((lo, hi, first, count, v_from, v_to - v_from, i_from, i_to - i_from))
         streamed = getattr(self, "streamed", False)
-        header_size = 64 if self.mist_floor is None else 68
+        header_size = 68 if self.uv_shift or self.mist_floor is not None else 64
         textures_size = len(self.textures) * 28
         materials_size = len(self.materials) * 4
         clusters_size = len(out_clusters) * 32
@@ -3068,8 +3147,9 @@ class LevelBuilder:
                                      owners_offset, len(out_owners), len(slides))
         out += struct.pack(">I", cluster_data_offset)
         out += b"\0" * (64 - len(out))
-        if self.mist_floor is not None:
-            out += struct.pack(">x3B", *(round(255 * c) for c in self.mist.colour))
+        if header_size > 64:
+            out += struct.pack(">4B", self.uv_shift, *((0, 0, 0) if self.mist_floor is None else
+                                                       (round(255 * c) for c in self.mist.colour)))
         assert len(out) == header_size
         for t in self.textures:
             name = t.name.encode()
@@ -3102,6 +3182,8 @@ class LevelBuilder:
         }
         if misty:
             stats["triangles in the mist"] = misty
+        if coarse:
+            stats["coarse triangles"] = coarse
         if self.decal_stats.get("baked"):
             stats["permanent decals"] = self.decal_stats["baked"]
             stats["decal triangles"] = self.decal_stats["triangles"]

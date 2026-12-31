@@ -522,6 +522,7 @@ static void record_dimmed_material(int index, int dim)
 	const struct level_material *material = &level.materials[index];
 	/* (texel x light twice, but not all of the second time) */
 	int doubled = material->flags & MATERIAL_DOUBLE, again = doubled ? 2 * dim - 255 : dim;
+	int shift = material_tile_shift(material);
 
 	begin_horizon_mode();
 	if (doubled)
@@ -537,7 +538,8 @@ static void record_dimmed_material(int index, int dim)
 	again = again < 0 ? 0 : again;
 	rdpq_set_env_color(RGBA32(again, again, again, 255));
 	upload_sprite(level.sprites[material->texture], &(rdpq_texparms_t){
-		.s.repeats = REPEAT_INFINITE, .t.repeats = REPEAT_INFINITE,
+		.s = {.repeats = REPEAT_INFINITE, .scale_log = shift},
+		.t = {.repeats = REPEAT_INFINITE, .scale_log = shift},
 	});
 	t3d_state_set_drawflags(T3D_FLAG_SHADED | T3D_FLAG_DEPTH | T3D_FLAG_TEXTURED |
 		(material->flags & MATERIAL_TWO_SIDED ? 0 : T3D_FLAG_CULL_BACK));

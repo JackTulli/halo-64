@@ -15,7 +15,8 @@ from unittest import mock
 from PIL import Image
 
 from . import level_horizon
-from .level import MATERIAL_DOUBLE, MATERIAL_OVERLAY, MATERIAL_TILED, MAXIMUM_BATCH_VERTICES, strip_chunks
+from .level import (MATERIAL_COARSE_UV, MATERIAL_DOUBLE, MATERIAL_OVERLAY, MATERIAL_TILED, MAXIMUM_BATCH_VERTICES,
+                    strip_chunks)
 from .level_horizon import (GROUND, HEADER_SIZE, MESH, PLAIN, TOOL, VERTEX_LIGHT, Mesh, NoHorizon, Surfaces, batches,
                             c_compiler, can_dim, cell_words, corner_tones, joined_corners, mesh_program,
                             steep_textures, strip_triangles, texture_lights, texture_tints, texture_tops, write_input)
@@ -387,6 +388,16 @@ class FileTests(unittest.TestCase):
             self.assertAlmostEqual(corners[2][1][0], 2 / 255)
             turned = lambda face: min(face[k:] + face[:k] for k in range(3))
             self.assertEqual({turned(face) for face in found}, {turned(face) for face in faces[i]})
+        # coordinates twice as fine (level.py UV_SHIFT), a coarse copy's not:
+        # the same texels
+        places = [at + 4 * (k not in (5, 7)) for k, at in enumerate(struct.unpack_from(">9I", header, 20))]
+        for coarse in (0, MATERIAL_COARSE_UV):
+            finer = bytearray(header + b"\1\0\0\0" + data[64:])
+            struct.pack_into(">9I", finer, 20, *places)
+            struct.pack_into(">H", finer, places[1] + 2, MATERIAL_DOUBLE | coarse)
+            for i, (_, _, corners, _) in enumerate(Surfaces(bytes(finer), "").records):
+                step = 32 if coarse and not i else 16
+                self.assertEqual([corner[2] for corner in corners], [(step * v, 0) for v in range(len(corners))])
         check = 2166136261
         for word in struct.unpack(">12I", records):
             check = ((check ^ word) * 16777619) & 0xFFFFFFFF
