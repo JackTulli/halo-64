@@ -1,6 +1,7 @@
 """Package recipe smoke tests; PyInstaller and all native binaries are stubbed."""
 import contextlib
 import io
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -46,7 +47,9 @@ class PackageTests(unittest.TestCase):
         (self.repo / "assets" / "hudzoom" / "zoom00.bin").write_bytes(b"scope texture fixture")
         # (SCREEN CHEAT's game type picture, which the package carries: assets/gametype)
         (self.repo / "assets" / "gametype" / "screen-cheat.png").write_bytes(b"game type picture fixture")
-        (self.repo / "port" / "n64" / "port.json").write_text("{}")
+        (self.repo / "port" / "n64" / "port.json").write_text('{"campaign": {"maps": ["a30"]}}')
+        (self.repo / "campaign_edits").mkdir()
+        (self.repo / "campaign_edits" / "a30.json").write_text("{}")
         (self.invader / "include" / "invader" / "hek" / "fourcc.hpp").write_text("// definitions")
         (self.invader / "LICENSE.md").write_text("Invader GPL licence fixture")
         self.palette_bytes = b"".join(bytes((0 if index >= 254 else 255, index, 255 - index, index ^ 0x55))
@@ -135,7 +138,7 @@ class PackageTests(unittest.TestCase):
 
     def test_package_missing_a_file_fails_before_pyinstaller(self):
         for path in (self.tools / "mkasset.exe", self.tools / "horizon.exe", self.tools / "libdragon-LICENSE.md",
-                     self.repo / "tools" / "n64" / "texture_choices.json"):
+                     self.repo / "tools" / "n64" / "texture_choices.json", self.repo / "campaign_edits" / "a30.json"):
             path.rename(self.root / "away")
             said = io.StringIO()
             with self.subTest(path.name), contextlib.redirect_stderr(said), self.assertRaises(SystemExit) as context:
@@ -147,6 +150,8 @@ class PackageTests(unittest.TestCase):
         self.run_package()
         self.assertEqual((self.output / package.NAME / "libdragon-LICENSE.md").read_text(), "libdragon's licence")
         self.assertIn("texture_choices.json", " ".join(self.command))
+        # (campaign.py's EDITS_DIR in the packaged program: _internal/campaign_edits)
+        self.assertIn(f"{self.repo / 'campaign_edits'}{os.pathsep}campaign_edits", self.command)
 
     def test_package_missing_a_module_fails_before_pyinstaller(self):
         pc = ["--pc-expansion-elf", str(self.pc_elf), "--ce-tools", str(self.ce_tools)]

@@ -897,6 +897,15 @@ class PackageTests(unittest.TestCase):
             self.assertIn("0.1.0", self.check()[-1])
         self.assertIn("not 9.9.9", self.check("9.9.9")[-1])
 
+    def test_the_campaign_s_edits(self):
+        """without them campaign.py goes on, and the level has other squads: wanted, and the ones of this repository"""
+        name = "_internal/campaign_edits/a30.json"
+        self.assertEqual(self.files[name], (check_package.REPO / "campaign_edits" / "a30.json").read_bytes())
+        with patch.dict(self.files, {name: b"{}"}):
+            self.assertEqual(self.check(), [f"{name} is not the one that was built"])
+        del self.files[name]
+        self.assertEqual(self.check(), [f"no {name}"])
+
     def test_a_tool_of_our_own(self):
         """package_rombuilder.py's OWN_TOOLS, which it copies beside libdragon's: wanted, and the one that was built"""
         name = "_internal/payload/bin/a-tool.exe"

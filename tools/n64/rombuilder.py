@@ -494,6 +494,10 @@ def worker_environment(font=None):
     return env
 
 
+# libdragon's tools that a build runs (the package's bin folder)
+TOOLS = ("mksprite", "audioconv64", "mkdfs", "n64tool", "ed64romconfig", "mkasset")
+
+
 def tool(name):
     root = payload_root()
     if root:
