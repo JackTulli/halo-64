@@ -444,6 +444,7 @@ int main(int count, char **args)
 """
 # the score's stub and that of the displays on the weapons (n64_weapon_details_stub.c), in one heap: what is free below its
 # end, in one piece or in small ones, some of it perhaps just below the score (under), and the end, where a display must lie;
+# the score's load takes a block of 9600 bytes more for its link, as the program's symbols do (n64_module.c);
 # what the HUD has besides the score is a face of 7000 bytes below the end, or none
 TURNS = """
 #include "cseries.h"
@@ -467,6 +468,11 @@ static int score_at_top, came, went, displays;
 unsigned long n64_heap_free(void) { return hole + top; }
 unsigned long n64_heap_end_room(void) { return top; }
 int n64_heap_has(unsigned long bytes) { return bytes <= piece || bytes <= top; }
+/* (malloc: the hole first, where it is long enough, then the end) */
+int n64_heap_has_pieces(unsigned long first, int count, unsigned long each)
+{
+	return first <= piece ? each <= piece - first || each <= top : first <= top && (each <= piece || each <= top - first);
+}
 static int score_prepare(unsigned long margin) { return 1; }
 static void score_draw(int view) {}
 static void score_release(void) {}
@@ -477,7 +483,13 @@ void *n64_module_load_spare(const char *path, const char *name, unsigned long ma
 	score_at_top = piece < 10000;
 	if (hole + top < 10000 + margin || (score_at_top && top < 10000))
 		return NULL;
-	*(score_at_top ? &top : &hole) -= 10000;
+	*(score_at_top ? &top : &hole) -= 10000, piece -= score_at_top ? 0 : 10000;
+	/* (its link's block, given back at once) */
+	if (!n64_heap_has(9600))
+	{
+		*(score_at_top ? &top : &hole) += 10000, piece += score_at_top ? 0 : 10000;
+		return NULL;
+	}
 	came++;
 	*address = (void *)&score_part;
 	return &hole;
@@ -488,7 +500,7 @@ void n64_module_free(void *module)
 	if (score_at_top)
 		top += 10000 + under, hole -= under, under = 0;
 	else
-		hole += 10000;
+		hole += 10000, piece += 10000;
 }
 /* (a display's data, one read a frame, kept until the module goes) */
 static void *data[8];
@@ -517,14 +529,14 @@ unsigned long n64_heap_end_taken(void) { return end_taken; }
 unsigned long n64_hud_spare_bytes(void) { return n64_live_score_bytes() + face; }
 int n64_hud_give_back_score(void) { return n64_live_score_give_way(0); }
 int n64_hud_give_back_spare(void) { hole += face, face = 0; return n64_live_score_give_back(); }
-/* the weapon in the hands; no display on it, though the score's room would do for it (elsewhere: the face went and was no
-use, once a map) */
+/* the weapon in the hands; no display on it, though the score's room would do for it, and could be had again (elsewhere: the
+face went and was no use, once a map) */
 static int held = 7;
 static int misses(void)
 {
 	long end = top + score_at_top * (10000 + under);
 
-	return score_module && !data[held] && (n64_weapon_details_in() ? end >= 5392 :
+	return score_module && !data[held] && score_could_return() && (n64_weapon_details_in() ? end >= 5392 :
 		!elsewhere && end >= DETAILS_ROOM && hole + top + 10000 >= DETAILS_ROOM + DETAILS_HEAP_FREE);
 }
 /* a map's heap, and the weapon held for so many frames */
@@ -542,7 +554,7 @@ static void play(int frames)
 		struct n64_particle_view world = {0}, own = {.first_person = 1};
 
 		n64_weapon_details_draw(&world, frame);
-		if (n64_weapon_has_display(held, "weapons\\\\plasma rifle\\\\fp\\\\fp"))
+		if (held >= 0 && n64_weapon_has_display(held, "weapons\\\\plasma rifle\\\\fp\\\\fp"))
 			n64_weapon_display.model = held;
 		n64_weapon_details_draw(&own, frame);
 		n64_live_score_prepare();
@@ -572,7 +584,7 @@ static void change(int how)
 int main(void)
 {
 	static typeof(*game_engine) engine;
-	int most_went = 0, most_later = 0, ends[4] = {0}, missed = 0, lost = 0;
+	int most_went = 0, most_later = 0, ends[4] = {0}, missed = 0, lost = 0, with_face = 0, in;
 
 	game_engine = &engine;
 	for (int parts = 0; parts < 4; parts++)
@@ -594,10 +606,25 @@ int main(void)
 				/* (another weapon with a display, and nothing given back for it yet) */
 				held = 6, play(2200), missed += misses();
 				ends[(score_module != NULL) + 2 * n64_weapon_details_in()]++;
+				/* (what is free breaks into small pieces, and a third such weapon: the score, in until then, does not go
+				for nothing, as it would find no block for its link) */
+				in = score_module != NULL, piece = piece < 5000 ? piece : 5000;
+				held = 5, play(2200), lost += in && !score_module && !data[held];
 			}
 		}
 	}
 	printf("went %d later %d missed %d lost %d both %d display %d score %d none %d ", most_went, most_later, missed, lost, ends[3], ends[2], ends[1], ends[0]);
+	/* (the free heap in small pieces before the first weapon with a display, the face in: the score does not go with it) */
+	for (long low = 0; low < 140 * 1024; low += 3000)
+	{
+		for (long high = 0; high < 140 * 1024; high += 3000)
+		{
+			begin(low, high, 1), held = -1, play(200);
+			in = score_module != NULL, piece = piece < 5000 ? piece : 5000;
+			held = 5, play(2200), with_face += in && !score_module && !data[held];
+		}
+	}
+	printf("with the face %d ", with_face);
 	/* a map in which its room is no use for half an hour, and the next map */
 	begin(200000, 15000, 0), play(54545), printf("vain %d ", went);
 	begin(200000, 15000, 0), play(1000), printf("next %d\\n", went);
@@ -709,7 +736,7 @@ class Game(unittest.TestCase):
         self.assertEqual(worst[:8], ["went", "1", "later", "3", "missed", "0", "lost", "0"], worst)
         # (both, the display alone, the score alone and neither: all of them were there)
         self.assertNotIn("0", worst[9:16:2], worst)
-        self.assertEqual(worst[16:], ["vain", "6", "next", "1"], worst)
+        self.assertEqual(worst[16:], ["with", "the", "face", "0", "vain", "6", "next", "1"], worst)
 
     def test_not_on_every_cartridge(self):
         """none on the campaign cartridge, nor on the online one, whose games' scores are the Link's"""

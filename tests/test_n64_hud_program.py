@@ -393,6 +393,7 @@ static struct { unsigned long frame_index; int players, horizon_unwanted; } rend
 enum { N64_TIER_FIRST_PERSON, N64_TIER_ACTOR, N64_TIER_ITEM, N64_TIER_OBSTACLE };
 #define RUN_HEAD 0x80
 #define MODEL_CACHE_BYTES (4 << 20)
+#define PROJECTILE_CACHE_BYTES 0
 #define debugf(...) ((void)0)
 /* a heap by its free bytes, none of its pieces larger than piece; the face and
 the scope in it (spare), the displays on the weapons (displays), the module of
@@ -608,8 +609,8 @@ static struct
 {
 	unsigned long frame_index;
 	T3DMat4FP *matrices[FRAMES_IN_FLIGHT], *matrices_usual[FRAMES_IN_FLIGHT];
-	int matrices_many_asked, matrix_count, players, matrix_room, matrix_room_usual;
-} renderer = {.players = 4, .matrix_room = 512};
+	int matrices_many_asked, matrix_count, players, matrix_room;
+} renderer = {.players = 4, .matrix_room = 640};
 static int whole_pieces, blocks_held;
 /* (the spare's place gives one piece more) */
 static void *malloc_uncached(size_t size)
@@ -669,18 +670,18 @@ int main(void)
 	EXPECT(first_frames(0, 1) == PROJECTILE_HOLD_FRAMES + 1);
 	/* (more than 12 players: a frame's matrices, or objects are left out. The font and the scope count as free) */
 	#define MANY (sizeof(T3DMat4FP) * MATRICES_MANY * FRAMES_IN_FLIGHT + MATRICES_MANY_SPARE)
-	#define ASK (renderer.matrix_room = 512, renderer.matrices_many_asked = blocks_held = 0, n64_render_many_players(), renderer.matrix_room)
+	#define ASK (renderer.matrix_room = 640, renderer.matrices_many_asked = blocks_held = 0, n64_render_many_players(), renderer.matrix_room)
 	spare = 1, whole_pieces = 3, heap = MANY - 21 * 1024;
 	EXPECT(ASK == MATRICES_MANY && spare && blocks_held == 3);
 	heap--;
-	EXPECT(ASK == 512 && spare && !blocks_held);
+	EXPECT(ASK == 640 && spare && !blocks_held);
 	spare = 0, heap = MANY - 1;
-	EXPECT(ASK == 512 && !blocks_held);
+	EXPECT(ASK == 640 && !blocks_held);
 	/* (no piece for the third: once more without them) */
 	spare = 1, whole_pieces = 2, heap = MANY;
 	EXPECT(ASK == MATRICES_MANY && !spare && blocks_held == 3);
 	spare = 1, whole_pieces = 1;
-	EXPECT(ASK == 512 && !spare && !blocks_held);
+	EXPECT(ASK == 640 && !spare && !blocks_held);
 	/* (the lists of a game with more than 12 players) */
 	spare = 1, heap = 9 * 1024 + N64_PILL_CACHES_SPARE, lists();
 	EXPECT(n64_pill_caches_more && spare);

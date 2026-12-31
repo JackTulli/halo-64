@@ -689,7 +689,7 @@ struct n64_particle_view { int first_person; };
 """ + shown[shown.index("struct n64_weapon_glow\n"):shown.index("/* 1: taken (a view holds N64_WEAPON_GLOWS)")] + shown[
             shown.index("extern struct n64_weapon_display\n"):shown.index("} n64_weapon_display;\n")] + """} n64_weapon_display;
 static unsigned long now, room = 1 << 20;
-static unsigned long spare, score, end = 1 << 20, there;
+static unsigned long spare, score, end = 1 << 20, there, piece = 1 << 20;
 static int recording, loads, frees, made = 1, whole;
 static int memory;
 static unsigned long get_ticks_ms(void) { return now; }
@@ -697,6 +697,11 @@ static int rspq_block_is_recording(void) { return recording; }
 static void n64_heap_end_give(void) { frees++, room += whole; }
 static unsigned long n64_heap_end_taken(void) { return whole; }
 static unsigned long n64_heap_free(void) { return room; }
+static int n64_heap_has(unsigned long bytes) { return bytes <= piece; }
+static int n64_heap_has_pieces(unsigned long first, int count, unsigned long each)
+{
+	return first <= piece ? each <= piece - first || each <= end : first <= end && (each <= piece || each <= end - first);
+}
 /* (HUD STYLE ORIGINAL's text face, scope and split screen's reticles, and the live score, at the heap's end) */
 static unsigned long n64_hud_spare_bytes(void) { return spare + score; }
 static unsigned long n64_live_score_bytes(void) { return score; }
@@ -748,6 +753,7 @@ int main(void)
 		if (what == 'u') spare = there = value;
 		if (what == 'n') end = value;
 		if (what == 'l') score = value;
+		if (what == 'k') piece = value;
 		if (what == 'p') printf("%lu ", score);
 		/* a view's grenades (a), its charging weapons (w): how many it takes */
 		if (what == 'a' || what == 'w')
@@ -815,6 +821,14 @@ int main(void)
                     self.assertEqual(self.run_stub(f"{what} {room - short} u 7000 l 5000 h 1 b 0 p 0")[3:],
                                      [f"{loads} 0", f"{loads * need} {left} {loads} 0",
                                       f"{score if what == 'r' or loads else 0} {loads} 0"])
+
+    def test_the_live_score_stays_where_it_could_not_come_back(self):
+        """a try needs a free piece of 16 KB beside it, for its link when it comes back; not where its room is sure to do"""
+        need = self.room - 96 * 1024
+        for piece, score in ((16 * 1024, 0), (16 * 1024 - 1, 5000)):
+            with self.subTest(piece=piece):
+                self.assertEqual(self.run_stub(f"k {piece} n {need - 5001} l 5000 h 1 p 0")[-1], f"{score} 0 0")
+                self.assertEqual(self.run_stub(f"k {piece} n {need} r {self.room - 1} u 7000 l 5000 h 1 b 0 p 0")[-2:], [f"{need} 7000 1 0", "0 1 0"])
 
     def test_given_back_at_once_and_away_for_a_while(self):
         # (after 10 seconds, 305 frames here, then 20, 40, 80 and 80)

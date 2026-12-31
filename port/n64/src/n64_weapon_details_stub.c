@@ -41,6 +41,10 @@ twice as long with every time in a map, to 80 s, so that none comes and goes */
 use: twice as long with every time in a map, to 8 minutes */
 #define SCORE_VAIN 60000
 #define SCORE_VAIN_TIMES 3
+/* the piece of the heap that must be free beside the live score and the display
+before the score goes for it: to come back it is linked again, which takes the
+program's symbols (9.4 KB, n64_module.c) besides its own room */
+#define SCORE_LINK_ROOM (16 * 1024)
 /* the frames after which the RDP is surely done with what one drew */
 #define DETAILS_DRAWN 8
 
@@ -104,12 +108,24 @@ SMALL unsigned long n64_weapon_details_bytes(void)
 	return module ? n64_heap_end_taken() : 0;
 }
 
+/* whether the live score, gone for a display, could come back: that piece is
+there, whatever the display takes at the heap's end */
+SMALL static int score_could_return(void)
+{
+	unsigned long end = n64_heap_end_room();
+
+	/* (malloc's own bytes for the first: the end is whole pages) */
+	return end < SCORE_LINK_ROOM ? n64_heap_has(SCORE_LINK_ROOM) :
+		n64_heap_has_pieces((end < DETAILS_ROOM ? end : DETAILS_ROOM) - 64, 1, SCORE_LINK_ROOM);
+}
+
 /* the live score given back for a display: as a try, or where that is sure to
 help. If it was no use, the score is in again with this view's HUD, and the next
 try comes after a minute, then two, four and eight */
 SMALL static int score_try(int sure)
 {
-	return (sure || !vain || (long)(get_ticks_ms() - vain_until) >= 0) && n64_hud_give_back_score();
+	return (sure || ((!vain || (long)(get_ticks_ms() - vain_until) >= 0) && score_could_return())) &&
+		n64_hud_give_back_score();
 }
 
 SMALL static void score_no_use(void)
@@ -123,6 +139,7 @@ SMALL static void score_no_use(void)
 the module, as to all that is not theirs (n64_hud_spare_bytes): given back
 where it has its room, in all and at the heap's end, only with them. Whether
 they lie at the end shows once they are gone: if not, not again in this map.
+The live score goes with them: not where it could not come back.
 The live score, the last of them, goes first and alone, wherever it lies: what
 is free beside it may join the end with it */
 SMALL static void spare_out_of_the_way(void)
@@ -140,7 +157,8 @@ SMALL static void spare_out_of_the_way(void)
 		score_no_use();
 	}
 	spare = n64_hud_spare_bytes() - (vain ? n64_live_score_bytes() : 0);
-	if (elsewhere || free + spare < DETAILS_ROOM + DETAILS_HEAP_FREE || end + spare < DETAILS_ROOM)
+	if (elsewhere || free + spare < DETAILS_ROOM + DETAILS_HEAP_FREE || end + spare < DETAILS_ROOM ||
+		(n64_live_score_bytes() && !score_could_return()))
 		return;
 	n64_hud_give_back_spare();
 	elsewhere = n64_heap_end_room() < DETAILS_ROOM;
