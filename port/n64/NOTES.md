@@ -724,6 +724,14 @@ frustum, far limit and clusters work as before.
   converter changed: light, a texture or its place on the ground (without other
   batches), or the horizon alone: nothing to do; other batches: `carry`; places
   or materials' kinds: `make`.
+- Pictures of the running game with and without a table are the last check. Let
+  the player stand still (the `autotest` player shoots on a real-time clock, so
+  its marks land elsewhere in each run) and wait some 20 pictures at each eye
+  (the terrain's big tiles are read two a picture). Then look at each pixel that
+  still differs. Two kinds are no fault of the table, some 20 pixels in 1,300
+  pictures: a hidden triangle seen edge-on, that the RDP draws through the wall
+  in front (at a partly covered pixel its depth test allows the triangle's own
+  step), and a crack between two drawn walls, that shows what lies behind.
 - Options that paid (December 2026): Damnation `make --fine --low-rows 0`, and
   its lighter level `make --rows 0`, without `--fine`; both levels of Hang 'Em
   High and Rat Race, `--rows 128 --low-rows 128`; the others `make` as it is.
