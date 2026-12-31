@@ -2301,6 +2301,10 @@ worth anything after a time without a gain */
 static void *refine_rows(
 	void *unused)
 {
+	/* (what a cell gained in an earlier run is not kept: about so much of
+	what is not proven comes with each time) */
+	static const double again[4] = {1, .3, .05, .02};
+
 	for (;;)
 	{
 		int cell = -1;
@@ -2314,7 +2318,7 @@ static void *refine_rows(
 				int other = cell_list[i];
 
 				if (cell_worth[other] < 0)
-					cell_worth[other] = cell_open[other] ? not_proven_cost(other) * cell_use[other] : 0;
+					cell_worth[other] = cell_open[other] ? not_proven_cost(other) * cell_use[other] * again[cell_refined[other] < 3 ? cell_refined[other] : 3] : 0;
 				if (cell_worth[other] > 0 && (cell < 0 || cell_worth[other] > cell_worth[cell]))
 					cell = other;
 			}
