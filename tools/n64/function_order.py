@@ -32,6 +32,15 @@ minutes, the play included.
    nightly with an old order runs, only slower.
        python3 -m tools.n64.function_order warn build/n64
 
+Between two orders the functions change size and name: those behind one that grew leave their places, and the room of
+fillers that shrank or left the program stays empty.  That is memory a game does not have (31 to 42 KB at the end of
+December 2026).  refill mends both from a build as above alone, without an emulator: each function gets its place in the
+cache back, and the room between them is filled again from today's program.  Then build again.
+       python3 -m tools.n64.function_order refill port/n64/order/multiplayer.ld --elf build/n64/halo.elf
+It places no function that had no place, so it is no new order: a stable version needs one from make.  And check and
+warn find every function on its place after it.  How old the order is, the file's first lines tell (how many functions
+are left of those that make placed), and the misses (check with --rom and snapshots).
+
 The online cartridge's order comes from Multiplayer's games: make port/n64/order/online.ld, --elf, --rom and the
 snapshots Multiplayer's, --for build/n64/online/halo.elf.  A snapshot the replay cannot go on from is left out (one taken
 while the program waited for the sound's RSP task).
@@ -60,6 +69,8 @@ SPARE = 32             # bytes left empty for functions that grow
 SPARE_EVERY = 2048     # in so many
 FRAME = "display_get"  # called once a frame
 START = "__function_order"  # the symbol the places count from
+# what link-time optimization puts behind a function's name, by the use of the name elsewhere and by its calls
+ENDINGS = re.compile(r"(\.(lto_priv|constprop|isra|part|cold)(\.(\d+|\*))?)+(?=\)$)")
 LEAST_ON_PLACE = 0.95  # check fails where fewer of the functions are on their places
 MOST = 0.25            # of the lines the frames entered: a function with more is a wait that the replay does not know
 # what the replay needs besides (function_order.c): the RSP's and the frame buffers' waits, a DMA under way
@@ -289,51 +300,57 @@ def wait_seen(ran, names):
             "a wait that the replay does not know (SYMBOLS)? The order would be made from it")
 
 
-def alignment(address):
-    """what a piece may ask for at the most, by where the linker put it (the map does not tell)"""
-    return min(address & -address, LINE)
+def alignment(address, size):
+    """what a piece may ask for at the most, by where the linker put it and by its size (the map does not tell; the assembler
+    fills a section of code up to its alignment)"""
+    return min(address & -address, size & -size, LINE)
 
 
 class Fillers:
     """the pieces that did not run, to fill the room between those that did"""
 
     def __init__(self, pieces):
-        self.pieces = sorted(pieces)  # (size, alignment, name)
+        self.pieces = {}  # alignment: [(size, name)], by size
+        for size, align, name in sorted(pieces):
+            self.pieces.setdefault(align, []).append((size, name))
 
-    def take(self, room):
-        """the largest piece that fits, or two that fill the room better; none: []"""
-        limit = bisect.bisect_left(self.pieces, (room + 1,))
-        if not limit:
+    def largest(self, at, goal, taken=None):
+        """the largest piece that fits between at and goal: (its size, its alignment, its index); none: None"""
+        best = None
+        for align, row in self.pieces.items():
+            i = bisect.bisect_left(row, (goal - (at + align - 1 & -align) + 1,)) - 1
+            i -= (align, i) == taken
+            if i >= 0 and (best is None or row[i][0] > best[0]):
+                best = row[i][0], align, i
+        return best
+
+    def take(self, at, goal):
+        """the largest piece for the room from at to goal, or two, one behind the other, that fill more of it:
+        [(alignment, (size, name))]"""
+        best = self.largest(at, goal)
+        if best is None:
             return []
-        best = self.pieces[limit - 1][0], limit - 1
-        if best[0] < room < 4096:
-            low, high = 0, limit - 1
-            while low < high:
-                both = self.pieces[low][0] + self.pieces[high][0]
-                if best[0] < both <= room:
-                    best = both, high, low
-                if both < room:
-                    low += 1
-                else:
-                    high -= 1
-        return [self.pieces.pop(i) for i in best[1:]]
+        chosen, full = [best[1:]], best[0]
+        for align, row in self.pieces.items() if goal - at < 4096 else ():
+            begin = at + align - 1 & -align
+            for i in range(bisect.bisect_left(row, (goal - begin + 1,)) - 1, -1, -1):
+                if full == goal - at:
+                    break
+                second = self.largest(begin + row[i][0], goal, (align, i))
+                if second and row[i][0] + second[0] > full:
+                    chosen, full = [(align, i), second[1:]], row[i][0] + second[0]
+        pieces = [(align, self.pieces[align][i]) for align, i in chosen]
+        for align, piece in pieces:
+            self.pieces[align].remove(piece)
+        return pieces
 
     def fill(self, at, goal):
         """the pieces to put from at on, and where the last one ends (goal at the most)"""
-        names, room = [], goal - at
-        while room >= 8:
-            chosen = self.take(room)
-            room = goal - at if chosen else 0
-            for piece in chosen:
-                size, align, name = piece
-                begin = (at + align - 1) & -align
-                if begin + size <= goal:
-                    names.append(name)
-                    at = begin + size
-                    room = goal - at
-                else:  # (it fits only without its alignment: something smaller)
-                    bisect.insort(self.pieces, piece)
-                    room = min(room, size) - 1
+        names = []
+        while pieces := self.take(at, goal):
+            for align, (size, name) in pieces:
+                names.append(name)
+                at = (at + align - 1 & -align) + size
         return names, at
 
 
@@ -357,6 +374,23 @@ def lay_out(places, fillers, start, spare):
     return lines, at
 
 
+def movable(program, places):
+    """the pieces of .text that have no place, for Fillers"""
+    names = program.names()
+    return [(size, alignment(address, size), names[address]) for address in program.code()[0]
+            for section, size, _ in [program.pieces[address]] if section.startswith(".text") and names[address] not in places]
+
+
+def write_order(path, placed, said, lines):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"""/* The order of the functions a frame runs, for the instruction cache: made by tools/n64/function_order.py (its text says
+how), which halo64.ld includes. A name the program no longer has is passed over. {placed} functions placed;
+{said} */
+. = ALIGN({LINE});
+{START} = .;
+""" + "\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
 def make(args):
     program = Program(args.elf)
     ran, before, after = run_helper(program, args, args.seconds)
@@ -372,21 +406,78 @@ def make(args):
         sum_ += entered
         if names[address] in here:
             places[names[address]] = place, target.pieces[here[names[address]]][1]
-    target_names = target.names()
-    movable = [a for a in code if target.pieces[a][0].startswith(".text")]
-    fillers = [(target.pieces[a][1], alignment(a), target_names[a]) for a in movable if target_names[a] not in places]
     first = next((a + target.pieces[a][1] for a in code if target.pieces[a][0] == ".boot"), start)
     first = (first + LINE - 1) & -LINE
-    lines, end = lay_out(places, fillers, first, args.spare)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(f"""/* The order of the functions a frame runs, for the instruction cache: made by tools/n64/function_order.py (its text says
-how), which halo64.ld includes. A name the program no longer has is passed over. {len(places)} functions placed;
-the misses of the frames it was made from: {before:.1f} ms a frame before, {after:.1f} after. */
-. = ALIGN({LINE});
-{START} = .;
-""" + "\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    lines, end = lay_out(places, movable(target, places), first, args.spare)
+    write_order(args.out, len(places), f"the misses of the frames it was made from: {before:.1f} ms a frame before, {after:.1f} after.", lines)
     print(f"{args.out}: {len(places)} functions placed in {end - first} bytes, {len(lines) - len(places)} others between them; "
           f"the misses: {before:.2f} -> {after:.2f} ms a frame")
+
+
+# ---------- the room between the places, filled again
+
+
+def read_order(text):
+    """an order file's lines: (the place, counted from START, or None for a filler, the name)"""
+    for line in text.splitlines():
+        m = re.fullmatch(r"(?:\. = MAX\(\., \w+ \+ 0x([0-9a-f]+)\); )?(\*.*\))", line)
+        if m:
+            yield (int(m[1], 16) if m[1] else None), m[2]
+
+
+def today(order, program):
+    """the functions that an order places, as this program has them: name: (place in the cache from START's on, size); those
+    whose name ends another way: (old, new); those whose name no single function has now"""
+    names, pieces = program.names(), program.pieces
+    here = {names[a]: a for a in program.code()[0] if pieces[a][0].startswith(".text")}
+    old = {name: place for place, name in read_order(order) if place is not None}
+    places = {name: (place % CACHE, pieces[here[name]][1]) for name, place in old.items() if name in here}
+    renamed, gone = [], []
+    for name in [n for n in old if n not in here]:
+        fits = [n for n in here if n not in places and ENDINGS.sub("", n) == ENDINGS.sub("", name)]
+        if len(fits) == 1:
+            renamed.append((name, fits[0]))
+            places[fits[0]] = old[name] % CACHE, pieces[here[fits[0]]][1]
+        else:
+            gone.append(name)
+    return places, renamed, gone
+
+
+def overgrown(order, places, renamed):
+    """the functions that reach over the place of the next one in the order: (by how many bytes, name, the next one)"""
+    new = dict(renamed)
+    row = sorted((place, new.get(name, name)) for place, name in read_order(order) if place is not None)
+    row = [(place, name) for place, name in row if name in places]
+    return [(place + places[name][1] - after, name, following)
+            for (place, name), (after, following) in zip(row, row[1:]) if place + places[name][1] > after]
+
+
+def refill(args):
+    program = Program(args.elf)
+    order = args.order.read_text(encoding="utf-8")
+    places, renamed, gone = today(order, program)
+    if not places:
+        sys.exit(f"{args.order} gives no function of {program.path} a place")
+    # (counted from START, as the file counts: it may have another place in the cache than when the order was made)
+    fillers = movable(program, places)
+    lines, end = lay_out(places, fillers, 0, args.spare)
+    used = set(lines)
+    full = sum(size for _, size in places.values()) + sum(size for size, _, name in fillers if name in used)
+    code, start, stop = program.code()
+    empty = stop - start - sum(program.pieces[a][1] for a in code)
+    said = re.search(r"the misses of the frames it was made from: [^*]*?after\.", order)
+    first = re.search(r"are left of (\d+)", order) or re.search(r"(\d+) functions placed", order)
+    write_order(args.out or args.order, len(places), (said[0] + "\n" if said else "")
+                + "Later the room between them was filled again for a changed program (refill)"
+                + (f"; they are left of {first[1]}." if first else "."), lines)
+    print(f"{args.out or args.order}: {len(places)} functions on their places in the cache, {len(lines) - len(places)} others "
+          f"between them; {end - full} bytes of these {end} are empty, in the program's code now {empty}")
+    for old, new in renamed:
+        print(f"  another ending now: {old} -> {new}")
+    for name in gone:
+        print(f"  no single function has this name now, its place is filled: {name}")
+    for more, name, following in overgrown(order, places, renamed):
+        print(f"  {name}: {more} bytes over the place of {following} (each keeps its own, 16 KB or more apart)")
 
 
 # ---------- the check
@@ -399,20 +490,17 @@ def compare(order, program):
         sys.exit(f"{program.path} was built without an order")
     names = {name: address for address, name in program.names().items()}
     start, gone, moved, placed, fillers_gone = program.symbols[START], [], [], 0, 0
-    for line in order.splitlines():
-        m = re.fullmatch(r"(?:\. = MAX\(\., \w+ \+ 0x([0-9a-f]+)\); )?(\*.*\))", line)
-        if not m:
-            continue
-        address = names.get(m[2])
+    for place, name in read_order(order):
+        address = names.get(name)
         if address is None:
-            fillers_gone += not m[1]
-            if m[1]:
-                gone.append(m[2])
-        elif m[1]:
+            fillers_gone += place is None
+            if place is not None:
+                gone.append(name)
+        elif place is not None:
             placed += 1
-            off = address - start - int(m[1], 16)
+            off = address - start - place
             if off:
-                moved.append((off, m[2]))
+                moved.append((off, name))
     if not placed + len(gone):
         sys.exit(f"the order of {program.path} gives no function a place")
     return placed + len(gone), moved, gone, fillers_gone
@@ -470,6 +558,12 @@ def main(argv=None):
     command = commands.add_parser("warn")
     command.set_defaults(function=warn)
     command.add_argument("build", type=Path, help="the build folder (build/n64)")
+    command = commands.add_parser("refill")
+    command.set_defaults(function=refill)
+    command.add_argument("order", type=Path, help="port/n64/order/<cartridge>.ld")
+    command.add_argument("--out", type=Path, help="the new order file (default: the order file itself)")
+    command.add_argument("--spare", type=int, default=SPARE, help="as make's")
+    command.add_argument("--elf", type=Path, required=True, help="the build's halo.elf, its halo.elf.map beside it")
     for name, function in (("snapshot", snapshot), ("make", make), ("check", check)):
         command = commands.add_parser(name)
         command.set_defaults(function=function)

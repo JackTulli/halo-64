@@ -1,6 +1,7 @@
 """tools/n64/function_order.py: the layout, the names, the replay with a program of a few instructions, and the build's use of
 an order file; writes only into temporary directories."""
 import contextlib
+import fnmatch
 import io
 import os
 from pathlib import Path
@@ -52,6 +53,17 @@ class LayOut(unittest.TestCase):
         larger = self.positions(lines, sizes | {first: sizes[first] + 32}, {name: align for _, align, name in fillers})
         self.assertLess(sum(larger[name] != at[name] for name in places), 8)
 
+    def test_two_fillers_fit_with_their_alignment(self):
+        # (from 4 to 128: the largest does not fit behind its alignment, the second leaves 4 to 32 empty)
+        pieces = [(120, 32, "c"), (96, 32, "a"), (28, 4, "b"), (8, 8, "d")]
+        fillers = fo.Fillers(pieces)
+        self.assertEqual(fillers.fill(4, 128), (["b", "a"], 128))
+        self.assertEqual(fillers.fill(128, 256), (["c", "d"], 256))
+        self.assertEqual(fillers.fill(256, 300), ([], 256))
+        self.assertEqual(fo.Fillers([(40, 8, "one")]).fill(0, 80), (["one"], 40))     # (a piece is not its own second)
+        # (a piece at 0x1000 may ask for 32, but not one of 24 bytes)
+        self.assertEqual([fo.alignment(0x80001000 + at, size) for at, size in ((0, 24), (0, 64), (16, 64), (0, 4096))], [8, 32, 16, 32])
+
     def test_names_survive_another_link(self):
         program = SimpleNamespace(pieces={
             1: (".text.biped_update", 8, "halo.elf.ltrans3.ltrans.o"),
@@ -66,6 +78,129 @@ class LayOut(unittest.TestCase):
             1: "*(.text.biped_update)", 2: "*(.text.put.lto_priv.*)", 3: "*(.text.twice.lto_priv.0)",
             4: "*(.text.twice.lto_priv.1)", 5: "*libc.a:libc_a-memcpy.o(.text)", 6: "*n64_main.o(.text)",
             7: "*(.text.clone.isra.0)", 8: "*(.text.clone.isra.*.constprop.*)"})
+
+
+class Refill(unittest.TestCase):
+    """an order made for a program of a few functions, and the program of a later day"""
+    START = 0x80004000
+    PLACES = {f".text.hot{i}": i * 7936 % fo.CACHE & -fo.LINE for i in range(24)}
+    SIZES = {f".text.hot{i}": 296 + 104 * i for i in range(24)} | {f".text.cold{i}": 16 + 8 * i for i in range(400)}
+
+    def link(self, order, sizes):
+        """what the linker makes of an order and a program's functions, each aligned to 8: name: address"""
+        at, left, result = self.START, dict(sizes), {}
+        for place, pattern in [*fo.read_order(order), (0, "*(.text.*)")]:
+            at = max(at, self.START + (place or 0))
+            for name in [n for n in left if fnmatch.fnmatchcase(n, pattern[2:-1])]:
+                result[name] = at = (at + 7) & -8
+                at += left.pop(name)
+        self.assertEqual(left, {})
+        return result
+
+    def program(self, order, sizes):
+        at = self.link(order, sizes)
+        program = object.__new__(fo.Program)
+        program.path, program.symbols = Path("halo.elf"), {fo.START: self.START}
+        program.pieces = {a: (n, sizes[n], "halo.elf.ltrans0.ltrans.o") for n, a in at.items()}
+        program.sections = {".text": (self.START, max(at[n] + sizes[n] for n in at) - self.START, 0)}
+        return program
+
+    def holes(self, order, sizes):
+        """the empty rooms of the program: (bytes, the function behind)"""
+        end, result = self.START, []
+        for name, address in sorted(self.link(order, sizes).items(), key=lambda item: item[1]):
+            result.append((address - end, name))
+            end = address + sizes[name]
+        return result
+
+    def faults(self, order, sizes, places):
+        """the functions that are not on their place in the cache, and the holes over 128 bytes"""
+        at = self.link(order, sizes)
+        return ([f"{n} off its place" for n, place in places.items() if (at[n] - self.START) % fo.CACHE != place]
+                + [f"a hole before {n}" for size, n in self.holes(order, sizes) if size > 128])
+
+    def refill(self, order, sizes, *options):
+        """the new order and what the command says; the file before it has the program's order"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "order.ld"
+            path.write_text(order)
+            program = self.program(order, sizes)
+            with mock.patch.object(fo, "Program", lambda elf: program), contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertFalse(fo.main(["refill", str(path), "--elf", "halo.elf", *options]))
+            return path.read_text(), said.getvalue()
+
+    def setUp(self):
+        fillers = [(size, 8, f"*({name})") for name, size in self.SIZES.items() if name not in self.PLACES]
+        lines, _ = fo.lay_out({f"*({n})": (place, self.SIZES[n]) for n, place in self.PLACES.items()}, fillers, 0, fo.SPARE)
+        self.order = f"""/* The order. 24 functions placed;
+the misses of the frames it was made from: 15.5 ms a frame before, 10.5 after. */
+. = ALIGN(32);
+{fo.START} = .;
+""" + "\n".join(lines) + "\n"
+        self.assertEqual(self.faults(self.order, self.SIZES, self.PLACES), [])
+        self.used = [name[2:-1] for place, name in fo.read_order(self.order) if place is None]
+        self.assertGreater(len(self.used), 24)
+
+    def later(self, sizes, places, *faults):
+        """the old order shows these faults in the later program (else the test sees nothing); the new one none"""
+        old = self.faults(self.order, sizes, places)
+        for fault in faults:
+            self.assertTrue([f for f in old if fault in f], f"{fault}: {old}")
+        order, said = self.refill(self.order, sizes)
+        self.assertEqual(self.faults(order, sizes, places), [])
+        placed, moved, gone, _ = fo.compare(order, self.program(order, sizes))
+        self.assertEqual((placed, moved, gone), (len(places), [], []))
+        names = [name for _, name in fo.read_order(order)]
+        self.assertEqual(len(names), len(set(names)))
+        return order, said
+
+    def test_a_filler_that_is_gone(self):
+        largest = max(self.used, key=self.SIZES.get)
+        sizes = {n: s for n, s in self.SIZES.items() if n != largest}
+        order, _ = self.later(sizes, self.PLACES, "a hole before")
+        self.assertNotIn(f"*({largest})", order)
+        end = lambda order: max(self.link(order, sizes).values())
+        self.assertGreater(end(self.order) - end(order), self.SIZES[largest] / 2)
+
+    def test_a_filler_that_grew(self):
+        self.later(self.SIZES | {self.used[3]: self.SIZES[self.used[3]] + 2000}, self.PLACES, "off its place")
+
+    def test_a_function_that_grew_over_the_next_one(self):
+        row = sorted((place, name[2:-1]) for place, name in fo.read_order(self.order) if place is not None)
+        (_, grown), (place, following) = next((a, b) for a, b in zip(row, row[1:]) if b[0] - a[0] < 4000)
+        size = place - next(p for p, n in row if n == grown) + 1000
+        _, said = self.later(self.SIZES | {grown: size}, self.PLACES, f"{following} off its place")
+        self.assertIn(f"  *({grown}): 1000 bytes over the place of *({following}) (each keeps its own", said)
+        self.assertEqual(said.count("over the place of"), 1)
+
+    def test_a_name_with_another_ending(self):
+        sizes = {{".text.hot5": ".text.hot5.lto_priv.3"}.get(n, n): s for n, s in self.SIZES.items()}
+        places = {{".text.hot5": ".text.hot5.lto_priv.3"}.get(n, n): p for n, p in self.PLACES.items()}
+        order, said = self.later(sizes, places, "hot5.lto_priv.3 off its place")
+        self.assertIn("another ending now: *(.text.hot5) -> *(.text.hot5.lto_priv.*)\n", said)
+        # (and back; hot5's place is not one for hot50, nor for a function whose name has two today)
+        self.assertIn("*(.text.hot5.lto_priv.*) -> *(.text.hot5)\n", self.refill(order, self.SIZES)[1])
+        less = {n: p for n, p in self.PLACES.items() if n != ".text.hot5"}
+        for others in {".text.hot50": 800}, {".text.hot5.isra.0": 500, ".text.hot5.part.0": 300}:
+            _, said = self.later({n: s for n, s in self.SIZES.items() if n != ".text.hot5"} | others, less, "a hole before")
+            self.assertIn("no single function has this name now, its place is filled: *(.text.hot5)\n", said)
+            self.assertNotIn("another ending", said)
+
+    def test_all_at_once_with_the_spare_room_and_the_text(self):
+        gone, grown = self.used[0], self.used[5]
+        sizes = {n: s for n, s in self.SIZES.items() if n not in (gone, ".text.hot9")}
+        sizes |= {grown: sizes[grown] + 1500, ".text.hot2": 2600, ".text.cold_new": 900}
+        order, _ = self.later(sizes, {n: p for n, p in self.PLACES.items() if n != ".text.hot9"}, "a hole before", "off its place")
+        spare = lambda order: sum(room >= fo.SPARE for room, _ in self.holes(order, sizes))
+        self.assertGreater(spare(order), 15)                                            # (at most one before each of the 23)
+        self.assertLess(spare(self.refill(self.order, sizes, "--spare", "0")[0]), 5)
+        for _ in range(2):  # (the figures of the search stay; no text is added twice)
+            self.assertIn("23 functions placed;\nthe misses of the frames it was made from: 15.5 ms a frame before, 10.5 after.\n"
+                          "Later the room between them was filled again for a changed program (refill); they are left of 24. */", order)
+            self.assertEqual((order.count("(refill)"), order.count("/*"), order.count("*/")), (1, 1, 1))
+            order, _ = self.refill(order, sizes)
+        with self.assertRaisesRegex(SystemExit, "gives no function"):
+            self.refill("*(.text.cold1)\n", sizes)
 
 
 class Check(unittest.TestCase):
