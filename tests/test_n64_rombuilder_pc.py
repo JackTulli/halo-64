@@ -2,6 +2,7 @@
 import io
 import gc
 import json
+import os
 from pathlib import Path
 import queue
 import re
@@ -18,6 +19,7 @@ import weakref
 from tools.n64 import invader_tools
 from tools.n64 import rombuilder as rb
 from tools.n64.pc_input import PC_MAPS
+from tests.test_n64_toolpaths import Windows
 
 BASE = ["bloodgulch"] + ["stock" + str(i) for i in range(12)]
 CONFIG = {"maps": BASE, "campaign": {"maps": ["a30"]},
@@ -612,6 +614,85 @@ class BuilderTests(unittest.TestCase):
                 self.assertRaisesRegex(rb.BuildError, "nothing can be written in .*out.*Access is denied"):
             builder.run()
         self.assertEqual(builder.calls, [])
+
+    def test_a_work_folder_of_somebody_else_is_told_with_what_to_do(self):
+        builder = self.builder(["multiplayer"])
+        write = Path.write_bytes
+        for closed in (builder.work, builder.work / "logs", builder.work / "receipts"):
+            def refuse(path, data):
+                if path.parent == closed:
+                    raise PermissionError(13, "Access is denied", str(path))
+                return write(path, data)
+            with self.subTest(closed.name), patch.object(Path, "write_bytes", refuse), \
+                    self.assertRaises(rb.BuildError) as said:
+                builder.run()
+            self.assertIn(f"nothing can be written in {closed}", str(said.exception))
+            self.assertIn(f"Delete {builder.work} ", str(said.exception))
+            self.assertEqual(builder.calls, [])
+
+    def test_a_refused_file_is_explained(self):
+        builder = self.builder(["multiplayer"])
+        builder.work.mkdir()
+        code = "import sys; open(sys.argv[1], 'w').write(\"PermissionError: [WinError 5] Access is denied: 'a.map'\"); sys.exit(1)"
+        builder.worker_command = lambda module, arguments, log: [sys.executable, "-c", code, str(log)]
+        for windows in (True, False):
+            with patch("tools.n64.toolpaths.WINDOWS", windows), self.assertRaises(rb.BuildError) as said:
+                rb.RomBuilder.run_worker(builder, "Compressing a", "compress_map", ["a.map"])
+            self.assertEqual(f"delete the builder's work folder, {builder.work}" in str(said.exception), windows)
+            # (the last line is the reason: prepare_custom_again writes it in the log)
+            self.assertEqual(str(said.exception).splitlines()[-1], "PermissionError: [WinError 5] Access is denied: 'a.map'")
+
+    def test_a_scanner_s_moment_does_not_end_the_build(self):
+        """the builder's own files: its trial files, a PC map's copy, the finished ROM"""
+        for name in (f".halo64-{os.getpid()}.tmp", "timberland.map", "halo-pc-expansion.z64"):
+            builder = self.builder(["pc_expansion"], pc_source=self.pc, ce_tools=self.tools)
+            # (longer than a trial file is waited for: it says nothing about its folder)
+            with self.subTest(name), Windows(tries=70 if name.startswith(".") else 2) as system:
+                system.held.add(name)
+                rom, = builder.run()
+                self.assertGreater(system.refused, 1)
+                self.assertTrue(rom.is_file())
+
+    def test_a_rom_that_stays_open_is_named_with_what_to_do(self):
+        builder = self.builder(["multiplayer"])
+        with Windows(tries=1000) as system, self.assertRaises(rb.BuildError) as said:
+            system.held.add("halo-n64.z64")
+            builder.run()
+        self.assertIn("close that program and build again", str(said.exception))
+        self.assertIn("halo-n64", str(said.exception).splitlines()[-1])
+        self.assertEqual(sum(system.slept), 15)
+        self.assertEqual([p.name for p in builder.output.iterdir()], [])
+
+    def test_a_worker_waits_for_a_refused_file(self):
+        made, target = self.root / "made", self.root / "a.map"
+        refusals = [PermissionError(13, "Access is denied"), None]
+        replace = rb.os.replace
+        def busy(source, wanted):
+            error = refusals.pop(0) if refusals else None
+            if error:
+                raise error
+            replace(source, wanted)
+        def compress(path):
+            made.write_bytes(b"compressed")
+            rb.os.replace(made, path)
+        with patch("tools.n64.compress_map.compress", compress), patch.object(rb.os, "replace", busy), \
+                patch("tools.n64.toolpaths.WINDOWS", True), patch("tools.n64.toolpaths.time.sleep"):
+            self.assertEqual(rb.run_worker(["compress_map", str(target)]), 0)
+        self.assertEqual(target.read_bytes(), b"compressed")
+
+    def test_a_read_only_package_leaves_no_read_only_file(self):
+        module, texture = self.root / "package" / "hudzoom.dso", self.root / "package" / "zoom00.bin"
+        module.parent.mkdir()
+        for file in (module, texture):
+            file.write_bytes(b"DSO1")
+            file.chmod(0o444)
+        tree = self.root / "tree"
+        tree.mkdir()
+        with patch.object(rb, "module_files", return_value=([module], None)), \
+                patch.object(rb, "hud_zoom_textures", return_value=module.parent):
+            self.builder(["multiplayer"]).add_modules(tree, "multiplayer")
+        for file in (tree / module.name, tree / "hudzoom" / texture.name):
+            self.assertTrue(file.stat().st_mode & 0o200, file)
 
     def test_the_font_is_said_to_be_optional(self):
         said = []

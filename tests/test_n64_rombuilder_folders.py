@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests import test_n64_rombuilder_pc as pc
+from tests.test_n64_toolpaths import Windows
 from tools.n64 import rombuilder as rb
 
 ROM = "halo-online.z64"
@@ -89,6 +90,15 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(sorted(rb.kit_list(self.kit)), sorted([*self.whole(kit), rb.KIT_COPY]))
         self.assertEqual(builder.notes, ["Halo64Online also holds 4 files that the builder did not write: link/notes.txt, "
                                          "maps/deathisland.map, sc64/old/a.log, x.txt. They stay there"])
+
+    def test_a_folder_that_still_holds_files_is_not_waited_for(self):
+        write(self.template, {"old.bat": b"old", "link/old/a.txt": b"old"})
+        self.build()
+        for name in ("old.bat", "link/old/a.txt"):
+            (self.template / name).unlink()
+        with Windows(tries=10 ** 6) as system:
+            self.build()
+        self.assertEqual((self.there(), system.slept, (self.kit / "link/old").exists()), (self.whole(), [], False))
 
     def test_a_kit_without_a_list_goes_by_the_names(self):
         write(self.kit, {**dict.fromkeys(self.names(), b"old"), "link/older.txt": b"?"})
@@ -200,6 +210,12 @@ class FolderTests(unittest.TestCase):
         (self.template / "link/b.txt").unlink()
         (self.template / "sc64/c.txt").unlink()
         self.assertEqual((self.build().notes, self.there()), ([], self.whole()))
+
+    def test_a_read_only_kit_is_written_as_files_that_can_be_replaced(self):
+        (self.template / "README.txt").chmod(0o444)
+        with patch.object(rb.toolpaths, "WINDOWS", True):
+            self.build()
+        self.assertTrue((self.kit / "README.txt").stat().st_mode & 0o200)
 
     def test_a_full_disk_leaves_the_earlier_file_whole(self):
         self.build()
