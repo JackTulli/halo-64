@@ -8,6 +8,7 @@ inside kept; a thin line stays whole and a ring open; a font's letters stand
 on one line. The packed crops of the WIDESCREEN sets hold the same quads as
 the others', and the prune tool keeps every set's sprites."""
 import hashlib
+import itertools
 import shutil
 import subprocess
 import sys
@@ -48,6 +49,21 @@ def cells():
             for x in range(12):
                 edge = x in (0, 1, 10, 11) or y in (0, 1, 8, 9)
                 img.putpixel((8 + 13 * k + x, 2 + y), (240 - 20 * k,) * 3 + (255 if edge else 127,))
+    return img
+
+
+def frame(x, lean, top, ink=255, fill=45):
+    """an image of 64x16, a shape alone: a frame whose left side leans lean
+    texels to the right, and a wedge beside it from row top on, its right side
+    two empty texels from the frame's"""
+    img = Image.new("L", (64, 16), 0)
+    draw = ImageDraw.Draw(img)
+    draw.polygon([(x, 0), (60, 0), (60, 13), (x + lean, 13)], outline=ink, fill=fill)
+    left = [next(i for i in range(64) if img.getpixel((i, y))) for y in range(14)]
+    draw.line([(0, top), (left[top] - 3, top)], fill=255)
+    draw.line([(0, top), (left[12] - 5, 12), (left[12] - 3, 12)], fill=255)
+    for y in range(top, 13):
+        img.putpixel((left[y] - 3, y), 255)
     return img
 
 
@@ -160,6 +176,42 @@ class ShapeTest(unittest.TestCase):
                 solid = [[alpha.getpixel((x, y)) >= 128 for x in range(made.width)] for y in range(8, 18)]
                 mask = [sum(1 << x for x, v in enumerate(row) if v) for row in solid]
                 self.assertEqual(len(hud_raster.holes(mask, made.width)), 1, "the ring closed")
+
+    def test_a_frame_stays_closed_beside_a_line(self):
+        """two lines two empty texels apart (the shield bar's frame and the arrow on its left) are not on neighbouring
+        pixels at 320 across, and the frame is not cut open for it: a pixel moves where none can go"""
+        for across, leans in ((0.5, range(7)), (0.375, range(3, 7))):
+            width = round(64 * across)
+            # (a dim frame and one round a soft area: the pixel that moved is as strong as its line)
+            for lean, x, top, look in itertools.product(leans, (10, 11), (2, 3, 4), ({}, {"ink": 140}, {"fill": 120})):
+                with self.subTest(across=across, lean=lean, x=x, top=top, **look):
+                    img = frame(x, lean, top, **look)
+                    art = hud_raster.Art([[img.getpixel((x, y)) / 255 for x in range(64)] for y in range(16)])
+                    self.assertEqual((len(art.strokes), len(art.holes)), (2, 2))
+                    rows = hud_raster.integrity(art, 8, width, hud_raster.soft_areas(art))
+                    on = hud_raster.mask_of(rows, 0.5)
+                    self.assertEqual(len(hud_raster.parts(on, width)), 2, "the two touch")
+                    two = hud_raster.parts(on, width)
+                    self.assertTrue(all(hud_raster.holes(part, width) for part in two), "one is cut open")
+                    tones = [{round(rows[y][x] * 255) for y, bits in enumerate(part) for x in hud_raster.columns(bits)}
+                             for part in two]
+                    self.assertEqual(sorted(tones, key=min), [{look.get("ink", 255)}, {255}])
+
+    def test_a_frame_with_no_room_is_cut_as_before(self):
+        """where no pixel can move, the two are still parted, by the least covered pixels and no more of them"""
+        cut = 0
+        for lean, x, top in itertools.product(range(3), (10, 11), (2, 3, 4)):
+            img = frame(x, lean, top)
+            art = hud_raster.Art([[img.getpixel((x, y)) / 255 for x in range(64)] for y in range(16)])
+            rows = hud_raster.integrity(art, 8, 24)
+            on = hud_raster.mask_of(rows, 0.5)
+            two = hud_raster.parts(on, 24)
+            self.assertEqual(len(two), 2)
+            if not all(hud_raster.holes(part, 24) for part in two):
+                art.rings = [0, 0]
+                self.assertEqual(rows, hud_raster.integrity(art, 8, 24))
+                cut += 1
+        self.assertTrue(cut)
 
     def test_soft_areas_keep_their_tone(self):
         """the motion sensor, a disc half as strong as the cone in it: both
@@ -413,11 +465,14 @@ class SetTest(unittest.TestCase):
     def test_a_change_of_the_drawing_has_another_version(self):
         # (an image kept by an earlier conversion is known by the version alone: hud_raster.VERSION one higher where
         # this fails for a new way of drawing, and the new sum here)
-        sums, made = {1: "e72ba974bc0d4312"}, hashlib.sha256()
+        sums, made = {2: "e5d57edd05ea464e"}, hashlib.sha256()
         ring = Image.new("RGBA", (64, 32), (0, 0, 0, 0))
         ImageDraw.Draw(ring).ellipse((3, 3, 28, 28), outline=(255, 255, 255, 255), width=2)
+        bar = Image.new("RGBA", (64, 16), (255, 255, 255, 0))
+        bar.putalpha(frame(11, 4, 3))
         for picture, art in ((rifle(), ("meter", ((0, 0, 256, 32),))), (cells(), ("meter", ((0, 0, 128, 16),))),
-                             (ring, ("shape", ((0, 0, 32, 32),))), (ring, ("digits", ((0, 0, 32, 32),)))):
+                             (ring, ("shape", ((0, 0, 32, 32),))), (bar, ("shape", ((0, 0, 64, 16),))),
+                             (ring, ("digits", ((0, 0, 32, 32),)))):
             for full_width in (False, True):
                 for squeezed in (False, True):
                     exporter = hud.HudExporter(None, None, "a", "/none")

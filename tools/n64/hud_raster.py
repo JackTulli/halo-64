@@ -36,7 +36,7 @@ from PIL import Image
 # kept by an earlier conversion is used again only where this number, a part of
 # its name, is the same (hud.py). Not the module's text: the ROM Builder's
 # package has none
-VERSION = 1
+VERSION = 2
 
 
 # ---------- masks
@@ -211,7 +211,8 @@ def onto(mask, down, across, height):
 
 class Art:
     """an image's shape (rows of 0 to 1) and what it is made of: its strokes
-    (parts of 3 texels or more at half its peak) and the holes in them"""
+    (parts of 3 texels or more at half its peak) and the holes in them, each
+    stroke's number of holes (rings)"""
 
     def __init__(self, rows):
         self.rows, self.height, self.width = rows, len(rows), len(rows[0])
@@ -219,6 +220,7 @@ class Art:
         self.mask = mask_of(rows, 0.5 * self.peak)
         self.strokes = parts(self.mask, self.width, True, 3)
         self.holes = holes(self.mask, self.width, 3)
+        self.rings = [len(holes(s, self.width, 3)) for s in self.strokes]
 
 
 class Raster:
@@ -290,35 +292,80 @@ def open_holes(art, raster, feet, down, across, width):
     return on
 
 
-def pull_apart(on, shade, feet, width):
+def pull_apart(on, shade, feet, width, rings):
     """a clear pixel between two strokes that touch: the pixels next to both
     cleared, the least covered first, while each stroke stays in one piece
-    and keeps half its pixels"""
-    on = list(on)
-    start = [count(both(on, f)) for f in feet]
-    pieces = [len(parts(both(on, f), width)) for f in feet]
-    stuck = set()
-    for _ in range(400):
+    and keeps half its pixels. A frame cut open is still in one piece, joined
+    the other way round: so a pixel whose loss leaves its stroke fewer holes
+    (only counted; rings: how many each has in the art) moves one on, away
+    from the other strokes, or stays. Only where this cannot part the two are
+    they parted without regard to holes. (the mask, the feet)"""
+    on, feet = list(on), [list(f) for f in feet]
+    drawn = [both(on, f) for f in feet]
+    start, pieces = [count(d) for d in drawn], [len(parts(d, width)) for d in drawn]
+
+    def whole_still(mask, k, foot):
+        own = both(mask, foot)
+        return any(own) and len(parts(own, width)) <= max(1, pieces[k]) and count(own) >= 0.5 * start[k]
+
+    def shut(mask, k, foot):
+        return len(holes(both(mask, foot), width)) >= needed[k]
+
+    def moved(y, x):
+        """a pixel moved one on, to the most covered place; None: no room"""
+        ways = []
+        for k in pair:
+            others = [0] * len(on)
+            for j in range(len(feet)):
+                if j != k:
+                    others = [o | n for o, n in zip(others, both(on, feet[j]))]
+            free = [~(o | n) for o, n in zip(on, grow(others, width))]
+            ways += [(-round(shade[v][u], 6), k, v, u) for v, u in ((y, x + 1), (y, x - 1), (y + 1, x), (y - 1, x))
+                     if feet[k][y] >> x & 1 and 0 <= v < len(on) and 0 <= u < width and free[v] >> u & 1]
+        for _, k, v, u in sorted(ways):
+            tried, foot = list(on), list(feet[k])
+            tried[y] &= ~(1 << x)
+            tried[v] |= 1 << u
+            foot[v] |= 1 << u
+            own = feet[:k] + [foot] + feet[k + 1:]
+            if all(whole_still(tried, j, own[j]) and shut(tried, j, own[j]) for j in pair):
+                return tried, own
+        return None
+
+    last, stuck, opened, left = None, set(), set(), 400
+    while left:
+        left -= 1
         whole = parts(on, width)
         inside = [{k for k, part in enumerate(whole) if any(both(part, f))} for f in feet]
         pair = next(((i, j) for i in range(len(feet)) for j in range(i + 1, len(feet))
                      if (i, j) not in stuck and inside[i] & inside[j]), None)
         if pair is None:
             break
+        if pair != last:
+            last, before = pair, (on, feet, left + 1)
+            needed = {k: min(rings[k], len(holes(both(on, feet[k]), width))) for k in pair}
+            if not any(needed.values()):
+                opened.add(pair)
         a, b = (both(on, feet[k]) for k in pair)
         near_a, near_b = grow(a, width), grow(b, width)
         between = [o & ((p & q) | (r & s) | (q & s)) for o, p, q, r, s in zip(on, a, near_b, b, near_a)]
-        for y, x in sorted(((y, x) for y, r in enumerate(between) for x in columns(r)),
-                           key=lambda p: round(shade[p[0]][p[1]], 6)):
+        between = sorted(((y, x) for y, r in enumerate(between) for x in columns(r)),
+                         key=lambda p: round(shade[p[0]][p[1]], 6))
+        for y, x in between:
             tried = list(on)
             tried[y] &= ~(1 << x)
-            if all(any(drawn) and len(parts(drawn, width)) <= max(1, pieces[k]) and count(drawn) >= 0.5 * start[k]
-                   for k, drawn in ((k, both(tried, feet[k])) for k in pair)):
-                on = tried
-                break
+            if all(whole_still(tried, k, feet[k]) for k in pair):
+                way = (tried, feet) if pair in opened or all(shut(tried, k, feet[k]) for k in pair) else moved(y, x)
+                if way:
+                    on, feet = way
+                    break
         else:
-            stuck.add(pair)
-    return on
+            if pair in opened:
+                stuck.add(pair)
+            else:
+                opened.add(pair)
+                on, feet, left = before
+    return on, feet
 
 
 def box_of(mask):
@@ -422,12 +469,12 @@ def soft_areas(art):
 DIM = 0.6
 
 
-def strengths(art, raster, height, width):
+def strengths(art, feet, height, width):
     """what a solid pixel of an Art's raster shows, of the art's peak"""
     out = [[0.0] * width for _ in range(height)]
-    for stroke in art.strokes:
+    for stroke, foot in zip(art.strokes, feet):
         strongest = max(art.rows[y][x] for y, r in enumerate(stroke) for x in columns(r)) / art.peak
-        for y, r in enumerate(raster.place(stroke)):
+        for y, r in enumerate(foot):
             for x in columns(r):
                 out[y][x] = max(out[y][x], strongest if strongest < DIM else 1.0)
     return [[v or 1.0 for v in row] for row in out]
@@ -449,21 +496,22 @@ def integrity(art, height, width, rest=None):
             if best is None or key < best[0]:
                 best = key, r, on, feet, (oy, ox)
     key, raster, on, feet, place = best
-    lost = key[:3]
+    lost, homes = key[:3], feet
     if lost[1]:
-        tried = pull_apart(on, raster.area, feet, width)
-        now = faults(art, tried, feet, raster, width)
+        tried, own = pull_apart(on, raster.area, feet, width, art.rings)
+        now = faults(art, tried, own, raster, width)
         if now < lost:
-            on, lost = tried, now
+            on, lost, homes = tried, now, own
     for spine in (False, True) if lost[1] else ():
         stamps = stamped(art, height, width, spine)
         if stamps is None:
             break
-        tried = pull_apart(stamps[0], raster.area, stamps[1], width)
+        # (no pixel moves here: like strokes stay alike)
+        tried, _ = pull_apart(stamps[0], raster.area, stamps[1], width, [0] * len(stamps[1]))
         now = faults(art, tried, stamps[1], raster, width)
         if now < lost:
-            on, lost = tried, now
-    strong, out = strengths(art, raster, height, width), []
+            on, lost, homes = tried, now, feet
+    strong, out = strengths(art, homes, height, width), []
     for y in range(height):
         out.append([strong[y][x] if on[y] >> x & 1 else 0.0 if raster.on[y] >> x & 1 else min(raster.area[y][x] / art.peak, 0.49)
                     for x in range(width)])
@@ -471,6 +519,9 @@ def integrity(art, height, width, rest=None):
         return out
     oy, ox = place
     lines = Raster(art, height, width, oy, ox, rest)
+    for foot, home in zip(feet, homes):
+        # (a pixel that moved is a line's)
+        lines.on = [n | o & h & ~f for n, o, h, f in zip(lines.on, on, home, foot)]
     across = spans(art.width, width, ox)
     for y, down in enumerate(spans(art.height, height, oy)):
         for x, right in enumerate(across):
