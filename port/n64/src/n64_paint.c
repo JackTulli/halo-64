@@ -458,6 +458,53 @@ static int ball_in_view(const struct paint_side sides[5], const float eye[3], in
 	return inside;
 }
 
+/* a mark's corner as the RSP takes it: its place on the screen in quarters of a
+pixel (rounded down), its depth, its place in the texture in 32nds of a texel,
+its distance and one over that (16.16) */
+struct paint_corner { uint32_t xy, z, st, w, inverse; };
+
+static void pack_corner(const float v[6], struct paint_corner *out)
+{
+	float x4 = v[0] * 4.f, y4 = v[1] * 4.f, distance = 1.f / v[5];
+	int x = (int)x4, y = (int)y4;
+
+	x -= x > x4;
+	y -= y > y4;
+	out->xy = (uint32_t)x << 16 | (y & 0xFFFF);
+	out->z = (uint32_t)(int)(v[2] * 0x7FFF) << 16;
+	out->st = (uint32_t)(int)(v[3] * 32.f) << 16 | ((int)(v[4] * 32.f) & 0xFFFF);
+	/* (a corner lies before the eye: neither is less than 0) */
+	out->w = distance >= 32768.f ? 0x7FFFFFFF : (int)(distance * 65536.f);
+	out->inverse = v[5] >= 32768.f ? 0x7FFFFFFF : (int)(v[5] * 65536.f);
+}
+
+static void send_corner(int slot, const struct paint_corner *corner)
+{
+	rspq_write(RDPQ_OVL_ID, RDPQ_CMD_TRIANGLE_DATA, slot, corner->xy, corner->z, 0, corner->st, corner->w, corner->inverse);
+}
+
+/* a mark's triangles, a fan about its first corner: what rdpq_triangle with
+TRIFMT_ZBUF_TEX sends for each of them, but each corner is worked out once, and
+the first is sent once: the RSP keeps the last three that it was given (slots of
+32 bytes) */
+static void draw_fan(float (*v)[6], int count)
+{
+	extern void __rdpq_autosync_use(uint32_t);
+	struct paint_corner corners[PAINT_CLIP_VERTICES];
+
+	for (int i = 0; i < count; i++)
+		pack_corner(v[i], &corners[i]);
+	__rdpq_autosync_use(AUTOSYNC_PIPE | AUTOSYNC_TILE(TILE0) | AUTOSYNC_TMEM(0));
+	send_corner(0, &corners[0]);
+	for (int i = 1; i < count - 1; i++)
+	{
+		send_corner(32, &corners[i]);
+		send_corner(64, &corners[i + 1]);
+		/* (14 commands' room for the RDP: its edges, texture and depth) */
+		rdpq_write(14, RDPQ_OVL_ID, RDPQ_CMD_TRIANGLE, 0xC000 | RDPQ_CMD_TRI_TEX_ZBUF << 8 | TILE0);
+	}
+}
+
 void n64_paint_draw(const struct n64_particle_view *view)
 {
 	struct paint_side sides[5];
@@ -591,6 +638,6 @@ void n64_paint_draw(const struct n64_particle_view *view)
 		if (surface.buffer != loaded)
 			rdpq_tex_upload(TILE0, &surface, NULL);
 		loaded = surface.buffer;
-		for (int v = 1; v < count - 1; v++) rdpq_triangle(&TRIFMT_ZBUF_TEX, projected[0], projected[v], projected[v + 1]);
+		draw_fan(projected, count);
 	}
 }

@@ -1,7 +1,8 @@
 """The marks on the level (n64_paint.c): a mark whose ball lies wholly outside one side of the view is left out before its vertices are
 worked out, and one wholly inside is not clipped. The file itself is compiled for this machine with stand-ins for the N64's libraries
-that write down every call. Marks and views by chance are drawn twice, with the balls and with every mark asked vertex by vertex: each
-call and each number of each triangle must be the same. Faults put in on purpose must be found."""
+that write down every call. Marks and views by chance are drawn twice, with the balls and with every mark asked vertex by vertex, and
+with the triangles sent by the file's own draw_fan and by the library's rdpq_triangle: each call and each number that the RSP holds
+when it draws a triangle must be the same. Faults put in on purpose must be found."""
 import re
 import shutil
 import subprocess
@@ -15,14 +16,18 @@ CC = shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
 
 LIBRARY = r'''
 #pragma once
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 typedef struct { void *buffer; int format; } surface_t;
 typedef struct { unsigned char r, g, b, a; } color_t;
-enum { FMT_IA8, FMT_I4, TILE0, ZMODE_STANDARD, FILTER_BILINEAR, RDPQ_BLENDER_MULTIPLY };
-typedef struct { int depth; } rdpq_trifmt_t;
-static const rdpq_trifmt_t TRIFMT_ZBUF_TEX = { 1 };
+enum { TILE0, FMT_IA8, FMT_I4, ZMODE_STANDARD, FILTER_BILINEAR, RDPQ_BLENDER_MULTIPLY };
+enum { RDPQ_OVL_ID = 0xC, RDPQ_CMD_TRI_TEX_ZBUF = 0xB, RDPQ_CMD_TRIANGLE = 0x1E, RDPQ_CMD_TRIANGLE_DATA = 0x1F };
+#define AUTOSYNC_TILE(n) (1 << (0 + (n)))
+#define AUTOSYNC_TMEM(n) (1 << (8 + (n)))
+#define AUTOSYNC_PIPE (1 << 16)
 #define RGBA32(r, g, b, a) ((color_t){ (unsigned char)(r), (unsigned char)(g), (unsigned char)(b), (unsigned char)(a) })
 #define TEXES(...) 0
 #define RDPQ_COMBINER1(rgb, alpha) COMBINER_##rgb
@@ -36,11 +41,44 @@ static void write_down(int kind, const void *bytes, size_t size)
 	__builtin_memcpy(written + written_size, bytes, size); written_size += size;
 }
 static long triangles;
-static void rdpq_triangle(const rdpq_trifmt_t *kind, const float *a, const float *b, const float *c)
-{ (void)kind; write_down('t', a, 24); write_down('t', b, 24); write_down('t', c, 24); triangles++; }
+/* the RSP's three corners, as its commands fill them and draw with them (rsp_rdpq.S: RDPQCmd_TriangleData, RDPQCmd_Triangle); what
+of the RDP the library knows to be in use, which a change of it waits for */
+static uint32_t corner_slots[3][6], in_use;
+void __rdpq_autosync_use(uint32_t what) { in_use |= what; }
+static void changed(void) { write_down('s', &in_use, 4); in_use = 0; }
+static void rspq_write(int overlay, int command, uint32_t slot, uint32_t xy, uint32_t z, uint32_t rgba, uint32_t st, uint32_t w, uint32_t inverse)
+{
+	uint32_t words[6] = { xy, z, rgba, st, w, inverse };
+
+	if (overlay != RDPQ_OVL_ID || command != RDPQ_CMD_TRIANGLE_DATA || slot % 32 || slot > 64) abort();
+	memcpy(corner_slots[slot / 32], words, sizeof(words));
+}
+static void rdpq_write(int room, int overlay, int command, uint32_t what)
+{
+	if (overlay != RDPQ_OVL_ID || command != RDPQ_CMD_TRIANGLE) abort();
+	write_down('r', &room, sizeof(room)); write_down('t', &what, sizeof(what)); write_down('v', corner_slots, sizeof(corner_slots));
+	write_down('s', &in_use, 4); triangles++;
+}
+/* the library's own triangle (rdpq_tri.c: rdpq_triangle_rsp with TRIFMT_ZBUF_TEX) */
+static int32_t fixed(float f) { return f >= 32768.f ? 0x7FFFFFFF : f < -32768.f ? (int32_t)0x80000000 : (int32_t)floor(f * 65536.f); }
+static void rdpq_triangle(const float *a, const float *b, const float *c)
+{
+	const float *corners[3] = { a, b, c };
+
+	__rdpq_autosync_use(AUTOSYNC_PIPE | AUTOSYNC_TILE(0) | AUTOSYNC_TMEM(0));
+	for (int i = 0; i < 3; i++)
+	{
+		const float *v = corners[i];
+		int16_t x = (int)floorf(v[0] * 4.0f), y = (int)floorf(v[1] * 4.0f), z = (int)(v[2] * 0x7FFF), s = (int)(v[3] * 32.0f), t = (int)(v[4] * 32.0f);
+
+		rspq_write(RDPQ_OVL_ID, RDPQ_CMD_TRIANGLE_DATA, 32 * i, (uint32_t)x << 16 | (y & 0xFFFF), (uint32_t)z << 16, 0, (uint32_t)s << 16 | (t & 0xFFFF),
+			fixed(1.0f / v[5]), fixed(v[5]));
+	}
+	rdpq_write(4 + 8 + 2, RDPQ_OVL_ID, RDPQ_CMD_TRIANGLE, 0xC000 | 0xB << 8);
+}
 static void rdpq_set_prim_color(color_t color) { write_down('p', &color, 4); }
-static void rdpq_tex_upload(int tile, const surface_t *surface, const void *how) { (void)tile; (void)how; write_down('u', &surface->buffer, sizeof(void *)); }
-static void rdpq_mode_combiner(int kind) { write_down('c', &kind, sizeof(kind)); }
+static void rdpq_tex_upload(int tile, const surface_t *surface, const void *how) { (void)tile; (void)how; changed(); write_down('u', &surface->buffer, sizeof(void *)); }
+static void rdpq_mode_combiner(int kind) { changed(); write_down('c', &kind, sizeof(kind)); }
 static void rdpq_sync_pipe(void) {} static void rdpq_mode_begin(void) {} static void rdpq_mode_end(void) {} static void rdpq_set_mode_standard(void) {}
 static void rdpq_mode_zbuf(int a, int b) { (void)a; (void)b; } static void rdpq_mode_zmode(int a) { (void)a; } static void rdpq_mode_persp(int a) { (void)a; }
 static void rdpq_mode_filter(int a) { (void)a; } static void rdpq_mode_blender(int a) { (void)a; }
@@ -150,10 +188,10 @@ int main(int count, char **arguments)
 		if (chance(3)) view = before, view.eye[chance(3)] += between(-.5f, .5f); else make_view(&view);
 		for (int i = 0; i < PAINT_MARKS; i++)
 			if (marks[i].count) { struct paint_side sides[5]; paint_sides(&view, sides); ways[1 + ball_in_view(sides, view.eye, i)]++; }
-		every_vertex = 0; written_size = 0; triangles = 0;
+		every_vertex = 0; written_size = 0; triangles = 0; in_use = 0; memset(corner_slots, 0xAA, sizeof(corner_slots));
 		n64_paint_draw(&view);
 		drawn += triangles; first_size = written_size; first = malloc(first_size + 1); memcpy(first, written, first_size); memcpy(seen, decal_seen, sizeof(seen));
-		every_vertex = 1; written_size = 0;
+		every_vertex = 1; written_size = 0; in_use = 0;
 		n64_paint_draw(&view);
 		if (first_size != written_size || memcmp(first, written, first_size) || memcmp(seen, decal_seen, sizeof(seen)))
 		{ printf("picture %d differs: %zu bytes of calls, %zu\n", p, first_size, written_size); return 1; }
@@ -181,7 +219,11 @@ class MarkBallTests(unittest.TestCase):
                          'static inline float n64_max_f(float a, float b) { return a > b ? a : b; }',
                          'int n64_paint_enabled(void); int n64_debug_flag(const char *name);',
                          'int n64_render_level_nearer_steps(const float centre[3], const float normal[3]);'])
-        # the second way: no ball is asked
+        # the second way: no ball is asked, and the library sends the triangles
+        call = 'draw_fan(projected, count);'
+        self.assertEqual(source.count(call), 1)
+        source = source.replace(call, 'if (!every_vertex) draw_fan(projected, count); '
+                                'else for (int v = 1; v < count - 1; v++) rdpq_triangle(projected[0], projected[v], projected[v + 1]);')
         call = 'where = ball_in_view(sides, view->eye, index);'
         self.assertEqual(source.count(call), 1)
         source = source.replace(call, 'where = every_vertex ? 0 : ball_in_view(sides, view->eye, index);')
@@ -210,8 +252,19 @@ class MarkBallTests(unittest.TestCase):
         self.assertGreater(inside, 30000, text)
         self.assertGreater(triangles, 200000, text)
 
+    def test_the_library_is_the_one_compared(self):
+        """(draw_fan sends what this version's rdpq_triangle sends, and rdpq_triangle above is a copy of it)"""
+        pinned = re.search(r'^LIBDRAGON_COMMIT = "(\w+)"', (ROOT / 'tools/n64/rombuilder_unix.py').read_text(encoding='utf-8'), re.M)[1]
+        self.assertEqual(pinned, '39d0d6096130836a65710da6730290701d060272',
+                         "libdragon changed: compare n64_paint.c's pack_corner and draw_fan, and rdpq_triangle here, with its rdpq_tri.c again")
+
     def test_faults_are_found(self):
         for right, wrong in (
+                ('\tx -= x > x4;\n', ''),                                                              # to the right of 0 instead of down
+                ('\ty -= y > y4;\n', ''),
+                ('send_corner(0, &corners[0]);', ';'),                                                 # the fan's first corner not sent
+                ('send_corner(32, &corners[i]);', 'if (i == 1) send_corner(32, &corners[i]);'),        # nor the one that two triangles share
+                ('__rdpq_autosync_use(AUTOSYNC_PIPE', '(void)(AUTOSYNC_PIPE'),                         # the library not told
                 ('sqrtf(most) * 1.001f + PAINT_BALL_SLACK', 'sqrtf(most) * 0.9f'),                     # a ball too small
                 ('sides[0].inside = view->z_near * 2.02f;', 'sides[0].inside = view->z_near * 1.01f;'), # the pull forgotten
                 ('view->x1 - view->center_x}', 'view->center_x - view->x1}'),                          # a side the wrong way round
