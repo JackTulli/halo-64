@@ -278,8 +278,33 @@ static void rotate_vectors3d_by_angular_velocity(
 /* ---------- globals */
 
 #ifdef HALO_N64
-/* the ticks the current vehicle's physics step covers (physics_update) */
-static real n64_physics_step = 1.f;
+/* The vehicle step that is worked out now (n64_vehicle_physics_turn). It
+covers the ticks since the vehicle's last one, and vehicle_update works them
+out one after the other: each has its own forces, speed and way, as Halo's.
+Only the first one asks the level for the ground, and only the last one tests
+the way against it and moves the object */
+static struct
+{
+	short ticks; /* that it covers */
+	short tick; /* the one of them that is worked out now, from 0 */
+	real reach; /* how much farther than Halo the first tick may look for ground (physics_step_reach) */
+	real sink, sink_x, sink_y; /* a mass point's speed along the vehicle's up: sink + x*sink_x + y*sink_y */
+	real_point3d position; /* where the step began */
+	real_vector3d forward, up;
+	real_vector3d turn; /* its ticks' angular speeds together */
+	real_vector3d force, torque; /* the mass points' together, in the last tick */
+	real_vector3d push, twist; /* the other vehicles', a tick */
+} n64_step = { 1 };
+
+/* what the step's first tick found under each mass point (vehicles.c has 32) */
+static struct
+{
+	real ground_depth;
+	real antigrav_height;
+	real_vector3d antigrav_normal;
+	boolean ground_volatile;
+	boolean antigrav_hit;
+} n64_step_points[32];
 
 /* How far from its physics origin (the world matrix of
 physics_instance_new, not the center of mass) a vehicle's step reaches, for
@@ -630,6 +655,21 @@ boolean physics_test_vector(
 	return hit;
 }
 
+#ifdef HALO_N64
+/* How much farther than Halo a vehicle's step looks for the ground under a
+mass point: as far as the point comes toward it in the ticks after the first,
+and a little for what the forces add. The other ticks may touch ground that
+the first one does not */
+static real physics_step_reach(
+	struct mass_point_definition const *mass_point)
+{
+	real sink = n64_step.sink + mass_point->position.x*n64_step.sink_x + mass_point->position.y*n64_step.sink_y;
+	real reach = (real)fabs(sink)*(n64_step.ticks - 1) + 0.005f;
+
+	return MIN(reach, n64_step.reach);
+}
+#endif
+
 static void compute_ground_plane(
 	long object_index,
 	struct mass_point_datum *mass_point,
@@ -637,6 +677,12 @@ static void compute_ground_plane(
 {
 	struct collision_feature_list features;
 	struct collision_plane collision;
+#ifdef HALO_N64
+	real reach = physics_step_reach(mass_point_definition);
+	real radius = mass_point_definition->radius + reach;
+#else
+	real radius = mass_point_definition->radius;
+#endif
 
 	mass_point->ground_plane = depths_of_hell;
 	mass_point->ground_material_type = NONE;
@@ -646,15 +692,19 @@ static void compute_ground_plane(
 	if (collision_get_features_in_sphere(
 			_collision_test_for_bipeds_dead_flags,
 			&mass_point->position,
-			mass_point_definition->radius,
+			radius,
 			0.0f,
-			mass_point_definition->radius,
+			radius,
 			object_index,
 			&features) &&
 		collision_features_test_point(&features, &mass_point->position, &collision))
 	{
 		mass_point->ground_plane = collision.plane;
+#ifdef HALO_N64
+		mass_point->ground_depth = collision.t - reach;
+#else
 		mass_point->ground_depth = collision.t;
+#endif
 		mass_point->ground_material_type = get_material_type(
 			collision.object_index,
 			collision.material_index);
@@ -666,7 +716,11 @@ static void compute_ground_plane(
 				(collision.object_index != NONE &&
 					!TEST_FLAG(_object_mask_scenery, object_get_type(collision.object_index))));
 
+#ifdef HALO_N64
+		if (collision.object_index != NONE && mass_point->ground_depth > 0.0f)
+#else
 		if (collision.object_index != NONE)
+#endif
 			object_deplete_shield(collision.object_index);
 	}
 
@@ -734,6 +788,23 @@ static void friction_evaluate(
 	return;
 }
 
+#ifdef HALO_N64
+/* the ground that a mass point's antigrav probe found: kept for the step's
+later ticks. Whether it is near enough for this one */
+static boolean physics_step_antigrav(
+	short mass_point_index,
+	struct collision_result const *collision,
+	real height,
+	real antigrav_height)
+{
+	n64_step_points[mass_point_index].antigrav_hit = TRUE;
+	n64_step_points[mass_point_index].antigrav_normal = collision->plane.n;
+	n64_step_points[mass_point_index].antigrav_height = height;
+
+	return height <= antigrav_height;
+}
+#endif
+
 void physics_compute_new(
 	struct physics_instance const *instance,
 	struct powered_mass_point_datum const *powered_mass_points,
@@ -798,6 +869,14 @@ void physics_compute_new(
 		add_vectors3d(&object->object.translational_velocity, &mass_point->velocity, &mass_point->velocity);
 
 		compute_ground_plane(instance->object_index, mass_point, mass_point_definition);
+#ifdef HALO_N64
+		n64_step_points[mass_point_index].ground_depth = mass_point->ground_depth;
+		n64_step_points[mass_point_index].ground_volatile = TEST_FLAG(mass_point->flags, _point_on_volatile_surface_bit);
+		n64_step_points[mass_point_index].antigrav_hit = FALSE;
+		/* (ground that only a later tick may touch) */
+		if (mass_point->ground_depth <= 0.0f)
+			SET_FLAG(mass_point->flags, _point_on_volatile_surface_bit, FALSE);
+#endif
 		mass_point->water_depth = scenario_location_water_depth(&mass_point->location, &mass_point->position);
 
 		if (mass_point->ground_depth > 0.0f)
@@ -968,6 +1047,11 @@ void physics_compute_new(
 				real_vector3d probe_vector;
 				struct collision_result collision;
 
+#ifdef HALO_N64
+				/* (a step of more ticks: farther, by the way that the point goes
+				until the last one) */
+				probe_length += (n64_step.ticks - 1)*magnitude3d(&mass_point->velocity);
+#endif
 				scale_vector3d(global_down3d, probe_length, &probe_vector);
 
 				if (collision_test_vector(
@@ -975,7 +1059,15 @@ void physics_compute_new(
 						&probe_point,
 						&probe_vector,
 						instance->object_index,
-						&collision))
+						&collision)
+#ifdef HALO_N64
+					&& physics_step_antigrav(
+						mass_point_index,
+						&collision,
+						probe_length*collision.t - mass_point_definition->radius,
+						powered_mass_point_definition->antigrav_height)
+#endif
+					)
 				{
 					real height = probe_length*collision.t - mass_point_definition->radius;
 					real alignment = pin_fraction(
@@ -1152,6 +1244,40 @@ static boolean physics_compute_biped_collision(
 	return collision;
 }
 
+#ifdef HALO_N64
+/* the way that a place of a vehicle goes in a tick */
+static void n64_vehicle_point_velocity(
+	struct vehicle_datum const *vehicle,
+	real_point3d const *point,
+	real_vector3d *velocity)
+{
+	real_vector3d radius;
+
+	/* (one at rest stands still, whatever speed it has left) */
+	if (TEST_FLAG(vehicle->object.flags, _object_at_rest_bit))
+	{
+		set_real_vector3d(velocity, 0.0f, 0.0f, 0.0f);
+		return;
+	}
+	vector_from_points3d(&vehicle->object.position, point, &radius);
+	cross_product3d(&vehicle->object.angular_velocity, &radius, velocity);
+	add_vectors3d(velocity, &vehicle->object.translational_velocity, velocity);
+}
+
+/* how many ticks ago the other vehicle's last step was.  (Halo works a pair out
+once a tick, for the one with the higher index, when both have moved) */
+static short n64_vehicle_behind(
+	long object_index,
+	long other_index)
+{
+	long index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+	long other = DATUM_INDEX_TO_ABSOLUTE_INDEX(other_index);
+	long interval = n64_vehicle_sample_ticks(object_index, game_time_get());
+
+	return (short)((other - index) & (interval - 1));
+}
+#endif
+
 static boolean physics_compute_vehicle_collision(
 	struct physics_instance const *instance0,
 	struct physics_instance const *instance1)
@@ -1165,12 +1291,35 @@ static boolean physics_compute_vehicle_collision(
 	real_vector3d torque0;
 	real_vector3d torque1;
 	short mass_point0_index;
+#ifdef HALO_N64
+	/* (the ticks that the other one's place is old) */
+	short const behind = TEST_FLAG(object1->object.flags, _object_at_rest_bit) ? 0 :
+		n64_vehicle_behind(instance0->object_index, instance1->object_index);
+	/* (how much they can come nearer until the step's last tick) */
+	real reach =
+		(n64_step.ticks - 1)*(magnitude3d(&object0->object.translational_velocity) +
+			magnitude3d(&object0->object.angular_velocity)*object0->object.bounding_sphere_radius) +
+		(n64_step.ticks - 1 + behind)*(magnitude3d(&object1->object.translational_velocity) +
+			magnitude3d(&object1->object.angular_velocity)*object1->object.bounding_sphere_radius);
+	/* (in a step of more than two ticks, the pushes of each tick change the
+	speed between the two before the next one: that speed, and its way so far) */
+	real_vector3d gained, apart, pushed;
+	short first, last;
+#endif
 
 	set_real_vector3d(&force0, 0.0f, 0.0f, 0.0f);
 	set_real_vector3d(&force1, 0.0f, 0.0f, 0.0f);
 	set_real_vector3d(&torque0, 0.0f, 0.0f, 0.0f);
 	set_real_vector3d(&torque1, 0.0f, 0.0f, 0.0f);
 
+#ifdef HALO_N64
+	set_real_vector3d(&gained, 0.0f, 0.0f, 0.0f);
+	set_real_vector3d(&apart, 0.0f, 0.0f, 0.0f);
+	for (first = 0; first < n64_step.ticks; first = last)
+	{
+	last = n64_step.ticks > 2 ? first + 1 : n64_step.ticks;
+	pushed = force0;
+#endif
 	for (mass_point0_index = 0;
 		mass_point0_index < instance0->physics->mass_points.count;
 		mass_point0_index++)
@@ -1199,6 +1348,39 @@ static boolean physics_compute_vehicle_collision(
 
 			matrix4x3_transform_point(&instance1->world_matrix, &mass_point1->position, &point1);
 			vector_from_points3d(&point0, &point1, &direction);
+#ifdef HALO_N64
+			/* (Halo pushes two vehicles that overlap apart in every tick: here
+			come the pushes of all the step's ticks, each one from where the
+			two points are then if they go on as they go now) */
+			real_vector3d const between = direction;
+			real_vector3d velocity0, velocity1, way;
+			short tick;
+
+			if (magnitude_squared3d(&between) >= (radius + reach)*(radius + reach))
+				continue;
+			set_real_vector3d(&way, 0.0f, 0.0f, 0.0f);
+			if (n64_step.ticks > 1 || behind)
+			{
+				n64_vehicle_point_velocity(object0, &point0, &velocity0);
+				n64_vehicle_point_velocity(object1, &point1, &velocity1);
+				scale_vector3d(&velocity1, -(real)behind, &way);
+			}
+			for (tick = 0; tick < last; tick++)
+			{
+			/* (the way of point0 until then, as the other vehicle sees it) */
+			if (tick)
+			{
+				way.i += velocity0.i - velocity1.i;
+				way.j += velocity0.j - velocity1.j;
+				way.k += velocity0.k - velocity1.k;
+			}
+			if (tick < first)
+				continue;
+			if (first)
+				add_vectors3d(&way, &apart, &way);
+			if (tick || behind)
+				subtract_vectors3d(&between, &way, &direction);
+#endif
 			distance = normalize3d(&direction);
 
 			if (distance < radius && distance > 0.0f)
@@ -1219,6 +1401,9 @@ static boolean physics_compute_vehicle_collision(
 				point_from_line3d(&point0, &direction, mass_point0->radius - penetration, &collision_point);
 				vector_from_points3d(&object0->object.position, &collision_point, &radius0);
 				vector_from_points3d(&object1->object.position, &collision_point, &radius1);
+#ifdef HALO_N64
+				add_vectors3d(&radius1, &way, &radius1);
+#endif
 				cross_product3d(&radius0, &collision_force0, &collision_torque0);
 				cross_product3d(&radius1, &collision_force1, &collision_torque1);
 				add_vectors3d(&force0, &collision_force0, &force0);
@@ -1227,8 +1412,19 @@ static boolean physics_compute_vehicle_collision(
 				add_vectors3d(&torque1, &collision_torque1, &torque1);
 				collision = TRUE;
 			}
+#ifdef HALO_N64
+			}
+#endif
 		}
 	}
+
+#ifdef HALO_N64
+	subtract_vectors3d(&force0, &pushed, &pushed);
+	scale_vector3d(&pushed, 1.0f/instance0->physics->mass + 1.0f/instance1->physics->mass, &pushed);
+	add_vectors3d(&gained, &pushed, &gained);
+	add_vectors3d(&apart, &gained, &apart);
+	}
+#endif
 
 	if (collision)
 	{
@@ -1428,15 +1624,9 @@ void physics_update_new(
 		994,
 		&linear_velocity);
 
-#ifdef HALO_N64
-	position.x = vehicle->object.position.x + linear_velocity.i * n64_physics_step;
-	position.y = vehicle->object.position.y + linear_velocity.j * n64_physics_step;
-	position.z = vehicle->object.position.z + linear_velocity.k * n64_physics_step;
-#else
 	position.x = vehicle->object.position.x + linear_velocity.i;
 	position.y = vehicle->object.position.y + linear_velocity.j;
 	position.z = vehicle->object.position.z + linear_velocity.k;
-#endif
 
 	{
 		real_matrix3x3 frame;
@@ -1474,29 +1664,22 @@ void physics_update_new(
 		1012,
 		&angular_velocity);
 
-#ifdef HALO_N64
-	{
-		real_vector3d turn;
-
-		scale_vector3d(&angular_velocity, n64_physics_step, &turn);
-		rotate_vectors3d_by_angular_velocity(
-			&vehicle->object.forward,
-			&vehicle->object.up,
-			&turn,
-			&forward,
-			&up);
-	}
-#else
 	rotate_vectors3d_by_angular_velocity(
 		&vehicle->object.forward,
 		&vehicle->object.up,
 		&angular_velocity,
 		&forward,
 		&up);
-#endif
 
 	vehicle->object.translational_velocity = linear_velocity;
 	vehicle->object.angular_velocity = angular_velocity;
+#ifdef HALO_N64
+	/* (the test below is of the whole step's way) */
+	vehicle->object.position = n64_step.position;
+	vehicle->object.forward = n64_step.forward;
+	vehicle->object.up = n64_step.up;
+	add_vectors3d(&n64_step.turn, &angular_velocity, &n64_step.turn);
+#endif
 
 	if (debug_physics_disable_penetration_freeze)
 	{
@@ -1595,6 +1778,24 @@ void physics_update_new(
 				real t = MAX(worst_collision.t - epsilon, 0.0f);
 				real normal_dot_velocity = dot_product3d(&worst_collision.plane.n, &linear_velocity);
 
+#ifdef HALO_N64
+				/* (Halo's way is its speed; a step's is that of all its ticks,
+				which can go into a surface that the last one leaves) */
+				real_vector3d way;
+				real normal_dot_way;
+
+				vector_from_points3d(&vehicle->object.position, &position, &way);
+				normal_dot_way = dot_product3d(&worst_collision.plane.n, &way);
+				if (normal_dot_way < 0.0f)
+				{
+					PHYSICS_POINT_FROM_LINE3D(
+						&position,
+						&worst_collision.plane.n,
+						(t - 1.0f)*normal_dot_way,
+						&position);
+				}
+#endif
+
 				if (normal_dot_velocity < 0.0f)
 				{
 					PHYSICS_POINT_FROM_LINE3D(
@@ -1603,19 +1804,31 @@ void physics_update_new(
 						(t - 1.0f)*normal_dot_velocity,
 						&linear_velocity);
 					vehicle->object.translational_velocity = linear_velocity;
+#ifndef HALO_N64
 					position.x = vehicle->object.position.x + linear_velocity.i;
 					position.y = vehicle->object.position.y + linear_velocity.j;
 					position.z = vehicle->object.position.z + linear_velocity.k;
+#endif
 				}
 
 				scale_vector3d(&angular_velocity, t, &angular_velocity);
 				vehicle->object.angular_velocity = angular_velocity;
+#ifdef HALO_N64
+				scale_vector3d(&n64_step.turn, t, &n64_step.turn);
+				rotate_vectors3d_by_angular_velocity(
+					&vehicle->object.forward,
+					&vehicle->object.up,
+					&n64_step.turn,
+					&forward,
+					&up);
+#else
 				rotate_vectors3d_by_angular_velocity(
 					&vehicle->object.forward,
 					&vehicle->object.up,
 					&angular_velocity,
 					&forward,
 					&up);
+#endif
 			}
 		}
 
@@ -2140,42 +2353,18 @@ static void physics_update_old(
 		"c:\\halo\\SOURCE\\physics\\physics.c",
 		1539,
 		&translational_acceleration);
-#ifdef HALO_N64
-	{
-		real_vector3d impulse;
-
-		scale_vector3d(&translational_acceleration, n64_physics_step, &impulse);
-		add_vectors3d(
-			&object->object.translational_velocity,
-			&impulse,
-			&object->object.translational_velocity);
-	}
-#else
 	add_vectors3d(
 		&object->object.translational_velocity,
 		&translational_acceleration,
 		&object->object.translational_velocity);
-#endif
 	match_assert_valid_real_vector3d(
 		"c:\\halo\\SOURCE\\physics\\physics.c",
 		1543,
 		&angular_acceleration);
-#ifdef HALO_N64
-	{
-		real_vector3d impulse;
-
-		scale_vector3d(&angular_acceleration, n64_physics_step, &impulse);
-		add_vectors3d(
-			&object->object.angular_velocity,
-			&impulse,
-			&object->object.angular_velocity);
-	}
-#else
 	add_vectors3d(
 		&object->object.angular_velocity,
 		&angular_acceleration,
 		&object->object.angular_velocity);
-#endif
 
 	{
 		real_point3d new_position;
@@ -2183,15 +2372,9 @@ static void physics_update_old(
 		real_vector3d rotation_axis;
 		real angular_speed;
 
-#ifdef HALO_N64
-		new_position.x = object->object.position.x + object->object.translational_velocity.i * n64_physics_step;
-		new_position.y = object->object.position.y + object->object.translational_velocity.j * n64_physics_step;
-		new_position.z = object->object.position.z + object->object.translational_velocity.k * n64_physics_step;
-#else
 		new_position.x = object->object.position.x + object->object.translational_velocity.i;
 		new_position.y = object->object.position.y + object->object.translational_velocity.j;
 		new_position.z = object->object.position.z + object->object.translational_velocity.k;
-#endif
 		scenario_location_from_line(
 			&new_location,
 			&object->object.location,
@@ -2201,9 +2384,6 @@ static void physics_update_old(
 
 		rotation_axis = object->object.angular_velocity;
 		angular_speed = normalize3d(&rotation_axis);
-#ifdef HALO_N64
-		angular_speed *= n64_physics_step;
-#endif
 		if (angular_speed != 0.0f)
 		{
 			real sine_value = sine(angular_speed);
@@ -2258,23 +2438,32 @@ static void physics_update_old(
 }
 
 #ifdef HALO_N64
-/* Vehicles' physics (the user's ask): a vehicle's forces worked out and its
-movement made every other tick, staggered, every fourth with ANIMATIONS
-HALF RATE (n64_menu.c), the rest of vehicle_update still every tick (its
-controls, seats, timers and animations keep time). Each step covers the
-ticks since the vehicle's last (at most the interval): the forces worked
-out and the controls' are its impulse over them, its velocity carries it
-that far, its turning that much; what other objects pushed it with
-meanwhile (vehicle.collision_force, gathered every tick) counts once. A
-larger step is a coarser one: suspension and contacts are worked out half
-or a quarter as often (n64_physics_step, above) */
+/* A vehicle's physics step is made every other tick, staggered, every fourth
+with ANIMATIONS HALF RATE (n64_menu.c); the rest of vehicle_update still runs
+every tick (its controls, seats, timers and animations keep time). A step
+covers the ticks since the vehicle's last (at most the interval), and works
+them out one after the other (n64_step, above) */
 
 /* the ticks the last vehicle physics step covered (vehicles.c: its crash
 test and airborne counts are per tick) */
 real n64_vehicle_physics_step(
 	void)
 {
-	return n64_physics_step;
+	return n64_step.ticks;
+}
+
+/* the step's next tick: FALSE after the last one */
+boolean n64_vehicle_physics_next_tick(
+	void)
+{
+	return ++n64_step.tick < n64_step.ticks;
+}
+
+/* whether the step's last tick is worked out now */
+boolean n64_vehicle_physics_last_tick(
+	void)
+{
+	return n64_step.tick + 1 >= n64_step.ticks;
 }
 
 /* A vehicle and its riders sample the same ticks, including at rest.
@@ -2298,15 +2487,340 @@ boolean n64_vehicle_physics_turn(
 	long now = game_time_get();
 	long interval = n64_vehicle_sample_ticks(object_index, now);
 	short slot = (short)(index & 63);
+	short tried;
 	long ticks;
 
 	if (!interval)
 		return FALSE;
+	/* (its own place, or a new one: not that of another vehicle that is awake
+	now, or each would lose the other's time and move one tick a step) */
+	for (tried = 0; tried < 64 && last[slot].object_index != object_index; tried++)
+		slot = (slot + 1) & 63;
+	if (tried == 64)
+	{
+		for (tried = 0; tried < 63 && last[slot].object_index != 0 &&
+			last[slot].time <= now && now - last[slot].time <= interval; tried++)
+			slot = (slot + 1) & 63;
+	}
 	ticks = last[slot].object_index == object_index ? now - last[slot].time : 1;
-	n64_physics_step = (real)(ticks < 1 ? 1 : ticks > interval ? interval : ticks);
+	n64_step.ticks = (short)PIN(ticks, 1, interval);
+	n64_step.tick = 0;
 	last[slot].object_index = object_index;
 	last[slot].time = now;
 	return TRUE;
+}
+#endif
+
+#ifdef HALO_N64
+/* the first tick of a vehicle's step: where it begins, how fast its mass
+points come toward the ground, and what the other vehicles pushed it with
+since its last step, of which each tick gets its part */
+static void physics_step_begin(
+	struct physics_instance const *instance)
+{
+	struct vehicle_datum *vehicle = vehicle_datum_get(instance->object_index);
+	real_vector3d turn, arm;
+
+	n64_step.position = vehicle->object.position;
+	n64_step.forward = vehicle->object.forward;
+	n64_step.up = vehicle->object.up;
+	set_real_vector3d(&n64_step.turn, 0.0f, 0.0f, 0.0f);
+	n64_step.reach = n64_step.ticks > 1 ? 0.125f : 0.0f;
+	/* (up.(v + w x r) is up.v + r.(up x w), and r has the mass point's own x
+	and y along the vehicle's forward and left; up x w has nothing along up) */
+	cross_product3d(&vehicle->object.up, &vehicle->object.angular_velocity, &turn);
+	vector_from_points3d(&vehicle->object.position, &instance->world_matrix.position, &arm);
+	n64_step.sink = dot_product3d(&vehicle->object.translational_velocity, &vehicle->object.up) +
+		dot_product3d(&arm, &turn);
+	n64_step.sink_x = dot_product3d(&instance->world_matrix.forward, &turn);
+	n64_step.sink_y = dot_product3d(&instance->world_matrix.left, &turn);
+	scale_vector3d(&vehicle->vehicle.collision_force, 1.0f/n64_step.ticks, &n64_step.push);
+	scale_vector3d(&vehicle->vehicle.collision_torque, 1.0f/n64_step.ticks, &n64_step.twist);
+	set_real_vector3d(&vehicle->vehicle.collision_force, 0.0f, 0.0f, 0.0f);
+	set_real_vector3d(&vehicle->vehicle.collision_torque, 0.0f, 0.0f, 0.0f);
+}
+
+/* The mass points' forces in another tick of the step: physics_compute_new's,
+on the ground that the first tick found (its plane, its material and the
+height over it, less the way since), and with no query and no matrix of
+each mass point's own. Their sums take on what changed since the last tick:
+a mass point that touches nothing and that no power drives feels only the
+air, whose force stays as it was. */
+static void physics_compute_again(
+	struct physics_instance const *instance,
+	struct powered_mass_point_datum const *powered_mass_points,
+	struct mass_point_datum *mass_points,
+	real_vector3d *total_force,
+	real_vector3d *total_torque)
+{
+	struct object_datum const *object = object_get(instance->object_index);
+	struct physics_definition const *physics = instance->physics;
+	real_vector3d const v = object->object.translational_velocity;
+	real_vector3d const w = object->object.angular_velocity;
+	boolean slow = magnitude_squared3d(&v) < 0.0025f;
+	unsigned long const drives = FLAG(_powered_mass_point_air_friction_bit) | FLAG(_powered_mass_point_air_lift_bit) |
+		FLAG(_powered_mass_point_water_lift_bit) | FLAG(_powered_mass_point_antigrav_bit);
+	/* (of the material below: most vehicles stand on one.  NONE is a material
+	too, the default one) */
+	short material_type = NONE - 1;
+	real ground_friction = 0.0f, ground_spring = 0.0f, ground_damp_fraction = 0.0f;
+	real ground_normal_k0 = 0.0f, ground_normal_k1 = 0.0f;
+	short mass_point_index;
+
+	*total_force = n64_step.force;
+	*total_torque = n64_step.torque;
+	for (mass_point_index = 0;
+		mass_point_index < physics->mass_points.count;
+		mass_point_index++)
+	{
+		struct mass_point_definition const *mass_point_definition = TAG_BLOCK_GET_ELEMENT(
+			&physics->mass_points,
+			mass_point_index,
+			struct mass_point_definition);
+		struct mass_point_datum *mass_point = mass_points + mass_point_index;
+		struct powered_mass_point_definition const *powered_definition = NULL;
+		struct powered_mass_point_datum const *powered = NULL;
+		real air_scale = -mass_point_definition->mass*physics->air_friction;
+		boolean wet = mass_point->water_depth > 0.0f;
+		boolean driven = FALSE;
+		real_point3d position;
+		real_vector3d radius, velocity, friction, force, torque, way;
+
+		if (mass_point_definition->powered_mass_point_index != NONE && powered_mass_points)
+		{
+			powered_definition = TAG_BLOCK_GET_ELEMENT(
+				&physics->powered_mass_points,
+				mass_point_definition->powered_mass_point_index,
+				struct powered_mass_point_definition);
+			powered = powered_mass_points + mass_point_definition->powered_mass_point_index;
+			driven = (powered_definition->flags & drives) != 0;
+		}
+
+		/* (the last tick's force is the air's alone, and there is no ground yet) */
+		if (!wet && !driven && !TEST_FLAG(mass_point->flags, _point_on_ground_bit))
+		{
+			boolean touches = FALSE;
+
+			/* (the ground that the first tick found is at most its reach away,
+			and compute_ground_plane's depths of hell are far below) */
+			if (n64_step_points[mass_point_index].ground_depth > -1.0f)
+			{
+				matrix4x3_transform_point(&instance->world_matrix, &mass_point_definition->position, &position);
+				vector_from_points3d(&mass_point->position, &position, &way);
+				touches = n64_step_points[mass_point_index].ground_depth > dot_product3d(&way, &mass_point->ground_plane.n);
+			}
+			if (!touches)
+			{
+				boolean rests = FALSE;
+
+				if (slow)
+				{
+					cross_product3d(&w, &mass_point->radius, &velocity);
+					add_vectors3d(&v, &velocity, &velocity);
+					rests = magnitude_squared3d(&velocity) < 0.0011111111f;
+				}
+				SET_FLAG(mass_point->flags, _point_at_rest_bit, rests);
+				continue;
+			}
+		}
+
+		matrix4x3_transform_point(&instance->world_matrix, &mass_point_definition->position, &position);
+		/* (mass_point->position stays the first tick's: the way is tested from it) */
+		vector_from_points3d(&mass_point->position, &position, &way);
+		vector_from_points3d(&object->object.position, &position, &radius);
+		cross_product3d(&w, &radius, &velocity);
+		add_vectors3d(&v, &velocity, &velocity);
+		if (powered || mass_point_definition->friction_type != _friction_type_point)
+		{
+			/* (they have turned with the vehicle since the last tick) */
+			real_vector3d turn;
+
+			cross_product3d(&w, &mass_point->forward, &turn);
+			add_vectors3d(&mass_point->forward, &turn, &mass_point->forward);
+			cross_product3d(&w, &mass_point->up, &turn);
+			add_vectors3d(&mass_point->up, &turn, &mass_point->up);
+		}
+
+		scale_vector3d(&velocity, air_scale, &friction);
+		if (powered && TEST_FLAG(powered_definition->flags, _powered_mass_point_air_friction_bit))
+		{
+			point_from_line3d((real_point3d *)&friction, &mass_point->forward,
+				-air_scale*powered->air_friction_velocity, (real_point3d *)&friction);
+		}
+
+		mass_point->flags = 0;
+		set_real_vector3d(&force, 0.0f, 0.0f, 0.0f);
+		mass_point->ground_depth = n64_step_points[mass_point_index].ground_depth - dot_product3d(&way, &mass_point->ground_plane.n);
+		if (mass_point->ground_depth > 0.0f)
+		{
+			real_vector3d const *normal = &mass_point->ground_plane.n;
+			real normal_velocity = dot_product3d(&velocity, normal);
+			real ground_scale;
+
+			if (mass_point->ground_material_type != material_type)
+			{
+				struct material_definition const *material = scenario_material_definition_get(
+					mass_point->ground_material_type);
+				real ground_depth = physics->ground_depth;
+
+				material_type = mass_point->ground_material_type;
+				ground_friction = physics->ground_friction;
+				ground_damp_fraction = physics->ground_damp_fraction;
+				ground_normal_k0 = physics->ground_normal_k0;
+				ground_normal_k1 = physics->ground_normal_k1;
+				if (material->physics_ground_friction_scale > 0.0f && physics->mass <= 7500.0f)
+					ground_friction *= material->physics_ground_friction_scale;
+				if (material->physics_ground_friction_normal_k1_scale > 0.0f)
+					ground_normal_k1 *= material->physics_ground_friction_normal_k1_scale;
+				if (material->physics_ground_friction_normal_k0_scale > 0.0f)
+					ground_normal_k0 *= material->physics_ground_friction_normal_k0_scale;
+				if (material->physics_ground_depth_scale > 0.0f)
+					ground_depth *= material->physics_ground_depth_scale;
+				if (material->physics_ground_damp_fraction_scale > 0.0f)
+					ground_damp_fraction *= material->physics_ground_damp_fraction_scale;
+				ground_spring = global_gravity/ground_depth;
+			}
+			scale_vector3d(
+				normal,
+				physics->mass*(ground_spring*mass_point->ground_depth - normal_velocity*ground_damp_fraction),
+				&force);
+
+			ground_scale = -mass_point_definition->mass*ground_friction;
+			point_from_line3d((real_point3d *)&velocity, normal, -normal_velocity,
+				(real_point3d *)&mass_point->velocity_relative_to_ground);
+			point_from_line3d((real_point3d *)&friction, &mass_point->velocity_relative_to_ground, ground_scale,
+				(real_point3d *)&friction);
+			if (powered && TEST_FLAG(powered_definition->flags, _powered_mass_point_ground_friction_bit) &&
+				powered->ground_friction_velocity != 0.0f)
+			{
+				real fraction = pin_fraction(normal->k, ground_normal_k0, ground_normal_k1);
+				real alignment = PIN(dot_product3d(&mass_point->up, normal), 0.0f, 1.0f);
+				real_vector3d drive;
+
+				point_from_line3d((real_point3d *)&mass_point->forward, normal, -dot_product3d(&mass_point->forward, normal),
+					(real_point3d *)&drive);
+				scale_vector3d(&drive, -powered->ground_friction_velocity, &drive);
+				add_vectors3d(&mass_point->velocity_relative_to_ground, &drive, &mass_point->velocity_relative_to_ground);
+				point_from_line3d((real_point3d *)&friction, &drive, alignment*alignment*fraction*fraction*ground_scale,
+					(real_point3d *)&friction);
+			}
+			SET_FLAG(mass_point->flags, _point_on_ground_bit, TRUE);
+			SET_FLAG(mass_point->flags, _point_on_volatile_surface_bit, n64_step_points[mass_point_index].ground_volatile);
+		}
+		if (wet)
+		{
+			real water_scale = -mass_point_definition->mass*physics->water_friction;
+
+			point_from_line3d((real_point3d *)&friction, &velocity, water_scale, (real_point3d *)&friction);
+			if (powered && TEST_FLAG(powered_definition->flags, _powered_mass_point_water_friction_bit))
+			{
+				point_from_line3d((real_point3d *)&friction, &mass_point->forward,
+					-water_scale*powered->water_friction_velocity, (real_point3d *)&friction);
+			}
+			add_vectors3d(&force, &mass_point->water_pressure, &force);
+			SET_FLAG(mass_point->flags, _point_in_water_bit, TRUE);
+		}
+
+		/* (friction_evaluate of the ground's, the water's and the air's
+		together: it is linear in each) */
+		if (mass_point_definition->friction_type != _friction_type_point)
+		{
+			struct friction_datum all;
+
+			all.friction = friction;
+			friction_evaluate(
+				mass_point_definition->friction_type,
+				mass_point_definition->friction_parallel_scale,
+				mass_point_definition->friction_perpendicular_scale,
+				&all,
+				&mass_point->forward,
+				&mass_point->up);
+			friction = all.friction;
+		}
+		add_vectors3d(&force, &friction, &force);
+
+		if (powered)
+		{
+			real thrust = 0.0f, lift = 0.0f;
+
+			if (TEST_FLAG(powered_definition->flags, _powered_mass_point_thrust_bit))
+				thrust = powered->thrust_fraction*physics->mass;
+			if (TEST_FLAG(powered_definition->flags, _powered_mass_point_air_lift_bit))
+				lift = powered->air_lift_ratio;
+			if (wet && TEST_FLAG(powered_definition->flags, _powered_mass_point_water_lift_bit))
+				lift += powered->water_lift_ratio*MIN(mass_point->water_depth/physics->water_depth, 1.0f);
+			if (lift != 0.0f)
+				lift *= ABS(dot_product3d(&mass_point->forward, &velocity))*physics->mass;
+			point_from_line3d((real_point3d *)&force, &mass_point->forward, thrust, (real_point3d *)&force);
+			point_from_line3d((real_point3d *)&force, &mass_point->up, lift, (real_point3d *)&force);
+
+			if (TEST_FLAG(powered_definition->flags, _powered_mass_point_antigrav_bit) && n64_step_points[mass_point_index].antigrav_hit)
+			{
+				real_vector3d const *normal = &n64_step_points[mass_point_index].antigrav_normal;
+				/* (straight down to the plane, as the probe goes) */
+				real height = n64_step_points[mass_point_index].antigrav_height +
+					(normal->k > 0.1f ? dot_product3d(&way, normal)/normal->k : way.k);
+				real ground_effect = height <= 0.0f ? 1.0f : 1.0f - height/powered_definition->antigrav_height;
+
+				if (ground_effect > 0.0f)
+				{
+					real magnitude = (ground_effect*ground_effect*global_gravity -
+						dot_product3d(normal, &velocity)*powered_definition->antigrav_damp_fraction)*
+						powered->antigrav_fraction*powered_definition->antigrav_strength*physics->mass*
+						pin_fraction(mass_point->up.k, powered_definition->antigrav_normal_k0, powered_definition->antigrav_normal_k1);
+
+					point_from_line3d((real_point3d *)&force, normal, magnitude, (real_point3d *)&force);
+					SET_FLAG(mass_point->flags, _point_antigraving_bit, TRUE);
+				}
+			}
+		}
+
+		SET_FLAG(mass_point->flags, _point_at_rest_bit, magnitude_squared3d(&velocity) < 0.0011111111f);
+		cross_product3d(&radius, &force, &torque);
+		subtract_vectors3d(total_force, &mass_point->force, total_force);
+		add_vectors3d(total_force, &force, total_force);
+		subtract_vectors3d(total_torque, &mass_point->torque, total_torque);
+		add_vectors3d(total_torque, &torque, total_torque);
+		mass_point->force = force;
+		mass_point->torque = torque;
+	}
+}
+
+/* one tick of the step that is not its last: physics_update_new's speed, way
+and turn, with no test against the level (the last tick's is of the whole
+step's way) */
+static void physics_advance(
+	struct physics_instance const *instance,
+	real_vector3d const *total_force,
+	real_vector3d const *total_torque)
+{
+	struct object_datum *object = object_get(instance->object_index);
+	real_vector3d acceleration, forward, up;
+	real_matrix3x3 frame, world_inverse_inertia;
+
+	scale_vector3d(total_force, 1.0f/instance->physics->mass, &acceleration);
+	add_vectors3d(&acceleration, &object->object.translational_velocity, &object->object.translational_velocity);
+	object->object.position.x += object->object.translational_velocity.i;
+	object->object.position.y += object->object.translational_velocity.j;
+	object->object.position.z += object->object.translational_velocity.k;
+
+	matrix3x3_from_forward_and_up(&frame, &object->object.forward, &object->object.up);
+	matrix3x3_multiply(
+		&frame,
+		TAG_BLOCK_GET_ELEMENT(&instance->physics->inertial_matrix, 1, real_matrix3x3),
+		&world_inverse_inertia);
+	matrix3x3_multiply(&world_inverse_inertia, matrix3x3_transpose(&frame, &frame), &world_inverse_inertia);
+	matrix3x3_transform_vector(&world_inverse_inertia, total_torque, &acceleration);
+	add_vectors3d(&acceleration, &object->object.angular_velocity, &object->object.angular_velocity);
+	add_vectors3d(&n64_step.turn, &object->object.angular_velocity, &n64_step.turn);
+	rotate_vectors3d_by_angular_velocity(
+		&object->object.forward,
+		&object->object.up,
+		&object->object.angular_velocity,
+		&forward,
+		&up);
+	object->object.forward = forward;
+	object->object.up = up;
 }
 #endif
 
@@ -2326,7 +2840,9 @@ void physics_update(
 	real_vector3d total_torque;
 	short powered_mass_point_index;
 #ifdef HALO_N64
-	struct n64_sphere_batch batch;
+	/* (static: the first tick's notes answer the last one's rays too, which
+	start where the step does) */
+	static struct n64_sphere_batch batch;
 #endif
 
 	if (physics->radius > 0.0f)
@@ -2342,9 +2858,11 @@ void physics_update(
 
 	physics_instance_new(&instance, object_index);
 #ifdef HALO_N64
+	if (n64_step.tick == 0)
+		physics_step_begin(&instance);
 	/* (the spheres compute_ground_plane asks the level for:
 	collision_bsp.c, n64_sphere_batch) */
-	if (physics->mass_points.count <= MAXIMUM_N64_BATCH_SPHERES)
+	if (n64_step.tick == 0 && physics->mass_points.count <= MAXIMUM_N64_BATCH_SPHERES)
 	{
 		short mass_point_index;
 
@@ -2362,12 +2880,16 @@ void physics_update(
 				&instance.world_matrix,
 				&mass_point->position,
 				&sphere->center);
-			sphere->radius = mass_point->radius + 0.0625f;
+			sphere->radius = mass_point->radius + physics_step_reach(mass_point) + 0.0625f;
 		}
 		n64_sphere_batch_begin(&batch, physics->mass_points.count);
 	}
 #endif
+#ifdef HALO_N64
+	if (powered_mass_points && n64_step.tick == 0)
+#else
 	if (powered_mass_points)
+#endif
 	{
 		for (powered_mass_point_index = 0;
 			powered_mass_point_index < physics->powered_mass_points.count;
@@ -2384,6 +2906,9 @@ void physics_update(
 	}
 
 #ifdef HALO_N64
+	if (n64_step.tick > 0)
+		physics_compute_again(&instance, powered_mass_points, mass_points, &total_force, &total_torque);
+	else
 	{
 		/* (the ground planes' queries walk only the objects near the
 		vehicle: collisions.c, n64_near_list_objects) */
@@ -2392,7 +2917,7 @@ void physics_update(
 		n64_collision_near_list_begin(
 			&near_list,
 			&instance.world_matrix.position,
-			n64_physics_reach(&instance, NULL));
+			n64_physics_reach(&instance, NULL) + n64_step.reach);
 		physics_compute_new(
 			&instance,
 			powered_mass_points,
@@ -2410,10 +2935,12 @@ void physics_update(
 		&total_torque);
 #endif
 #ifdef HALO_N64
-	scale_vector3d(&total_force, n64_physics_step, &total_force);
-	scale_vector3d(&total_torque, n64_physics_step, &total_torque);
-#endif
-
+	n64_step.reach = 0.0f;
+	n64_step.force = total_force;
+	n64_step.torque = total_torque;
+	add_vectors3d(&total_force, &n64_step.push, &total_force);
+	add_vectors3d(&total_torque, &n64_step.twist, &total_torque);
+#else
 	{
 		struct vehicle_datum *vehicle = vehicle_datum_get(object_index);
 
@@ -2430,6 +2957,7 @@ void physics_update(
 		vehicle->vehicle.collision_torque.j = 0.0f;
 		vehicle->vehicle.collision_torque.k = 0.0f;
 	}
+#endif
 
 	if (magic_force)
 	{
@@ -2437,15 +2965,9 @@ void physics_update(
 			"c:\\halo\\SOURCE\\physics\\physics.c",
 			270,
 			magic_force);
-#ifdef HALO_N64
-		total_force.i += magic_force->i * n64_physics_step;
-		total_force.j += magic_force->j * n64_physics_step;
-		total_force.k += magic_force->k * n64_physics_step;
-#else
 		total_force.i += magic_force->i;
 		total_force.j += magic_force->j;
 		total_force.k += magic_force->k;
-#endif
 	}
 	if (magic_torque)
 	{
@@ -2453,17 +2975,18 @@ void physics_update(
 			"c:\\halo\\SOURCE\\physics\\physics.c",
 			276,
 			magic_torque);
-#ifdef HALO_N64
-		total_torque.i += magic_torque->i * n64_physics_step;
-		total_torque.j += magic_torque->j * n64_physics_step;
-		total_torque.k += magic_torque->k * n64_physics_step;
-#else
 		total_torque.i += magic_torque->i;
 		total_torque.j += magic_torque->j;
 		total_torque.k += magic_torque->k;
-#endif
 	}
 
+#ifdef HALO_N64
+	if (n64_step.tick + 1 < n64_step.ticks)
+	{
+		physics_advance(&instance, &total_force, &total_torque);
+		return;
+	}
+#endif
 	physics_update_new(
 		&instance,
 		powered_mass_points,
