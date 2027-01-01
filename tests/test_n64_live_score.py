@@ -746,10 +746,13 @@ class Game(unittest.TestCase):
 class Kept(unittest.TestCase):
     """the settings' record: n64_menu_store.c's own code, from ZOOM SHADE's values to the reading of the record"""
 
-    def run_record(self, main, *arguments):
-        """main with n64_menu_store.c's code and the settings it names; what it printed, by lines"""
+    def run_record(self, main, *arguments, hills_row=1, wrong=None):
+        """main with n64_menu_store.c's code and the settings it names (wrong: a fault put into it); what it printed, by lines"""
         text = (SOURCE / "n64_menu_store.c").read_text(encoding="utf-8")
         code = text[text.index("static const int zoom_shades[]"):text.index("__attribute__((cold)) void n64_menu_settings_load")]
+        if wrong:
+            self.assertEqual(code.count(wrong[0]), 1)
+            code = code.replace(*wrong)
         shared = (SOURCE / "n64_menu_store.h").read_text(encoding="utf-8")
         numbers = "\n".join(re.findall(r"^#define (?:FOV|RESOLUTION|HUD_INSET)_.*$", shared, re.M))
         fields = sorted(set(re.findall(r"\bmenu\.(\w+)", code)))
@@ -763,6 +766,7 @@ class Kept(unittest.TestCase):
 #include <string.h>
 #include "n64.h"
 #define TRACKER_ROW 1
+#define FAR_HILLS_ROW {hills_row}
 #define debugf(...)
 {numbers}
 static struct {{ int {", ".join(fields)}; }} menu;
@@ -798,6 +802,31 @@ int main(int count, char **a)
 	}
 """)
         self.assertEqual(out, ["1 0 0 0 16", "1 1 0 2 16", "1 0 1 1 16", "1 1 1 3 16"])
+
+    def test_far_hills(self):
+        """FAR HILLS in the two bits past LIVE SCORE's, with every other bit of that byte: none of them touches another, 3 reads AUTO,
+        and a cartridge without the row neither keeps nor reads it"""
+        main = """
+	for (int k = 0; k < 16; k++)
+	{
+		memset(&menu, 0, sizeof(menu));
+		for (int p = 0; p < 4; p++)
+			n64_controls[p].colour = 16;
+		menu.far_hills = k & 3, menu.no_live_score = k >> 2 & 1, menu.no_tracker = k >> 3;
+		settings_pack(bytes);
+		menu.far_hills = menu.no_live_score = menu.no_tracker = -1;
+		printf("%d %d ", bytes[46] >> 6, settings_unpack(bytes));
+		printf("%d %d %d %d\\n", menu.far_hills, menu.no_live_score, menu.no_tracker, n64_controls[3].colour);
+	}
+"""
+        right = [[f"{k & 3} 1 {(k & 3) % 3} {k >> 2 & 1} {k >> 3} 16" for k in range(16)],
+                 [f"0 1 0 {k >> 2 & 1} {k >> 3} 16" for k in range(16)]]
+        self.assertEqual(self.run_record(main), right[0])
+        self.assertEqual(self.run_record(main, hills_row=0), right[1])
+        for wrong in (("(menu.far_hills & 3) << 6", "(menu.far_hills & 3) << 5"), ("(menu.far_hills & 3) << 6", "(menu.far_hills & 1) << 6"),
+                      ("(bytes[46] >> 6) % 3", "bytes[46] >> 6"), ("(bytes[46] >> 6) % 3", "(bytes[46] >> 5) % 3")):
+            with self.subTest(wrong=wrong):
+                self.assertNotEqual(self.run_record(main, wrong=wrong), right[0])
 
     def test_records_of_older_versions(self):
         """records that versions 0.8.0's and 0.9.0's own code wrote, no setting at its default, HUD STYLE 64 among them (byte
@@ -836,7 +865,7 @@ int main(int count, char **a)
                     self.assertEqual(out[0], "1")
                     words = out[1].split()
                     self.assertEqual({k: int(v) for k, v in zip(words[::2], words[1::2])}, {
-                        "antialias": 1, "arms": 1, "chunky": 3, "dedither": 1, "field_of_view": 75, "fps_counter": 1,
+                        "antialias": 1, "arms": 1, "chunky": 3, "dedither": 1, "far_hills": 0, "field_of_view": 75, "fps_counter": 1,
                         "half_animation": 1, "hud_inset": 4, "hud_standard": 0, "no_decals": 1, "no_live_score": 0,
                         "no_markers": 1, "no_particles": 1, "no_standins": 1, "no_tracker": tracker, "projectiles": 2,
                         "shield_flare": 0, "sound_measure": 1, "sound_quality": 1, "standard_video": 1, "terrain_detail": 1,

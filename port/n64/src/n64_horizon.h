@@ -332,13 +332,26 @@ static __attribute__((cold)) int horizon_open(struct level_horizon *horizon, uns
 	return 1;
 }
 
-/* the far hills of the level just loaded, if it has them and this game's views
-draw them: one or two views always do. With three or four they cost the N64 more
-than its frame has, so only a machine that draws faster than the N64
-(n64_render_slow) draws them then, and with four not at 640 pixels across. For the
-whole game: they are not loaded where they are not drawn, nor where the models
-would not keep HORIZON_HEAP_MARGIN; such a level is drawn as one without. NULL: those
-of the level last asked for, again */
+/* whether this game shows a level's far hills: as the setting says, or with AUTO
+where its frame has the time. One view always does. At the N64's speed
+(n64_render_slow) three and four never do, and two not where they cost the N64 the
+most: 11 to 21 ms at the longest views of these maps, by the map and its vehicles,
+and at most 4 on the others. A faster machine leaves them out with four views at 640
+pixels across alone */
+static int horizon_wanted(const char *level_path)
+{
+	if (n64_far_hills != N64_FAR_HILLS_AUTO)
+		return n64_far_hills == N64_FAR_HILLS_ON;
+	if (renderer.players < 2 ||
+		(renderer.players == 2 && !strstr(level_path, "/sidewinder") && !strstr(level_path, "/bloodgulch")))
+		return 1;
+	return !n64_render_slow() && !(renderer.players > 3 && want_high_detail);
+}
+
+/* the far hills of the level just loaded, if it has them and this game shows them
+(horizon_wanted). For the whole game: they are not loaded where they are not drawn,
+nor where the models would not keep HORIZON_HEAP_MARGIN, whatever the setting; such a
+level is drawn as one without. NULL: those of the level last asked for, again */
 static __attribute__((cold)) void load_level_horizon(const char *level_path)
 {
 	static char path[64];
@@ -347,8 +360,7 @@ static __attribute__((cold)) void load_level_horizon(const char *level_path)
 	unsigned long bytes;
 
 	/* (a streamed level's heap is its geometry's) */
-	if (level.geometry_rom || level.stream || n64_debug_flag("debug_no_horizon") ||
-		(renderer.players > 2 && (n64_render_slow() || (renderer.players > 3 && want_high_detail))))
+	if (level.geometry_rom || level.stream || n64_debug_flag("debug_no_horizon") || (level_path && !horizon_wanted(level_path)))
 		return;
 	if (level_path)
 		snprintf(path, sizeof(path), "%.*shzn", (int)strlen(level_path) - 3, level_path);

@@ -1025,14 +1025,16 @@ alone: the other cartridges have it in CONTENT OPTIONS (its UI group) */
 enum { SETTING_CHUNKY, SETTING_HUD, SETTING_VIDEO, SETTING_WIDESCREEN, SETTING_HUD_INSET, SETTING_ANTIALIAS,
 	SETTING_DEDITHER, SETTING_FIELD_OF_VIEW, SETTING_ZOOM_SHADE, SETTING_MARKERS, SETTING_ANIMATIONS,
 	SETTING_PARTICLES, SETTING_PROJECTILES, SETTING_SHIELD_FLARE, SETTING_DECALS, SETTING_VIEW_MODEL, SETTING_ARMS,
-	SETTING_TERRAIN, SETTING_STANDINS, SETTING_SOUND_QUALITY, SETTING_COUNTER, SETTING_BACK, SETTING_COUNT };
+	SETTING_TERRAIN, SETTING_FAR_HILLS, SETTING_STANDINS, SETTING_SOUND_QUALITY, SETTING_COUNTER, SETTING_BACK, SETTING_COUNT };
 /* the Settings rows shown: HUD RESOLUTION is not on the campaign cartridge
 (its level leaves no room for a 640x240 HUD after the menu: the row would do
 nothing); TEAMMATE MARKERS only on the online cartridge (it has no game
-setup: the Link's game decides whether markers exist, the row hides them) */
+setup: the Link's game decides whether markers exist, the row hides them);
+FAR HILLS where a map has them (FAR_HILLS_ROW) */
 static int setting_shown(int s)
 {
-	return (!CAMPAIGN_CARTRIDGE || s != SETTING_HUD) && (s != SETTING_MARKERS || ONLINE_CARTRIDGE);
+	return (!CAMPAIGN_CARTRIDGE || s != SETTING_HUD) && (s != SETTING_MARKERS || ONLINE_CARTRIDGE) &&
+		(s != SETTING_FAR_HILLS || FAR_HILLS_ROW);
 }
 #define SETTING_SHOWN(s) setting_shown(s)
 
@@ -1616,6 +1618,12 @@ static __attribute__((cold, noinline)) int setting_text(const void *context, int
 		snprintf(value, size, "%s",
 			terrain_details[menu.terrain_detail >= 0 && menu.terrain_detail <= 3 ? menu.terrain_detail : 0]);
 		break;
+	case SETTING_FAR_HILLS:
+		label = "FAR HILLS";
+		/* (AUTO alone: it goes by the map and the players too) */
+		snprintf(value, size, "%s", menu.far_hills == N64_FAR_HILLS_AUTO ? "AUTO" :
+			menu.far_hills == N64_FAR_HILLS_OFF ? "OFF" : "ON");
+		break;
 	case SETTING_MARKERS:
 		label = "TEAMMATE MARKERS";
 		snprintf(value, size, "%s", menu.no_markers ? "OFF" : "ON");
@@ -1676,6 +1684,7 @@ static void draw_settings(int item)
 		[SETTING_VIEW_MODEL] = {"YOUR GUN AND ARMS: HIGHER HAS MORE TRIANGLES;", "OFF IN SPLIT: LOW, NONE WITH 3-4 PLAYERS (FASTER)"},
 		[SETTING_ARMS] = {"THE ARMS THAT HOLD YOUR GUN; OFF: THE GUN ALONE", "(FASTER); AUTO: OFF AT THE N64'S DRAWING SPEED"},
 		[SETTING_TERRAIN] = {"FULL: GROUND DETAIL AT EVERY DISTANCE; HIGH: IT", "FADES; MEDIUM: LESS ON ROCK; LOW: NONE (FASTER)"},
+		[SETTING_FAR_HILLS] = {"SOME OPEN MAPS ARE SEEN TO THEIR END, NOT IN FOG", "(SLOWER; FOG IF NO ROOM); AUTO: LESS IN SPLIT SCREEN"},
 		/* (on the PC Expansion cartridge OFF puts the gun first: the local
 		player's view model's load may push the obstacles out, n64_render.c) */
 #ifdef HALO_N64_PC_EXPANSION
@@ -2900,6 +2909,9 @@ static int menu_run(struct n64_menu_choice *c, const char *const *results, int r
 					menu.arms = (menu.arms + 2) % 3;
 				else if (setting == SETTING_ARMS && (pad->right || pad->pressed.a))
 					menu.arms = (menu.arms + 1) % 3;
+				/* (AUTO, ON, OFF) */
+				if (setting == SETTING_FAR_HILLS && (pad->left || pad->right || pad->pressed.a))
+					menu.far_hills = (menu.far_hills + (pad->left ? 2 : 1)) % 3;
 				if (setting == SETTING_HUD_INSET && pad->left)
 					menu.hud_inset = (menu.hud_inset + HUD_INSET_MAXIMUM) % (HUD_INSET_MAXIMUM + HUD_INSET_STEP);
 				else if (setting == SETTING_HUD_INSET && (pad->right || pad->pressed.a))
@@ -3199,6 +3211,8 @@ static int menu_run(struct n64_menu_choice *c, const char *const *results, int r
 			then on) */
 			n64_render_slow();
 			n64_render_set_arms(menu.arms);
+			/* (read at the map's load) */
+			n64_far_hills = menu.far_hills;
 			n64_half_animation_rate = menu.half_animation;
 			n64_field_of_view = menu.field_of_view;
 			/* (the measure's answer, just made, kept for SOUND QUALITY AUTO's

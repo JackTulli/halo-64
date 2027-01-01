@@ -1062,6 +1062,9 @@ int n64_render_arms_hidden(void)
 	return arms_hidden;
 }
 
+/* Settings: FAR HILLS (n64.h) */
+int n64_far_hills;
+
 /* the game's views (objects.c: with three or four, every biped's pose
 every other tick) */
 int n64_view_total;
@@ -5664,21 +5667,43 @@ static __attribute__((cold)) void load_models(const char *map_name)
 static void forget_converted_matrices(void);
 static void forget_queued_draws(void);
 
+/* the hills given back, before anything of a frame is drawn */
+static __attribute__((cold, noinline)) void hills_leave(void)
+{
+	rspq_wait();
+	horizon_give_way(0);
+	/* (an open map's sky is shown over them alone) */
+	if (space.painted && !space.painted->window_count)
+		space_sky_unload();
+	/* (what was held back for want of that room is asked for again at
+	once: the gun's arms, pushed out for another model, were gone for
+	ARMS_HOLD_FRAMES) */
+	for (int i = 0; models.loaded && i < models.header->model_count; i++)
+		models.loaded[i].texture_refused = models.loaded[i].push_held = 0;
+}
+
 /* a game of more than 12 players, or one whose last frame filled most of its
-room, before a frame's first object: with more
+room, before anything of a frame is drawn: with more
 than one view bigger blocks of frame matrices, asked for once a level. The
 usual ones stay where they are: the RSP may still read them, and the next map
-has them again */
+has them again. Three and four views fill the usual ones in such a game: are the
+blocks short only of what the hills and their sky hold, those go */
 __attribute__((cold)) void n64_render_many_players(void)
 {
 	T3DMat4FP *many[FRAMES_IN_FLIGHT];
+	long lack;
 
 	if (renderer.matrices_many_asked || renderer.matrix_count || renderer.players < 2)
 		return;
 	renderer.matrices_many_asked = 1;
 	/* (the HUD's text face and scope are room that is free to them) */
-	if (n64_heap_free() + n64_hud_spare_bytes() < sizeof(T3DMat4FP) * MATRICES_MANY * FRAMES_IN_FLIGHT + MATRICES_MANY_SPARE)
-		return;
+	lack = (long)(sizeof(T3DMat4FP) * MATRICES_MANY * FRAMES_IN_FLIGHT + MATRICES_MANY_SPARE - n64_heap_free() - n64_hud_spare_bytes());
+	if (lack > 0)
+	{
+		if (!level.horizon || renderer.players < 3 || (unsigned long)lack > horizon_bytes() + space.bytes)
+			return;
+		hills_leave();
+	}
 	for (int i = 0; i < FRAMES_IN_FLIGHT; i++)
 	{
 		many[i] = malloc_uncached(sizeof(T3DMat4FP) * MATRICES_MANY);
@@ -7078,18 +7103,7 @@ void n64_render_frame_begin(void)
 	models.missing = 0;
 	/* (the heap looked at now and then: it takes a while) */
 	if (horizon_bytes() && (renderer.horizon_unwanted || (!(renderer.frame_index & 15) && n64_heap_free() < HILLS_MODEL_HEAP_MARGIN)))
-	{
-		rspq_wait();
-		horizon_give_way(0);
-		/* (an open map's sky is shown over them alone) */
-		if (space.painted && !space.painted->window_count)
-			space_sky_unload();
-		/* (what was held back for want of that room is asked for again at
-		once: the gun's arms, pushed out for another model, were gone for
-		ARMS_HOLD_FRAMES) */
-		for (int i = 0; models.loaded && i < models.header->model_count; i++)
-			models.loaded[i].texture_refused = models.loaded[i].push_held = 0;
-	}
+		hills_leave();
 	renderer.horizon_unwanted = 0;
 	tiles.big_drawn_last = tiles.big_drawn;
 	tiles.waiting_last = tiles.waiting;

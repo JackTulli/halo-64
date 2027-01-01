@@ -129,8 +129,14 @@ running notebook. Paths are relative to `source/`.
   vehicles, scenery and items end at 8 with two views (`TWO_VIEWS_PIXELS`). A body
   there is never drawn narrower than a pixel: half a pixel wide it came and went as
   it moved.
-- Three and four players get the hills only on a machine that draws faster than
-  the N64 (`n64_render_slow`), four not at 640 pixels across.
+- FAR HILLS in SETTINGS decides which games have them (`horizon_wanted`), once, as
+  the level loads. OFF: none, and the file is not read. ON: with any number of
+  players, where there is room. AUTO: one player always; at the N64's drawing speed
+  (`n64_render_slow`) two players, but not on Sidewinder and Blood Gulch, where they
+  took 11 to 21 ms at the longest views (at most 4 on the other two maps), and three
+  and four never; on a faster machine any number, but four not at 640 pixels across.
+  The sky and Halo's fog go with the hills. A test program that starts a game without
+  the menu has measured no frame: the speed reads as the N64's from then on.
 - The hills are loaded only where 256 KB of the heap stay free past them
   (`HORIZON_HEAP_MARGIN`). That is asked right after the level's geometry, before
   its textures and the models are loaded, so it does not say what the models have in
@@ -175,6 +181,12 @@ running notebook. Paths are relative to `source/`.
   (`HORIZON_MATRICES_FEW`, 18 KB less). In the other tables of a frame, too, nothing
   far keeps a place from anything near: `converted`, `long_objects`,
   `standin_pending`.
+- A game of more than 12 players, or a frame that nearly filled the 640, asks for
+  bigger blocks of frame matrices (`n64_render_many_players`). With three or four
+  views the hills and their sky go if what they hold is what those blocks are short
+  of: on Ice Fields, 4 players and 12 bots in one place took 677. With two views they
+  stay: 2 players and 14 bots got the blocks on three of the four maps with the hills
+  and without (Sidewinder just so), on Ice Fields in neither case.
 - A sight table (`level_sight.py`) and the hills work together: the table leaves
   out batches and objects of the level, and a cell of the mesh when it hides every
   batch that the cell stands for (`horizon_cell_hidden`), or when it hides the cell

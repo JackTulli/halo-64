@@ -37,6 +37,13 @@ their own (port/n64/docs/online), and CAMPAIGN or ONLINE on the title */
 /* MOTION TRACKER's row and its saved bit: the cartridges with a game setup
 of their own (on the online cartridge the Link's game decides) */
 #define TRACKER_ROW (!CAMPAIGN_CARTRIDGE && !ONLINE_CARTRIDGE)
+/* FAR HILLS' row and its saved bits: the cartridges with a map that has them
+(tools/n64/level_horizon.py LEVELS; the online one has the multiplayer one's) */
+#ifdef HALO_N64_CUSTOM_MAPS
+#define FAR_HILLS_ROW 0
+#else
+#define FAR_HILLS_ROW (!CAMPAIGN_CARTRIDGE)
+#endif
 
 /* ---------- what can be played */
 
@@ -156,6 +163,8 @@ struct n64_menu_state
 	int view_model;
 	/* ARMS: N64_ARMS_* (n64_render_set_arms) */
 	int arms;
+	/* FAR HILLS: N64_FAR_HILLS_* (n64_far_hills) */
+	int far_hills;
 	/* pixels, HUD_INSET_STEP at a time up to HUD_INSET_MAXIMUM */
 	int hud_inset;
 	int fps_counter;
