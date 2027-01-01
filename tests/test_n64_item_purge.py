@@ -118,6 +118,7 @@ static void datum_delete(struct data_array *data, int index)
 #define memory_pool_block_allocate(pool, block, size) ((*(block) = malloc(size)) != NULL)
 #define memory_pool_block_free(pool, block) free(*(block))
 /* (what a new match can also clear: kept lists and counts that no function here reads) */
+#define n64_change_colors_forget() ((void)0)
 #define n64_still_objects_forget() ((void)0)
 #define n64_clustered_projectiles_forget() ((void)0)
 #define n64_projectile_links_forget() ((void)0)

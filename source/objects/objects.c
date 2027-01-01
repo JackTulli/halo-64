@@ -170,6 +170,7 @@ static void object_delete_recursive(long object_index, boolean delete_siblings);
 static void object_compute_function_values(long object_index);
 static void object_compute_change_colors(long object_index);
 #ifdef HALO_N64
+static void n64_change_colors_forget(void);
 static void n64_vehicle_pose_made(long object_index, struct object_datum const *object);
 static void n64_vehicle_pose_make(long object_index, struct object_datum *object);
 static void n64_rider_pose_asked(long object_index, struct object_datum *object);
@@ -1509,6 +1510,7 @@ void objects_initialize_for_new_map(
 	object_globals->last_garbage_warn_time = 0;
 #ifdef HALO_N64
 	n64_projectile_links_forget();
+	n64_change_colors_forget();
 #endif
 
 	return;
@@ -8007,6 +8009,60 @@ static void object_compute_function_values(
 	return;
 }
 
+#ifdef HALO_N64
+/* The colors that object_compute_change_colors last made from a definition's
+two and a function's value. Nearly every time the value is the one that it was
+the tick before, 0 or 1 above all, and objects of one kind share it: the same
+numbers again, without the way through hue and saturation. A definition is the
+map's, which does not change while it plays; a new map forgets them all. */
+static struct
+{
+	struct object_change_color_definition const *definition; /* (NULL: none) */
+	unsigned long factor; /* (its bits) */
+	union real_rgb_color color;
+} n64_change_colors[32];
+
+static void n64_change_colors_forget(
+	void)
+{
+	csmemset(n64_change_colors, 0, sizeof(n64_change_colors));
+
+	return;
+}
+
+static void n64_change_color_interpolate(
+	union real_rgb_color *result,
+	struct object_change_color_definition const *definition,
+	real factor)
+{
+	unsigned long const bits = *(unsigned long const *)&factor;
+	long const slot = ((unsigned long)definition >> 2 ^ bits >> 19 ^ bits >> 24) & (NUMBEROF(n64_change_colors) - 1);
+
+	if (n64_change_colors[slot].definition != definition || n64_change_colors[slot].factor != bits)
+	{
+		union real_rgb_color color;
+
+		/* (for a hue outside the circle rgb_colors_interpolate leaves the
+		color as it was: that is no answer to keep) */
+		*(unsigned long *)&color.red = 0xFFFFFFFF;
+		rgb_colors_interpolate(
+			&color,
+			definition->scale_flags,
+			&definition->color_lower_bound,
+			&definition->color_upper_bound,
+			factor);
+		if (*(unsigned long const *)&color.red == 0xFFFFFFFF)
+			return;
+		n64_change_colors[slot].definition = definition;
+		n64_change_colors[slot].factor = bits;
+		n64_change_colors[slot].color = color;
+	}
+	*result = n64_change_colors[slot].color;
+
+	return;
+}
+#endif
+
 static void object_compute_change_colors(
 	long object_index)
 {
@@ -8025,12 +8081,19 @@ static void object_compute_change_colors(
 
 			if (change_color->scaled_by)
 			{
+#ifdef HALO_N64
+				n64_change_color_interpolate(
+					&object->object.outgoing_change_colors[cc_index],
+					change_color,
+					OBJECT_INCOMING_FUNCTION_GET_VALUE(object, change_color->scaled_by));
+#else
 				rgb_colors_interpolate(
 					&object->object.outgoing_change_colors[cc_index],
 					change_color->scale_flags,
 					&change_color->color_lower_bound,
 					&change_color->color_upper_bound,
 					OBJECT_INCOMING_FUNCTION_GET_VALUE(object, change_color->scaled_by));
+#endif
 			}
 
 			if (change_color->darken_by)
