@@ -12,6 +12,7 @@ from unittest import mock
 
 from PIL import Image
 
+from tests import test_n64_rombuilder_pc as pc
 from tools.n64 import displays, dither, first_person as fp, kept as keeping, level, models, stages
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -167,6 +168,16 @@ class KeptTests(unittest.TestCase):
         whole = [file for file in self.files() if not file.name.endswith(".part")]
         self.assertTrue(whole)
         self.assertTrue(all(keeping.Kept.read(file) for file in whole))
+
+    def test_the_builder_s_conversions_share_a_folder_of_the_build(self):
+        self.root = None
+        pc.BuilderTests.setUp(self)
+        builder = pc.BuilderTests.builder(self, ["multiplayer", "campaign"])
+        builder.run()
+        folders = {arguments[arguments.index("--kept") + 1] for m, arguments in builder.calls if m == "convert"}
+        self.assertEqual([Path(folder).parent for folder in folders], [builder.input_stage])
+        # (it goes with the build's folder)
+        self.assertFalse(builder.input_stage.exists())
 
 
 class Asked(Exception):
