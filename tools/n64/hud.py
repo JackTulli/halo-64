@@ -75,7 +75,6 @@ import os
 import re
 import struct
 from struct import unpack as struct_unpack
-import subprocess
 import sys
 import zlib
 from pathlib import Path

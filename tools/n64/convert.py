@@ -18,7 +18,6 @@ geometry) is left out here and converted separately.
 
 import argparse
 import struct
-import sys
 from pathlib import Path
 
 from .kept import kept

@@ -27,7 +27,6 @@ test_vector()/test_point() here are the game's, to check a new BSP against
 the map's own (verify()).
 """
 
-import math
 import random
 import struct
 

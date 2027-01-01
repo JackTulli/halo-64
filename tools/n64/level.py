@@ -36,7 +36,6 @@ Positions are stored in fixed point, world units * POSITION_SCALE.
 import math
 import os
 import struct
-import subprocess
 from pathlib import Path
 
 from PIL import Image

@@ -1,6 +1,5 @@
 """Focused build graph tests; writes only into temporary directories, never builds a ROM."""
 import ast
-import json
 import os
 from pathlib import Path
 import re

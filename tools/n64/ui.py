@@ -31,7 +31,6 @@ import argparse
 import math
 import os
 import struct
-import subprocess
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
