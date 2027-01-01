@@ -5653,6 +5653,7 @@ static __attribute__((cold)) void load_models(const char *map_name)
 		for (int i = 0; i < models.header->model_count; i++)
 			shifts |= 1UL << (models.models[i].scale_shift & 15);
 		shifts &= ~1UL;
+		n64_render_long_models = shifts != 0;
 		if (shifts)
 			long_viewport = t3d_viewport_create_buffered(MAXIMUM_VIEWS * (FRAMES_IN_FLIGHT + 1) *
 				(__builtin_popcountl(shifts) + 1));
@@ -10232,6 +10233,8 @@ int n64_render_object_flare_only(const struct n64_object *object)
 	flare_only = 0;
 	return in_view;
 }
+
+int n64_render_long_models;
 
 int n64_render_model_long(int model_tag_index)
 {

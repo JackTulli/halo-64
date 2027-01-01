@@ -743,6 +743,22 @@ static short charge_glow(
 	return NONE;
 }
 
+/* whether a weapon has such an attachment at all */
+static __attribute__((noinline)) boolean weapon_can_glow(
+	struct object_datum const *weapon)
+{
+	struct object_definition const *definition;
+	short i;
+
+	if (n64_charge_light == NONE)
+		return FALSE;
+	definition = object_definition_get(weapon->definition_index);
+	for (i = 0; i < definition->object.attachments.count; i++)
+		if (TAG_BLOCK_GET_ELEMENT(&definition->object.attachments, i, struct object_attachment_definition)->type.index == n64_charge_light)
+			return TRUE;
+	return FALSE;
+}
+
 /* the glow of a weapon or a projectile (frame_object.glow), the frame's next
 object. (The glows' functions stand by themselves: what is drawn each frame
 stays on its place in the instruction cache, port/n64/order) */
@@ -791,11 +807,44 @@ static __attribute__((cold, noinline)) boolean frame_objects_make_place(
 	return TRUE;
 }
 
+/* where the object is: its bounding sphere */
+static __inline__ __attribute__((always_inline)) void frame_object_place(
+	struct n64_object *n64,
+	struct object_datum const *object)
+{
+	n64->center[0] = object->object.bounding_sphere_center.x;
+	n64->center[1] = object->object.bounding_sphere_center.y;
+	n64->center[2] = object->object.bounding_sphere_center.z;
+	n64->radius = object->object.bounding_sphere_radius + (n64->head_node >= 0 ? 0.35f : 0.f);
+	/* (a beam emitter's own sphere, 50 units, is its base's: its pulse
+	rises 1,089 units, and Halo culls it by its render sphere) */
+	if (n64_render_long_models && n64_render_model_long(n64->model_tag_index))
+		n64->radius = MAX(n64->radius, object_definition_get(object->definition_index)->object.render_bounding_radius);
+}
+
+/* The list of a picture is made where the last one's stands. Nearly all of it
+is the same again: a map's scenery and what lies on the ground come in the
+order of the object table, so an object finds its entry of the last picture at
+its place. What an entry holds by the object's definition, its type and its
+place in memory cannot change while it is the same object (object_index, with
+its identifier) at the same address (region_permutations, a part of its datum):
+that is left as it is, and the definition, the model and the tag table are not
+read. All the rest is written anew.
+
+And where an object lies or stands by itself, with nothing on it, all of its
+entry is right until one of few things changes it: then the entry is not even
+looked at (n64_objects_listed, objects.h). For that an object may have one
+entry only, so those past the list's end are given up.
+
+On a new map and when a saved game is loaded an object can have an old one's
+index and address: no entry is kept then (n64_render_forget_objects). */
 static void gather_frame_objects(
 	void)
 {
-	struct object_iterator iterator;
-	struct object_datum *object;
+	struct object_header_datum const *header = (struct object_header_datum const *)object_header_data->data;
+	short const object_count = object_header_data->count;
+	short const last_count = frame_object_count;
+	short absolute_index;
 
 	frame_object_count = 0;
 	frame_objects_frame = render.frame_index;
@@ -805,68 +854,115 @@ static void gather_frame_objects(
 	csmemset(frame_object_stars, 0, sizeof(frame_object_stars));
 	/* (OFF: one test, no flare looked up) */
 	int shield_flare = n64_render_shield_flare() != N64_SHIELD_FLARE_OFF;
-	object_iterator_new(&iterator, _object_mask_all, FLAG(_object_header_visible_bit));
-	while ((object = object_iterator_next(&iterator)) != NULL)
+	for (absolute_index = 0; absolute_index < object_count; absolute_index++, header++)
 	{
+		struct object_datum *object;
 		struct frame_object *entry;
-		struct object_definition *definition;
 		struct n64_object *n64;
 		struct unit_datum *tint_unit;
+		long object_index;
+		short type;
+		boolean kept, alone;
 
-		if (TEST_FLAG(object->object.flags, _object_invisible_bit))
+		/* (shown: the object's own mark, _object_invisible_bit, is the other
+		side of this one, object_set_visibility) */
+		if (!header->identifier || !TEST_FLAG(header->flags, _object_header_visible_bit))
 			continue;
-		definition = object_definition_get(object->definition_index);
-		if (definition->object.model.index == NONE)
+		object = header->datum;
+		object_index = DATUM_INDEX_NEW(absolute_index, header->identifier);
+		type = header->type;
+		entry = &frame_objects[MIN(frame_object_count, MAXIMUM_FRAME_OBJECTS - 1)];
+		n64 = &entry->n64;
+		kept = entry->object_index == object_index && n64->region_permutations == object->object.region_permutations;
+		if (kept && (n64_objects_listed[absolute_index >> 5] >> (absolute_index & 31)) & 1)
+		{
+			frame_object_count++;
+			continue;
+		}
+		if (!kept && object_definition_get(object->definition_index)->object.model.index == NONE)
 			continue;
 		/* (a projectile whose model is only a glow -- a needle's, added to
 		the picture in Halo, solid and dark here -- is drawn by the
 		projectiles' module's glow, moving or stuck, where the frame has
 		room for its glow; else its model is drawn) */
-		if (object->object.type == _object_type_projectile && n64_projectiles_entry &&
-			n64_projectiles_entry->hides_model(iterator.index, object->definition_index))
+		if (type == _object_type_projectile && n64_projectiles_entry &&
+			n64_projectiles_entry->hides_model(object_index, object->definition_index))
 			continue;
-		if (frame_object_count == MAXIMUM_FRAME_OBJECTS && !frame_objects_make_place(object))
-			continue;
-		entry = &frame_objects[frame_object_count];
-		n64 = &entry->n64;
+		if (frame_object_count == MAXIMUM_FRAME_OBJECTS)
+		{
+			if (!frame_objects_make_place(object))
+				continue;
+			kept = FALSE;
+		}
 		/* (drawn where the game keeps it unless n64_vehicle_smooth_object says) */
 		entry->motion = 0;
-		entry->object_index = iterator.index;
+		alone = object->object.parent_object_index == NONE;
+		/* (what stood or lay by itself in the last picture, too: only this can
+		have changed) */
+		if (kept && alone && entry->ultimate_parent == object_index && !TEST_FLAG(_object_mask_unit | _object_mask_projectile, type))
+		{
+			entry->cluster = object->object.location.cluster_index;
+			entry->widgets = object->object.first_widget_index != NONE;
+			if (type == _object_type_weapon)
+				entry->glow = object_glow(object);
+			frame_object_place(n64, object);
+			if (object->object.first_child_object_index != NONE)
+				n64_render_object_tree(n64, (unsigned long)object_index);
+			/* (it has no widget and no glow, and can get none: a widget comes
+			with its object, a glow with a weapon that has a charge's light) */
+			else if (!entry->widgets && (type != _object_type_weapon || !weapon_can_glow(object)))
+				n64_objects_listed[absolute_index >> 5] |= 1UL << (absolute_index & 31);
+			frame_object_count++;
+			continue;
+		}
 		/* (an object without a parent is its own: object_get_ultimate_parent
 		would look it up to find that out) */
-		entry->ultimate_parent = object->object.parent_object_index == NONE ?
-			iterator.index : object_get_ultimate_parent(iterator.index);
+		entry->ultimate_parent = alone ? object_index : object_get_ultimate_parent(object_index);
 		entry->cluster = object->object.location.cluster_index;
 		entry->widgets = object->object.first_widget_index != NONE;
-		entry->glow = TEST_FLAG(_object_mask_weapon | _object_mask_projectile, object->object.type) ? object_glow(object) : NONE;
-		n64->model_tag_index = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(definition->object.model.index);
+		entry->glow = TEST_FLAG(_object_mask_weapon | _object_mask_projectile, type) ? object_glow(object) : NONE;
 		entry->hidden = n64_screen_cheat && n64_screen_cheat_hidden_object(object);
+		if (!kept)
+		{
+			struct object_definition const *definition = object_definition_get(object->definition_index);
+			struct model const *model = model_definition_get(definition->object.model.index);
+
+			entry->object_index = object_index;
+			n64->key = (unsigned long)object_index;
+			n64->region_permutations = object->object.region_permutations;
+			n64->region_count = MAXIMUM_REGIONS_PER_OBJECT;
+			n64->model_tag_index = (short)DATUM_INDEX_TO_ABSOLUTE_INDEX(definition->object.model.index);
+			n64->node_count = (short)model->nodes.count;
+			n64->least_pixels = (unsigned char)PIN(model->detail_cutoff_pixels[0], 0.f, 255.f);
+			/* (not asked for with object_get_node_matrices: a device's pose that
+			waits is made only when a view shows it, n64_object_pose_wanted. The
+			matrices are made with the object and keep their place in it,
+			object_header_block_allocate) */
+			n64->node_matrices = (const float *)((byte *)object + object->object.node_matrices.offset);
+			n64->obstacle_definition = TEST_FLAG(_object_mask_scenery | _object_mask_device, type) &&
+				definition->object.collision_model.index != NONE ?
+				(unsigned short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(object->definition_index) + 1) : 0;
+			n64->lowest = type == _object_type_projectile;
+			n64->biped = type == _object_type_biped;
+			/* (of scenery, devices and the rest: below) */
+			n64->tier = definition->object.collision_model.index != NONE ? N64_TIER_OBSTACLE : N64_TIER_DECORATION;
+		}
 		/* (a hidden body whose shield was hit is gathered whole: every view
 		draws its flare alone, as Halo shows a camouflaged player's) */
-		n64->flare = 0;
-		if (entry->hidden && shield_flare && object->object.type == _object_type_biped)
-			n64->flare = shield_flare_of(object, definition);
+		n64->flare = shield_flare && type == _object_type_biped ?
+			shield_flare_of(object, object_definition_get(object->definition_index)) : 0;
 		if (entry->hidden && !n64->flare)
 		{
 			frame_object_count++;
 			continue;
 		}
-		n64->node_count = (short)model_definition_get(definition->object.model.index)->nodes.count;
-		/* (not asked for with object_get_node_matrices: a device's pose that
-		waits is made only when a view shows it, n64_object_pose_wanted) */
-		n64->node_matrices = (const float *)((byte *)object + object->object.node_matrices.offset);
-		n64->obstacle_definition = TEST_FLAG(_object_mask_scenery | _object_mask_device, object->object.type) &&
-			definition->object.collision_model.index != NONE ?
-			(unsigned short)(DATUM_INDEX_TO_ABSOLUTE_INDEX(object->definition_index) + 1) : 0;
 		/* the model's tier: bipeds, vehicles and whatever a unit carries (its
 		parent is not itself) are actors; weapons, equipment and garbage on the
 		ground, items; scenery and devices (machines, controls, light fixtures)
 		with a collision model, obstacles, and without one, decoration, with the
 		rest and the projectiles (a rocket, a needle, a grenade in flight: their
 		models lose to every other, n64_object.lowest) */
-		n64->lowest = object->object.type == _object_type_projectile;
-		n64->biped = object->object.type == _object_type_biped;
-		switch (object->object.type)
+		switch (type)
 		{
 		case _object_type_biped:
 		case _object_type_vehicle:
@@ -878,19 +974,18 @@ static void gather_frame_objects(
 		case _object_type_weapon:
 		case _object_type_equipment:
 		case _object_type_garbage:
-			n64->tier = entry->ultimate_parent != iterator.index ? N64_TIER_ACTOR : N64_TIER_ITEM;
+			n64->tier = entry->ultimate_parent != object_index ? N64_TIER_ACTOR : N64_TIER_ITEM;
 			break;
 		default:
-			n64->tier = definition->object.collision_model.index != NONE ? N64_TIER_OBSTACLE : N64_TIER_DECORATION;
 			break;
 		}
 		n64->still = n64->tier == N64_TIER_ITEM ||
-			TEST_FLAG(_object_mask_scenery | _object_mask_device, object->object.type);
+			TEST_FLAG(_object_mask_scenery | _object_mask_device, type);
 		n64->head_node = -1;
 		n64->head_mask[0] = n64->head_mask[1] = 0;
-		if (n64_big_head_enabled() && object->object.type == _object_type_biped)
+		if (type == _object_type_biped && n64_big_head_enabled())
 		{
-			struct model *model = model_definition_get(definition->object.model.index);
+			struct model *model = model_definition_get(object_definition_get(object->definition_index)->object.model.index);
 			for (int n = 0; n < model->nodes.count && n < 64; n++)
 			{
 				struct model_node *node = TAG_BLOCK_GET_ELEMENT(&model->nodes, n, struct model_node);
@@ -907,28 +1002,14 @@ static void gather_frame_objects(
 					}
 				}
 		}
-		n64->key = (unsigned long)iterator.index;
-		n64->region_permutations = object->object.region_permutations;
-		n64->region_count = MAXIMUM_REGIONS_PER_OBJECT;
-		n64->least_pixels = (unsigned char)PIN(model_definition_get(definition->object.model.index)->detail_cutoff_pixels[0], 0.f, 255.f);
-		n64->center[0] = object->object.bounding_sphere_center.x;
-		n64->center[1] = object->object.bounding_sphere_center.y;
-		n64->center[2] = object->object.bounding_sphere_center.z;
-		n64->radius = object->object.bounding_sphere_radius + (n64->head_node >= 0 ? 0.35f : 0.f);
+		frame_object_place(n64, object);
 		/* (a vehicle between its physics steps, a body between its poses,
 		and what rides or hangs on either: drawn moved on,
 		n64_vehicle_smooth.c. Nothing else is, so it is not asked for) */
-		if (object->object.type == _object_type_biped || object->object.type == _object_type_vehicle || entry->ultimate_parent != iterator.index)
-			n64_vehicle_smooth_object(iterator.index, entry->ultimate_parent, &entry->motion, &entry->motion_group);
+		if (TEST_FLAG(_object_mask_unit, type) || entry->ultimate_parent != object_index)
+			n64_vehicle_smooth_object(object_index, entry->ultimate_parent, &entry->motion, &entry->motion_group);
 		n64->tint[0] = n64->tint[1] = n64->tint[2] = n64->tint[3] = 0xFF;
-		n64->flare = 0;
-		/* (a beam emitter's own sphere, 50 units, is its base's: its pulse
-		rises 1,089 units, and Halo culls it by its render sphere) */
-		if (n64_render_model_long(n64->model_tag_index))
-			n64->radius = MAX(n64->radius, definition->object.render_bounding_radius);
-		if (shield_flare && object->object.type == _object_type_biped)
-			n64->flare = shield_flare_of(object, definition);
-		tint_unit = object_tint_unit(object);
+		tint_unit = alone && !TEST_FLAG(_object_mask_unit, type) ? NULL : object_tint_unit(object);
 		if (tint_unit)
 		{
 			/* a player (or what a player holds): the armour colour, where the
@@ -943,10 +1024,25 @@ static void gather_frame_objects(
 		/* (a rider, a gunner, what a unit carries and what they hang on:
 		one tree, drawn as near as the nearest of its objects beside a
 		panel drawn nearer, n64_render_object_tree) */
-		if (object->object.parent_object_index != NONE || object->object.first_child_object_index != NONE)
+		if (!alone || object->object.first_child_object_index != NONE)
 			n64_render_object_tree(n64, (unsigned long)entry->ultimate_parent);
 		frame_object_count++;
 	}
+	for (absolute_index = frame_object_count; absolute_index < last_count; absolute_index++)
+		frame_objects[absolute_index].object_index = NONE;
+}
+
+void n64_render_forget_objects(
+	void)
+{
+	short i;
+
+	frame_object_count = 0;
+	for (i = 0; i < MAXIMUM_FRAME_OBJECTS; i++)
+		frame_objects[i].object_index = NONE;
+	/* (a loaded game's objects come without object_new, and another one can
+	have the slot of a marked one) */
+	csmemset(n64_objects_listed, 0, sizeof(n64_objects_listed));
 }
 
 /* a frame object drawn in the view (or its shield's flare alone): moved, if

@@ -310,12 +310,19 @@ enum { @types@ };
 /* n64_render_game.c: an object of the game played here */
 static void of_the_game(struct n64_object *n64, int type, int held, int solid)
 {
-    struct { struct { int type; } object; } its = { { type } }, *object = &its;
     struct { struct { struct { long index; } collision_model; } object; } known = { { { solid ? 5 : NONE } } }, *definition = &known;
-    struct { long index; } iterator = { 7 };
+    const long object_index = 7;
     struct { long ultimate_parent; } its_entry = { held ? 9 : 7 }, *entry = &its_entry;
 
-    @game@
+    /* (its entry made, and then kept for the next picture) */
+    for (int kept = 0; kept < 2; kept++)
+    {
+        if (!kept)
+        {
+            @made@
+        }
+        @game@
+    }
 }
 /* n64_online.c: one that another computer's game sent */
 static void of_an_online_game(struct n64_object *n64)
@@ -449,7 +456,9 @@ class HiddenObjectTests(unittest.TestCase):
                 ("hidden", between(render, "static int in_piece(", "\n}", 2) + between(render, "static int object_hidden(", "\n}", 2)),
                 ("types", types + "TYPES, " + between(header, "_object_mask_scenery =", "_object_mask_sound_scenery") +
                  between(header, "_object_mask_device =", "_object_mask_machine")),
-                ("game", between(game, "n64->lowest =", "n64->head_node = -1;")),
+                ("made", between(game, "n64->lowest =", "\n\t\t}\n")),
+                ("game", between(game, "switch (type)\n\t\t{\n\t\tcase _object_type_biped:\n\t\tcase _object_type_vehicle:",
+                                 "n64->head_node = -1;")),
                 ("online", between("port/n64/src/n64_online.c", "memset(&o->n64, 0", "o->n64.node_count"))):
             source = source.replace(f"@{name}@", text)
         with tempfile.TemporaryDirectory() as folder:

@@ -404,6 +404,8 @@ void *object_iterator_next(struct object_iterator *iterator);
 /* (the after-load procs: the types' bits from the loaded headers) */
 void n64_objects_of_type_make(void);
 void n64_object_reaches_forget(void);
+/* (port/n64/game/n64_render_game.c: the same for the picture's list of objects) */
+void n64_render_forget_objects(void);
 #endif
 long object_get_ultimate_parent(long object_index);
 void object_add_scenario_permutation(long object_index, struct scenario_object_permutation *permutation);
@@ -634,6 +636,17 @@ object until then, for a sphere too far out or too large for it, and for all
 objects on a new map and when a saved game is loaded. Whatever writes an
 object's bounding sphere must call n64_object_reach_set after it. */
 #define N64_OBJECT_REACH_UNKNOWN 0xFF
+
+/* A bit for each object whose entry in the picture's list is right as it stands
+(port/n64/game/n64_render_game.c gather_frame_objects, which sets it): one that
+lies or stands by itself, with nothing on it. Whatever changes what such an
+entry is made from takes the bit away: the bounding sphere
+(n64_object_reach_set), the cluster, and another object that is hung on it.
+Nothing of the game reads it. */
+extern unsigned long n64_objects_listed[MAXIMUM_OBJECTS_PER_MAP / 32];
+
+#define n64_object_unlist(object_index) \
+	((void)(n64_objects_listed[((object_index) & (MAXIMUM_OBJECTS_PER_MAP - 1)) >> 5] &= ~(1UL << ((object_index) & 31))))
 
 extern unsigned long n64_object_reaches[MAXIMUM_OBJECTS_PER_MAP];
 

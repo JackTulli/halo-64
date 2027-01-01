@@ -143,7 +143,7 @@ class ObjectReachTests(unittest.TestCase):
     def run_c(self, change=lambda text: text, tries=300000):
         header, code = text_of('source/objects/objects.h'), text_of('source/objects/objects.c')
         text = cut(header, '#define N64_OBJECT_REACH_UNKNOWN', '\n}\n#endif\n')[:-len('#endif\n')]
-        text += cut(code, 'unsigned long n64_object_reaches[', ';\n') + cut(code, '#define N64_OBJECT_REACH(', '\n')
+        text += cut(code, 'unsigned long n64_object_reaches[', ';\n') + cut(code, 'unsigned long n64_objects_listed[', ';\n') + cut(code, '#define N64_OBJECT_REACH(', '\n')
         text += ''.join(cut(code, start, '\n}\n') for start in (
             'void n64_object_reaches_forget(\n', 'static void n64_object_reach_set(\n',
             'static void n64_reach_box_make(\n', 'void n64_reach_box_from_sphere(\n', 'void n64_reach_box_from_vector(\n'))

@@ -216,6 +216,9 @@ void item_in_unit_inventory(
 			~(FLAG(_item_on_structure_bit) | FLAG(_item_does_not_accelerate_bit));
 		item->object.location.leaf_index = NONE;
 		item->object.location.cluster_index = NONE;
+#ifdef HALO_N64
+		n64_object_unlist(item_index);
+#endif
 		scenario_location_award_bonus(&item->object.location);
 
 		return;

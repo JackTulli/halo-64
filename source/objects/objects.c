@@ -356,6 +356,7 @@ void object_iterator_new(
 #ifdef HALO_N64
 /* (objects.h) */
 unsigned long n64_object_reaches[MAXIMUM_OBJECTS_PER_MAP];
+unsigned long n64_objects_listed[MAXIMUM_OBJECTS_PER_MAP / 32];
 
 #define N64_OBJECT_REACH(object_index) n64_object_reaches[(object_index) & (MAXIMUM_OBJECTS_PER_MAP - 1)]
 
@@ -390,6 +391,7 @@ static void n64_object_reach_set(
 			((unsigned long)(long)(radius * 4.f) + 1);
 	}
 	N64_OBJECT_REACH(object_index) = reach;
+	n64_object_unlist(object_index);
 
 	return;
 }
@@ -1531,6 +1533,7 @@ void objects_initialize_for_new_map(
 #ifdef HALO_N64
 	n64_still_objects_forget();
 	n64_object_reaches_forget();
+	n64_render_forget_objects();
 #endif
 	memset(object_globals->last_active_cluster_bits, 0, sizeof(object_globals->last_active_cluster_bits));
 	memset(object_globals->active_cluster_bits, 0, sizeof(object_globals->active_cluster_bits));
@@ -2581,12 +2584,16 @@ void object_reconnect_to_map(
 	match_assert("c:\\halo\\SOURCE\\objects\\objects.c", 880, !TEST_FLAG(object->object.flags, _object_connected_to_map_bit));
 #ifdef HALO_N64
 	n64_object_map_connections++;
+	n64_object_unlist(object_index);
 #endif
 
 	if (object->object.parent_object_index!=NONE)
 	{
 		struct object_datum *parent_object = object_get(object->object.parent_object_index);
 		object_add_to_list(&parent_object->object.first_child_object_index, object_index);
+#ifdef HALO_N64
+		n64_object_unlist(object->object.parent_object_index);
+#endif
 
 		SET_FLAG(header->flags, _object_header_child_bit, TRUE);
 		object->object.location.cluster_index =NONE;
@@ -4528,6 +4535,7 @@ static void n64_object_reconnect_moved(
 		return;
 	}
 	n64_object_map_connections += 2;
+	n64_object_unlist(object_index);
 	if (n64_still_objects[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (NUMBER_OF_N64_STILL_OBJECTS - 1)].object_index == object_index)
 		n64_still_objects[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (NUMBER_OF_N64_STILL_OBJECTS - 1)].object_index = NONE;
 
@@ -4893,6 +4901,7 @@ long object_new(
 			n64_objects_of_type[object_header->type][DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) >> 5] |=
 				1UL << (DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 31);
 			N64_OBJECT_REACH(object_index) = N64_OBJECT_REACH_UNKNOWN;
+			n64_object_unlist(object_index);
 #endif
 			object->definition_index = definition_index;
 			object->object.type = object_definition->object.type;
