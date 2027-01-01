@@ -1711,7 +1711,8 @@ format, n64dso -c 0) loaded and linked: its memory, given back with
 n64_module_free (libc's free: in the game's units free is cseries.h's
 debug_free); in *address the value of its export name. NULL without the
 file, an import the program lacks, or the room for it that leaves margin
-bytes of the heap free (n64_render_room_leaving) */
+bytes of the heap free (n64_render_room_leaving). Only the module's image
+stays in memory, not its symbols */
 void *n64_module_load(const char *path, const char *name, unsigned long margin, void **address);
 void *n64_module_load_into(const char *path, const char *name, unsigned long margin, void **address, void *home,
 	unsigned long size, unsigned long *resident);

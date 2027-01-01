@@ -199,9 +199,9 @@ void n64_bots_module_end(
 
 /* the module, and room for the path search's memory behind it, in the end of
 the maps' home that the map's image leaves (n64_map_held_bots), which nothing
-else asks for by now: only the link's names come from the heap. NULL where
-that end is not for them (last: it is, whatever the HUD's display wanted), or
-is too small */
+else asks for by now: only what the link needs for a moment comes from the
+heap. NULL where that end is not for them (last: it is, whatever the HUD's
+display wanted), or is too small */
 static void *held_module(
 	char const *file,
 	void **address,

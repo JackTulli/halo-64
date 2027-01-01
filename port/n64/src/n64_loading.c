@@ -33,8 +33,9 @@ ticks one a tick, but not two within 25 ms (they come in pairs) */
 #define STEP_GAP_MS 50
 #define HELD_GAP_MS 25
 
-/* the read's block: the two pictures, then the module (its resident part,
-about 6 KB: 6,020 to 6,036 bytes by cartridge) and the image */
+/* the read's block: the two pictures, then the module (its image, about 5 KB,
+and behind it while it is linked its symbols, 1 KB: n64_module.c) and the
+picture's file */
 #define PICTURE_BYTES (320UL * 240 * 2)
 #define PICTURES_BYTES (2 * PICTURE_BYTES + 64)
 #define MODULE_ROOM (8 * 1024UL)
