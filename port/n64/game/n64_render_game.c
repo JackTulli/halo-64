@@ -36,6 +36,7 @@ renderer's (port/n64/src/n64_render.c).
 #include "items/projectile_definitions.h"
 #include "tag_files/tag_groups.h"
 #include "cache/cache_files.h"
+#include "memory/memory_pool.h"
 #include "scenario/scenario.h"
 #include "game/game_globals.h"
 #include "scenario/scenario_definitions.h"
@@ -512,6 +513,12 @@ static struct __attribute__((aligned(16))) frame_object
 	struct n64_object n64;
 } frame_objects[MAXIMUM_FRAME_OBJECTS];
 static short frame_object_count;
+/* a bit for each slot of the object table that had an entry in the last list,
+and whether an object found that list full: then entries have changed places */
+static unsigned long frame_objects_had[MAXIMUM_OBJECTS_PER_MAP / 32];
+static boolean frame_objects_full;
+/* whose marks are taken away next (gather_frame_objects) */
+static unsigned long frame_objects_turn;
 /* the frame's objects (a bit each) that are projectiles whose model had no
 room in the view drawn last: their dots (n64_projectile_dot_next) */
 static unsigned long frame_object_dots[MAXIMUM_FRAME_OBJECTS / 32];
@@ -822,6 +829,55 @@ static __inline__ __attribute__((always_inline)) void frame_object_place(
 		n64->radius = MAX(n64->radius, object_definition_get(object->definition_index)->object.render_bounding_radius);
 }
 
+/* the first slot of the object table, from the given one on, for which the last
+list's answer does not stand; entries: how many of those before it have one */
+static __attribute__((noinline)) int frame_objects_standing(
+	int absolute_index,
+	int object_count,
+	int *entries)
+{
+	int count = 0;
+
+	while (absolute_index < object_count)
+	{
+		unsigned long const stands = n64_objects_listed[absolute_index >> 5];
+		unsigned long had = frame_objects_had[absolute_index >> 5];
+		unsigned long bit = 1UL << (absolute_index & 31);
+
+		if (stands == 0xFFFFFFFFUL && bit == 1 && absolute_index + 32 <= object_count)
+		{
+			/* (32 at once: how many bits are set) */
+			had -= had >> 1 & 0x55555555UL;
+			had = (had & 0x33333333UL) + (had >> 2 & 0x33333333UL);
+			had = (had + (had >> 4)) & 0x0F0F0F0FUL;
+			had += had >> 8;
+			count += (had + (had >> 16)) & 0x3F;
+			absolute_index += 32;
+			continue;
+		}
+		for (; bit && absolute_index < object_count; bit <<= 1, absolute_index++)
+		{
+			if (!(stands & bit))
+			{
+				*entries = count;
+				return absolute_index;
+			}
+			count += (had & bit) != 0;
+		}
+	}
+	*entries = count;
+	return object_count;
+}
+
+static __inline__ __attribute__((always_inline)) void frame_objects_had_set(
+	short absolute_index,
+	boolean had)
+{
+	unsigned long *bits = &frame_objects_had[absolute_index >> 5];
+
+	*bits = (*bits & ~(1UL << (absolute_index & 31))) | (unsigned long)had << (absolute_index & 31);
+}
+
 /* The list of a picture is made where the last one's stands. Nearly all of it
 is the same again: a map's scenery and what lies on the ground come in the
 order of the object table, so an object finds its entry of the last picture at
@@ -832,21 +888,36 @@ that is left as it is, and the definition, the model and the tag table are not
 read. All the rest is written anew.
 
 And where an object lies or stands by itself, with nothing on it, all of its
-entry is right until one of few things changes it: then the entry is not even
-looked at (n64_objects_listed, objects.h). For that an object may have one
-entry only, so those past the list's end are given up.
+entry is right until one of few things changes it, and so it is where a slot of
+the table has no object to draw: then not even the object is looked at
+(n64_objects_listed, objects.h, and frame_objects_had). That holds as long as
+its entry is at the same place in the list, no object has moved in memory and
+the last list was not full. For that an object may have one entry only, so those
+past the list's end are given up.
+
+Should a place forget to take the mark away, the answer would stay wrong for as
+long as the object stands. So each picture takes the marks of 32 slots away, in
+turn: every slot is asked again within MAXIMUM_OBJECTS_PER_MAP / 32 pictures (16,
+about half a second at 30 a second).
 
 On a new map and when a saved game is loaded an object can have an old one's
 index and address: no entry is kept then (n64_render_forget_objects). */
 static void gather_frame_objects(
 	void)
 {
-	struct object_header_datum const *header = (struct object_header_datum const *)object_header_data->data;
 	short const object_count = object_header_data->count;
 	short const last_count = frame_object_count;
-	short absolute_index;
+	static unsigned long moves;
+	/* how many entries the last list had before this object's (after a full list
+	or a move in memory: a number that no count is) */
+	int last = frame_objects_full || moves != n64_memory_pool_moves ? -2 * MAXIMUM_OBJECTS_PER_MAP : 0;
+	short absolute_index, count = 0;
 
+	moves = n64_memory_pool_moves;
+	/* (32 slots in turn: no answer is trusted for long) */
+	n64_objects_listed[frame_objects_turn++ % NUMBEROF(n64_objects_listed)] = 0;
 	frame_object_count = 0;
+	frame_objects_full = FALSE;
 	frame_objects_frame = render.frame_index;
 	frame_objects_stale = 0;
 	if (player_data->actual_count > 12)
@@ -854,8 +925,12 @@ static void gather_frame_objects(
 	csmemset(frame_object_stars, 0, sizeof(frame_object_stars));
 	/* (OFF: one test, no flare looked up) */
 	int shield_flare = n64_render_shield_flare() != N64_SHIELD_FLARE_OFF;
-	for (absolute_index = 0; absolute_index < object_count; absolute_index++, header++)
+	for (absolute_index = 0; ; frame_objects_had_set(absolute_index, frame_object_count != count), absolute_index++)
 	{
+		struct object_header_datum const *header;
+		unsigned long *listed;
+		unsigned long bit;
+		int entries;
 		struct object_datum *object;
 		struct frame_object *entry;
 		struct n64_object *n64;
@@ -864,23 +939,43 @@ static void gather_frame_objects(
 		short type;
 		boolean kept, alone;
 
+		/* (those whose entry is where it was, and right, or that have none) */
+		if (frame_object_count == last)
+		{
+			absolute_index = frame_objects_standing(absolute_index, object_count, &entries);
+			frame_object_count += entries;
+			last += entries;
+		}
+		if (absolute_index >= object_count)
+			break;
+		header = (struct object_header_datum const *)object_header_data->data + absolute_index;
+		listed = &n64_objects_listed[absolute_index >> 5];
+		bit = 1UL << (absolute_index & 31);
+		last += (frame_objects_had[absolute_index >> 5] & bit) != 0;
+		count = frame_object_count;
 		/* (shown: the object's own mark, _object_invisible_bit, is the other
 		side of this one, object_set_visibility) */
 		if (!header->identifier || !TEST_FLAG(header->flags, _object_header_visible_bit))
+		{
+			*listed |= bit;
 			continue;
+		}
 		object = header->datum;
 		object_index = DATUM_INDEX_NEW(absolute_index, header->identifier);
 		type = header->type;
 		entry = &frame_objects[MIN(frame_object_count, MAXIMUM_FRAME_OBJECTS - 1)];
 		n64 = &entry->n64;
 		kept = entry->object_index == object_index && n64->region_permutations == object->object.region_permutations;
-		if (kept && (n64_objects_listed[absolute_index >> 5] >> (absolute_index & 31)) & 1)
+		if (kept && (*listed & bit))
 		{
 			frame_object_count++;
 			continue;
 		}
 		if (!kept && object_definition_get(object->definition_index)->object.model.index == NONE)
+		{
+			*listed |= bit;
 			continue;
+		}
 		/* (a projectile whose model is only a glow -- a needle's, added to
 		the picture in Halo, solid and dark here -- is drawn by the
 		projectiles' module's glow, moving or stuck, where the frame has
@@ -890,6 +985,7 @@ static void gather_frame_objects(
 			continue;
 		if (frame_object_count == MAXIMUM_FRAME_OBJECTS)
 		{
+			frame_objects_full = TRUE;
 			if (!frame_objects_make_place(object))
 				continue;
 			kept = FALSE;
@@ -911,7 +1007,7 @@ static void gather_frame_objects(
 			/* (it has no widget and no glow, and can get none: a widget comes
 			with its object, a glow with a weapon that has a charge's light) */
 			else if (!entry->widgets && (type != _object_type_weapon || !weapon_can_glow(object)))
-				n64_objects_listed[absolute_index >> 5] |= 1UL << (absolute_index & 31);
+				*listed |= bit;
 			frame_object_count++;
 			continue;
 		}

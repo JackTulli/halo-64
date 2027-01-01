@@ -70,6 +70,12 @@ long memory_pool_get_contiguous_free_size(
 
 /* ---------- globals */
 
+#ifdef HALO_N64
+/* goes up with each block that memory_pool_compact moves. (A block that grows
+can move as well: its owner asked for it) */
+extern unsigned long n64_memory_pool_moves;
+#endif
+
 /* ---------- public code */
 
 #endif // __MEMORY_POOL_H

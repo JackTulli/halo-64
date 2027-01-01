@@ -1043,6 +1043,7 @@ static void object_header_delete(
 #ifdef HALO_N64
 	n64_objects_of_type[object_header->type][DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) >> 5] &=
 		~(1UL << (DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 31));
+	n64_object_unlist(object_index);
 #endif
 	datum_delete(data, object_index);
 	object_header->datum = NULL;
@@ -1608,6 +1609,9 @@ void objects_dispose_from_old_map(
 			}
 
 			datum_delete(data, i);
+#ifdef HALO_N64
+			n64_object_unlist(i);
+#endif
 			header->datum = NULL;
 			header->flags = 0;
 		}
@@ -2190,6 +2194,9 @@ void object_set_visibility(
 
 		SET_FLAG(object->object.flags, _object_invisible_bit, !visible_flag);
 		SET_FLAG(header->flags, _object_header_visible_bit, visible_flag);
+#ifdef HALO_N64
+		n64_object_unlist(object_index);
+#endif
 	}
 
 	return;
@@ -5184,6 +5191,10 @@ void object_attach_to_node(
 
 		child_object->object.parent_object_index = parent_object_index;
 		child_object->object.parent_node_index = parent_node_index;
+#ifdef HALO_N64
+		/* (one that is not connected to the map is not connected again below) */
+		n64_object_unlist(child_object_index);
+#endif
 
 		if (connected_to_map)
 		{

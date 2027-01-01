@@ -105,6 +105,10 @@ static boolean memory_pool_block_allocate_in_gap(
 
 /* ---------- globals */
 
+#ifdef HALO_N64
+unsigned long n64_memory_pool_moves = 0;
+#endif
+
 /* ---------- public code */
 
 long memory_pool_allocation_size(
@@ -249,6 +253,9 @@ void memory_pool_compact(
 				csmemmove(destination, block, block->size);
 				block = (struct memory_pool_block *)destination;
 				*block->reference = block+1;
+#ifdef HALO_N64
+				n64_memory_pool_moves++;
+#endif
 			}
 			block->previous_block = previous_block;
 			if (previous_block)
