@@ -89,7 +89,7 @@ stage finds the pixels to smooth by the coverage the RDP keeps with each
 (vi.h). With ANTI-ALIASING off: rdpq's modes without anti-aliasing write
 full coverage (SOM_COVERAGE_DEST_ZAP); fill-mode draws are opaque colours
 (coverage's top bit set); libdragon's debug font (AA_REDUCED, a blender:
-coverage WRAP) draws over a box rdpq_paragraph_render fills first in
+coverage WRAP) draws over a box n64_plain_text fills first in
 standard mode (full coverage). rdpq_mode_antialias: with AA_NONE "the VI
 will not do anything to the image" even with FILTERS_RESAMPLE_ANTIALIAS.
 So the picture is expected to stay the same, and the VI no longer makes
@@ -3732,7 +3732,7 @@ __attribute__((cold)) void n64_render_initialize(void)
 		if (!renderer.matrices[i]) n64_fatal("no memory for renderer frame matrices");
 	}
 	renderer.matrix_room = MATRICES_PER_FRAME;
-	rdpq_text_register_font(FONT_BUILTIN_DEBUG_MONO, rdpq_font_load_builtin(FONT_BUILTIN_DEBUG_MONO));
+	n64_plain_text_load();
 	/* the models' render modes, recorded now (the debug flags read): made
 	with the first model a game loaded they stayed for good wherever the
 	heap had room then, in the middle of what the next map and the menu
@@ -12188,13 +12188,13 @@ static void draw_counter(void)
 		rdpq_sync_pipe();
 		rdpq_set_scissor(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
 		if (renderer.view_count > 1)
-			rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, (SCREEN_WIDTH - width) / 2, SCREEN_HEIGHT / 2,
+			n64_plain_text((SCREEN_WIDTH - width) / 2, SCREEN_HEIGHT / 2,
 				"NOT ENOUGH MEMORY FOR %s DETAIL", detail);
 		else
 		{
-			rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, (SCREEN_WIDTH - width) / 2, SCREEN_HEIGHT / 5,
+			n64_plain_text((SCREEN_WIDTH - width) / 2, SCREEN_HEIGHT / 5,
 				"NOT ENOUGH MEMORY FOR %s DETAIL", detail);
-			rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, (SCREEN_WIDTH - 6 * 11) / 2, SCREEN_HEIGHT / 5 + 10,
+			n64_plain_text((SCREEN_WIDTH - 6 * 11) / 2, SCREEN_HEIGHT / 5 + 10,
 				"ON THIS MAP");
 		}
 	}
@@ -12205,19 +12205,19 @@ static void draw_counter(void)
 		return;
 	rdpq_sync_pipe();
 	rdpq_set_scissor(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
-	rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, 8, 12, "%d.%d FPS tick %lu.%lu draw %lu.%lu wait %lu.%lu",
+	n64_plain_text(8, 12, "%d.%d FPS tick %lu.%lu draw %lu.%lu wait %lu.%lu",
 		renderer.fps / 10, renderer.fps % 10, n64_last_tick_us / 1000, (n64_last_tick_us % 1000) / 100,
 		render_cpu_us / 1000, (render_cpu_us % 1000) / 100, render_wait_us / 1000, (render_wait_us % 1000) / 100);
 	/* the 3D's resolution (narrower with medium and chunky: the screen's
 	after it), 480 lines interlaced */
 	if (hud3d.buffer)
-		rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, 8, 22, "3D %dx%d, HUD %dx%d",
+		n64_plain_text(8, 22, "3D %dx%d, HUD %dx%d",
 			chunky_width(hud3d.width), hud3d.height, SCREEN_WIDTH, SCREEN_HEIGHT);
 	else if (chunky_width(SCREEN_WIDTH) != SCREEN_WIDTH)
-		rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, 8, 22, "3D %dx%d ON %dx%d", chunky_width(SCREEN_WIDTH),
+		n64_plain_text(8, 22, "3D %dx%d ON %dx%d", chunky_width(SCREEN_WIDTH),
 			SCREEN_HEIGHT, SCREEN_WIDTH, SCREEN_HEIGHT);
 	else
-		rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, 8, 22, "3D %dx%d%s", SCREEN_WIDTH, SCREEN_HEIGHT,
+		n64_plain_text(8, 22, "3D %dx%d%s", SCREEN_WIDTH, SCREEN_HEIGHT,
 			SCREEN_HEIGHT > 240 ? " INTERLACED" : "");
 	int line = 32;
 	char text[80];
@@ -12231,10 +12231,10 @@ static void draw_counter(void)
 
 		for (int i = 0; i < level.slot_count; i++)
 			used += level.slot_chunk[i] >= 0;
-		rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, 8, line, "LEVEL %d/%d WAITING %d HEAP %lu KB", used,
+		n64_plain_text(8, line, "LEVEL %d/%d WAITING %d HEAP %lu KB", used,
 			level.slot_count, level.stream_waited, n64_heap_free() / 1024);
 		line += 10;
-		rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, 8, line, "MODELS %lu KB MISSING %d",
+		n64_plain_text(8, line, "MODELS %lu KB MISSING %d",
 			(models.loaded_bytes + models.texture_bytes) / 1024, models.missing_last);
 		line += 10;
 	}
@@ -12242,19 +12242,19 @@ static void draw_counter(void)
 	still waiting for theirs */
 	if (tiles.data)
 	{
-		rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, 8, line, "GROUND TILES NEAR %d/%d WAITING %d",
+		n64_plain_text(8, line, "GROUND TILES NEAR %d/%d WAITING %d",
 			tiles.big_drawn_last, tiles.slot_count, tiles.waiting_last);
 		line += 10;
 	}
 	/* the game's (a campaign's objects: n64_campaign.c) */
 	if (n64_game_debug_line(text, sizeof(text)))
 	{
-		rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, 8, line, "%s", text);
+		n64_plain_text(8, line, "%s", text);
 		line += 10;
 	}
 	if (n64_game_debug_line_2(text, sizeof(text)))
 	{
-		rdpq_text_printf(NULL, FONT_BUILTIN_DEBUG_MONO, 8, line, "%s", text);
+		n64_plain_text(8, line, "%s", text);
 		line += 10;
 	}
 	/* (the last line's baseline is 10 above line: the line under it) */
