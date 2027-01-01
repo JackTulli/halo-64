@@ -17,7 +17,7 @@ shots and its particles, before the weapon in the hand and the HUD: what is
 behind a pane is seen through it. The depth is tested and not written, the
 farthest pane is drawn first. A pane is seen from its own side only, as
 Halo's (the other side has a pane of its own, or none), and a broken one no
-longer (breakable_surfaces.c).
+longer (breakable_surfaces.c): then its pieces fly (n64_glass_pieces.c).
 */
 
 #include <libdragon.h>
@@ -44,7 +44,7 @@ reflections have for a frame's views */
 
 /* the file, big endian as the N64 reads it: the head, the panes, their looks
 (only with pictures), the owners, the pictures, the vertices; then, not kept,
-the shapes. glass.py HEAD, PANE, LOOK */
+the shapes; then the pieces' (n64_glass_pieces.c). glass.py HEAD, PANE, LOOK */
 struct glass_head
 {
 	char magic[4];
@@ -100,6 +100,7 @@ static void glass_unload(void)
 			rspq_block_free(glass.blocks[i]);
 	if (glass.mode)
 		rspq_block_free(glass.mode);
+	n64_glass_pieces_unload();
 	free(glass.blocks);
 	free(glass.moving);
 	free(glass.data);
@@ -183,6 +184,7 @@ static int glass_read(FILE *file)
 	for (i = 0; i < head.pictures; i++)
 		glass.loads[i] = record_load(glass.data + head.texels + i * GLASS_PICTURE_BYTES);
 	glass.mode = record_mode(head.pictures != 0);
+	n64_glass_pieces_load(file);
 	if (!head.pictures)
 		return 1;
 	/* (for four views) */
@@ -257,7 +259,7 @@ static inline float glass_before(const struct glass_pane *pane, const float *eye
 	return pane->normal[0] * eye[0] + pane->normal[1] * eye[1] + pane->normal[2] * eye[2] - pane->distance;
 }
 
-static HOT void glass_draw(const struct n64_glass_view *view)
+static HOT void panes_draw(const struct n64_glass_view *view)
 {
 	struct { float far; int pane; } drawn[GLASS_DRAWN];
 	const float *eye = view->eye;
@@ -335,4 +337,11 @@ static HOT void glass_draw(const struct n64_glass_view *view)
 	n64_render_forget_modes();
 }
 
-const struct n64_glass_entries n64_glass_entries = {glass_load, glass_unload, glass_draw};
+static void glass_draw(const struct n64_glass_view *view)
+{
+	panes_draw(view);
+	n64_glass_pieces_draw(view);
+}
+
+const struct n64_glass_entries n64_glass_entries = {glass_load, glass_unload, glass_draw,
+	{n64_glass_pieces_begin, n64_glass_pieces_add, n64_glass_pieces_end}};

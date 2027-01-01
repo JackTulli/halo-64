@@ -1141,6 +1141,7 @@ void n64_explosion(const float position[3], int kind);
 void n64_particles_update(float dt);
 /* the menu's setting: none made when off */
 void n64_particles_set_enabled(int on);
+int n64_particles_enabled(void);
 void n64_particles_set_enhanced(int on);
 int n64_particles_enhanced(void);
 /* the views drawn (more views: fewer particles made) */
@@ -1160,6 +1161,20 @@ void n64_burn_update(float dt);
 void n64_burn_edge_draw(int local_player, int x0, int y0, int x1, int y1);
 /* the RDP's mode, texture and colour were set by others */
 void n64_render_forget_modes(void);
+
+/* a pane of glass that breaks (source/physics/breakable_surfaces.c): begin with
+the breakable surface's number (0: none of its pieces are wanted), each piece
+(its place and speed, in Halo's units; the pane's normal; how far it is turned
+on the pane, radians, and how fast it turns; its radius), then end. NULL: the
+level has no such glass, or PARTICLES is OFF (n64_render.c, n64_glass.c) */
+struct n64_glass_break
+{
+	int (*begin)(int breakable_surface);
+	void (*piece)(const float position[3], const float velocity[3], const float normal[3], float turned, float spin,
+		float radius);
+	void (*end)(void);
+};
+const struct n64_glass_break *n64_glass_breaking(void);
 
 /* ---------- Halo's fonts (n64_font.c): rom:/fonts/<name>.* from
 tools/n64/ui.py (large, small, interstate) */

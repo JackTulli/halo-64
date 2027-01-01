@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from tools.n64 import glass
+from tools.n64 import glass, glass_pieces
 
 SOURCES = Path(__file__).resolve().parents[1] / 'port/n64/src'
 CC = shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
@@ -114,7 +114,7 @@ static void give(void *q)
 	uint8_t *p = q;
 	if (!p) return;
 	p -= 16; for (int k = 0; k < GUARD; k++) if (p[16 + *(size_t *)p + k] != 0xA5) stop("past its end");
-	given--; free(p);
+	given--; memset(p, 0xDD, 16 + *(size_t *)p + GUARD); free(p);
 }
 static void n64_render_forget_modes(void) { printf("forget\n"); }
 static unsigned broken; unsigned char breakable_surface_extant(short k) { return !(broken >> k & 1); }
@@ -135,6 +135,14 @@ int main(int count, char **words)
 	}
 	read_late(frame); n64_glass_entries.unload(); printf("left %d %d\n", given, blocks); return 0;
 }
+'''
+# (n64.h's part for the glass; the module's other half, test_n64_glass_pieces.py's)
+BREAK = re.search(r'struct n64_glass_break\n\{.*?\n\};\n', (SOURCES / 'n64.h').read_text(encoding='latin-1').replace('\r\n', '\n'), re.S)[0]
+NO_PIECES = '''
+void n64_glass_pieces_load(FILE *file) { if (fgetc(file) != EOF) printf("not at the end of the shapes\\n"); }
+void n64_glass_pieces_unload(void) {} void n64_glass_pieces_draw(const struct n64_glass_view *view) { printf("pieces\\n"); }
+int n64_glass_pieces_begin(int surface) { return 0; } void n64_glass_pieces_end(void) {}
+void n64_glass_pieces_add(const float *position, const float *velocity, const float *normal, float turned, float spin, float radius) {}
 '''
 HEAP = '#define malloc(n) take(n)\n#define calloc(a, b) take((size_t)(a) * (b))\n#define memalign(a, n) take(n)\n#define free(p) give(p)\n'
 
@@ -181,11 +189,12 @@ LISTED = {0: {0}, 1: {0}, 2: {1}, 3: {1}, 4: {1}, 5: {1}, 6: {2}, 7: {2}}
 LOOK = glass.Look((0.1, 0.2, 0.3), (0.3, 0.3, 0.3))
 
 
-def made(panes=PANES, look=LOOK, listed=LISTED):
+def made(panes=PANES, look=LOOK, listed=LISTED, pieces=b''):
     looks = {'none': look} if look else {}
     with mock.patch.object(glass, 'glass_triangles', lambda *a: panes), mock.patch.object(glass, 'surface_clusters', lambda *a: listed), \
             mock.patch.object(glass, 'Shader', lambda *a: Cube()), mock.patch.object(glass, 'LOOKS', looks), \
-            mock.patch.object(glass, 'reflects', lambda builder, tag: tag is not SIGN):
+            mock.patch.object(glass, 'reflects', lambda builder, tag: tag is not SIGN), \
+            mock.patch.object(glass_pieces, 'make', mock.Mock(side_effect=pieces) if isinstance(pieces, Exception) else lambda *a: pieces):
         return glass.make(SimpleNamespace(map=None, defs=None), None, 'none')
 
 
@@ -346,6 +355,15 @@ class FileTests(unittest.TestCase):
                 self.assertFalse(path.exists())
                 self.assertIn('map', told.call_args[0][0])
 
+    def test_the_pieces_are_the_files_end(self):
+        whole, stats = made()
+        self.assertEqual(made(pieces=b'H64P' + bytes(2044)), (whole + b'H64P' + bytes(2044), dict(stats, **{'KB of pieces': 2.0})))
+        # (pieces that cannot be made cost no pane)
+        with mock.patch('builtins.print') as told:
+            self.assertEqual(made(pieces=ValueError('none')), (whole, stats))
+            self.assertEqual(made(pieces=bytes(glass.LARGEST)), (whole, stats))
+        self.assertIn('none', told.call_args[0][0])
+
     def test_a_file_has_a_largest_size(self):
         size = len(made()[0])
         with mock.patch.object(glass, 'LARGEST', size):
@@ -437,7 +455,7 @@ class DrawTests(Compiled):
 
     @staticmethod
     def whole(code):
-        return PRELUDE + HEAP + source('n64_glass.h') + code + MAIN
+        return PRELUDE + HEAP + BREAK + source('n64_glass.h') + NO_PIECES + code + MAIN
 
     def ran(self, program, lines=(), refused=-1, name='look'):
         return subprocess.run([str(program), str(Path(self.folder.name) / name), str(refused)], input=''.join(l + '\n' for l in lines), text=True,
@@ -470,6 +488,10 @@ class DrawTests(Compiled):
             return 'stopped: ' + ran.stderr[:300] + ran.stdout[-100:]
         drawn = 0
         for view, text in zip(views, ran.stdout.split('done\n')):
+            # (the pieces last, and after every view)
+            if not text.endswith('pieces\n') or text.count('pieces\n') != 1:
+                return 'the pieces'
+            text = text[:-len('pieces\n')]
             lines, left = text.splitlines(), self.wanted(file, *view)
             if sum(l.startswith('shape') for l in lines) != len(left) or (lines[-1:] == ['forget']) != bool(left):
                 return f'{name} {view}: not {len(left)} panes'
@@ -536,6 +558,8 @@ class DrawTests(Compiled):
             ('	free(glass.moving);\n', ''),
             ('	if (glass.mode)\n		rspq_block_free(glass.mode);\n', ''),
             ('i < glass.head->shapes + glass.head->pictures', 'i < glass.head->shapes'),
+            ('	panes_draw(view);\n	n64_glass_pieces_draw(view);\n', '	n64_glass_pieces_draw(view);\n	panes_draw(view);\n'),
+            ('	n64_glass_pieces_draw(view);\n', ''),
             ('head.pairs * 4 : GLASS_PAIRS', 'head.pairs / 2 : GLASS_PAIRS'),
             ('	rdpq_set_prim_color(plain);\n', ''),
             # (what only the real RSP shows: it reads late, and past the cache)
@@ -604,11 +628,12 @@ RENDERER = r'''
 typedef struct { int none; } T3DFrustum;
 #define FRAMES_IN_FLIGHT 3
 #define WORLD_SCALE 64.0f
-static struct { struct { T3DFrustum viewFrustum; } *viewport; float eye[3], fog_end; int fog; unsigned long frame_index; int view_count, view_total; } renderer;
+static struct { struct { T3DFrustum viewFrustum; } *viewport; float eye[3], fog_end, fov; int fog; unsigned long frame_index; int view_count, view_total; } renderer;
 #define rspq_wait() printf("wait ")
 #define apply_fog() printf("world's fog ")
 #define n64_heap_free() 0ul
 #define debugf(...) ((void)0)
+static int effects; int n64_particles_enabled(void) { return effects; }
 void *n64_module_load_spare(const char *path, const char *name, unsigned long margin, void **address);
 static int has_file, has_module, loads; static char memory[8];
 #define fopen(path, how) (printf("%s ", path), has_file ? tmpfile() : NULL)
@@ -617,7 +642,7 @@ static int has_file, has_module, loads; static char memory[8];
 RENDERER_MAIN = r'''
 static int load(FILE *file) { printf("load%s ", file ? "" : " NOTHING"); return loads; }
 static void unload(void) { printf("unload "); }
-static void draw(const struct n64_glass_view *v) { printf("draw %g,%g,%g fog %g frame %lu view %d/%d clusters %lx/%d ", v->eye[0], v->eye[1], v->eye[2], v->fog_end, v->frame, v->view, v->views, v->clusters[0], v->cluster_count); }
+static void draw(const struct n64_glass_view *v) { printf("draw %g,%g,%g fov %g fog %g frame %lu view %d/%d clusters %lx/%d ", v->eye[0], v->eye[1], v->eye[2], v->fov, v->fog_end, v->frame, v->view, v->views, v->clusters[0], v->cluster_count); }
 void *n64_module_load_spare(const char *path, const char *name, unsigned long margin, void **address)
 {
 	static const struct n64_glass_entries entries = {load, unload, draw};
@@ -630,8 +655,9 @@ int main(void)
 	{
 		has_file = cases[k][0]; has_module = cases[k][1]; loads = cases[k][2];
 		glass_load("map"); glass.clusters = clusters; glass.cluster_count = 7;
+		for (effects = 0; effects < 2; effects++) printf("%s", n64_glass_breaking() ? "breaks " : "");
 		renderer.viewport = NULL; glass_draw(); renderer.viewport = (void *)&frustum;
-		renderer.eye[0] = 1; renderer.eye[1] = 2; renderer.eye[2] = 3; renderer.fog_end = 10; renderer.frame_index = 9;
+		renderer.eye[0] = 1; renderer.eye[1] = 2; renderer.eye[2] = 3; renderer.fog_end = 10; renderer.fov = 1.5f; renderer.frame_index = 9;
 		renderer.fog = 1; renderer.view_count = 2; renderer.view_total = 4; glass_draw();
 		renderer.fog = 0; renderer.view_count = 3; renderer.view_total = 1; glass_draw();
 		printf("\n");
@@ -648,7 +674,7 @@ class LoadTests(Compiled):
 
     FILE, MODULE = 'rom:/levels/map.glass ', 'rom:/glass.dso n64_glass_entries 262144 '
     WANTED = [FILE, FILE + MODULE, FILE + MODULE + 'load free ',
-              FILE + MODULE + "load world's fog draw 64,128,192 fog 640 frame 9 view 2/4 clusters 5/7 world's fog draw 64,128,192 fog 0 frame 9 view 3/3 clusters 5/7 ",
+              FILE + MODULE + "load breaks world's fog draw 64,128,192 fov 1.5 fog 640 frame 9 view 2/4 clusters 5/7 world's fog draw 64,128,192 fov 1.5 fog 0 frame 9 view 3/3 clusters 5/7 ",
               'wait unload free rom:/levels/next.glass ' + MODULE + 'load ', 'wait unload free ']
 
     @classmethod
@@ -661,7 +687,7 @@ class LoadTests(Compiled):
 
     @staticmethod
     def whole(code):
-        return RENDERER + source('n64_glass.h') + code + RENDERER_MAIN
+        return RENDERER + BREAK + source('n64_glass.h') + code + RENDERER_MAIN
 
     def problems(self, program):
         ran = subprocess.run([str(program)], text=True, capture_output=True)
@@ -670,6 +696,7 @@ class LoadTests(Compiled):
     def test_the_level_has_its_glass_or_none(self):
         self.assertIsNone(self.problems(self.compiled(self.whole(self.code))))
         self.faults(self.code, self.problems, self.whole, (
+            (' && n64_particles_enabled()', ''), ('glass.module && n64_particles_enabled()', 'n64_particles_enabled()'),
             ('	if (!file)\n		return;\n', ''), ('!glass.module || !renderer.viewport', '!renderer.viewport'),
             ('		n64_module_free(glass.module);\n		glass.module = NULL;\n', ''), ('	rspq_wait();\n', ''),
             ('renderer.eye[k] * WORLD_SCALE', 'renderer.eye[k]'), ('renderer.fog ? ', '1 ? '),

@@ -14,6 +14,8 @@ without costs no heap.
 #include <stdio.h>
 #include <t3d/t3d.h>
 
+#include "n64.h"
+
 #define N64_GLASS_MODULE "rom:/glass.dso"
 #define N64_GLASS_ENTRIES "n64_glass_entries"
 /* the glass is loaded only where this much of the heap is free beside its code */
@@ -26,6 +28,7 @@ struct n64_glass_view
 {
 	const T3DFrustum *frustum;
 	float eye[3], fog_end; /* (0: no fog) */
+	float fov; /* its angle up, radians */
 	unsigned long frame;
 	int view, views; /* the frame's which, from 1, of how many */
 	/* the clusters that it can see; NULL: all */
@@ -41,6 +44,23 @@ struct n64_glass_entries
 	void (*unload)(void);
 	/* the panes in view, after the view's world, with the world's projection */
 	void (*draw)(const struct n64_glass_view *view);
+	/* (source/physics/breakable_surfaces.c; n64.h) */
+	struct n64_glass_break breaks;
 };
+
+/* (the module's other parts: n64_glass_pieces.c; load: the file is open where
+the shapes end) */
+void n64_glass_pieces_load(FILE *file);
+void n64_glass_pieces_unload(void);
+void n64_glass_pieces_draw(const struct n64_glass_view *view);
+int n64_glass_pieces_begin(int surface);
+void n64_glass_pieces_add(const float position[3], const float velocity[3], const float normal[3], float turned, float spin,
+	float radius);
+void n64_glass_pieces_end(void);
+/* (the module's half that asks the game: port/n64/game/n64_glass_game.c) the
+game's time in ticks; the share of the step from a place at which the level
+stops what flies there, 1: nothing does. Halo's units */
+long n64_glass_time(void);
+float n64_glass_way(const float from[3], const float step[3]);
 
 #endif

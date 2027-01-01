@@ -5762,6 +5762,11 @@ __attribute__((cold)) static void glass_load(const char *map_name)
 	debugf("n64: %s's glass: %s, %lu bytes\n", map_name, glass.module ? "loaded" : "none", before - n64_heap_free());
 }
 
+__attribute__((cold)) const struct n64_glass_break *n64_glass_breaking(void)
+{
+	return glass.module && n64_particles_enabled() ? &glass.entries->breaks : NULL;
+}
+
 /* the panes in view, after the view's world (its projection attached, nothing
 queued) */
 static void glass_draw(void)
@@ -5774,6 +5779,7 @@ static void glass_draw(void)
 	for (int k = 0; k < 3; k++)
 		view.eye[k] = renderer.eye[k] * WORLD_SCALE;
 	view.fog_end = renderer.fog ? renderer.fog_end * WORLD_SCALE : 0.f;
+	view.fov = renderer.fov;
 	view.frame = renderer.frame_index;
 	view.view = renderer.view_count;
 	view.views = renderer.view_total > renderer.view_count ? renderer.view_total : renderer.view_count;
