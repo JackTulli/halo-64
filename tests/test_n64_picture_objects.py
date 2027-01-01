@@ -58,7 +58,7 @@ struct object_datum
 };
 struct unit_datum { long definition_index; __typeof__(((struct object_datum *)0)->object) object; struct { real active_camouflage; } unit; };
 struct object_header_datum { short identifier; byte flags, type; short cluster_index, data_size; struct object_datum *datum; };
-#define OBJECTS 400
+#define OBJECTS 512
 static struct object_header_datum headers[OBJECTS];
 static struct { short count; void *data; } header_data = {0, headers}, *object_header_data = &header_data;
 static struct { int actual_count; } players, *player_data = &players;
@@ -83,7 +83,11 @@ static int n64_screen_cheat_hidden_object(struct object_datum *object) { while (
 static int n64_render_long_models = 1;
 #define MAXIMUM_OBJECTS_PER_MAP 512
 static unsigned long n64_objects_listed[MAXIMUM_OBJECTS_PER_MAP / 32];
-#define n64_object_unlist(index) n64_objects_listed[((index) & 511) >> 5] &= ~(1UL << ((index) & 31))
+static unsigned long n64_memory_pool_moves;
+#define NUMBEROF(array) (sizeof(array) / sizeof((array)[0]))
+/* (untold: a game that forgets to take the marks away) */
+static int untold;
+#define n64_object_unlist(index) (n64_objects_listed[((index) & 511) >> 5] &= untold ? ~0UL : ~(1UL << ((index) & 31)))
 static int n64_render_model_long(int tag) { return tag % 7 == 3; }
 static void n64_render_object_tree(const struct n64_object *object, unsigned long tree) { trees++; tree_sum += (int)object->key * 3 + (int)tree; }
 static unsigned char shield_flare_of(struct object_datum const *object, struct object_definition const *definition) { return (int)fabsf(object->object.bounding_sphere_center.x) % 3; }
@@ -98,7 +102,7 @@ FRAME_OBJECT
 FUNCTIONS
 static unsigned int seed;
 static int any(int many) { seed = seed * 1103515245u + 12345u; return (int)(seed >> 8) % many; }
-/* (as the game: a new sphere, a new place, and an object that is hung on another one take the marks away) */
+/* (as the game: a new sphere, a new place, a birth, an end, another visibility and an object that is hung on another one take the marks away) */
 static void place(struct object_datum *object, int slot)
 {
 	n64_object_unlist(slot);
@@ -106,14 +110,16 @@ static void place(struct object_datum *object, int slot)
 	object->object.bounding_sphere_radius = any(40) * .25f;
 	object->object.location.cluster_index = any(12) - 1;
 }
+/* (a quiet world: scenery alone, all of it shown, and little happens) */
+static int quiet;
 static void birth(int slot)
 {
 	static short next = 1; struct object_header_datum *header = &headers[slot]; struct object_datum *object = calloc(1, sizeof(struct unit_datum) + 64);
-	int definition = any(DEFINITIONS);
+	int definition = quiet ? 6 + any(2) * 12 : any(DEFINITIONS);
 
 	header->identifier = next; next = next == 32767 ? 1 : next + 1;
-	header->flags = any(9) ? FLAG(_object_header_visible_bit) : 0; header->datum = object; header->type = object->object.type = definition % TYPES;
-	object->definition_index = definition; object->object.parent_object_index = object->object.first_child_object_index = NONE; object->object.first_widget_index = any(9) ? NONE : 7;
+	header->flags = quiet || any(9) ? FLAG(_object_header_visible_bit) : 0; header->datum = object; header->type = object->object.type = definition % TYPES;
+	object->definition_index = definition; object->object.parent_object_index = object->object.first_child_object_index = NONE; object->object.first_widget_index = quiet || any(9) ? NONE : 7;
 	object->object.node_matrices.offset = sizeof(struct unit_datum); place(object, slot);
 	if (slot >= header_data.count) header_data.count = slot + 1;
 }
@@ -129,7 +135,9 @@ static void part(int slot)
 static void death(int slot)
 {
 	for (int i = 0; i < header_data.count; i++) if (headers[i].identifier && headers[i].datum->object.parent_object_index == index_of(slot)) part(i);
-	part(slot); free(headers[slot].datum); headers[slot].datum = NULL; headers[slot].identifier = 0;
+	part(slot); headers[slot].identifier = 0; n64_object_unlist(slot);
+	/* (where nothing is told its entry can still be asked for its type) */
+	if (!untold) free(headers[slot].datum), headers[slot].datum = NULL;
 	while (header_data.count && !headers[header_data.count - 1].identifier) header_data.count--;
 }
 static void forget_all(void) { n64_render_forget_objects(); memset(frame_objects, 0xEE, sizeof(frame_objects)); memset(n64_objects_listed, 0, sizeof(n64_objects_listed)); }
@@ -156,9 +164,56 @@ static int same(const struct frame_object *a, const struct frame_object *b)
 	S(n64.head_mask) S(n64.tint) S(n64.key) S(n64.obstacle_definition) S(n64.tier) E(n64.lowest) E(n64.biped) E(n64.still)
 	return 1;
 }
+/* nothing is told: how many pictures does an answer that is wrong last? */
+static int untold_worlds(void)
+{
+	static struct frame_object mine[MAXIMUM_FRAME_OBJECTS]; static unsigned long listed[MAXIMUM_OBJECTS_PER_MAP / 32], had[MAXIMUM_OBJECTS_PER_MAP / 32]; long wrong_pictures = 0, longest = 0, full = 0;
+
+	for (int world = 0; world < 40; world++)
+	{
+		/* (every second pair of worlds has more than the list holds) */
+		int live = 0, since = 0, most = world & 2 ? 130 : 45;
+
+		quiet = world & 1; seed = world * 7919 + 1; untold = 0;
+		/* (in all the table's words) */
+		for (int i = 0; i < most - 5; i++) { int slot = any(MAXIMUM_OBJECTS_PER_MAP); if (!headers[slot].identifier) birth(slot), live++; }
+		untold = 1;
+		for (int picture = 0; picture < 800; picture++, since++)
+		{
+			int count, wrong, turn, filled;
+
+			for (int event = picture % 40 < 3 ? 4 : 0; event > 0; event--)
+			{
+				int slot = any(MAXIMUM_OBJECTS_PER_MAP); struct object_header_datum *header;
+
+				if (any(4)) for (int k = 0; k < MAXIMUM_OBJECTS_PER_MAP && !headers[slot].identifier; k++) slot = (slot + 1) % MAXIMUM_OBJECTS_PER_MAP;
+				header = &headers[slot]; since = 0;
+				if (!header->identifier) { if (live < most) birth(slot), live++; continue; }
+				switch (any(5))
+				{
+				case 0: death(slot); live--; break;
+				case 1: case 2: header->flags ^= FLAG(_object_header_visible_bit); break;
+				case 3: place(header->datum, slot); break;
+				case 4: { struct object_datum *moved = malloc(sizeof(struct unit_datum) + 64); memcpy(moved, header->datum, sizeof(struct unit_datum)); free(header->datum); header->datum = moved; } break;
+				}
+			}
+			render.frame_index++; gather_frame_objects(); count = frame_object_count; turn = frame_objects_turn; filled = frame_objects_full; full += filled;
+			memcpy(mine, frame_objects, sizeof(mine)); memcpy(listed, n64_objects_listed, sizeof(listed)); memcpy(had, frame_objects_had, sizeof(had));
+			forget_all(); gather_frame_objects(); wrong = count != frame_object_count;
+			for (int i = 0; i < count && !wrong; i++) wrong = !same(&mine[i], &frame_objects[i]);
+			if (wrong) { wrong_pictures++; if (since + 1 > longest) longest = since + 1; }
+			memcpy(frame_objects, mine, sizeof(mine)); frame_object_count = count; memcpy(n64_objects_listed, listed, sizeof(listed)); memcpy(frame_objects_had, had, sizeof(had)); frame_objects_full = filled; frame_objects_turn = turn;
+		}
+		untold = 0;
+		for (int i = 0; i < MAXIMUM_OBJECTS_PER_MAP; i++) if (headers[i].identifier) death(i);
+		n64_render_forget_objects(); header_data.count = 0;
+	}
+	printf("longest %ld pictures, %ld pictures wrong, %ld full lists\n", longest, wrong_pictures, full);
+	return 0;
+}
 int main(int argc, char **argv)
 {
-	static struct frame_object mine[MAXIMUM_FRAME_OBJECTS]; static unsigned long stars[MAXIMUM_FRAME_OBJECTS / 32], listed[MAXIMUM_OBJECTS_PER_MAP / 32]; long entries = 0, full = 0;
+	static struct frame_object mine[MAXIMUM_FRAME_OBJECTS]; static unsigned long stars[MAXIMUM_FRAME_OBJECTS / 32], listed[MAXIMUM_OBJECTS_PER_MAP / 32], had[MAXIMUM_OBJECTS_PER_MAP / 32]; long entries = 0, full = 0;
 
 	for (int i = 0; i < DEFINITIONS; i++)
 	{
@@ -166,17 +221,19 @@ int main(int argc, char **argv)
 		definitions[i].object.render_bounding_radius = i * 9.f; models[i].nodes.count = 1 + i % 6; models[i].nodes.address = nodes[i]; models[i].detail_cutoff_pixels[0] = i * 20.f;
 		for (int k = 0; k < 6; k++) { snprintf(nodes[i][k].name, 32, k == 2 ? "head" : "bone"); nodes[i][k].parent_node_index = k - 1; }
 	}
+	if (argc > 1) return untold_worlds();
 	for (int world = 0; world < 120; world++)
 	{
 		int most = 20 + any(world % 4 ? 50 : 300);
 
+		quiet = world % 8 == 4; if (quiet) most = 33 + any(MAXIMUM_FRAME_OBJECTS - 32);
 		seed = world * 7919 + 1; big_head = any(4) == 0; shield_flare_on = any(3) > 0; n64_screen_cheat = any(4) == 0;
 		for (int i = 0; i < most; i++) birth(i);
 		for (int picture = 0; picture < 400; picture++)
 		{
-			int count, sum, seen;
+			int count, sum, seen, filled, turn;
 
-			for (int event = any(6); event > 0; event--)
+			for (int event = quiet && any(9) ? 0 : any(6); event > 0; event--)
 			{
 				int slot = any(most); struct object_header_datum *header = &headers[slot];
 
@@ -184,10 +241,10 @@ int main(int argc, char **argv)
 				switch (any(8))
 				{
 				case 0: if (!any(3)) death(slot); break;
-				case 1: header->flags ^= FLAG(_object_header_visible_bit); break;
+				case 1: header->flags ^= FLAG(_object_header_visible_bit); n64_object_unlist(slot); break;
 				case 2: case 3: place(header->datum, slot); break;
 				/* (a place of its own in memory again) */
-				case 4: { struct object_datum *moved = malloc(sizeof(struct unit_datum) + 64); memcpy(moved, header->datum, sizeof(struct unit_datum)); free(header->datum); header->datum = moved; } break;
+				case 4: { struct object_datum *moved = malloc(sizeof(struct unit_datum) + 64); memcpy(moved, header->datum, sizeof(struct unit_datum)); free(header->datum); header->datum = moved; n64_memory_pool_moves += !untold; } break;
 				case 5:
 				{
 					/* (on another one that hangs on none itself) */
@@ -206,11 +263,11 @@ int main(int argc, char **argv)
 			if (!any(90)) shield_flare_on = !shield_flare_on;
 			render.frame_index++; trees = tree_sum = 0;
 			gather_frame_objects(); count = frame_object_count; sum = tree_sum; seen = trees;
-			memcpy(mine, frame_objects, sizeof(mine)); memcpy(stars, frame_object_stars, sizeof(stars)); memcpy(listed, n64_objects_listed, sizeof(listed));
+			memcpy(mine, frame_objects, sizeof(mine)); memcpy(stars, frame_object_stars, sizeof(stars)); memcpy(listed, n64_objects_listed, sizeof(listed)); memcpy(had, frame_objects_had, sizeof(had)); filled = frame_objects_full; turn = frame_objects_turn;
 			forget_all(); trees = tree_sum = 0; gather_frame_objects(); full += count == MAXIMUM_FRAME_OBJECTS; entries += count;
 			if (count != frame_object_count || sum != tree_sum || seen != trees || memcmp(stars, frame_object_stars, sizeof(stars))) { printf("LIST world %d picture %d: %d and %d\n", world, picture, count, frame_object_count); return 0; }
 			for (int i = 0; i < count; i++) if (!same(&mine[i], &frame_objects[i])) { printf("ENTRY world %d picture %d entry %d of %d, type %d\n", world, picture, i, count, headers[mine[i].object_index & 0xFFFF].type); return 0; }
-			memcpy(frame_objects, mine, sizeof(mine)); frame_object_count = count; memcpy(n64_objects_listed, listed, sizeof(listed));
+			memcpy(frame_objects, mine, sizeof(mine)); frame_object_count = count; memcpy(n64_objects_listed, listed, sizeof(listed)); memcpy(frame_objects_had, had, sizeof(had)); frame_objects_full = filled; frame_objects_turn = turn;
 		}
 		for (int i = 0; i < most; i++) if (headers[i].identifier) death(i);
 		n64_render_forget_objects(); header_data.count = 0;
@@ -248,18 +305,18 @@ class PictureObjects(unittest.TestCase):
                                self.text, re.S | re.M).group(0) + "static long frame_objects_frame = -1;\nstatic unsigned char frame_objects_stale;\nstatic long kept_entries, untouched_entries;\n"
         self.object = re.search(r"^struct n64_object\n\{.*?^\};\n", header, re.S | re.M).group(0)
         self.functions = "".join(function(self.text, name) for name in (
-            "object_tint_unit", "frame_objects_make_place", "frame_object_place", "gather_frame_objects", "n64_render_forget_objects"))
+            "object_tint_unit", "frame_objects_make_place", "frame_object_place", "frame_objects_standing", "frame_objects_had_set", "gather_frame_objects", "n64_render_forget_objects"))
         self.assertEqual(self.functions.count("			frame_object_place(n64, object);\n"), 1)
         self.functions = self.functions.replace("			frame_object_place(n64, object);\n", "			kept_entries++;\n			frame_object_place(n64, object);\n")
-        self.assertEqual(self.functions.count("& 1)\n		{\n			frame_object_count++;\n"), 1)
-        self.functions = self.functions.replace("& 1)\n		{\n			frame_object_count++;\n", "& 1)\n		{\n			frame_object_count++;\n			untouched_entries++;\n")
+        self.assertEqual(self.functions.count("			frame_object_count += entries;\n"), 1)
+        self.functions = self.functions.replace("			frame_object_count += entries;\n", "			frame_object_count += entries;\n			untouched_entries += entries;\n")
 
-    def play(self, functions):
+    def play(self, functions, *arguments):
         source = Path(self.folder.name) / "list.c"
         source.write_text(PROGRAM.replace("N64_OBJECT\n", self.object).replace("FRAME_OBJECT\n", self.entry).replace("FUNCTIONS\n", functions), encoding="latin-1")
         subprocess.run([CC, "-std=gnu11", "-O1", "-w", "-o", str(source.with_suffix("")), str(source)], check=True)
         # (a fault can end the program: then it is found, too)
-        played = subprocess.run([str(source.with_suffix(""))], capture_output=True, text=True)
+        played = subprocess.run([str(source.with_suffix("")), *arguments], capture_output=True, text=True)
         return played.stdout if not played.returncode else f"ENDED {played.returncode}"
 
     def test_a_kept_list_is_the_one_made_anew(self):
@@ -275,6 +332,16 @@ class PictureObjects(unittest.TestCase):
         for old, new in (
                 # (an entry of an object that is at another place in memory now)
                 (" && n64->region_permutations == object->object.region_permutations;", ";"),
+                # (an object that moved in memory, and one that stands elsewhere in the list now)
+                ("frame_objects_full || moves != n64_memory_pool_moves ?", "frame_objects_full ?"),
+                ("		if (frame_object_count == last)\n", ""),
+                # (32 at once, and one by one)
+                ("count += (had + (had >> 16)) & 0x3F;", "count += (had + (had >> 16)) & 0x1F;"),
+                ("			count += (had & bit) != 0;\n", "			count++;\n"),
+                # (after a full list its entries are not where they were)
+                ("frame_objects_full || moves", "moves"),
+                # (who had an entry)
+                ("	*bits = (*bits & ~(1UL << (absolute_index & 31))) |", "	*bits = *bits |"),
                 # (whoever stood there)
                 ("kept = entry->object_index == object_index &&", "kept ="),
                 # (an object with two entries, one past the list's end)
@@ -292,12 +359,33 @@ class PictureObjects(unittest.TestCase):
             self.assertEqual(self.functions.count(old), 1, old)
             self.assertRegex(self.play(self.functions.replace(old, new)), "^(LIST|ENTRY|ENDED) ", old)
 
+    def longest_wrong(self, functions):
+        told = re.match(r"longest (\d+) pictures, (\d+) pictures wrong, (\d+) full lists", self.play(functions, "untold"))
+        self.assertIsNotNone(told)
+        return tuple(map(int, told.groups()))
+
+    def test_what_is_not_told_heals(self):
+        """(a game that never takes a mark away: each picture forgets the marks of 32 slots in turn, so the 16th picture after a change is right)"""
+        words = 512 // 32
+        longest, wrong, full = self.longest_wrong(self.functions)
+        self.assertGreater(wrong, 1000)
+        self.assertGreater(full, 1000)
+        self.assertGreater(longest, 5)
+        self.assertLess(longest, words)
+        forget = "	n64_objects_listed[frame_objects_turn++ % NUMBEROF(n64_objects_listed)] = 0;\n"
+        self.assertEqual(self.functions.count(forget), 1)
+        for fault in ("", forget.replace("turn++", "turn"), forget.replace("frame_objects_turn++", "(frame_objects_turn += 2)"),
+                      forget.replace("NUMBEROF(n64_objects_listed)", "(NUMBEROF(n64_objects_listed) - 1)"), forget.replace("] = 0;", "] &= ~0xFFUL;"),
+                      # (only where the last list is trusted)
+                      "	if (last >= 0)\n" + forget, "	if (!frame_objects_full)\n" + forget):
+            self.assertGreaterEqual(self.longest_wrong(self.functions.replace(forget, fault))[0], words, fault)
+
     def test_shown_is_written_with_its_mark(self):
         """(an object whose header says that it is shown is not invisible: gather_frame_objects asks the header alone)"""
         found = []
         for file in sorted((ROOT / "source").rglob("*.c")) + sorted((ROOT / "port/n64/game").glob("*.c")):
             for line in file.read_text(encoding="latin-1").split("\n"):
-                if re.search(r"SET_FLAG\([^,]*, _object_(header_visible|invisible)_bit|\|= *FLAG\(_object_(header_visible|invisible)_bit", line):
+                if re.search(r"SET_FLAG\([^,]*, _object_(header_visible|invisible)_bit|(\|=|&=|[^=!<>]=)[^=;]*FLAG\(_object_(header_visible|invisible)_bit", line):
                     found.append((file.name, line.strip()))
         self.assertEqual(found, [("objects.c", "SET_FLAG(object->object.flags, _object_invisible_bit, !visible_flag);"),
                                  ("objects.c", "SET_FLAG(header->flags, _object_header_visible_bit, visible_flag);")])
@@ -320,10 +408,22 @@ class PictureObjects(unittest.TestCase):
         """(the bounding sphere: tests/test_n64_object_reach.py finds every place that writes it without n64_object_reach_set)"""
         objects = (ROOT / "source/objects/objects.c").read_text(encoding="latin-1")
         mark = "n64_object_unlist("
-        for name in ("n64_object_reach_set", "object_reconnect_to_map", "n64_object_reconnect_moved", "object_new"):
+        for name in ("n64_object_reach_set", "object_reconnect_to_map", "n64_object_reconnect_moved", "object_new", "object_header_delete", "object_set_visibility"):
             self.assertIn(mark + "object_index);", function(objects, name), name)
         self.assertEqual(len(re.findall(r"object_add_to_list\(&parent_object->object\.first_child_object_index, object_index\);\n#ifdef HALO_N64\n\t\t" +
                                         re.escape(mark + "object->object.parent_object_index);"), objects)), 1)
+        # (an attachment takes it itself: an object that is not connected to the map is not connected again)
+        self.assertIn(mark + "child_object_index);", function(objects, "object_attach_to_node"))
+        # (every function that gives an object another parent, or none. A unit in a seat was attached before: units.c; no unit that is shown has the mark)
+        parents = {}
+        for file in sorted((ROOT / "source").rglob("*.c")) + sorted((ROOT / "port/n64/game").glob("*.c")):
+            text = file.read_text(encoding="latin-1")
+            for write in re.finditer(r"->object\.parent_object_index *= *[^=]", text):
+                head = [m for m in re.finditer(r"^[a-z][^;{}#=]*?\b(\w+)\([^;{}]*\)\n\{", text[:write.start()], re.M)][-1]
+                body = text[write.start():text.index("\n}\n", write.start())]
+                parents[file.name, head[1]] = mark in body or "	object_reconnect_to_map(" in body
+        self.assertEqual(parents, {("objects.c", "object_attach_to_node"): True, ("objects.c", "object_detach"): True, ("objects.c", "object_new"): True,
+                                   ("units.c", "unit_enter_seat"): False})
         # (every function that writes the place in the level)
         writers = set()
         for file in sorted((ROOT / "source").rglob("*.c")) + sorted((ROOT / "port/n64/game").glob("*.c")):
@@ -333,6 +433,23 @@ class PictureObjects(unittest.TestCase):
                 body = text[head.start():text.index("\n}\n", write.start())]
                 writers.add((file.name, head[1], mark in body))
         self.assertEqual(writers, WRITERS)
+
+    def test_an_empty_slot_and_a_move_are_told(self):
+        """(a slot that is empty has no entry, and its mark says that this stands: every end of an object takes it; what moves
+        in memory is counted by the pool, and a block that grows is an object at its birth, test_an_object_keeps_its_definition)"""
+        objects = (ROOT / "source/objects/objects.c").read_text(encoding="latin-1")
+        # (the first one is an object that got no memory: its slot had none before)
+        self.assertEqual(re.findall(r"\bdatum_delete\(data, (\w+)\);", objects), ["index", "object_index", "i"])
+        # (and its header's flags are emptied there alone)
+        self.assertEqual(len(re.findall(r"header->flags *= *[^=]", objects)), 2)
+        for file in sorted((ROOT / "source").rglob("*.c")) + sorted((ROOT / "port/n64/game").glob("*.c")):
+            self.assertNotRegex(file.read_text(encoding="latin-1"), r"\bdatum_delete\(\s*object_header_data\b", file.name)
+        self.assertIn("	n64_object_unlist(object_index);\n#endif\n	datum_delete(data, object_index);\n", function(objects, "object_header_delete"))
+        self.assertIn("			datum_delete(data, i);\n#ifdef HALO_N64\n			n64_object_unlist(i);\n", objects)
+        self.assertEqual(len(re.findall(r"\b(?:game_state_)?data_new\(\"object\"", objects)), 3)
+        pool = (ROOT / "source/memory/memory_pool.c").read_text(encoding="latin-1")
+        self.assertRegex(pool, r"\*block->reference = block\+1;\n#ifdef HALO_N64\n\t+n64_memory_pool_moves\+\+;\n")
+        self.assertEqual(len(re.findall(r"\bcsmem(?:move|cpy)\(", pool)), 2)
 
     def test_widgets_come_with_their_object(self):
         found = [(file.name, line.strip()) for file in sorted((ROOT / "source").rglob("*.c")) for line in

@@ -638,11 +638,14 @@ objects on a new map and when a saved game is loaded. Whatever writes an
 object's bounding sphere must call n64_object_reach_set after it. */
 #define N64_OBJECT_REACH_UNKNOWN 0xFF
 
-/* A bit for each object whose entry in the picture's list is right as it stands
-(port/n64/game/n64_render_game.c gather_frame_objects, which sets it): one that
-lies or stands by itself, with nothing on it. Whatever changes what such an
-entry is made from takes the bit away: the bounding sphere
-(n64_object_reach_set), the cluster, and another object that is hung on it.
+/* A bit for each slot of the object table for which the last answer of the
+picture's list stands (port/n64/game/n64_render_game.c gather_frame_objects,
+which sets it): its entry is right as it is, for an object that lies or stands by
+itself with nothing on it; or it has none, for a slot that is empty, an object
+that is not shown and one without a model. Whatever changes what such an answer
+is made from takes the bit away: the bounding sphere (n64_object_reach_set), the
+cluster, another parent, another object that is hung on it, its visibility, its
+birth and its end. (A move in memory: n64_memory_pool_moves, memory_pool.h.)
 Nothing of the game reads it. */
 extern unsigned long n64_objects_listed[MAXIMUM_OBJECTS_PER_MAP / 32];
 

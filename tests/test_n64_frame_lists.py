@@ -182,6 +182,7 @@ static struct object_datum objects[512];
 static struct { long frame_index; } render = {100};
 static struct frame_object { long object_index; } frame_objects[MAXIMUM_FRAME_OBJECTS];
 static short frame_object_count;
+static int frame_objects_full;
 /* (32 bits each, as the N64's) */
 static unsigned long frame_object_stars[MAXIMUM_FRAME_OBJECTS / 32];
 static int said;
