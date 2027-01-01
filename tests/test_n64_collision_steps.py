@@ -31,6 +31,8 @@ enum { _x, _y, _z };
 #define TEST_FLAG(flags, bit) (((flags) & FLAG(bit)) != 0)
 #define match_assert(file, line, what)
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define ABS(a) ((a) < 0 ? -(a) : (a))
 struct tag_block { int count; void *address; void *definition; };
 #define TAG_BLOCK_GET_ELEMENT(block, index, type) ((type *)(block)->address + (index))
 '''
@@ -188,6 +190,8 @@ static short near_clusters[CLUSTERS]; static int near_count;
 static short structure_clusters_in_sphere(short cluster, real_point3d const *center, real radius, short most, short *found) { memcpy(found, near_clusters, near_count*sizeof(short)); return near_count; }
 static int cluster_partition_get_next_datum(struct cluster_partition *p, int *at) { int c = *at >> 16, n = (*at)++ & 0xFFFF; return n < p->count[c] ? p->list[c][n] : NONE; }
 static int cluster_partition_get_first_datum(struct cluster_partition *p, int *at, short cluster) { *at = cluster << 16; return cluster_partition_get_next_datum(p, at); }
+static int n64_cluster_partition_first_reference(struct cluster_partition *p, short cluster) { return cluster << 16; }
+#define n64_cluster_partition_next_datum cluster_partition_get_next_datum
 #define cluster_get_first_collideable_object(at, c) cluster_partition_get_first_datum(&collideable_object_cluster_partition, at, c)
 #define cluster_get_next_collideable_object(at) cluster_partition_get_next_datum(&collideable_object_cluster_partition, at)
 #define cluster_get_first_noncollideable_object(at, c) cluster_partition_get_first_datum(&noncollideable_object_cluster_partition, at, c)
@@ -227,6 +231,7 @@ static void place(int i) /* (whole numbers often: an object just touches the sph
 {
 	int whole = rnd() % 3 != 0, k; real_point3d p = {grid(whole, 12), grid(whole, 12), grid(whole, 4)}; real r = whole ? rnd() % 6 : fr(0, 5);
 	for (k = 0; k < 2; k++) games[k].objects[i].object.bounding_sphere_center = p, games[k].objects[i].object.bounding_sphere_radius = r;
+	n64_object_reach_set(i, &games[1].objects[i]);
 }
 static void make(int i)
 {
@@ -411,13 +416,15 @@ static int collision_leaf_test_vector(struct collision_bsp const *bsp, short cou
         objects, code = text_of('objects/objects.c'), text_of('physics/collisions.c')
         search = whole_words(cut(objects, 'short objects_in_sphere(\n\tunsigned long class_flags,\n\tunsigned long type_flags,\n\tstruct location const *location,\n\treal_point3d const *center,\n\treal radius,\n\tlong *object_indices,\n\tshort maximum_count)\n{', '\n}\n', True))
         names = ['objects_in_sphere', 'objects_in_clusters_by_indices']
+        header = text_of('objects/objects.h')
+        reach = whole_words(cut(header, '#define N64_OBJECT_REACH_UNKNOWN', '\n}\n#endif\n') + '\n}\n' + cut(objects, '/* (objects.h) */\nunsigned long n64_object_reaches[', 'void n64_reach_box_from_vector('))
         pill = cut(code, 'static boolean n64_pill_features_in_sphere(', 'short collision_move_pill(')
         self.run_c(cut(text_of('objects/object_types.h'), 'enum\n{\n\t_object_type_biped = 0,', '};', True).replace('UNSIGNED_LONG_MAX', '-1'), OBJECTS,
                    whole_words(cut(text_of('objects/objects.h'), 'static __inline__ __attribute__((always_inline)) boolean n64_object_mark(', '\n}\n', True)),
                    'static boolean object_mark_function(int index) { return n64_object_mark(object_get(index)); }',
                    renamed(whole_words(cut(objects, 'short objects_in_clusters_by_indices(', '\n}\n', True)) + search, names, '_old'),
-                   '#define HALO_N64\n/* (no projectile here waits for its links) */\n#define n64_projectile_links_make_in_sphere(center, radius) ((void)0)', renamed(search, names, '_new'), PILL_AS_IT_WAS,
-                   'static void pill_new(struct n64_pill_cache *cache, unsigned flags, real_point3d const *center, real radius, real height, real width, int ignore_object_index, struct collision_feature_list *features)\n{\n\tint index;',
+                   '#define HALO_N64\n/* (no projectile here waits for its links) */\n#define n64_projectile_links_make_in_sphere(center, radius) ((void)0)', reach, renamed(search, names, '_new'), PILL_AS_IT_WAS,
+                   'static void pill_new(struct n64_pill_cache *cache, unsigned flags, real_point3d const *center, real radius, real height, real width, int ignore_object_index, struct collision_feature_list *features)\n{\n\tstruct n64_reach_box box; int index;',
                    whole_words(cut(pill, '\t\tobject_marker_begin();\n', 'object_marker_end();', True)), '}\n#define WORLDS 1000', SEARCHES)
     def test_an_objects_bsp_out_of_reach(self):
         """nothing that the ball meets is passed over"""

@@ -53,6 +53,7 @@ struct unit_fields { long player_index; short current_weapon_index, override_emo
 struct object_datum { struct object_fields object; };
 struct unit_datum { struct object_fields object; struct unit_fields unit; };
 struct player_datum { short local_player_index; };
+static void n64_object_reach_set(long object_index, struct object_datum const *object) { (void)object_index; (void)object; }
 static struct unit_datum units[OBJECTS]; static long names[OBJECTS]; static real_matrix4x3 nodes[OBJECTS][NODES];
 static struct player_datum players[OBJECTS];
 static struct model_node model_nodes[NODES]; static struct model_marker_instance places[9]; static struct model_marker markers[8];

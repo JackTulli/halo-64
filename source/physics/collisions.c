@@ -477,11 +477,11 @@ static long const *n64_near_list_objects(
 	entry_index = list->cluster_count++;
 	list->clusters[entry_index].cluster_index = cluster_index;
 	list->clusters[entry_index].object_count = 0;
-	for (object_index = cluster_get_first_collideable_object(&reference_index, cluster_index);
-		object_index != NONE;
-		object_index = cluster_get_next_collideable_object(&reference_index))
+	for (reference_index = n64_cluster_partition_first_reference(&collideable_object_cluster_partition, cluster_index);
+		(object_index = n64_cluster_partition_next_datum(
+			&collideable_object_cluster_partition, &reference_index)) != NONE;)
 	{
-		struct object_header_datum const *header = object_header_get(object_index);
+		struct object_header_datum const *header = n64_object_header_lookup(object_index);
 		struct object_datum const *object = header->datum;
 		real_point3d const *center = &object->object.bounding_sphere_center;
 		real radius = object->object.bounding_sphere_radius;
@@ -872,6 +872,8 @@ boolean collision_test_vector(
 			long leaf_index;
 #ifdef HALO_N64
 			boolean near_list = n64_near_list_holds_vector(flags, point, vector);
+			boolean box_made = FALSE;
+			struct n64_reach_box box;
 #endif
 
 			collision_log_usage(_collision_function_vector_objects);
@@ -913,13 +915,12 @@ boolean collision_test_vector(
 						n64_near_list_objects(cluster_index, &near_count) :
 						NULL;
 
-					for (object_index = near_objects ?
-							(near_count > 0 ? near_objects[0] : NONE) :
-							cluster_get_first_collideable_object(&reference_index, cluster_index);
-						object_index != NONE;
-						object_index = near_objects ?
-							(++near_index < near_count ? near_objects[near_index] : NONE) :
-							cluster_get_next_collideable_object(&reference_index))
+					for (reference_index = n64_cluster_partition_first_reference(
+							&collideable_object_cluster_partition, cluster_index);
+						(object_index = near_objects ?
+							(near_index < near_count ? near_objects[near_index++] : NONE) :
+							n64_cluster_partition_next_datum(
+								&collideable_object_cluster_partition, &reference_index)) != NONE;)
 #else
 					for (object_index = cluster_get_first_collideable_object(&reference_index, cluster_index);
 						object_index != NONE;
@@ -927,12 +928,26 @@ boolean collision_test_vector(
 #endif
 					{
 #ifdef HALO_N64
+						struct object_header_datum const *header;
+
+						/* (out of the ray's way by a few bytes: objects.h. Many
+						a ray meets no object at all, and the near list has
+						only objects that are near: no box for these) */
+						if (!near_objects)
+						{
+							if (!box_made)
+							{
+								n64_reach_box_from_vector(&box, point, vector);
+								box_made = TRUE;
+							}
+							if (n64_object_out_of_box(object_index, &box))
+								continue;
+						}
 						/* (a type the ray doesn't test, by the object's header:
 						object_test_vector would take nothing of it, children
 						and all, and its datum -- read and marked -- is
 						three or four cache misses) */
-						struct object_header_datum const *header = object_header_get(object_index);
-
+						header = n64_object_header_lookup(object_index);
 						if (!TEST_FLAG(flags, header->type + _collision_test_objects_first_type_bit))
 							continue;
 						/* (its bounding sphere before the rest: most objects of a
@@ -2591,6 +2606,7 @@ static boolean n64_pill_features_in_sphere(
 	real center_radius = radius;
 	boolean reached = n64_feature_reach.distance != 0.f;
 	boolean objects;
+	struct n64_reach_box box;
 	short edges_left_out = 0;
 	short index;
 
@@ -2719,27 +2735,33 @@ static boolean n64_pill_features_in_sphere(
 		}
 
 		object_marker_begin();
+		n64_reach_box_from_sphere(&box, center, radius);
 		for (index = 0; index < cache->cluster_count; index++)
 		{
 			long reference_index;
 			long object_index;
 
-			for (object_index = cluster_get_first_collideable_object(
-					&reference_index,
-					cache->cluster_indices[index]);
-				object_index != NONE;
-				object_index = cluster_get_next_collideable_object(&reference_index))
+			for (reference_index = n64_cluster_partition_first_reference(
+					&collideable_object_cluster_partition, cache->cluster_indices[index]);
+				(object_index = n64_cluster_partition_next_datum(
+					&collideable_object_cluster_partition, &reference_index)) != NONE;)
 			{
-				/* (an item lying about -- a weapon, equipment, garbage: no
-				children -- of a type the pill doesn't collide with, by its
-				header, its datum not read or marked) */
-				struct object_header_datum const *header = object_header_get(object_index);
+				struct object_header_datum const *header;
 				struct object_datum *object;
 				real reach;
 				real delta_x;
 				real delta_y;
 				real delta_z;
 
+				/* (out of the pill's reach by a few bytes: objects.h) */
+				if (n64_object_out_of_box(object_index, &box))
+				{
+					continue;
+				}
+				/* (an item lying about -- a weapon, equipment, garbage: no
+				children -- of a type the pill doesn't collide with, by its
+				header, its datum not read or marked) */
+				header = n64_object_header_lookup(object_index);
 				if (TEST_FLAG(_object_mask_item, header->type) &&
 					!TEST_FLAG(flags, header->type + _collision_test_objects_first_type_bit))
 				{

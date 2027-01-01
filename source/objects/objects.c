@@ -353,6 +353,118 @@ void object_iterator_new(
 }
 
 #ifdef HALO_N64
+/* (objects.h) */
+unsigned long n64_object_reaches[MAXIMUM_OBJECTS_PER_MAP];
+
+#define N64_OBJECT_REACH(object_index) n64_object_reaches[(object_index) & (MAXIMUM_OBJECTS_PER_MAP - 1)]
+
+void n64_object_reaches_forget(
+	void)
+{
+	long absolute_index;
+
+	for (absolute_index = 0; absolute_index<MAXIMUM_OBJECTS_PER_MAP; absolute_index++)
+		N64_OBJECT_REACH(absolute_index) = N64_OBJECT_REACH_UNKNOWN;
+
+	return;
+}
+
+/* the object's entry from its bounding sphere, which has just been written */
+static void n64_object_reach_set(
+	long object_index,
+	struct object_datum const *object)
+{
+	real_point3d const *center = &object->object.bounding_sphere_center;
+	real const radius = object->object.bounding_sphere_radius;
+	unsigned long reach = N64_OBJECT_REACH_UNKNOWN;
+
+	/* (so written that what is no number is out of it) */
+	if (ABS(center->x) < 500.f && ABS(center->y) < 500.f && radius >= 0.f && radius < 60.f)
+	{
+		/* (what the cuts to whole quarters lose, here and in the box, is made
+		up by the one that the box has at each side; the one here is for the
+		sphere tests' own rounding) */
+		reach = (unsigned long)(long)(center->x * 4.f) << 20 |
+			((unsigned long)(long)(center->y * 4.f) & 0xFFF) << 8 |
+			((unsigned long)(long)(radius * 4.f) + 1);
+	}
+	N64_OBJECT_REACH(object_index) = reach;
+
+	return;
+}
+
+/* the box between two corners, in quarters; an axis far beyond the entries'
+limit, or one that is no number, takes in every entry */
+static void n64_reach_box_make(
+	struct n64_reach_box *box,
+	real_point3d const *low,
+	real_point3d const *high)
+{
+	short axis;
+
+	for (axis = 0; axis<2; axis++)
+	{
+		if (low->n[axis] > -4000.f && high->n[axis] < 4000.f)
+		{
+			box->low[axis] = (long)(low->n[axis] * 4.f) - 1;
+			box->size[axis] = (unsigned long)((long)(high->n[axis] * 4.f) + 1 - box->low[axis]);
+		}
+		else
+		{
+			box->low[axis] = -(1L << 20);
+			box->size[axis] = 1UL << 21;
+		}
+	}
+
+	return;
+}
+
+void n64_reach_box_from_sphere(
+	struct n64_reach_box *box,
+	real_point3d const *center,
+	real radius)
+{
+	/* (the sphere tests square the sum of the radii: a negative one reaches too) */
+	real const reach = ABS(radius);
+	real_point3d low, high;
+	short axis;
+
+	for (axis = 0; axis<2; axis++)
+	{
+		low.n[axis] = center->n[axis] - reach;
+		high.n[axis] = center->n[axis] + reach;
+	}
+	n64_reach_box_make(box, &low, &high);
+
+	return;
+}
+
+/* (a ray's sphere test, fast_vector_intersects_sphere, subtracts products of the
+ray's length and its distance from the sphere: for a long ray it can find a
+sphere that the ray misses by a little, at most about a 500th of the ray's
+length. The room is twice that, and an eighth) */
+void n64_reach_box_from_vector(
+	struct n64_reach_box *box,
+	real_point3d const *point,
+	real_vector3d const *vector)
+{
+	real const room = 0.125f + (ABS(vector->i) + ABS(vector->j) + ABS(vector->k)) * (1.f / 256.f);
+	real_point3d low, high;
+	short axis;
+
+	for (axis = 0; axis<2; axis++)
+	{
+		real const from = point->n[axis];
+		real const to = from + vector->n[axis];
+
+		low.n[axis] = MIN(from, to) - room;
+		high.n[axis] = MAX(from, to) + room;
+	}
+	n64_reach_box_make(box, &low, &high);
+
+	return;
+}
+
 /* The objects of each type, a bit for each slot of the header table (the
 lowest for the first): set when object_new gives a header its type, cleared
 when the header is deleted, and made again from the headers for a new map and
@@ -1385,6 +1497,7 @@ void objects_initialize_for_new_map(
 	cluster_partition_make_valid(&noncollideable_object_cluster_partition);
 #ifdef HALO_N64
 	n64_still_objects_forget();
+	n64_object_reaches_forget();
 #endif
 	memset(object_globals->last_active_cluster_bits, 0, sizeof(object_globals->last_active_cluster_bits));
 	memset(object_globals->active_cluster_bits, 0, sizeof(object_globals->active_cluster_bits));
@@ -2866,6 +2979,7 @@ short objects_in_sphere(
 #ifdef HALO_N64
 	short cluster_index;
 	short class_index;
+	struct n64_reach_box box;
 #else
 	short object_count_in_clusters;
 	short object_index;
@@ -2902,6 +3016,7 @@ short objects_in_sphere(
 		class_flags = NONE;
 	}
 
+	n64_reach_box_from_sphere(&box, center, radius);
 	object_marker_begin();
 	for (cluster_index = 0; cluster_index<cluster_count; ++cluster_index)
 	{
@@ -2919,13 +3034,18 @@ short objects_in_sphere(
 				continue;
 			}
 
-			for (object_index = cluster_partition_get_first_datum(partition, &reference, cluster_indices[cluster_index]);
-				object_index!=NONE && result<maximum_count;
-				object_index = cluster_partition_get_next_datum(partition, &reference))
+			for (reference = n64_cluster_partition_first_reference(partition, cluster_indices[cluster_index]);
+				result<maximum_count && (object_index = n64_cluster_partition_next_datum(partition, &reference))!=NONE;)
 			{
-				struct object_header_datum const *header = n64_object_header_lookup(object_index);
-				struct object_datum *object = header->datum;
+				struct object_header_datum const *header;
+				struct object_datum *object;
 
+				if (n64_object_out_of_box(object_index, &box))
+				{
+					continue;
+				}
+				header = n64_object_header_lookup(object_index);
+				object = header->datum;
 				if (TEST_FLAG(type_flags, header->type) &&
 					point_in_sphere(center, &object->object.bounding_sphere_center, (object->object.bounding_sphere_radius)+radius) &&
 					n64_object_mark(object))
@@ -3935,6 +4055,7 @@ void object_compute_node_matrices(
 		object->object.bounding_sphere_radius *= object->object.scale;
 	}
 #ifdef HALO_N64
+	n64_object_reach_set(object_index, object);
 	if (object->object.type == _object_type_vehicle)
 		n64_vehicle_pose_made(object_index, object);
 #endif
@@ -4731,6 +4852,7 @@ long object_new(
 #ifdef HALO_N64
 			n64_objects_of_type[object_header->type][DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) >> 5] |=
 				1UL << (DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 31);
+			N64_OBJECT_REACH(object_index) = N64_OBJECT_REACH_UNKNOWN;
 #endif
 			object->definition_index = definition_index;
 			object->object.type = object_definition->object.type;
@@ -5370,6 +5492,7 @@ void n64_vehicle_set_position(
 	object->object.bounding_sphere_radius = definition->object.bounding_radius;
 	if (object->object.scale > 0.f)
 		object->object.bounding_sphere_radius *= object->object.scale;
+	n64_object_reach_set(object_index, object);
 
 	n64_vehicle_pose_waits = object_index;
 	n64_vehicle_pose_made(object_index, object);
@@ -5529,6 +5652,7 @@ static void n64_rider_pose_make(
 	n64_rider_pose_inputs(&now, (struct unit_datum *)object, TRUE);
 	object->object.bounding_sphere_center = center;
 	object->object.bounding_sphere_radius = radius;
+	n64_object_reach_set(pose->object_index, object);
 
 	return;
 }

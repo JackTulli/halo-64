@@ -403,6 +403,7 @@ void *object_iterator_next(struct object_iterator *iterator);
 #ifdef HALO_N64
 /* (the after-load procs: the types' bits from the loaded headers) */
 void n64_objects_of_type_make(void);
+void n64_object_reaches_forget(void);
 #endif
 long object_get_ultimate_parent(long object_index);
 void object_add_scenario_permutation(long object_index, struct scenario_object_permutation *permutation);
@@ -608,6 +609,61 @@ static __inline__ __attribute__((always_inline)) boolean n64_object_mark(
 		return TRUE;
 	}
 	return FALSE;
+}
+
+/* Where each object is, in four bytes: a square around its bounding sphere as
+seen from above, in quarters of a world unit, for each slot of the header
+table. A ray, a pill or a place asks every object of the clusters it touches,
+and on a large level nearly all of them are far away; each cost its header and
+its sphere, two or three cache misses. Who walks a cluster makes a box around
+the query first (n64_reach_box_from_sphere, n64_reach_box_from_vector) and
+looks up only the objects whose square touches it.
+
+Both are rounded outward, by more than the float sums of the sphere tests can
+be off, so an object left out is one that its own sphere test leaves out. The
+test stays: this one never says that an object is in reach.
+
+An entry: x in the top twelve bits, y in the next twelve, both signed, and the
+half side in the low eight, where N64_OBJECT_REACH_UNKNOWN is an object that no
+box leaves out. The table is no part of the game's state. An entry is written
+with the sphere, always from it (n64_object_reach_set). It is unknown for a new
+object until then, for a sphere too far out or too large for it, and for all
+objects on a new map and when a saved game is loaded. Whatever writes an
+object's bounding sphere must call n64_object_reach_set after it. */
+#define N64_OBJECT_REACH_UNKNOWN 0xFF
+
+extern unsigned long n64_object_reaches[MAXIMUM_OBJECTS_PER_MAP];
+
+typedef char n64_object_reach_slots_assert[(MAXIMUM_OBJECTS_PER_MAP & (MAXIMUM_OBJECTS_PER_MAP - 1)) == 0 ? 1 : -1];
+
+struct n64_reach_box
+{
+	long low[2];
+	unsigned long size[2];
+};
+
+void n64_reach_box_from_sphere(
+	struct n64_reach_box *box,
+	real_point3d const *center,
+	real radius);
+void n64_reach_box_from_vector(
+	struct n64_reach_box *box,
+	real_point3d const *point,
+	real_vector3d const *vector);
+
+/* TRUE: no query inside the box reaches the object's bounding sphere */
+static __inline__ __attribute__((always_inline)) boolean n64_object_out_of_box(
+	long object_index,
+	struct n64_reach_box const *box)
+{
+	unsigned long const reach = n64_object_reaches[object_index & (MAXIMUM_OBJECTS_PER_MAP - 1)];
+	unsigned long const radius = reach & 0xFF;
+
+	/* (one unsigned compare an axis: below the low side wraps past the high) */
+	return
+		((unsigned long)(((long)reach >> 20) - box->low[0]) + radius > box->size[0] + radius * 2 ||
+		(unsigned long)(((long)(reach << 12) >> 20) - box->low[1]) + radius > box->size[1] + radius * 2) &&
+		radius != N64_OBJECT_REACH_UNKNOWN;
 }
 #endif
 

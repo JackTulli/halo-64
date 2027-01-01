@@ -212,6 +212,12 @@ static long cluster_partition_get_next_datum(struct cluster_partition *p, long *
 	return i < p->count[room] ? p->list[room][i] : NONE;
 }
 static long cluster_partition_get_first_datum(struct cluster_partition *p, long *reference, short room) { *reference = room * 1000; return cluster_partition_get_next_datum(p, reference); }
+static long n64_cluster_partition_first_reference(struct cluster_partition *p, short room) { return room * 1000; }
+static long n64_cluster_partition_next_datum(struct cluster_partition *p, long *reference) { return cluster_partition_get_next_datum(p, reference); }
+/* (tests/test_n64_object_reach.py asks the box) */
+struct n64_reach_box { real_point3d center; real radius; };
+static void n64_reach_box_from_sphere(struct n64_reach_box *box, real_point3d const *center, real radius) { box->center = *center; box->radius = radius; }
+static boolean n64_object_out_of_box(long object_index, struct n64_reach_box const *box) { (void)object_index; (void)box; return FALSE; }
 static long asked;
 static short cluster_partition_get_next_cluster(struct cluster_partition *p, long *reference)
 {
@@ -242,6 +248,7 @@ static void n64_cluster_partition_refresh(struct cluster_partition *p, long obje
 unsigned long n64_object_map_connections;
 static void n64_objects_of_type_make(void) {}
 static void n64_object_poses_forget(void) {}
+static void n64_object_reaches_forget(void) {}
 static void n64_rider_poses_make(void) {}
 void n64_objects_seen_reset(void) {}
 int n64_view_total;
