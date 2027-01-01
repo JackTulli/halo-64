@@ -2,12 +2,12 @@
 and signs (hud.py HudExporter.append_cards, n64_hud.c n64_hud_card).
 
 Halo lays both out on 16 of its rows, which are 8 of the display's: the digits
-stood on the frame, through a panel as light as they are. In split screen
-the cards are 10 rows high, a row more above and below: the frame, a clear row,
-the digits' six where they stood, a clear row, the frame. The panel is deeper
-and denser. Between two digits, a digit and a sign, and either and the frame at
-least one column stays clear on every row (tests/test_n64_hud_cards.py): so the
-battery is narrower at 320 across, and the rounds' sign is the cross alone.
+stood on the frame. In split screen the cards are 10 rows high, a row more above
+and below: the frame, a clear row, the digits' six where they stood, a clear
+row, the frame. The panel has Halo's colour and strength. Between two digits, a
+digit and a sign, and either and the frame at least one column stays clear on
+every row (tests/test_n64_hud_cards.py): so the battery is narrower at 320
+across, and the rounds' sign is the cross alone.
 
 All of it is one sprite a set, drawn a texel a pixel from the ammunition card's
 corner, not from Halo's units: so no rounding moves a digit to its neighbour.
@@ -46,8 +46,9 @@ EDGES = {
     0.375: (((3, 3, 3, 2, 2, 1, 1, 0, 0, -1), (27, 27, 27, 26, 26, 26, 25, 25, 25, 24)),
             ((2, 2, 2, 1, 1, 0, 0, 0, -1, -1), (14, 14, 13, 13, 13, 12, 12, 12, 11, 11)), 28),
 }
-# the panel's strength from its top row to its bottom row
-DENSE = 0.94, 0.78
+# the panel's strength from its top row to its bottom row, as in Halo's picture
+# (191 and 136 of 255); its HUD tags' colour has the rest
+STRENGTH = 0.75, 0.53
 
 # the digits: open shapes, a 6 and a 9 without the corner that made them an 8,
 # a 3 with a short middle and a 5 with a round one. At 640 across each cell is
@@ -132,7 +133,7 @@ def face(across, grenades, frame):
     first, out = min(lefts), []
     for y, (left, right) in enumerate(zip(lefts, rights)):
         edge = y in (0, ROWS - 1)
-        strength = DENSE[0] + (DENSE[1] - DENSE[0]) * y / (ROWS - 1)
+        strength = STRENGTH[0] + (STRENGTH[1] - STRENGTH[0]) * y / (ROWS - 1)
         row = [0] * (max(rights) - first + 1)
         for x in range(left, right + 1):
             line = edge or x in (left, right)
@@ -213,14 +214,13 @@ def lines(parts, across, places, number):
     its place in its HUD tag (-1 -1: a panel or a frame, wherever it is), its
     texels on the sheet, left, top, width and height (a digit's), the columns and
     rows from Halo's anchor of the ammunition's card, and the columns from a
-    digit to the next (0: no count, -1: a panel, its colour deepened)"""
+    digit to the next (0: no count)"""
     out = []
     for part, image in sorted(parts.items()):
         grenades = part in GRENADES or part.startswith("grenades")
         at, pitch = (-1, -1), 0
         if part in FACES:
             drawing, left, top = part, min(EDGES[across][grenades][0]), -1
-            pitch = -1 if part.endswith("panel") else 0
         elif part in COUNTS:
             at, drawing, left, top, pitch = COUNTS[part][0], "digits", PLACES[across][part], 1, PLACES[across]["pitch"]
         else:

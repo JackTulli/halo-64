@@ -225,7 +225,7 @@ static struct
 	for, its place in its HUD tag (-1 -1: wherever that image is), its texels
 	on the cards' sprite (a digit's), the columns and rows from Halo's anchor
 	of the ammunition's card, the columns from a digit to the next (0: no
-	count, -1: a panel); and that sprite */
+	count); and that sprite */
 	struct card_part { short image, x, y; unsigned char s, t, width, height; signed char across, down, pitch; }
 		cards[2][MAXIMUM_CARD_PARTS];
 	int card_count[2], card_sprite;
@@ -3827,22 +3827,6 @@ static __attribute__((noinline)) void load_texels(const surface_t *surface, int 
 	hud.tmem_t1 = t1;
 }
 
-/* a panel's colour as split screen has it: Halo's light blue, and the orange
-of few rounds left, deep enough for the light digits (40, 150, 255 is 16, 83,
-178), and not see-through but by the panel's texels */
-static unsigned long deep_color(unsigned long argb)
-{
-	unsigned long deep = 0xFF000000;
-
-	for (int shift = 0; shift < 24; shift += 8)
-	{
-		unsigned c = channel(argb, shift);
-
-		deep |= (unsigned long)(c * (255 + c) * 7 / 5100) << shift;
-	}
-	return deep;
-}
-
 /* (split screen) a part of the cards (n64_hud_card), so many columns and rows
 from the pixel that Halo's anchor of the ammunition's card (left, top) lies in,
 a texel a pixel at 640 and at 320 across. The sprite is loaded into TMEM whole, once for all of
@@ -3865,7 +3849,7 @@ int n64_hud_card_draw(int card, float left, float top, int place, int digit, uns
 	wide = hud.sprite_wide[hud.card_sprite];
 	part = &hud.cards[wide][card - 1];
 	/* (a panel, frame or sign: not the digit drawn last, which may be a nav
-	point's distance's) */
+	point's distance's; -1: a panel of a map converted before) */
 	if (part->pitch <= 0)
 		place = digit = 0;
 	/* (512, 520 or 480 pixels across: a texel is more than one, and each
@@ -3878,7 +3862,7 @@ int n64_hud_card_draw(int card, float left, float top, int place, int digit, uns
 	s = part->s + part->width * digit;
 	surface = sprite_get_pixels(sprite);
 	set_state(_mode_over, 1);
-	rdpq_set_prim_color(over_color(part->pitch < 0 ? deep_color(color) : color));
+	rdpq_set_prim_color(over_color(color));
 	load_texels(&surface, 0, 0, surface.width, surface.height);
 	rdpq_texture_rectangle_scaled(TILE0, x + floor_int(across * column + 0.5f), y + floor_int(down * part->down + 0.5f),
 		x + floor_int(across * (column + part->width) + 0.5f), y + floor_int(down * (part->down + part->height) + 0.5f),
