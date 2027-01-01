@@ -11,7 +11,8 @@ for each cell (8 x 8 units wide, 2 high) of the level, for load_level_sight
 A batch is left out of a cell only when it is PROVEN hidden:
 
 1. Rays from random open air places of the cell to random points of the
-   batch. One that arrives: the batch is seen.
+   batch. One that arrives: the batch is seen. (A place within NEAR_SOLID of
+   the solid does not count, here and below: the game does not ask there.)
 2. For the others, a proof for the whole cell and the whole batch, halved
    until it holds: every segment from the cell's part to the batch's part
    - ends on the back of its triangle (has_back), or
@@ -65,6 +66,9 @@ cost (join_rows).
 
 #define COVER .06
 #define SLACK .07f
+/* the game does not ask for an eye that is within .11 of the solid (eye_open,
+n64_render_game.c: all is drawn there); a little less, for the rounding */
+#define NEAR_SOLID .108f
 /* what a corner of the level is rounded to (level.py) */
 #define ROUNDED (1. / 64)
 #ifndef VOXEL
@@ -248,6 +252,25 @@ static int in_solid(
 			nodes[node][1];
 	}
 	return node == -1;
+}
+
+/* the game asks for no eye in this box: all of it is within NEAR_SOLID, by the
+planes, of one same leaf of the solid (eye_open's walk, for a whole box) */
+static int not_asked(
+	const float *centre,
+	const float *half,
+	int node)
+{
+	const float *plane;
+	float distance, reach;
+
+	if (node < 0)
+		return node == -1;
+	plane = planes[nodes[node][0]];
+	distance = centre[0] * plane[0] + centre[1] * plane[1] + centre[2] * plane[2] - plane[3];
+	reach = fabsf(plane[0]) * half[0] + fabsf(plane[1]) * half[1] + fabsf(plane[2]) * half[2];
+	return (distance + reach <= NEAR_SOLID && not_asked(centre, half, nodes[node][1])) ||
+		(distance - reach >= -NEAR_SOLID && not_asked(centre, half, nodes[node][2]));
 }
 
 static void triangle_box(
@@ -1569,7 +1592,7 @@ static int prove(
 	cell_size = fmaxf(half[0], fmaxf(half[1], half[2]));
 	part_size = fmaxf(to_half[0], fmaxf(to_half[1], to_half[2]));
 	if (solid_blocks(centre, half, to, to_half, fmaxf(cell_size, part_size) <= EXACT_SIZE) ||
-		plane_covers(centre, half, to, to_half))
+		plane_covers(centre, half, to, to_half) || not_asked(centre, half, 0))
 		return 1;
 	if (cell_size <= smallest && part_size <= smallest)
 		return 0;
@@ -1923,6 +1946,7 @@ static int cell_eyes(
 	double (*eyes)[3])
 {
 	int at[3] = {cell / (cell_count[1] * cell_count[2]), cell / cell_count[2] % cell_count[1], cell % cell_count[2]};
+	static const float point_half[3] = {0, 0, 0};
 	float low[3];
 	int eye_count = 0;
 
@@ -1940,7 +1964,7 @@ static int cell_eyes(
 
 		for (int k = 0; k < 3; k++)
 			point[k] = eye[k] = low[k] + random_unit(random) * cell_size[k];
-		if (!in_solid(point))
+		if (!not_asked(point, point_half, 0))
 			memcpy(eyes[eye_count++], eye, sizeof(eye));
 	}
 	return eye_count;
