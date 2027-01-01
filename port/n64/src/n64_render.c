@@ -410,7 +410,7 @@ static struct
 	uint16_t *group_batches;
 	uint16_t *cluster_first_group, *cluster_group_count;
 	/* by cluster, the box its batches' own boxes make together (N64 units,
-	frustum_planes_inside) */
+	sides_to_ask) */
 	int16_t (*cluster_boxes)[6];
 	/* the level simplified for the distance, or NULL (n64_horizon.h) */
 	struct level_horizon *horizon;
@@ -8163,38 +8163,11 @@ static int batch_before_sky(const struct level_batch *batch)
 		t3d_frustum_vs_aabb_s16(&space.sight, batch->minimum, batch->maximum);
 }
 
-/* The frustum's planes (a bit each) a box of batches lies wholly inside by
-t3d_frustum_vs_aabb_s16's own sums: all eight of its corners pass that
-test's comparison. One is asked, the corner farthest outside the plane, in
-the same float operations (this file and the library are built without
-reassociation, so they are these): every product, sum and difference is
-rounded monotonically, so none of the other seven comes out worse. For the
-same reason a batch inside the box passes at each such plane. Those planes
-are left out of its test (batch_in_frustum): the same batches in view, where
-a cluster or group crossing one plane had each of its batches tested against
-all six */
-static unsigned frustum_planes_inside(const T3DFrustum *frustum, const float *minimum, const float *maximum)
-{
-	unsigned inside = 0;
-
-	for (int i = 0; i < 6; i++)
-	{
-		const float *plane = frustum->planes[i].v;
-		float p0 = plane[0] * (plane[0] > 0.f ? minimum : maximum)[0];
-		float p1 = plane[1] * (plane[1] > 0.f ? minimum : maximum)[1];
-
-		if (p0 + p1 > -plane[3] - plane[2] * (plane[2] > 0.f ? minimum : maximum)[2])
-			inside |= 1u << i;
-	}
-	return inside;
-}
-
-/* t3d_frustum_vs_aabb_s16 (tiny3d's t3dmath.c) at the planes not in inside
-(frustum_planes_inside: those it would pass). Of the box's eight corners only
-the one farthest inside a plane is asked, in the same sums: the others pass
-only if it does. A box's minimum is never past its maximum (the converter's
-floor and ceiling). (Called: inlined twice it takes 350 bytes more and gains
-1 %) */
+/* t3d_frustum_vs_aabb_s16 (tiny3d's t3dmath.c) for the far hills
+(n64_horizon.h), at the planes that have no bit in inside (they give 0). Of the
+box's eight corners only the one farthest inside a plane is asked, in the same
+sums: the others pass only if it does. A box's minimum is never past its
+maximum (the converter's floor and ceiling) */
 static __attribute__((noinline)) int batch_in_frustum(const T3DFrustum *frustum, const int16_t min[3], const int16_t max[3], unsigned inside)
 {
 	for (int i = 0; i < 6; i++)
@@ -8210,6 +8183,95 @@ static __attribute__((noinline)) int batch_in_frustum(const T3DFrustum *frustum,
 			return 0;
 	}
 	return 1;
+}
+
+/* A side of the view as the search for the level's batches asks it: the
+frustum plane's numbers (least: less its fourth), and where in a box -- its
+minimum, then its maximum -- the corner farthest inside of the plane is:
+worked out once a view, not for each box */
+struct view_side
+{
+	float normal[3], least;
+	uint8_t inner[3];
+};
+
+static void make_view_sides(const T3DFrustum *frustum, struct view_side sides[6])
+{
+	for (int i = 0; i < 6; i++)
+	{
+		const float *plane = frustum->planes[i].v;
+
+		for (int k = 0; k < 3; k++)
+		{
+			sides[i].normal[k] = plane[k];
+			sides[i].inner[k] = plane[k] > 0.f ? 3 + k : k;
+		}
+		sides[i].least = -plane[3];
+	}
+}
+
+/* t3d_frustum_vs_aabb (tiny3d's t3dmath.c). Of the box's eight corners only
+the one farthest inside a plane is asked, in the same sums: the others pass
+only if it does (every product, sum and difference is rounded monotonically;
+this file and the library are built without reassociation). A box's minimum
+is never past its maximum */
+static inline int box_in_view(const struct view_side sides[6], const float box[6])
+{
+	for (const struct view_side *side = sides; side < sides + 6; side++)
+	{
+		float p0 = side->normal[0] * box[side->inner[0]];
+		float p1 = side->normal[1] * box[side->inner[1]];
+
+		if (!(p0 + p1 > side->least - side->normal[2] * box[side->inner[2]]))
+			return 0;
+	}
+	return 1;
+}
+
+/* The sides a box of batches does not lie wholly inside of, to ask its batches
+about (the last NULL): inside a side the corner farthest outside passes, so
+every corner of every batch in the box does too, by the same sums */
+static void sides_to_ask(const struct view_side sides[6], const float box[6], const struct view_side *ask[7])
+{
+	for (const struct view_side *side = sides; side < sides + 6; side++)
+	{
+		float p0 = side->normal[0] * box[3 - side->inner[0]];
+		float p1 = side->normal[1] * box[5 - side->inner[1]];
+
+		if (!(p0 + p1 > side->least - side->normal[2] * box[7 - side->inner[2]]))
+			*ask++ = side;
+	}
+	*ask = NULL;
+}
+
+/* t3d_frustum_vs_aabb_s16 for a batch, at the sides to ask */
+static inline int batch_in_view(const struct view_side *const *ask, const struct level_batch *batch)
+{
+	const int16_t *box = (const int16_t *)((const uint8_t *)batch + offsetof(struct level_batch, minimum));
+
+	for (const struct view_side *side; (side = *ask) != NULL; ask++)
+	{
+		float p0 = side->normal[0] * box[side->inner[0]];
+		float p1 = side->normal[1] * box[side->inner[1]];
+
+		if (!(p0 + p1 > side->least - side->normal[2] * box[side->inner[2]]))
+			return 0;
+	}
+	return 1;
+}
+
+/* A box of batches (their units) whose farthest place is within the fog's
+end: batch_beyond_fog is true of none of them, whose nearest place is no
+farther, by the same whole numbers and the same sums */
+static int batches_within_fog(const float box[6])
+{
+	float d[3];
+
+	if (!renderer.fog || debug_fog_test == 1)
+		return 1;
+	for (int k = 0; k < 3; k++)
+		d[k] = n64_max_f(fabsf((float)fog_eye[k] - box[k]), fabsf(box[3 + k] - (float)fog_eye[k]));
+	return d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= fog_end_squared_units;
 }
 
 #if LEVEL_MISTS
@@ -8921,6 +8983,11 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	int tiled;
 	const T3DFrustum *frustum = &viewport->viewFrustum;
 	T3DFrustum past_fog;
+	struct view_side sides[6];
+	/* (for the batches of one group or cluster: the sides to ask, and whether
+	the fog ends behind them all) */
+	const struct view_side *ask[7];
+	int within;
 	static int no_level = -1;
 
 	/* (a debug flag looked up once) */
@@ -8945,11 +9012,12 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	/* the batches in view (the eye's potentially visible set of clusters,
 	the frustum), but those the level itself hides from the eye's place... */
 	sight = level_sight_row(view);
+	make_view_sides(frustum, sides);
 	for (int c = 0; c < level.header->cluster_count; c++)
 	{
 		struct level_cluster *cluster = &level.clusters[c];
-		T3DVec3 minimum = {{cluster->minimum[0] * WORLD_SCALE, cluster->minimum[1] * WORLD_SCALE, cluster->minimum[2] * WORLD_SCALE}};
-		T3DVec3 maximum = {{cluster->maximum[0] * WORLD_SCALE, cluster->maximum[1] * WORLD_SCALE, cluster->maximum[2] * WORLD_SCALE}};
+		/* (in the batches' units: as the six numbers, as its two corners) */
+		union { float at[6]; T3DVec3 corner[2]; } box;
 
 		if (!cluster->batch_count)
 			continue;
@@ -8969,9 +9037,14 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 			if (!seen)
 				continue;
 		}
-		if (!t3d_frustum_vs_aabb(frustum, &minimum, &maximum) ||
+		for (int k = 0; k < 3; k++)
+		{
+			box.at[k] = cluster->minimum[k] * WORLD_SCALE;
+			box.at[3 + k] = cluster->maximum[k] * WORLD_SCALE;
+		}
+		if (!box_in_view(sides, box.at) ||
 			(beyond_fog(cluster->minimum[0], cluster->minimum[1], cluster->minimum[2],
-				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]) && !box_before_sky(&minimum, &maximum)))
+				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]) && !box_before_sky(&box.corner[0], &box.corner[1])))
 			continue;
 		renderer.clusters++;
 		/* a streamed level's cluster: its chunks in view (each in memory, or
@@ -9012,7 +9085,7 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 		}
 		/* a cluster wholly in view and in the fog's reach: its batches
 		without a test each (those were 4% of a 4-player frame) */
-		if (frustum_contains(frustum, &minimum, &maximum) &&
+		if (frustum_contains(frustum, &box.corner[0], &box.corner[1]) &&
 			within_fog(cluster->minimum[0], cluster->minimum[1], cluster->minimum[2],
 				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]))
 		{
@@ -9030,15 +9103,18 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 			for (int g = first_group; g < first_group + level.cluster_group_count[c]; g++)
 			{
 				struct level_group *group = &level.groups[g];
-				T3DVec3 group_minimum = {{group->minimum[0] * WORLD_SCALE, group->minimum[1] * WORLD_SCALE, group->minimum[2] * WORLD_SCALE}};
-				T3DVec3 group_maximum = {{group->maximum[0] * WORLD_SCALE, group->maximum[1] * WORLD_SCALE, group->maximum[2] * WORLD_SCALE}};
 				uint16_t *list = level.group_batches + group->first;
 
-				if (!t3d_frustum_vs_aabb(frustum, &group_minimum, &group_maximum) ||
+				for (int k = 0; k < 3; k++)
+				{
+					box.at[k] = group->minimum[k] * WORLD_SCALE;
+					box.at[3 + k] = group->maximum[k] * WORLD_SCALE;
+				}
+				if (!box_in_view(sides, box.at) ||
 					(beyond_fog(group->minimum[0], group->minimum[1], group->minimum[2],
-						group->maximum[0], group->maximum[1], group->maximum[2]) && !box_before_sky(&group_minimum, &group_maximum)))
+						group->maximum[0], group->maximum[1], group->maximum[2]) && !box_before_sky(&box.corner[0], &box.corner[1])))
 					continue;
-				if (frustum_contains(frustum, &group_minimum, &group_maximum) &&
+				if (frustum_contains(frustum, &box.corner[0], &box.corner[1]) &&
 					within_fog(group->minimum[0], group->minimum[1], group->minimum[2],
 						group->maximum[0], group->maximum[1], group->maximum[2]))
 				{
@@ -9049,29 +9125,32 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				}
 				/* (the group's box is its batches' boxes together, exactly:
 				split_level_group's quarters of a 64th) */
-				unsigned inside = frustum_planes_inside(frustum, group_minimum.v, group_maximum.v);
-
+				sides_to_ask(sides, box.at, ask);
+				within = batches_within_fog(box.at);
 				for (int i = 0; i < group->count; i++)
 				{
 					if (!in_sight(sight, list[i]))
 						continue;
 					struct level_batch *batch = &level.batches[list[i]];
 
-					if (batch_in_frustum(frustum, batch->minimum, batch->maximum, inside) &&
-						(!batch_beyond_fog(batch->minimum, batch->maximum) || batch_before_sky(batch)))
+					if (batch_in_view(ask, batch) &&
+						(within || !batch_beyond_fog(batch->minimum, batch->maximum) || batch_before_sky(batch)))
 						level.visible[visible_count++] = list[i];
 				}
 			}
 			continue;
 		}
-		unsigned inside = 0;
-
+		/* (without the box that its batches make: each asked everything) */
+		for (int i = 0; i < 6; i++)
+			ask[i] = &sides[i];
+		ask[6] = NULL;
+		within = 0;
 		if (level.cluster_boxes && level.cluster_boxes[c][0] <= level.cluster_boxes[c][3])
 		{
-			const int16_t *box = level.cluster_boxes[c];
-			float box_minimum[3] = {box[0], box[1], box[2]}, box_maximum[3] = {box[3], box[4], box[5]};
-
-			inside = frustum_planes_inside(frustum, box_minimum, box_maximum);
+			for (int k = 0; k < 6; k++)
+				box.at[k] = level.cluster_boxes[c][k];
+			sides_to_ask(sides, box.at, ask);
+			within = batches_within_fog(box.at);
 		}
 		for (int b = cluster->first_batch; b < cluster->first_batch + cluster->batch_count; b++)
 		{
@@ -9079,8 +9158,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				continue;
 			struct level_batch *batch = &level.batches[b];
 
-			if (batch_in_frustum(frustum, batch->minimum, batch->maximum, inside) &&
-				(!batch_beyond_fog(batch->minimum, batch->maximum) || batch_before_sky(batch)))
+			if (batch_in_view(ask, batch) &&
+				(within || !batch_beyond_fog(batch->minimum, batch->maximum) || batch_before_sky(batch)))
 				level.visible[visible_count++] = (uint16_t)b;
 		}
 	}
