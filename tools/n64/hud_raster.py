@@ -36,7 +36,7 @@ from PIL import Image
 # kept by an earlier conversion is used again only where this number, a part of
 # its name, is the same (hud.py). Not the module's text: the ROM Builder's
 # package has none
-VERSION = 2
+VERSION = 3
 
 
 # ---------- masks
@@ -603,8 +603,10 @@ def own_texels(source, made, boxes, across, draw):
 
 # ---------- meters: the fill order in the intensity, the shape in the alpha
 
-# a health cell's inside against its outline: Halo's art has 127 of 255
-INSIDE = 0.55
+# a health cell's inside against its outline (and that of the health's cross and
+# the vehicle's wrench). Halo's art has 127 of 255; at the N64's pixels, with an
+# outline a whole pixel wide, that reads as an empty box
+INSIDE = 0.85
 
 
 class Meter:

@@ -465,7 +465,7 @@ class SetTest(unittest.TestCase):
     def test_a_change_of_the_drawing_has_another_version(self):
         # (an image kept by an earlier conversion is known by the version alone: hud_raster.VERSION one higher where
         # this fails for a new way of drawing, and the new sum here)
-        sums, made = {2: "e5d57edd05ea464e"}, hashlib.sha256()
+        sums, made = {3: "758597cc9edb54b0"}, hashlib.sha256()
         ring = Image.new("RGBA", (64, 32), (0, 0, 0, 0))
         ImageDraw.Draw(ring).ellipse((3, 3, 28, 28), outline=(255, 255, 255, 255), width=2)
         bar = Image.new("RGBA", (64, 16), (255, 255, 255, 0))
