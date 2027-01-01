@@ -225,6 +225,8 @@ void n64_sphere_batch_end(
 	void);
 long n64_level_test_point(
 	real_point3d const *point);
+void n64_level_points_forget(
+	void);
 #endif
 
 void render_debug_collision_surface(

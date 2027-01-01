@@ -1445,13 +1445,59 @@ static struct n64_batch_sphere const *n64_sphere_batch_get(
 	return NULL;
 }
 
+/* the last answers of n64_level_test_point: a third of the points that the game
+asks for, or more, are the same as a moment before, to the bit (a body that
+stands, an eye, an object's center asked for by two askers), and each goes down
+15 nodes of the level. They are the level's: n64_level_points_forget, when it
+changes (scenario.c) */
+enum
+{
+	N64_LEVEL_POINT_BITS = 6
+};
+
+static struct
+{
+	unsigned long x, y, z; /* (the point's bits) */
+	long leaf_index;
+} n64_level_points[1 << N64_LEVEL_POINT_BITS] __attribute__((aligned(16)));
+
+void n64_level_points_forget(
+	void)
+{
+	real_point3d const origin = {{0.f, 0.f, 0.f}};
+	long const leaf_index = bsp3d_test_point(global_bsp3d_get(), 0, &origin);
+	short point_index;
+
+	/* (so each entry is true from the start) */
+	csmemset(n64_level_points, 0, sizeof(n64_level_points));
+	for (point_index = 0; point_index < NUMBEROF(n64_level_points); point_index++)
+		n64_level_points[point_index].leaf_index = leaf_index;
+
+	return;
+}
+
 /* bsp3d_test_point of the level's BSP */
 long n64_level_test_point(
 	real_point3d const *point)
 {
 	struct n64_batch_sphere const *sphere = n64_sphere_batch_get(point);
+	unsigned long const *bits = (unsigned long const *)point->n;
+	unsigned long slot;
 
-	return sphere ? sphere->leaf_index : bsp3d_test_point(global_bsp3d_get(), 0, point);
+	if (sphere)
+		return sphere->leaf_index;
+
+	/* (the top bits of a product take in all the bits below) */
+	slot = (bits[0] + bits[1] * 3 + bits[2] * 5) * 2654435761UL >> (32 - N64_LEVEL_POINT_BITS);
+	if (n64_level_points[slot].x != bits[0] || n64_level_points[slot].y != bits[1] || n64_level_points[slot].z != bits[2])
+	{
+		n64_level_points[slot].leaf_index = bsp3d_test_point(global_bsp3d_get(), 0, point);
+		n64_level_points[slot].x = bits[0];
+		n64_level_points[slot].y = bits[1];
+		n64_level_points[slot].z = bits[2];
+	}
+
+	return n64_level_points[slot].leaf_index;
 }
 
 /* collision_bsp_test_sphere from the batch's notes; FALSE: it has none */
