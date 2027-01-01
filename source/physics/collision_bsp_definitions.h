@@ -99,6 +99,22 @@ struct collision_bsp
 };
 
 #ifdef HALO_N64
+/* The ball around an object's BSP, its surfaces and its solid space, in the
+model's place (tools/n64/collision_ball.py). The converter writes it in the
+words of the first four blocks that hold their definition elsewhere. radius
+0: none (a map converted before it) */
+#define N64_BSP_BALL(bsp, block) (((union n64_ball_word const *)&(bsp)->block.definition)->value)
+#define N64_BSP_BALL_X(bsp) N64_BSP_BALL(bsp, bsp3d.nodes)
+#define N64_BSP_BALL_Y(bsp) N64_BSP_BALL(bsp, bsp3d.planes)
+#define N64_BSP_BALL_Z(bsp) N64_BSP_BALL(bsp, leaves)
+#define N64_BSP_BALL_RADIUS(bsp) N64_BSP_BALL(bsp, bsp2d_references)
+
+union n64_ball_word
+{
+	struct tag_block_definition *definition;
+	real value;
+};
+
 /* The level's BSP with the few 3D nodes around a falling body (collision_bsp.c,
 n64_near_bsp_begin). The body's relaxation keeps it on its stack. */
 enum

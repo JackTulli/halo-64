@@ -1,5 +1,5 @@
 """The collision's quicker steps (source/physics) against the code that they stand for, on random shapes: a ray's walk, what a
-pill's move cannot reach, the features' tests, the objects near a pill or in a sphere. The game's own
+pill's move cannot reach, the features' tests, the objects near a pill or in a sphere, an object's BSP out of reach. The game's own
 functions, cut from its files, are compiled for this machine; no map is needed."""
 import re
 import shutil
@@ -286,6 +286,36 @@ int main(void)
 '''
 
 
+BALLS = r'''
+int main(void)
+{
+	long n, out = 0, near = 0;
+	for (n = 0; n < 2000000; n++)
+	{
+		struct collision_bsp bsp; real_matrix4x3 m; real_vector3d f = way(), s = way(), v = way(); real_point3d point; real r = fr(0.01f, 3), l, ball[3], reach = rnd() % 2 ? fr(0, 1) : 0.f;
+		double cx, cy, cz, vv, at, d; int k, ray = rnd() % 3; union n64_ball_word words[4];
+		memset(&bsp, 0, sizeof(bsp)); memset(words, 0, sizeof(words));
+		for (k = 0; k < 3; k++) words[k].value = ball[k] = fr(-3, 3);
+		words[3].value = r + r/64 + 1.f/64 + sqrtf(ball[0]*ball[0] + ball[1]*ball[1] + ball[2]*ball[2])/256;
+		bsp.bsp3d.nodes.definition = words[0].definition; bsp.bsp3d.planes.definition = words[1].definition; bsp.leaves.definition = words[2].definition; bsp.bsp2d_references.definition = words[3].definition;
+		l = f.i*s.i + f.j*s.j + f.k*s.k; s.i -= l*f.i; s.j -= l*f.j; s.k -= l*f.k; l = sqrtf(s.i*s.i + s.j*s.j + s.k*s.k); if (l < 0.01f) continue;
+		s.i /= l; s.j /= l; s.k /= l; m.forward = f; m.left = s; m.scale = rnd() % 3 ? 1.f : fr(0.3f, 3);
+		m.up.i = f.j*s.k - f.k*s.j; m.up.j = f.k*s.i - f.i*s.k; m.up.k = f.i*s.j - f.j*s.i; m.position.x = fr(-200, 200); m.position.y = fr(-200, 200); m.position.z = fr(-50, 50);
+		cx = m.position.x + (double)m.scale*(ball[0]*(double)f.i + ball[1]*(double)s.i + ball[2]*(double)m.up.i);
+		cy = m.position.y + (double)m.scale*(ball[0]*(double)f.j + ball[1]*(double)s.j + ball[2]*(double)m.up.j);
+		cz = m.position.z + (double)m.scale*(ball[0]*(double)f.k + ball[1]*(double)s.k + ball[2]*(double)m.up.k);
+		l = rnd() % 2 ? r*m.scale + reach : rnd() % 2 ? 3*r*m.scale + reach : 60; point.x = cx + fr(-l, l); point.y = cy + fr(-l, l); point.z = cz + fr(-l, l);
+		l = ray ? fr(0.001f, rnd() % 2 ? 1 : 100) : 0; v.i *= l; v.j *= l; v.k *= l;
+		cx -= point.x; cy -= point.y; cz -= point.z; vv = (double)v.i*v.i + (double)v.j*v.j + (double)v.k*v.k; at = vv > 0 ? (cx*v.i + cy*v.j + cz*v.k)/vv : 0; at = at < 0 ? 0 : at > 1 ? 1 : at;
+		cx -= at*v.i; cy -= at*v.j; cz -= at*v.k; d = sqrt(cx*cx + cy*cy + cz*cz); k = n64_bsp_out_of_reach(&bsp, &m, &point, ray ? &v : 0, reach);
+		if (k && d <= r*m.scale + reach) return printf("shape %ld: %g from the middle, the ball %g + %g, said to be out of reach\n", n, d, r*m.scale, reach), 1;
+		out += k; near += d <= r*m.scale + reach;
+		words[3].value = 0; bsp.bsp2d_references.definition = words[3].definition; if (n64_bsp_out_of_reach(&bsp, &m, &point, ray ? &v : 0, reach)) return puts("without a ball, but passed over"), 1;
+	}
+	return printf("%ld out of reach, %ld met\n", out, near), out < 400000 || near < 200000;
+}
+'''
+
 def text_of(path):
     return (SOURCE / path).read_text(encoding='latin-1').replace('\r\n', '\n')
 
@@ -310,7 +340,8 @@ def renamed(text, names, suffix):
 def small_math():
     """the game's types and small functions for points and vectors"""
     math, code = text_of('math/real_math.h'), text_of('math/real_math.c')
-    found = [cut(math, 'union real_point2d\n', 'union real_vector4d\n'), cut(math, 'struct real_plane3d\n', 'typedef struct real_plane3d real_plane3d;', True),
+    found = [cut(math, 'union real_point2d\n', 'union real_vector4d\n'), cut(math, 'struct real_matrix4x3\n', 'typedef struct real_matrix4x3 real_matrix4x3;', True),
+             cut(math, 'struct real_plane3d\n', 'typedef struct real_plane3d real_plane3d;', True),
              'static ' + cut(code, 'short const global_projection3d_mappings', '};', True), 'static ' + cut(code, 'real_vector2d *perpendicular2d(', '\n}\n', True)]
     for name in ('set_real_point2d vector_from_points2d scale_vector2d magnitude_squared2d magnitude2d normalize2d dot_product2d cross_product2d projection_from_vector3d '
                  'projection_sign_from_vector3d project_point3d set_real_point3d set_real_vector3d point_from_line3d vector_from_points3d scale_vector3d magnitude_squared3d '
@@ -388,6 +419,11 @@ static int collision_leaf_test_vector(struct collision_bsp const *bsp, short cou
                    '#define HALO_N64\n/* (no projectile here waits for its links) */\n#define n64_projectile_links_make_in_sphere(center, radius) ((void)0)', renamed(search, names, '_new'), PILL_AS_IT_WAS,
                    'static void pill_new(struct n64_pill_cache *cache, unsigned flags, real_point3d const *center, real radius, real height, real width, int ignore_object_index, struct collision_feature_list *features)\n{\n\tint index;',
                    whole_words(cut(pill, '\t\tobject_marker_begin();\n', 'object_marker_end();', True)), '}\n#define WORLDS 1000', SEARCHES)
+    def test_an_objects_bsp_out_of_reach(self):
+        """nothing that the ball meets is passed over"""
+        definitions, code = text_of('physics/collision_bsp_definitions.h'), text_of('physics/collision_models.c')
+        self.run_c(self.bsp_structures(), cut(definitions, '#define N64_BSP_BALL(', '};', True),
+                   whole_words(cut(code, 'static __attribute__((hot, optimize("O2"))) boolean n64_bsp_out_of_reach(', '\n}\n', True)), BALLS)
 
 
 if __name__ == '__main__':

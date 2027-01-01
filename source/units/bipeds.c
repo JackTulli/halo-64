@@ -1267,6 +1267,9 @@ boolean biped_fix_position(
 			if (use_radius_as_multiplier)
 				maximum_radius_fudge_factor *= pill_width;
 
+#ifdef HALO_N64
+			n64_fix_pills_begin();
+#endif
 			for (fudge_vector_index = 0;
 				!fixed && fudge_vector_index < maximum_fudge_vector_count;
 				++fudge_vector_index)
@@ -1380,6 +1383,9 @@ boolean biped_fix_position(
 					fixed = TRUE;
 				}
 			}
+#ifdef HALO_N64
+			n64_fix_pills_end();
+#endif
 		}
 	}
 

@@ -9,6 +9,9 @@ COLLISION_MODELS.C
 
 #include "collision_bsp.h"
 #include "collision_bsp_definitions.h"
+#ifdef HALO_N64
+#include "collision_features.h"
+#endif
 #include "collision_model_definitions.h"
 #include "collision_models.h"
 #include "collision_usage.h"
@@ -55,6 +58,63 @@ void render_debug_collision_bsp(struct collision_bsp *bsp, const real_matrix4x3 
 /* ---------- globals */
 
 /* ---------- public code */
+
+#ifdef HALO_N64
+/* TRUE when nothing that is asked of an object's BSP can meet it: the ray (or the
+point, vector NULL) stays farther than reach from the ball around the BSP. The
+answer is then no, without the node's inverse matrix and the walk.
+
+The ball has room for the walk's rounding; here is the rounding of a far start
+and of a node matrix that is not exactly square, a part of the distance. */
+static __attribute__((hot, optimize("O2"))) boolean n64_bsp_out_of_reach(
+	struct collision_bsp const *bsp,
+	real_matrix4x3 const *matrix,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	real reach)
+{
+	real radius = N64_BSP_BALL_RADIUS(bsp);
+	real const scale = matrix->scale;
+	real x = N64_BSP_BALL_X(bsp) * scale;
+	real y = N64_BSP_BALL_Y(bsp) * scale;
+	real z = N64_BSP_BALL_Z(bsp) * scale;
+	real distance_x;
+	real distance_y;
+	real distance_z;
+	real distance_squared;
+
+	if (radius == 0.f || !(scale > 0.f))
+		return FALSE;
+
+	distance_x = matrix->up.i*z + matrix->left.i*y + matrix->forward.i*x + matrix->position.x - point->x;
+	distance_y = matrix->up.j*z + matrix->left.j*y + matrix->forward.j*x + matrix->position.y - point->y;
+	distance_z = matrix->up.k*z + matrix->left.k*y + matrix->forward.k*x + matrix->position.z - point->z;
+	radius = radius*scale + reach + (fabsf(distance_x) + fabsf(distance_y) + fabsf(distance_z))*(1.f/256.f);
+
+	if (vector)
+	{
+		real along = distance_x*vector->i + distance_y*vector->j + distance_z*vector->k;
+
+		if (along > 0.f)
+		{
+			real length_squared = vector->i*vector->i + vector->j*vector->j + vector->k*vector->k;
+
+			if (along < length_squared)
+			{
+				distance_squared = distance_x*distance_x + distance_y*distance_y + distance_z*distance_z;
+
+				return distance_squared*length_squared - along*along > radius*radius*length_squared;
+			}
+			distance_x -= vector->i;
+			distance_y -= vector->j;
+			distance_z -= vector->k;
+		}
+	}
+	distance_squared = distance_x*distance_x + distance_y*distance_y + distance_z*distance_z;
+
+	return distance_squared > radius*radius;
+}
+#endif
 
 boolean collision_model_instance_new(
 	struct collision_model_instance *instance,
@@ -140,7 +200,12 @@ boolean collision_model_test_point(
 
 				collision_bsp = TAG_BLOCK_GET_ELEMENT(&collision_node->bsps, perm, struct collision_bsp);
 
+#ifdef HALO_N64
+				if (collision_bsp->bsp3d.nodes.count > 0 &&
+					!n64_bsp_out_of_reach(collision_bsp, &instance->matrices[i], point, NULL, 0.f))
+#else
 				if (collision_bsp->bsp3d.nodes.count > 0)
+#endif
 				{
 					matrix4x3_inverse_transform_point(&instance->matrices[i], point, &transformed_point);
 
@@ -189,7 +254,12 @@ boolean collision_model_test_vector(
 
 				collision_bsp = TAG_BLOCK_GET_ELEMENT(&collision_node->bsps, perm, struct collision_bsp);
 
+#ifdef HALO_N64
+				if (collision_bsp->bsp3d.nodes.count > 0 &&
+					!n64_bsp_out_of_reach(collision_bsp, &instance->matrices[node_index], point, vector, 0.f))
+#else
 				if (collision_bsp->bsp3d.nodes.count > 0)
+#endif
 				{
 					real_matrix4x3 inverted_matrix;
 					real_point3d transformed_point;
@@ -320,6 +390,16 @@ boolean collision_model_get_features_in_sphere(
 				if (collision_bsp->bsp3d.nodes.count > 0)
 				{
 					matrix = &instance->matrices[i];
+#ifdef HALO_N64
+					/* (collision_fix_pill looks at it when its points need it) */
+					if (n64_pill_place)
+					{
+						n64_place_note_bsp(n64_pill_place, collision_bsp, matrix, instance->object_index);
+						continue;
+					}
+					if (n64_bsp_out_of_reach(collision_bsp, matrix, center, NULL, radius))
+						continue;
+#endif
 					matrix4x3_inverse(matrix, &inverted_matrix);
 					matrix4x3_transform_point(&inverted_matrix, center, &transformed_center);
 

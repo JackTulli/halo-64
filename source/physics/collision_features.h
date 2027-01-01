@@ -101,19 +101,6 @@ struct collision_plane
 	short material_index;
 };
 
-#ifdef HALO_N64
-/* The move that a pill's features are made for (collision_move_pill). A feature
-that the move cannot reach is counted, not made: most of those around a pill.
-distance: how far from the point the move can come, 0: every feature is made */
-struct n64_feature_reach
-{
-	real_point3d point;
-	real distance;
-	short left_out[NUMBER_OF_COLLISION_FEATURE_TYPES];
-};
-extern struct n64_feature_reach n64_feature_reach;
-#endif
-
 typedef char collision_feature_size_assert[
 	sizeof(struct collision_feature) == 0x0C ? 1 : -1];
 typedef char collision_sphere_size_assert[
@@ -137,6 +124,86 @@ and reads it within one call, and neither runs inside the other. Busy while
 one of them uses it; collision_fix_pill takes a list of its own when it is) */
 extern struct collision_feature_list collision_shared_features;
 extern boolean collision_shared_features_busy;
+
+/* The move that a pill's features are made for (collision_move_pill). A feature
+that the move cannot reach is counted, not made: most of those around a pill.
+distance: how far from the point the move can come, 0: every feature is made */
+struct n64_feature_reach
+{
+	real_point3d point;
+	real distance;
+	short left_out[NUMBER_OF_COLLISION_FEATURE_TYPES];
+};
+extern struct n64_feature_reach n64_feature_reach;
+
+/* a place collision_fix_pill is asked about (collision_features.c) */
+enum
+{
+	MAXIMUM_N64_PLACE_BSPS = 240,
+};
+
+/* a point asked about, and where it and the middle of a pill that stands there
+are in the space of the BSP looked at */
+struct n64_place_point
+{
+	real_point3d point;
+	real_point3d local;
+	real_point3d middle;
+	short index;
+};
+
+/* a ray from a place's point: straight down, or back to the place */
+struct n64_place_ray
+{
+	real_point3d point;
+	real_vector3d vector;
+	real t; /* the closest hit */
+	real normal_k;
+	short feature_type; /* NONE: no hit */
+	boolean down;
+};
+
+/* a BSP that a place's sphere may reach */
+struct n64_place_bsp
+{
+	struct collision_bsp const *bsp; /* NULL: a body */
+	real_matrix4x3 const *matrix; /* NULL: the level */
+	long object_index;
+	boolean inverted;
+	real_matrix4x3 inverse;
+};
+
+struct n64_pill_place
+{
+	struct collision_feature_list *features; /* one piece's at a time; the room behind them has the rest, this too */
+	unsigned long flags;
+	long ignore_object_index;
+	real distance; /* from the place to the points around it */
+	real height;
+	real width;
+	real_point3d center; /* of the sphere around its pill that has all that may block the points */
+	real radius;
+
+	/* the BSPs of this place and of those before it (nothing moves between
+	them), and this one's, in the order that it meets them */
+	struct n64_place_bsp *bsps;
+	short bsp_count;
+	short noted_count;
+	short next_noted; /* looked at when a point needs it */
+	boolean full; /* there were more */
+	short noted[MAXIMUM_N64_PLACE_BSPS];
+	struct collision_bsp_test_sphere_result *result;
+
+	/* the pieces so far, and the room left in the list */
+	unsigned long *words;
+	unsigned long *word_end;
+	boolean counted; /* FALSE: there was room for all they can have */
+	long rooms[NUMBER_OF_COLLISION_FEATURE_TYPES];
+};
+
+/* set while collision_get_features_in_sphere notes the BSPs for a place and
+makes no features */
+extern struct n64_pill_place *n64_pill_place;
 #endif
 
 /* ---------- prototypes/COLLISION_FEATURES.C */
@@ -151,6 +218,25 @@ boolean n64_edge_out_of_reach(
 	real_vector3d const *vector,
 	real height,
 	real width);
+void n64_place_begin(
+	struct n64_pill_place *place);
+void n64_place_note_bsp(
+	struct n64_pill_place *place,
+	struct collision_bsp const *bsp,
+	real_matrix4x3 const *matrix,
+	long object_index);
+void n64_place_note_level(
+	struct n64_pill_place *place,
+	struct collision_bsp const *bsp,
+	struct collision_bsp_test_sphere_result const *result);
+short n64_place_ask(
+	struct n64_pill_place *place,
+	struct n64_place_point *points,
+	short point_count,
+	boolean *test_point_asked);
+void n64_place_cast(
+	struct n64_pill_place *place,
+	struct n64_place_ray *ray);
 #endif
 
 void collision_features_new(

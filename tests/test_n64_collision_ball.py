@@ -1,8 +1,10 @@
 """The ball around an object's collision BSP, on made up shapes."""
 import math
 import random
+import re
 import struct
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 from tools.n64.collision import CHILD_BIAS, CollisionBSP, NONE, compact_rows
@@ -11,6 +13,7 @@ from tools.n64.collision_build import Builder
 from tools.n64.collision_mesh import surfaces_for
 from tools.n64.convert import N64Policy
 
+SOURCE = Path(__file__).resolve().parents[1] / "source"
 LEAF = -2 - CHILD_BIAS
 SOLID = NONE - CHILD_BIAS
 
@@ -194,6 +197,24 @@ class CollisionBallTests(unittest.TestCase):
             self.assertEqual(before[word:word + 4], bytes(4))
             data[word:word + 4] = bytes(4)
         self.assertEqual(bytes(data), before)
+
+    def test_the_game_reads_the_words_that_are_written(self):
+        """N64_BSP_BALL_X, _Y, _Z and _RADIUS, by the places of the words in the game's structures"""
+        def members(path, name):
+            text = (SOURCE / path).read_text(encoding="latin-1")
+            return re.findall(r"^\s*(?:struct )?(\w+) \*?(\w+);", re.search(rf"^struct {name}\s*\{{(.*?)^\}};", text, re.M | re.S)[1], re.M)
+        structs = {"tag_block": members("tag_files/tag_groups.h", "tag_block"), "bsp3d": members("physics/bsp3d.h", "bsp3d"),
+                   "bsp2d": members("physics/bsp2d.h", "bsp2d"), "collision_bsp": members("physics/collision_bsp_definitions.h", "collision_bsp")}
+        def words(kind, path=""):
+            """a structure's words in turn: a number, a pointer or a structure of them"""
+            return [w for sub, name in structs[kind] for w in
+                    (words(sub, f"{path}{name}.") if sub in structs else [path + name])]
+        places = words("collision_bsp")
+        self.assertEqual(len(places), 3 * 8)
+        text = (SOURCE / "physics/collision_bsp_definitions.h").read_text(encoding="latin-1")
+        self.assertRegex(text, r"#define N64_BSP_BALL\(bsp, block\) .*\(bsp\)->block\.definition\b")
+        blocks = dict(re.findall(r"^#define N64_BSP_BALL_(\w+)\(bsp\) N64_BSP_BALL\(bsp, ([\w.]+)\)", text, re.M))
+        self.assertEqual(tuple(4 * places.index(blocks[name] + ".definition") for name in ("X", "Y", "Z", "RADIUS")), WORDS)
 
     def test_only_an_objects_bsp_has_one(self):
         policy = N64Policy(None, SimpleNamespace(fields=lambda name: []))

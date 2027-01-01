@@ -141,6 +141,13 @@ boolean collision_test_vector(
 	real_vector3d const *vector,
 	long ignore_object_index,
 	struct collision_result *collision);
+#ifdef HALO_N64
+/* (around calls of collision_fix_pill between which nothing moves) */
+void n64_fix_pills_begin(
+	void);
+void n64_fix_pills_end(
+	void);
+#endif
 boolean collision_fix_pill(
 	unsigned long flags,
 	real_point3d const *old_position,
