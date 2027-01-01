@@ -439,6 +439,26 @@ boolean autoaim_compute_target(
 }
 
 #ifdef HALO_N64
+/* n64_autoaim_compute_target_within but for the ray */
+boolean n64_autoaim_target_in_angle(
+	long object_index,
+	real_point3d const *position,
+	real_vector3d const *direction,
+	real maximum_angle,
+	real_point3d *target_position,
+	real_vector3d *target_direction,
+	real *target_distance,
+	real *target_angle)
+{
+	object_compute_autoaim_target(object_index, position, direction, target_position);
+	vector_from_points3d(position, target_position, target_direction);
+	*target_distance= normalize3d(target_direction);
+	if (*target_distance==0.f)
+		return FALSE;
+	*target_angle= arccosine(PIN(dot_product3d(direction, target_direction), -1.f, 1.f));
+	return fabs(*target_angle)<maximum_angle;
+}
+
 /* autoaim_compute_target with the angle tested before the ray: game_engine.c's
 player under the crosshair cast one to every unit along the view, for each
 view's HUD, though only those within a small angle counted. The same
@@ -454,15 +474,9 @@ boolean n64_autoaim_compute_target_within(
 	real *target_distance,
 	real *target_angle)
 {
-	object_compute_autoaim_target(object_index, position, direction, target_position);
-	vector_from_points3d(position, target_position, target_direction);
-	*target_distance= normalize3d(target_direction);
-	if (*target_distance==0.f)
-		return FALSE;
-	*target_angle= arccosine(PIN(dot_product3d(direction, target_direction), -1.f, 1.f));
-	if (!(fabs(*target_angle)<maximum_angle))
-		return FALSE;
-	return aim_assist_clear_line_of_sight(position, target_position, unit_index, object_index);
+	return n64_autoaim_target_in_angle(object_index, position, direction, maximum_angle, target_position,
+			target_direction, target_distance, target_angle) &&
+		aim_assist_clear_line_of_sight(position, target_position, unit_index, object_index);
 }
 #endif
 
