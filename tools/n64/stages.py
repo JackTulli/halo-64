@@ -18,6 +18,7 @@ import struct
 from PIL import Image, ImageChops
 
 from .bitmaps import bitmap_images, decode
+from .kept import kept
 
 ZERO_ONE = (0.0, 1.0, 0.5, -1.0, -0.5)
 OUTPUT_SCALE = (1.0, 0.5, 2.0, 4.0, 1.0, 1.0)
@@ -75,7 +76,13 @@ def evaluate(xmap, defs, tag, size, change_color=None, seconds=0.0):
     stages = [xmap.read(pointer + i * stage_size, stage_size) for i in range(count)]
     if not maps or not stages:
         return None
-    pixels = combined([list(img.getdata()) for img in maps], stages, change_color)
+    return over_maps(size, maps, stages, change_color)
+
+
+def over_maps(size, maps, stages, change_color):
+    """the stages over the maps' images, once for all the sets"""
+    pixels = kept("stages", (size, [img.tobytes() for img in maps], stages, change_color),
+                  lambda: combined([list(img.getdata()) for img in maps], stages, change_color))
     return Image.frombytes("RGBA", (size, size), pixels)
 
 

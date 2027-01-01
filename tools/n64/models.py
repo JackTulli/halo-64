@@ -68,7 +68,8 @@ from .unfold import corner, folded_pieces
 from .stages import evaluate as evaluate_stages
 from . import displays, first_person, teleporter_fields
 from .decimate import decimate
-from .far_cards import FAR_CARDS, cards, kept
+from .far_cards import FAR_CARDS, cards, kept as kept_cards
+from .kept import kept
 from .level import (LevelBuilder, MATERIAL_ALPHA_TEST, MATERIAL_BLEND, MATERIAL_CHANGE_COLOR, MATERIAL_GLOW,
                     MATERIAL_SHIELD, MATERIAL_SLIDE, MATERIAL_TRANSPARENT, MATERIAL_TWO_SIDED, MATERIAL_UNTEXTURED, GREYSCALE_TEXELS,
                     Texture, fit_shade, is_energy_shield, is_teleporter_cone, is_teleporter_field, pack_normal,
@@ -415,15 +416,12 @@ class TriedModel:
         self.most = first_person.no_worse(measure, measure(0, True), most) if self.views else 0
 
     def idle(self):
-        """[(its nodes' matrices, what the source covers, its lights)] of its
-        weapons' idle poses"""
+        """its nodes' matrices in each of its weapons' idle poses"""
         found = []
         for graph in self.converter.first_person_graphs[self.tag.index]:
-            place, poses = still = first_person.idle_poses(self.converter.map, self.converter.defs, graph)
-            whole = self.converter.source_outlines(graph, still, self.names, self.source, first_person.SCREEN)
-            for pose, rows in zip(poses, whole or ()):
-                matrices = [pose[place[name]] for name in self.names]
-                found.append((matrices, rows, first_person.lights(self.source, matrices)))
+            place, poses = first_person.idle_poses(self.converter.map, self.converter.defs, graph)
+            if all(name in place for name in self.names):
+                found += [[pose[place[name]] for name in self.names] for pose in poses]
         return found
 
     def larger_gaps(self):
@@ -433,31 +431,24 @@ class TriedModel:
         light that was covered (light_spot), and a piece of its outline that
         only the other one has (lump)"""
         idle, setup = self.idle(), self.converter.first_person_setup(self.tag)
-
-        def covers(triangles):
-            return [first_person.covered(triangles, pose[0], first_person.SCREEN) for pose in idle]
-
-        def gaps(triangles, covered):
-            return [first_person.gaps(whole, made) +
-                    [first_person.light_spot(whole, lights, first_person.lights(triangles, matrices))]
-                    for (matrices, whole, lights), made in zip(idle, covered)]
+        covered = lambda triangles, matrices: first_person.covered(triangles, matrices, first_person.SCREEN)
+        gaps = lambda triangles: [first_person.model_gaps(self.source, triangles, matrices) for matrices in idle]
 
         triangles = self.make(0).triangles if self.most == 0 else [
             t for gi in self.drawn for t in self.converter.first_person_shown(self.tag, gi, setup, self.most)]
-        made = covers(triangles)
-        now, before = gaps(triangles, made), None
+        now, before = gaps(triangles), None
         held = set()
-        for kind in range(len(now[0]) if now else 0):
-            if max(gap[kind][0] for gap in now) <= first_person.GAP_CLOSE:
+        for kind in range(len(now[0][0]) if now else 0):
+            if max(found[kind][0] for found, _ in now) <= first_person.GAP_CLOSE:
                 continue
-            before = before or gaps(self.make(0).triangles, covers(self.make(0).triangles))
-            most = max(gap[kind][0] for gap in before) + first_person.GAP_CLOSE
-            for (matrices, *_), gap in zip(idle, now):
-                if gap[kind][0] > most:
-                    held |= first_person.gap_corners(gap[kind][1], self.source, matrices)
-        for (matrices, whole, _), mine in zip(idle, made):
-            if first_person.lump(whole, mine)[0] > first_person.LUMP_MOST:
-                other = first_person.covered(self.make(0).triangles, matrices, first_person.SCREEN)
+            before = before or gaps(self.make(0).triangles)
+            most = max(found[kind][0] for found, _ in before) + first_person.GAP_CLOSE
+            for matrices, (found, _) in zip(idle, now):
+                if found[kind][0] > most:
+                    held |= first_person.gap_corners(found[kind][1], self.source, matrices)
+        for matrices, (_, lost) in zip(idle, now):
+            if lost > first_person.LUMP_MOST:
+                whole, other, mine = (covered(t, matrices) for t in (self.source, self.make(0).triangles, triangles))
                 pixels, piece = first_person.lump([a & b for a, b in zip(whole, other)], mine)
                 if pixels > first_person.LUMP_MOST:
                     held |= first_person.gap_corners(piece, self.source, matrices)
@@ -489,6 +480,12 @@ class TriedModel:
 def packed_place(place):
     """a place in its node's space as the vertices have it"""
     return [max(-32768, min(32767, int(round(c * MODEL_SCALE)))) for c in place]
+
+
+def fewer(vertices, triangles, target, cross_nodes, max_deviation=None):
+    """decimate.py's simplified triangles, once for all the sets"""
+    return kept("fewer", ([v[:3] for v in vertices], triangles, target, cross_nodes, max_deviation),
+                lambda: decimate(vertices, triangles, target, cross_nodes=cross_nodes, max_deviation=max_deviation))
 
 
 def seen_as(flags):
@@ -567,6 +564,11 @@ def colour_marks(parts):
                 max(max(c[k] for c in colours) - min(c[k] for c in colours) for k in range(4)) / 255)
 
     return [[mark(colours) for colours in part] for part in parts]
+
+
+def marks_of(parts):
+    """colour_marks of parts, each triangle_colours' inputs, once for all the sets"""
+    return kept("colour marks", parts, lambda: colour_marks([triangle_colours(*part) for part in parts]))
 
 
 class ModelConverter:
@@ -1466,8 +1468,7 @@ class ModelConverter:
             # ~1,300 triangles)
             deviation = part_size(vertices, triangles) * self.first_person_deviation if detail and not hands else None
             target = max(8, int(len(triangles) * keep))
-            simplified = decimate(vertices, triangles, target, cross_nodes=not detail,
-                                  max_deviation=deviation)
+            simplified = fewer(vertices, triangles, target, not detail, deviation)
             if (self.reduce_open_shapes and not hands and len(simplified) > OPEN_EDGE_RETRY * target and
                     len(triangles) >= 64):
                 again = decimate(vertices, triangles, target, cross_nodes=not detail,
@@ -1616,12 +1617,12 @@ class ModelConverter:
             views += found or [View(poses, whole)]
         return views
 
-    def source_outlines(self, graph, poses, names, source, k=first_person.OUTLINE_RESOLUTION):
+    def source_outlines(self, graph, poses, names, source):
         """first_person.outlines of a source model, once for all the sets"""
         known = SOURCE_OUTLINES.setdefault(self.map, {})
-        key = graph.index, tuple(names), repr(source), k
+        key = graph.index, tuple(names), repr(source)
         if key not in known:
-            known[key] = first_person.outlines(poses, names, source, k)
+            known[key] = first_person.outlines(poses, names, source)
         return known[key]
 
     def simplified_first_person(self, tag, parts, nodes_inverse, u_scale, v_scale, shaders, most):
@@ -1646,7 +1647,7 @@ class ModelConverter:
         limits[0] += len(held)
         coloured = [(self.colour_source(bitmap), [v[2] for v in vertices], triangles)
                     for vertices, triangles, _, _, bitmap in meshes]
-        marks = colour_marks([triangle_colours(*part) for part in coloured])
+        marks = marks_of(coloured)
         return meshes, cut, first_person.simplified(
             self.map, self.defs, self.first_person_graphs[tag.index], names, nodes_inverse,
             [(vertices, triangles, span, bool(flags & MATERIAL_TWO_SIDED),
@@ -1767,14 +1768,14 @@ class ModelConverter:
         for part_vertices, part_triangles, texture, flags in cut_parts:
             share = max(8, target * len(part_triangles) // total)
             if len(part_triangles) > share:
-                part_triangles = decimate(part_vertices, part_triangles, share, cross_nodes=True)
+                part_triangles = fewer(part_vertices, part_triangles, share, True)
             self.build_batches(part_vertices, part_triangles, texture, flags | self.current_flags, None, batches,
                                vertex_data, index_data)
         if not triangles:
             return
         share = max(8, target * len(triangles) // total)
         if len(triangles) > share:
-            triangles = decimate(vertices, triangles, share, cross_nodes=True)
+            triangles = fewer(vertices, triangles, share, True)
         self.build_batches(vertices, triangles, -1, MATERIAL_UNTEXTURED, lambda uv: (0.0, 0.0), batches, vertex_data,
                            index_data)
 
@@ -1790,7 +1791,7 @@ class ModelConverter:
                 if len(set(cards(points, triangles))) != count:
                     return 0
                 larger, faces = [], []
-                for own, places in kept(points, triangles, picks):
+                for own, places in kept_cards(points, triangles, picks):
                     number = {v: len(larger) + i for i, v in enumerate(places)}
                     larger += [(vertices[v][0], transform_point(setup[0][vertices[v][0]], p), *vertices[v][2:])
                                for v, p in places.items()]

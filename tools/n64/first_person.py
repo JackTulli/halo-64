@@ -44,6 +44,8 @@ import math
 import struct
 import weakref
 
+from .kept import digest, kept
+
 # the poses sampled of a model, about; and per animation at most
 POSES = 170
 POSES_PER_ANIMATION = 9
@@ -461,7 +463,6 @@ class Shape:
 
     def __init__(self, parts, two_sided, poses, nodes_inverse):
         self.limits = [None] * len(parts)
-        self.made = None
         self.to_node = [inverse_rows(m) for m in nodes_inverse]
         self.from_node = [matrix_inverse(m) for m in self.to_node]
         # the vertices by node and place: groups; their corners: wedges
@@ -927,9 +928,11 @@ def inverse_rows(m):
             f[2] * scale, l[2] * scale, u[2] * scale, t[0], t[1], t[2])
 
 
-# the last models set up, by their contents: a map's sets (the VIEW MODEL
-# qualities, the 3-4 players' lighter ones) simplify the same ones. By map
-# object: a map's caches end with it
+# the hash of the poses sampled of a model (sample_poses), by its animation
+# graphs and its nodes' names. By map object: a map's caches end with it
+POSES_OF = weakref.WeakKeyDictionary()
+# the last models set up: a map's sets (the VIEW MODEL qualities, the 3-4
+# players' lighter ones) simplify the same ones
 PREPARED = weakref.WeakKeyDictionary()
 PREPARED_MOST = 64
 
@@ -941,28 +944,35 @@ def simplified(xmap, defs, graphs, names, nodes_inverse, parts, most, least, err
     [(node, place)] that stay as they are (gap_corners)"""
     if not any(p[1] for p in parts):
         return None
-    limits = [p[2] for p in parts]
-    prepared = PREPARED.setdefault(xmap, {})
-    key = (tuple(g.index for g in graphs), tuple(names), repr(nodes_inverse),
-           repr([(v, t, two_sided, solid, marks) for v, t, _, two_sided, solid, marks in parts]))
-    shape = prepared.get(key)
-    if shape is None:
-        poses = sample_poses([AnimationGraph(xmap, g, defs) for g in graphs], names)
-        if not poses:
-            return None
-        while len(prepared) >= PREPARED_MOST:
-            del prepared[next(iter(prepared))]
-        shape = prepared[key] = Shape([(v, t, solid, marks) for v, t, _, _, solid, marks in parts],
-                                      [p[3] for p in parts], poses, nodes_inverse)
-    # (the last way it was made is kept: a trial's, then the model's own)
-    way = most, least, error, repr(limits), frozenset(held)
-    if shape.made is None or shape.made[0] != way:
+    known = POSES_OF.setdefault(xmap, {})
+    key = tuple(g.index for g in graphs), tuple(names)
+
+    def sampled():
+        return sample_poses([AnimationGraph(xmap, g, defs) for g in graphs], names)
+
+    if key not in known:
+        poses = sampled()
+        known[key] = digest(poses) if poses else None
+    if known[key] is None:
+        return None
+    shapes = [(v, t, solid, marks) for v, t, _, _, solid, marks in parts]
+    two_sided, limits, held = [p[3] for p in parts], [p[2] for p in parts], sorted(held)
+
+    def make():
+        prepared = PREPARED.setdefault(xmap, {})
+        contents = digest(shapes, two_sided, known[key], nodes_inverse)
+        shape = prepared.get(contents)
+        if shape is None:
+            while len(prepared) >= PREPARED_MOST:
+                del prepared[next(iter(prepared))]
+            shape = prepared[contents] = Shape(shapes, two_sided, sampled(), nodes_inverse)
         made = shape.copy()
         made.limits = limits
         if held:
             made.hold(held)
-        shape.made = way, made.simplify(most, least, error).parts(len(parts))
-    return shape.made[1]
+        return made.simplify(most, least, error).parts(len(parts))
+
+    return kept("simplified", (shapes, two_sided, known[key], nodes_inverse, limits, most, least, error, held), make)
 
 
 def outline_poses(xmap, defs, graph):
@@ -1132,6 +1142,22 @@ def light_spot(whole, shown, made):
     for _ in range(LIGHT_APART):
         shown = widened(shown)
     return largest([a & b & ~c for a, b, c in zip(whole, made, shown)])
+
+
+def model_gaps(source, triangles, matrices):
+    """what a model lacks of its source in a pose: ([(pixels, rows) of its gaps
+    and its light_spot, the rows only of those larger than GAP_CLOSE], the
+    pixels of its lump)"""
+    def outline():
+        return covered(source, matrices, SCREEN), lights(source, matrices)
+
+    def make():
+        whole, lit = kept("outline", (source, matrices), outline)
+        made = covered(triangles, matrices, SCREEN)
+        found = gaps(whole, made) + [light_spot(whole, lit, lights(triangles, matrices))]
+        return [(pixels, rows if pixels > GAP_CLOSE else []) for pixels, rows in found], lump(whole, made)[0]
+
+    return kept("gaps", (source, triangles, matrices), make)
 
 
 def gap_corners(gap, triangles, matrices):
@@ -1372,6 +1398,11 @@ def packed(boxes, corners, shapes):
     texels as they are, with one more all around for the filtering"""
     if not boxes:
         return []
+    return kept("packed", (boxes, corners, shapes), lambda: packed_best(boxes, corners, shapes))
+
+
+def packed_best(boxes, corners, shapes):
+    """packed, of the ways tried the one with the fewest textures"""
     spans = [(w - 2, h - 2) for w, h in shapes]
     pieces = []
     for island in islands(corners):

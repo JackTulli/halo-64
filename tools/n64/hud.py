@@ -84,7 +84,7 @@ from PIL import Image, ImageChops, ImageFilter
 
 from . import hud_cards, hud_panels, hud_raster, hud_reticles, hud_shield, toolpaths
 from .bitmaps import bitmap_images, decode
-from .level import MKSPRITE, share_file
+from .level import share_file, sprite_of
 from .walk import Walker
 
 HUD_GROUPS = ("unhi", "wphi", "grhi", "hudg", "hud#")
@@ -1143,6 +1143,4 @@ class HudExporter:
     @staticmethod
     def save(img, png, fmt):
         img.save(png)
-        toolpaths.run([MKSPRITE, "--format", fmt, "--compress", "1", "-o", str(png.parent), str(png)],
-                       check=True, capture_output=True)
-        png.unlink()
+        sprite_of(png, "--format", fmt)
