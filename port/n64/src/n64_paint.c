@@ -32,6 +32,10 @@ static int next_mark;
 /* each mark's further pull, in depth steps: the nearer panel it lies on or
 meets is drawn that much nearer (n64_render_level_nearer_steps) */
 static unsigned char mark_nearer_steps[PAINT_MARKS];
+/* a ball about each mark's vertices, a little larger (keep_ball,
+n64_paint_draw) */
+#define PAINT_BALL_SLACK 0.01f
+static struct { float centre[3], radius; } mark_balls[PAINT_MARKS];
 static unsigned char masks[3 * PAINT_CELL * PAINT_CELL / 2] __attribute__((aligned(16)));
 static int masks_loaded;
 static int paint_no_depth = -1;
@@ -169,6 +173,39 @@ static __attribute__((cold, noinline)) void keep_vertices(struct paint_mark *mar
 	}
 }
 
+/* (the ball about the middle of the vertices' box. The slack, a hundredth of a
+world unit and a thousandth of the radius, is many times what the sums of a
+view are off by: less than a thousandth of a unit from one end of a level to
+the other) */
+static __attribute__((cold, noinline)) void keep_ball(int index)
+{
+	const struct paint_mark *mark = &marks[index];
+	float *centre = mark_balls[index].centre, most = 0.f;
+
+	for (int k = 0; k < 3; k++)
+	{
+		float low = mark->v[0].position[k], high = low;
+
+		for (int i = 1; i < mark->count; i++)
+		{
+			low = n64_min_f(low, mark->v[i].position[k]);
+			high = n64_max_f(high, mark->v[i].position[k]);
+		}
+		centre[k] = (low + high) * 0.5f;
+	}
+	for (int i = 0; i < mark->count; i++)
+	{
+		float square = 0.f;
+
+		for (int k = 0; k < 3; k++)
+			square += (mark->v[i].position[k] - centre[k]) * (mark->v[i].position[k] - centre[k]);
+		/* (a place that is no number: a ball without an end, and the mark is
+		asked vertex by vertex, as all were) */
+		most = isfinite(square) ? n64_max_f(most, square) : INFINITY;
+	}
+	mark_balls[index].radius = sqrtf(most) * 1.001f + PAINT_BALL_SLACK;
+}
+
 __attribute__((cold)) void n64_paint_submit(const struct n64_paint_vertex *v, int count, int pattern)
 {
 	struct paint_mark *mark;
@@ -181,6 +218,7 @@ __attribute__((cold)) void n64_paint_submit(const struct n64_paint_vertex *v, in
 	mark->lifetime = PAINT_LIFE;
 	mark->fade = 5.f;
 	mark_nearer_steps[next_mark] = nearer_steps(v, count);
+	keep_ball(next_mark);
 	next_mark = (next_mark + 1) % PAINT_MARKS;
 }
 
@@ -296,6 +334,7 @@ __attribute__((cold)) void n64_decal_submit(const struct n64_paint_vertex *v, in
 	mark->fade = isfinite(fade) && fade > 0.f ? n64_min_f(fade, mark->lifetime) : n64_min_f(5.f, mark->lifetime);
 	memcpy(mark->rgba, color, 4);
 	mark_nearer_steps[next_mark] = nearer_steps(v, count);
+	keep_ball(next_mark);
 	next_mark = (next_mark + 1) % PAINT_MARKS;
 }
 
@@ -365,8 +404,63 @@ static int clip_view(float in[][5], int count, const struct n64_particle_view *v
 	return count;
 }
 
+/* clip_view's five sides turned into the world, not the marks into the view:
+each one's direction (as long as it comes), its length, and from what distance
+on a place is outside and inside of it */
+struct paint_side { float direction[3], length, outside, inside; };
+
+static void paint_sides(const struct n64_particle_view *view, struct paint_side sides[5])
+{
+	float px = view->pixels_per_unit * view->x_scale, py = view->pixels_per_unit;
+	const float across[5][3] = {
+		{0.f, 0.f, 1.f},
+		{px, 0.f, view->center_x - view->x0},
+		{-px, 0.f, view->x1 - view->center_x},
+		{0.f, -py, view->center_y - view->y0},
+		{0.f, py, view->y1 - view->center_y}
+	};
+
+	for (int s = 0; s < 5; s++)
+	{
+		float *direction = sides[s].direction;
+
+		for (int k = 0; k < 3; k++)
+			direction[k] = view->right[k] * across[s][0] + view->up[k] * across[s][1] + view->forward[k] * across[s][2];
+		sides[s].length = sqrtf(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+		sides[s].outside = sides[s].inside = 0.f;
+	}
+	/* (the pull takes a vertex up to half the way to the eye: what is before
+	the near side stays there, what is twice as far stays behind it. Every
+	view's near side is before the eye) */
+	sides[0].outside = view->z_near * 1.01f;
+	sides[0].inside = view->z_near * 2.02f;
+}
+
+/* Where is a mark's ball? -1: wholly outside one of the view's sides; 1:
+wholly inside all; 0: neither is sure. The pull moves a vertex along its ray
+from the eye, where the other four sides meet: it changes no side of theirs */
+static int ball_in_view(const struct paint_side sides[5], const float eye[3], int index)
+{
+	const float *centre = mark_balls[index].centre;
+	float x = centre[0] - eye[0], y = centre[1] - eye[1], z = centre[2] - eye[2], radius = mark_balls[index].radius;
+	int inside = 1;
+
+	for (const struct paint_side *side = sides; side < sides + 5; side++)
+	{
+		float distance = x * side->direction[0] + y * side->direction[1] + z * side->direction[2];
+		float reach = radius * side->length;
+
+		if (distance + reach < side->outside)
+			return -1;
+		if (!(distance - reach >= side->inside))
+			inside = 0;
+	}
+	return inside;
+}
+
 void n64_paint_draw(const struct n64_particle_view *view)
 {
+	struct paint_side sides[5];
 	float m22 = (view->z_far + view->z_near) / (view->z_near - view->z_far);
 	float m32 = -2.f * view->z_far * view->z_near / (view->z_far - view->z_near);
 	/* (the depth buffer's step at distance d is about d^2 times this. A
@@ -396,6 +490,7 @@ void n64_paint_draw(const struct n64_particle_view *view)
 	rdpq_mode_filter(FILTER_BILINEAR);
 	rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
 	rdpq_mode_end();
+	paint_sides(view, sides);
 	for (int i = 0; i < PAINT_MARKS; i++)
 	{
 		int index = (next_mark + i) % PAINT_MARKS;
@@ -403,14 +498,20 @@ void n64_paint_draw(const struct n64_particle_view *view)
 		float pull_rate = (PAINT_PULL_STEPS + mark_nearer_steps[index]) * step_rate;
 		float camera[N64_PAINT_VERTICES][5], clipped[PAINT_CLIP_VERTICES][5];
 		float projected[PAINT_CLIP_VERTICES][6];
+		float (*shape)[5] = camera;
 		float alpha = mark->fade > 0.f && mark->age > mark->lifetime - mark->fade ? (mark->lifetime - mark->age) / mark->fade : 1.f;
 		float min_z = view->z_far;
-		int count, behind;
+		int count, where;
 		surface_t surface;
 		if (!mark->count) continue;
 		if (mark->pattern != 255 && (!n64_paint_enabled() || !masks_loaded)) continue;
 		if (mark->pattern == 255 && (!decals_on || mark->native_slot >= DECAL_SLOTS ||
 			!decals[mark->native_slot].offset)) continue;
+		/* A mark wholly outside one side of the view is left out before a
+		vertex is worked out: of it the clipping leaves nothing. Most marks
+		are, in most views */
+		where = ball_in_view(sides, view->eye, index);
+		if (where < 0) continue;
 		for (int v = 0; v < mark->count; v++)
 		{
 			float d[3];
@@ -419,15 +520,6 @@ void n64_paint_draw(const struct n64_particle_view *view)
 				d[1] * (k == 0 ? view->right[1] : k == 1 ? view->up[1] : view->forward[1]) +
 				d[2] * (k == 0 ? view->right[2] : k == 1 ? view->up[2] : view->forward[2]);
 		}
-		/* A mark wholly behind the eye (no vertex in front of it) is left
-		out before its pull and clipping: the pull scales a vertex by 0.5-1
-		(or makes it NaN), so none comes in front of the near plane (its
-		distance z_near x 1.01, more than nothing), whose clipping left none
-		of the mark -- drawn nothing, as before */
-		behind = view->z_near > 0.f;
-		for (int v = 0; v < mark->count && behind; v++)
-			behind = camera[v][2] <= 0.f;
-		if (behind) continue;
 		for (int v = 0; v < mark->count; v++)
 		{
 			float distance, pull;
@@ -445,17 +537,23 @@ void n64_paint_draw(const struct n64_particle_view *view)
 		if (view->fog_end > 0.f && min_z > view->fog_end) continue;
 		if (view->fog_end > view->fog_start && min_z > view->fog_start)
 			alpha *= 1.f - (min_z - view->fog_start) / (view->fog_end - view->fog_start);
-		count = clip_view(camera, mark->count, view, clipped);
+		/* (wholly inside, the clipping leaves every vertex as it is) */
+		count = mark->count;
+		if (!where)
+		{
+			count = clip_view(camera, count, view, clipped);
+			shape = clipped;
+		}
 		if (count < 3) continue;
 		for (int v = 0; v < count; v++)
 		{
-			float inv = 1.f / clipped[v][2];
-			projected[v][0] = view->center_x + clipped[v][0] * view->pixels_per_unit * view->x_scale * inv;
-			projected[v][1] = view->center_y - clipped[v][1] * view->pixels_per_unit * inv;
+			float inv = 1.f / shape[v][2];
+			projected[v][0] = view->center_x + shape[v][0] * view->pixels_per_unit * view->x_scale * inv;
+			projected[v][1] = view->center_y - shape[v][1] * view->pixels_per_unit * inv;
 			if (view->chunky) projected[v][0] = view->x0 + (projected[v][0] - view->x0) * view->chunky_scale;
 			projected[v][2] = n64_max_f(0.f, n64_min_f(1.f, (-m22 + m32 * inv) * 0.5f + 0.5f));
-			projected[v][3] = clipped[v][3] * (PAINT_CELL - 1);
-			projected[v][4] = clipped[v][4] * (PAINT_CELL - 1);
+			projected[v][3] = shape[v][3] * (PAINT_CELL - 1);
+			projected[v][4] = shape[v][4] * (PAINT_CELL - 1);
 			projected[v][5] = inv;
 		}
 		if (mark->pattern == 255)
