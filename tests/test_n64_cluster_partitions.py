@@ -128,7 +128,7 @@ int main(void)
 
 
 def functions(path, names):
-    text = (ROOT / path).read_text(encoding="latin-1").replace("\r\n", "\n")
+    text = (ROOT / path).read_text(encoding="latin-1").replace("\r\n", "\n").replace("static __inline__ __attribute__((always_inline)) ", "static ")
     found = {name: re.search(r"\n(?:__inline |static )*[a-z_0-9]+(?: [a-z_0-9]+)* \*?" + name + r"\([^;{]*?\)\n\{.*?\n\}\n", text, re.S)[0] for name in names}
     return "".join(found[name] for name in names)
 
@@ -137,7 +137,9 @@ def functions(path, names):
 class ClusterPartitionTests(unittest.TestCase):
     def run_lists(self, pool=600, change=None):
         """change: (text of the functions, what stands there instead)"""
-        code = functions("source/memory/data.c", DATA[::-1]) + functions("source/objects/reference_lists.h", LISTS) + functions("source/structures/cluster_partitions.c", PARTITIONS)
+        code = "".join(functions(path, names) for path, names in (
+            ("source/memory/data.c", DATA[::-1]), ("source/objects/data_reference.h", ("n64_reference_list_next",)),
+            ("source/objects/reference_lists.h", LISTS), ("source/structures/cluster_partitions.c", PARTITIONS)))
         if change:
             self.assertEqual(code.count(change[0]), 1, change[0])
             code = code.replace(*change)

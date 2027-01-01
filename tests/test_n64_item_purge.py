@@ -121,6 +121,10 @@ static void datum_delete(struct data_array *data, int index)
 #define n64_still_objects_forget() ((void)0)
 #define n64_clustered_projectiles_forget() ((void)0)
 #define n64_projectile_links_forget() ((void)0)
+#define n64_object_reaches_forget() ((void)0)
+static long reach;
+#define N64_OBJECT_REACH(object_index) reach
+#define N64_OBJECT_REACH_UNKNOWN 0
 int n64_view_total;
 void n64_objects_seen_reset(void) {}
 #define game_engine_running() FALSE

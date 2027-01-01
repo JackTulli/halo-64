@@ -201,6 +201,7 @@ static game_state_after_load_proc after_load_procs[] =
 {
 #ifdef HALO_N64
 	n64_objects_of_type_make,
+	n64_object_reaches_forget,
 #endif
 	scenario_reload_structure_bsp_if_necessary,
 	sound_stop_all,

@@ -12,6 +12,9 @@ header included in hcex build.
 
 #include "math/real_math.h"
 #include "memory/data.h"
+#ifdef HALO_N64
+#include "objects/data_reference.h"
+#endif
 
 /* ---------- constants */
 
@@ -105,5 +108,30 @@ extern unsigned long n64_cluster_partition_changes_for_items;
 #endif
 
 /* ---------- public code */
+
+#ifdef HALO_N64
+/* cluster_partition_get_first_datum and cluster_partition_get_next_datum, always
+inline: the same references in the same order. For the loops that walk every
+object of a cluster for each ray, pill or place they are asked about: on a large
+level most of these objects are out of reach, and the calls for each were a good
+part of its cost. The first datum is the next one from the first reference, so
+that a loop holds the code once:
+
+	for (reference_index = n64_cluster_partition_first_reference(partition, cluster_index);
+		(datum_index = n64_cluster_partition_next_datum(partition, &reference_index)) != NONE;) */
+static __inline__ __attribute__((always_inline)) long n64_cluster_partition_first_reference(
+	struct cluster_partition const *partition,
+	short cluster_index)
+{
+	return partition->cluster_first_data_references[cluster_index];
+}
+
+static __inline__ __attribute__((always_inline)) long n64_cluster_partition_next_datum(
+	struct cluster_partition const *partition,
+	long *reference_index)
+{
+	return n64_reference_list_next(partition->data_reference_data, reference_index);
+}
+#endif
 
 #endif // __CLUSTER_PARTITIONS_H
