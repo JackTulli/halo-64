@@ -26,14 +26,35 @@ COLLISION_FEATURES.C
 /* ---------- globals */
 
 #ifdef HALO_N64
-/* (on the N64: one feature list for collision_fix_pill and the limp body's
-relaxation, collision_features.h) */
+/* (on the N64: one feature list for all, collision_features.h) */
 struct collision_feature_list collision_shared_features;
-boolean collision_shared_features_busy = FALSE;
+static boolean collision_shared_features_busy = FALSE;
 struct n64_feature_reach n64_feature_reach;
 #endif
 
 /* ---------- public code */
+
+#ifdef HALO_N64
+struct collision_feature_list *n64_shared_features_take(
+	void)
+{
+	extern void n64_fatal(char const *text);
+
+	if (collision_shared_features_busy)
+		n64_fatal("the list of collision features was asked for while it is in use");
+	collision_shared_features_busy = TRUE;
+
+	return &collision_shared_features;
+}
+
+void n64_shared_features_give(
+	void)
+{
+	collision_shared_features_busy = FALSE;
+
+	return;
+}
+#endif
 
 #ifdef HALO_N64
 /* Which features a pill's move cannot reach (n64_feature_reach). The move stays

@@ -1608,6 +1608,7 @@ static void *n64_map_load(
 
 	if (n64_map.image && !strcmp(n64_map.name, name))
 		return n64_map.image + n64_map.header.tag_header_offset;
+	n64_stack_check();
 	/* (the bots' too: it can lie where this image goes, n64_map_held_bots) */
 	n64_bots_module_end();
 	if (n64_map.image)
@@ -2311,6 +2312,7 @@ void n64_game_tick(
 	n64_campaign_tick();
 #endif
 	game_tick();
+	n64_stack_check();
 #ifdef HALO_N64_ONLINE
 	{
 		/* (an online game: the unit kept, the Link's state taken) */

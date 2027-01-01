@@ -147,6 +147,19 @@ void n64_fix_pills_begin(
 	void);
 void n64_fix_pills_end(
 	void);
+struct collision_plane;
+/* collision_get_features_in_sphere, and its features asked about a point, or a
+way from it (vector not NULL) */
+boolean n64_collision_test_near(
+	unsigned long flags,
+	real_point3d const *center,
+	real radius,
+	real height,
+	real width,
+	long ignore_object_index,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	struct collision_plane *collision);
 #endif
 boolean collision_fix_pill(
 	unsigned long flags,

@@ -460,7 +460,7 @@ def place_program(change):
     nudge = functions(collisions, 'static void collision_fix_pill_nudge_collision(\n\tunsigned long flags,\n\treal_point3d const *point,\n\treal_vector3d const *vector,\n'
                       '\tlong ignore_object_index,\n\tstruct collision_plane *collision)\n{')
     old = functions(collisions, 'static boolean collision_fix_pill_with(\n')
-    new = cut(collisions, "/* The place's data in a feature list, of which", '/* (a call that finds the shared list in use')
+    new = cut(collisions, "/* The place's data in a feature list, of which", '/* The feature list is 43 KB')
     return '\n'.join((steps.PRELUDE, MORE, small_math(), *map(whole_words, (small, matrix, change(structures), polygon)), WORLD, '#define HALO_N64', whole_words(change(tests)),
                       GATHER, *map(whole_words, (nudge, old, change(new))), SEARCH))
 

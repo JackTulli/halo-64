@@ -406,6 +406,18 @@ int main(void) { int a = drives(2), b = drives(4), c = walls() | pushes(), d = p
 '''
 
 
+# (the one feature list that the game's calls share, collision_features.c)
+SHARED_LIST = r'''
+#include <stdlib.h>
+static struct collision_feature_list shared_list;
+static int shared_list_taken;
+static struct collision_feature_list *n64_shared_features_take(void) { if (shared_list_taken++) { printf("the list is in use\n"); exit(9); } return &shared_list; }
+static void n64_shared_features_give(void) { shared_list_taken = 0; }
+static boolean collision_features_test_vector(struct collision_feature_list const *features, real_point3d const *point, real_vector3d const *vector, struct collision_plane *collision)
+{ (void)features; (void)point; (void)vector; (void)collision; printf("a way is not asked here\n"); exit(9); }
+'''
+
+
 def text_of(path):
     return (SOURCE / path).read_text(encoding='latin-1').replace('\r\n', '\n')
 
@@ -442,7 +454,8 @@ class VehicleStepTests(unittest.TestCase):
         step += [function(physics, name) for name in ('pin_fraction', 'physics_instance_new', 'physics_step_reach', 'compute_ground_plane', 'friction_evaluate', 'physics_step_antigrav', 'physics_compute_new', 'n64_vehicle_point_velocity', 'n64_vehicle_behind')]
         step += [function(physics, name) for name in ('physics_compute_vehicle_collision', 'rotate_vectors3d_by_angular_velocity', 'physics_update_new', 'n64_vehicle_physics_step', 'n64_vehicle_physics_next_tick', 'n64_vehicle_physics_last_tick',
                                                       'n64_vehicle_physics_turn', 'physics_step_begin', 'physics_compute_again', 'physics_advance', 'physics_update')]
-        cls.before = '\n'.join([PRELUDE, *types, *small, *products, *structures, WORLD])
+        near = function(text_of('physics/collisions.c').replace('__attribute__((noinline)) ', ''), 'n64_collision_test_near')
+        cls.before = '\n'.join([PRELUDE, *types, *small, *products, *structures, WORLD, SHARED_LIST, near])
         cls.step = '\n'.join(step)
 
     def run_c(self, step):

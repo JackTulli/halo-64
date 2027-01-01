@@ -1831,36 +1831,16 @@ static boolean n64_fix_pill_at(
 	return FALSE;
 }
 
-/* (a call that finds the shared list in use takes one on its own stack) */
-static __attribute__((noinline, cold)) boolean n64_fix_pill_own_list(
-	unsigned long flags,
-	real_point3d const *old_position,
-	real distance,
-	real height,
-	real width,
-	long ignore_object_index,
-	real_point3d *new_position)
-{
-	struct collision_feature_list features;
-
-	return n64_fix_pill_at(n64_pill_place_new(&features), flags, old_position, distance, height, width, ignore_object_index, new_position);
-}
-
 /* The feature list is 43 KB (256 spheres, cylinders and prisms): its room is
-the one shared with the limp body's relaxation (collision_features.c), which does
-not run inside collision_fix_pill, nor it inside that. Between
-n64_fix_pills_begin and n64_fix_pills_end nothing moves: what is known of an
-object's BSPs stays for the next call. */
+the shared one (collision_features.h). Between n64_fix_pills_begin and
+n64_fix_pills_end nothing moves: what is known of an object's BSPs stays for the
+next call. */
 static struct n64_pill_place *n64_fix_pills_place;
 
 void n64_fix_pills_begin(
 	void)
 {
-	if (!collision_shared_features_busy)
-	{
-		collision_shared_features_busy = TRUE;
-		n64_fix_pills_place = n64_pill_place_new(&collision_shared_features);
-	}
+	n64_fix_pills_place = n64_pill_place_new(n64_shared_features_take());
 
 	return;
 }
@@ -1868,11 +1848,8 @@ void n64_fix_pills_begin(
 void n64_fix_pills_end(
 	void)
 {
-	if (n64_fix_pills_place)
-	{
-		n64_fix_pills_place = NULL;
-		collision_shared_features_busy = FALSE;
-	}
+	n64_fix_pills_place = NULL;
+	n64_shared_features_give();
 
 	return;
 }
@@ -1891,12 +1868,41 @@ boolean collision_fix_pill(
 
 	if (alone)
 		n64_fix_pills_begin();
-	/* (in use -- it never is in the game) */
-	if (!n64_fix_pills_place)
-		return n64_fix_pill_own_list(flags, old_position, distance, height, width, ignore_object_index, new_position);
 	result = n64_fix_pill_at(n64_fix_pills_place, flags, old_position, distance, height, width, ignore_object_index, new_position);
 	if (alone)
 		n64_fix_pills_end();
+
+	return result;
+}
+
+/* collision_get_features_in_sphere, and the features that it finds asked once:
+about a point (collision_features_test_point), or about a way from it
+(collision_features_test_vector: vector not NULL) */
+__attribute__((noinline)) boolean n64_collision_test_near(
+	unsigned long flags,
+	real_point3d const *center,
+	real radius,
+	real height,
+	real width,
+	long ignore_object_index,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	struct collision_plane *collision)
+{
+	struct collision_feature_list *features = n64_shared_features_take();
+	boolean result = collision_get_features_in_sphere(
+		flags,
+		center,
+		radius,
+		height,
+		width,
+		ignore_object_index,
+		features) &&
+		(vector ?
+			collision_features_test_vector(features, point, vector, collision) :
+			collision_features_test_point(features, point, collision));
+
+	n64_shared_features_give();
 
 	return result;
 }
@@ -2976,11 +2982,13 @@ short collision_move_pill(
 	struct collision_plane *collisions)
 {
 	short result = FALSE;
-	struct collision_feature_list features;
 	real_point3d center;
 #ifdef HALO_N64
+	struct collision_feature_list *features = n64_shared_features_take();
 	boolean left_out;
 	boolean walk = FALSE;
+#else
+	struct collision_feature_list list, *features = &list;
 #endif
 
 	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1214, global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH);
@@ -3003,12 +3011,12 @@ again:
 		height,
 		radius,
 		ignore_object_index,
-		&features))
+		features))
 	{
 		result = collision_move_point(
 			position,
 			velocity,
-			&features,
+			features,
 			clipped_position,
 			clipped_velocity,
 			maximum_collision_count,
@@ -3032,6 +3040,7 @@ again:
 		walk = !n64_pill_listed;
 		goto again;
 	}
+	n64_shared_features_give();
 #endif
 
 	match_assert("c:\\halo\\SOURCE\\physics\\collisions.c", 1230, global_current_collision_user_depth > 1);

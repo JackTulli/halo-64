@@ -1,5 +1,5 @@
 """Two numbers of the test programs: how deep the game's stack was used (n64_main.c, n64_stack_used), counted from the place
-where the game's first call begins, and the callers in the profiler's samples (n64_profile.c, "profile_stack"): return addresses,
+where the game's first call begins (and that a stack used to its end stops the game, n64_stack_check), and the callers in the profiler's samples (n64_profile.c, "profile_stack"): return addresses,
 not the addresses of data. The game's own lines are compiled for this machine."""
 import re
 import shutil
@@ -23,7 +23,8 @@ STACK = r"""
 #define KSEG0_START_ADDR ram
 static uint8_t *ram;
 static uint8_t *block_end;
-static int depth, room;
+static int depth, room, stopped;
+static void n64_fatal(const char *text) { stopped = text != 0; }
 static void *sbrk_top(int bytes) { return room && bytes > 0 ? ram + RAM - 64 * 1024 - bytes : (void *)-1; }
 static void game_main(void) {}
 static void *memalign(int align, size_t size)
@@ -37,12 +38,25 @@ static void n64_call_on_stack(void (*function)(void), void *top);
 SIZES
 static void n64_call_on_stack(void (*function)(void), void *top)
 {
+	if (!depth) /* (all of it) */
+		depth = game_stack_size;
+	if (depth < 0) /* (nearly all of it) */
+		depth = game_stack_size - 3500;
 	for (int i = 4; i <= depth; i += 4)
 		*(uint32_t *)((uint8_t *)top - i) = 0;
 	/* (the area for a called function's arguments, over the top) */
 	if (!room && (uint8_t *)top + 64 > block_end)
 		printf("too high ");
-	printf("%lu ", n64_stack_used());
+	stopped = 0;
+	n64_stack_check();
+	if (n64_stack_used() == game_stack_size)
+		printf("all ");
+	else if (n64_stack_used() == game_stack_size - 3500)
+		printf("nearly ");
+	else
+		printf("%lu ", n64_stack_used());
+	if (stopped)
+		printf("stopped ");
 }
 static int start(void)
 {
@@ -52,8 +66,17 @@ int main(void)
 {
 	ram = aligned_alloc(8192, RAM);
 	for (room = 1; room >= 0; room--)
-		for (depth = 4; depth < 100000; depth = depth * 7 & ~3)
+	{
+		for (int i = 4; i < DEEPEST; i = i * 7 & ~3)
+		{
+			depth = i;
 			start();
+		}
+		depth = 0;
+		start();
+		depth = -1;
+		start();
+	}
 	return 0;
 }
 """
@@ -94,16 +117,21 @@ class DebugNumbers(unittest.TestCase):
     @unittest.skipUnless(CC, "no C compiler")
     def test_the_stack_s_depth_is_counted_from_its_start(self):
         text = (SOURCES / "n64_main.c").read_text(encoding="latin-1")
-        sizes = "".join(re.findall(r"^#define GAME_STACK_\w+ .*\n", text, re.M)) + \
+        sizes = re.search(r"^#if defined\(HALO_N64_CAMPAIGN\)\n#define GAME_STACK_SIZE .*?^#define GAME_STACK_PLACE .*?\n", text, re.S | re.M)[0] + \
             re.search(r"^static uint32_t \*game_stack;\nstatic .*\n", text, re.M)[0] + \
-            re.search(r"^unsigned long n64_stack_used\(void\)\n\{.*?^\}\n", text, re.S | re.M)[0]
+            "".join(re.search(rf"^{name}\(void\)\n\{{.*?^\}}\n", text, re.S | re.M)[0] for name in ("unsigned long n64_stack_used", "void n64_stack_check"))
         start = re.search(r"^\t\{\n(?:(?!^\t\}\n).)*sbrk_top\(GAME_STACK_EXTRA\);.*?(?=^\}\n)", text, re.S | re.M)[0]
-        depths = []
-        depth = 4
-        while depth < 100000:
-            depths.append(depth)
-            depth = depth * 7 & ~3
-        self.assertEqual([int(n) for n in self.said(STACK.replace("SIZES", sizes).replace("START\n", start)).split()], depths * 2)
+        for program, kilobytes in ((None, 80), ("HALO_N64_CUSTOM_MAPS", 96), ("HALO_N64_CAMPAIGN", 112)):
+            # (up to 8 KB stay unused above the stack's start)
+            deepest = (kilobytes - 9) * 1024
+            depths = []
+            depth = 4
+            while depth < deepest:
+                depths.append(str(depth))
+                depth = depth * 7 & ~3
+            source = STACK.replace("SIZES", sizes).replace("START\n", start).replace("DEEPEST", str(deepest))
+            with self.subTest(program=program):
+                self.assertEqual(self.said((f"#define {program}\n" if program else "") + source).split(), (depths + ["all", "stopped", "nearly", "stopped"]) * 2)
 
     @unittest.skipUnless(CC, "no C compiler")
     def test_only_a_call_has_a_return_address_after_it(self):

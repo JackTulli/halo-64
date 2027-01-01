@@ -567,6 +567,7 @@ symbols in this file:
 #include "objects.h"
 #include "objects/damage_effect_definitions.h"
 #include "physics/collision_features.h"
+#include "physics/collisions.h"
 #include "player_control.h"
 #include "player_rumble.h"
 #include "players.h"
@@ -4188,6 +4189,11 @@ void game_engine_nonplayer_post_rasterize(
 	return;
 }
 
+#ifdef HALO_N64
+/* (a function of its own, as with the feature list in its frame: a place of
+its own in the instruction cache, port/n64/order) */
+__attribute__((noinline))
+#endif
 static void game_engine_update_teleporter(
 	long player_index)
 {
@@ -4265,7 +4271,9 @@ static void game_engine_update_teleporter(
 			struct scenario_netgame_flag);
 
 		{
+#ifndef HALO_N64
 			struct collision_feature_list features;
+#endif
 			struct player_datum *unit_player;
 			real_point3d position;
 			real height;
@@ -4283,6 +4291,19 @@ static void game_engine_update_teleporter(
 			{
 				struct collision_plane point_test_result;
 
+#ifdef HALO_N64
+				/* (without a list on the stack) */
+				if (n64_collision_test_near(
+						0x200380,
+						&position,
+						height + radius * 2.0f,
+						height,
+						radius,
+						NONE,
+						&position,
+						NULL,
+						&point_test_result))
+#else
 				if (collision_get_features_in_sphere(
 						0x200380,
 						&position,
@@ -4295,6 +4316,7 @@ static void game_engine_update_teleporter(
 						&features,
 						&position,
 						&point_test_result))
+#endif
 				{
 					if (point_test_result.object_index != NONE)
 					{

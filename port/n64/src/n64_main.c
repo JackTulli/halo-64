@@ -1175,35 +1175,52 @@ void __wrap_rspq_wait(void)
 	n64_render_wait_sync_full();
 }
 
-/* Halo's deepest calls (collision, physics under the game tick) need more
-than the 64 KB libdragon keeps for main's stack at the top of RAM (~97 KB
-in Wizard), and the heap grows up to it. The game runs on main's stack
-made deeper: the heap's top is lowered by GAME_STACK_EXTRA (libdragon's
-sbrk_top, the call its display makes for the Z buffer), right under those
-64 KB, so the stack goes on down into it -- 112 KB of stack for 48 KB of
-heap (a stack of its own from the heap, as before, cost all of it and left
-libdragon's 64 KB idle). Filled with a pattern so that its deepest use can
-be reported (n64_stack_used).
+/* Halo's deepest calls (physics and damage under the game tick) need more than
+the 64 KB libdragon keeps for main's stack at the top of RAM once an
+interrupt and the crash page stand on them, and the heap grows up to it. The
+game runs on main's stack made deeper: the heap's top is lowered by
+GAME_STACK_EXTRA (libdragon's sbrk_top, the call its display makes for the Z
+buffer), right under those 64 KB, so the stack goes on down into it -- 80 KB
+of stack for 16 KB of heap (a stack of its own from the heap, as before, cost
+all of it and left libdragon's 64 KB idle). Filled with a pattern so that its
+deepest use can be reported (n64_stack_used).
 
-112 KB: the deepest use measured in the emulator (ares) is 84 KB, when a
-unit leaves a vehicle's seat under the vehicle's physics
-(physics_compute_unit_collisions, a 52 KB frame). The deepest chain of
-calls, by the frames of the compiled program (a vehicle's collision killing
-a seated unit: vehicle_update, physics_update,
+The size comes from a count over the compiled programs: every function's frame,
+every call, those through pointers too (the tables of the objects, the game
+types and the effects, the modules). The deepest chain is 47.5 to 48.3 KB in
+the multiplayer, online, PC Expansion and campaign programs and 51.3 KB in
+those for maps on a card and of Custom Edition. Two chains are that deep: a
+vehicle hurts a seated unit to death (vehicle_update, physics_update,
 physics_compute_unit_collisions, object_cause_damage, unit_died,
-unit_exit_seat_end, biped_fix_position, collision_fix_pill,
-collision_get_features_in_sphere, the poses of an object near it), is about
-87 KB with what is above it. The size is that plus a quarter, rounded up to
-16 KB. (192 KB, then 160 KB, held collision_fix_pill's
-43 KB feature list too: collisions.c) */
+unit_exit_seat_end, biped_fix_position, down a level's tree of planes, 256
+bytes a step: 81 steps in Halo's own maps, 93 in the Custom Edition maps looked
+at), and the aim of a shot (weapon_trigger_fire, aim_assist,
+collision_test_vector, the poses of an object and of those it is attached to).
+An interrupt or the CPU's crash page on top takes up to 8.2 KB. Of the 76 KB in
+use (GAME_STACK_PLACE) that leaves 16 KB or more. (The RSP's crash page is 16
+KB deep, but it opens where the program waits for the RSP: 64 KB with what is
+above it.) The Custom Edition cartridge has 16 KB more, because its maps are
+not ours and a tree can be deeper, and the campaign keeps the size it had:
+there an explosion can set off the next one, 1.9 KB for each, which the count
+does not hold.
+
+It counts on this: no list of collision features (43 KB) stands on the stack
+(collision_features.h). With such lists the deepest chain was 93 to 100 KB, of
+a stack of 112 KB. */
+#if defined(HALO_N64_CAMPAIGN)
 #define GAME_STACK_SIZE (112 * 1024)
+#elif defined(HALO_N64_CUSTOM_MAPS)
+#define GAME_STACK_SIZE (96 * 1024)
+#else
+#define GAME_STACK_SIZE (80 * 1024)
+#endif
 #define GAME_STACK_EXTRA (GAME_STACK_SIZE - 64 * 1024)
 #define GAME_STACK_FILL 0xA5A5A5A5u
 /* The stack's start, modulo 8 KB: the data cache is direct-mapped and holds 8
 KB, so this decides which data the frames of a game's calls push out. Fixed
 here, it no longer follows from the size of main's frame. Chosen together
-with the heap's start (halo64.ld, HEAP_PLACE). Up to 8 KB of the stack's 112
-KB stay unused above it. */
+with the heap's start (halo64.ld, HEAP_PLACE). Up to 8 KB of the stack stay
+unused above it. */
 #define GAME_STACK_PLACE 0x1320
 
 void *sbrk_top(int incr);
@@ -1246,6 +1263,20 @@ unsigned long n64_stack_used(void)
 	for (i = 0; i < words && game_stack[i] == GAME_STACK_FILL; i++)
 		;
 	return (words - i) * 4;
+}
+
+/* The stack's last 4 KB still hold their pattern? Eight words, 512 bytes
+apart, after each step of the game and before a map is loaded. Under them is
+the heap: a stack that came this far may have written over what lies there, so
+the game does not go on. (Not seen: a frame that has written none of the eight,
+and what a deep call breaks before the next look, in the menu or a load too) */
+void n64_stack_check(void)
+{
+	for (int i = 0; game_stack && i < 8; i++)
+	{
+		if (game_stack[i * 128] != GAME_STACK_FILL)
+			n64_fatal("the game's stack was too small (n64_main.c, GAME_STACK_SIZE)");
+	}
 }
 
 static void game_main(void)

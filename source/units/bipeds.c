@@ -2459,6 +2459,11 @@ static void biped_find_nearby_support_surface(
 	return;
 }
 
+#ifdef HALO_N64
+/* (a function of its own, as with the feature list in its frame: a place of
+its own in the instruction cache, port/n64/order) */
+__attribute__((noinline))
+#endif
 static void biped_update_physics(
 	struct biped_physics *physics)
 {
@@ -3129,6 +3134,33 @@ static void biped_update_physics(
 			{
 				real radius = definition->biped.collision_height_standing * 0.5f;
 				real_point3d center = physics->new_position;
+#ifdef HALO_N64
+				/* (without a list on the stack, n64_collision_test_near) */
+				real_vector3d standing_vector;
+				struct collision_plane collision;
+
+				center.z += radius;
+				scale_vector3d(
+					global_up3d,
+					definition->biped.collision_height_standing -
+						2.f * definition->biped.collision_radius,
+					&standing_vector);
+				if (n64_collision_test_near(
+					TEST_FLAG(physics->in_flags, _biped_physics_in_dead_bit) ?
+						_collision_test_for_bipeds_dead_flags :
+						_collision_test_for_bipeds_living_flags,
+					&center,
+					radius,
+					0.f,
+					definition->biped.collision_radius,
+					physics->biped_index,
+					&physics->new_position,
+					&standing_vector,
+					&collision))
+				{
+					SET_FLAG(physics->out_flags, _biped_physics_out_cannot_stand_bit, TRUE);
+				}
+#else
 				struct collision_feature_list features;
 
 				center.z += radius;
@@ -3160,6 +3192,7 @@ static void biped_update_physics(
 						SET_FLAG(physics->out_flags, _biped_physics_out_cannot_stand_bit, TRUE);
 					}
 				}
+#endif
 			}
 		}
 	}

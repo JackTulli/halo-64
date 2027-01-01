@@ -30,6 +30,8 @@ extern "C" {
 void n64_log(const char *text);
 /* a fatal error: shows the message on screen and stops */
 void n64_fatal(const char *text) __attribute__((noreturn));
+/* stops with a text when one of eight words at the stack's end was written */
+void n64_stack_check(void);
 /* prints the call stack to the debug output */
 void n64_backtrace(void);
 /* the CPU's count register: 46.875 MHz, wraps every 91 s */
