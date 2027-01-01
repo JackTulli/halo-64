@@ -239,6 +239,9 @@ static void code_00134eb0(
 			scenery->object.object.animation.state.frame_index =
 				frame_index < 0 ? 0 : MIN(frame_index, animation->frame_count - 1);
 			scenery->object.object.animation.animation_graph_index = animation_graph_index;
+#ifdef HALO_N64
+			n64_object_mark_header(object_index);
+#endif
 		}
 		else
 		{

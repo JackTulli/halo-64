@@ -5047,6 +5047,10 @@ long find_netgame_flags(
 		static long count;
 		static short first[17];
 		static unsigned char indices[256];
+		/* (where the teleporters are, if they are no more than this: every
+		player asks every tick whether one is in reach, and each flag is a
+		cache miss or two) */
+		static real_point3d sources[32];
 		short list_index;
 
 		if (generation != n64_map_generation || address != scenario->netgame_flags.address ||
@@ -5068,6 +5072,38 @@ long find_netgame_flags(
 			generation = n64_map_generation;
 			address = scenario->netgame_flags.address;
 			count = scenario->netgame_flags.count;
+			for (list_index = first[_netgame_flag_teleporter_source];
+				list_index < first[_netgame_flag_teleporter_source + 1] &&
+					list_index - first[_netgame_flag_teleporter_source] < NUMBEROF(sources);
+				list_index++)
+			{
+				sources[list_index - first[_netgame_flag_teleporter_source]] = TAG_BLOCK_GET_ELEMENT(
+					&scenario->netgame_flags,
+					indices[list_index],
+					struct scenario_netgame_flag)->position;
+			}
+		}
+		if (type == _netgame_flag_teleporter_source && position && radius >= 0.0f && !(height > 0.0f) && team_index == NONE &&
+			first[type + 1] - first[type] <= NUMBEROF(sources))
+		{
+			real_point3d const *source = sources;
+
+			for (list_index = first[type]; list_index < first[type + 1]; list_index++, source++)
+			{
+				real const x = source->x - position->x;
+				real const y = source->y - position->y;
+
+				/* (one square alone is never more than the rounded sum of the
+				three: what is left out here is out of the radius below) */
+				if (x * x > radius_squared || y * y > radius_squared ||
+					distance_squared3d(source, position) > radius_squared)
+				{
+					continue;
+				}
+				if (found_count < maximum_count)
+					flag_indices[found_count++] = indices[list_index];
+			}
+			return found_count;
 		}
 		for (list_index = first[type]; list_index < first[type + 1]; list_index++)
 		{

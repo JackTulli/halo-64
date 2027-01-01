@@ -607,7 +607,11 @@ short global_structure_bsp_index_get(
 long scenario_leaf_index_from_point(
 	const union real_point3d *point)
 {
+#ifdef HALO_N64
+	return n64_level_test_point(point);
+#else
 	return bsp3d_test_point(global_bsp3d_get(), 0, point);
+#endif
 }
 
 boolean scenario_ensure_point_within_world(
@@ -1088,6 +1092,9 @@ boolean scenario_switch_structure_bsp(
 				&global_structure_bsp->collision_bsp,
 				0,
 				struct collision_bsp);
+#ifdef HALO_N64
+			n64_level_points_forget();
+#endif
 			scenario_globals->structure_bsp_index = structure_bsp_index;
 			global_structure_bsp_index = structure_bsp_index;
 

@@ -531,7 +531,7 @@ struct { long active_garbage_object_count; unsigned long last_active_cluster_bit
 struct { struct { short count; } clusters; } level = {{1}};
 struct n64_near_list { int none; };
 int n64_objects_settling, state, firefight, time, updates[8], gone, collections;
-unsigned long pvs[1], n64_object_type_time[16], n64_object_type_count[16];
+unsigned long pvs[1], n64_object_type_time[16], n64_object_type_count[16], n64_objects_still[1], n64_objects_marked[1];
 unsigned long n64_ticks(void) { return 0; }
 #define global_structure_bsp_get() (&level)
 #define players_get_combined_pvs() pvs
@@ -545,7 +545,7 @@ unsigned long n64_ticks(void) { return 0; }
 #define structure_decals_update(last, now, count)
 #define objects_garbage_collection() collections++
 #define n64_objects_timed() 0
-#define n64_object_idle(header) 0
+#define n64_object_idle(header, index) 0
 #define n64_object_holstered(header) ((header)->type == _object_type_weapon)
 #define n64_object_stands(header, index) 0
 #define n64_collision_item_list_hold(list)
@@ -570,6 +570,7 @@ int main(void)
 				headers[i] = (struct object_header_datum){.identifier = 1, .type = i % 3, .flags = 1 << _object_header_active_bit, .datum = &data};
 			headers[4].flags |= 1 << _object_header_being_created_bit;
 			headers[5].flags |= 1 << _object_header_being_deleted_bit;
+			n64_objects_marked[0] = 1 << 4 | 1 << 5;
 			for (time = 0; time < 8; time++)
 				objects_update();
 			/* (once: the players' units, marked to be killed, die) */
@@ -580,6 +581,7 @@ int main(void)
 			headers[6] = headers[7] = headers[0];
 			headers[6].flags |= 1 << _object_header_being_created_bit;
 			headers[7].flags |= 1 << _object_header_being_deleted_bit;
+			n64_objects_marked[0] = 1 << 6 | 1 << 7;
 			objects_update();
 			EXPECT(updates[6] == 1 && !(headers[6].flags & 1 << _object_header_being_created_bit));
 			EXPECT(gone == 2 && !headers[7].identifier && updates[0] == (rests ? 1 : 9));

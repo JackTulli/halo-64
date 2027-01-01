@@ -564,6 +564,53 @@ static short find_aim_assist_targets(
 	return target_count;
 }
 
+#ifdef HALO_N64
+/* Is a body in the cone that could be a target at all?
+
+find_aim_assist_targets walks the clusters that the cone touches and every
+object in them, for each view's picture and each shot, and nearly always finds
+nobody. What it takes is a body for which find_aim_assist_targets_recursive's
+own questions hold, all of those below: if there is none, it finds no target,
+and aim_assist needs no clusters, no objects and no place in the level. There
+are at most a few dozen bodies, and object_iterator_next finds them without a
+look at the other objects. */
+static boolean n64_aim_assist_body_in_cone(
+	struct aim_assist_parameters const *parameters,
+	real_point3d const *position,
+	real_vector3d const *direction,
+	long ignore_object_index,
+	short ignore_team_index)
+{
+	real distance= MAX(parameters->autoaim_distance, parameters->magnetism_distance);
+	real angle= MAX(parameters->autoaim_angle, parameters->magnetism_angle);
+
+	if (distance>0.f && angle>0.f)
+	{
+		real angle_sine= sine(angle);
+		real angle_cosine= cosine(angle);
+		struct object_iterator iterator;
+		struct unit_datum *unit;
+
+		object_iterator_new(&iterator, _object_mask_biped, 0);
+		while ((unit= object_iterator_next(&iterator))!=NULL)
+		{
+			if (!TEST_FLAG(unit->object.damage_flags, _object_dead_bit) &&
+				!TEST_FLAG(unit->object.flags, _object_invisible_bit) &&
+				iterator.index!=ignore_object_index &&
+				unit->unit.active_camouflage<1.f &&
+				sphere_intersects_cone3d(&unit->object.bounding_sphere_center, unit->object.bounding_sphere_radius,
+					position, direction, distance, angle_sine, angle_cosine) &&
+				game_team_is_enemy(ignore_team_index, unit->object.owner_team_index))
+			{
+				return TRUE;
+			}
+		}
+	}
+
+	return FALSE;
+}
+#endif
+
 boolean aim_assist(
 	struct aim_assist_parameters const *parameters,
 	real_point3d const *position,
@@ -574,8 +621,10 @@ boolean aim_assist(
 {
 #ifdef HALO_N64
 	/* (the leaf looked up once: it walks the BSP, each frame for each
-	player) */
-	long leaf_index= scenario_leaf_index_from_point(position);
+	player; and only when there is anybody to look for) */
+	long leaf_index= n64_aim_assist_body_in_cone(parameters, position, direction, ignore_object_index, ignore_team_index) ?
+		scenario_leaf_index_from_point(position) :
+		NONE;
 
 	if (leaf_index!=NONE)
 	{
