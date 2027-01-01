@@ -216,26 +216,31 @@ class CollisionBSP:
         surfaces' flag"""
         state = {"last_leaf": NONE, "last_contents": 0, "last_plane": NONE, "result": None,
                  "t": maximum_t}
+        nodes, planes = self.nodes, self.planes
+        x, y, z = point[:3]
+        across, along, up = vector[:3]
 
         # A DAG may share descendants between branches, but a node cannot
         # recur on its own active path. Reject cycles before recursion grows.
         active = set()
 
         def recurse(node, t0, t1):
-            node = signed(node)
-            if node >= 0:
-                if node >= len(self.nodes) or node in active:
-                    raise ValueError("BSP3D node index outside the table or node cycle")
-                active.add(node)
-                try:
-                    plane, back, front = self.nodes[node]
-                    i, j, k, d = self.planes[plane]
-                    distance = point[0] * i + point[1] * j + point[2] * k - d
-                    dot = vector[0] * i + vector[1] * j + vector[2] * k
+            # (a level's most walked code: a node with the vector on one side
+            # of it, and the second side of one across it, need no call)
+            mine = []
+            try:
+                while not node & SIGN:
+                    if node >= len(nodes) or node in active:
+                        raise ValueError("BSP3D node index outside the table or node cycle")
+                    active.add(node)
+                    mine.append(node)
+                    plane, back, front = nodes[node]
+                    i, j, k, d = planes[plane]
+                    distance = x * i + y * j + z * k - d
+                    dot = across * i + along * j + up * k
                     d0, d1 = dot * t0 + distance, dot * t1 + distance
-                    reaches_back = d0 < 0.0 or d1 < 0.0
                     reaches_front = d0 >= 0.0 or d1 >= 0.0
-                    if reaches_back and reaches_front:
+                    if reaches_front and (d0 < 0.0 or d1 < 0.0):
                         is_front = dot > 0.0
                         t = -(distance / dot)
                         if recurse(front if not is_front else back, t0, t):
@@ -243,10 +248,12 @@ class CollisionBSP:
                         if state["t"] <= t:
                             return False
                         state["last_plane"] = plane
-                        return recurse(front if is_front else back, t, t1)
-                    return recurse(front if reaches_front else back, t0, t1)
-                finally:
-                    active.remove(node)
+                        node, t0 = front if is_front else back, t
+                    else:
+                        node = front if reaches_front else back
+            finally:
+                active.difference_update(mine)
+            node = signed(node)
             leaf = NONE
             contents = 3  # solid
             if node != NONE:

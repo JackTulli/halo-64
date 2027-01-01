@@ -509,13 +509,41 @@ def made_triangles(batches, vertex_data, index_data):
     return out
 
 
+def triangle_colours(source, places, triangles):
+    """by triangle (its corners' texture places), its base map's colours in a
+    grid over it: [(red, green, blue, 255 where the player's colour goes, the
+    change colour's mask, or 0), ...]; None for a map that cannot be read, []
+    for what glows without one (ModelConverter.colour_source)"""
+    if not source:
+        return [None if source is None else []] * len(triangles)
+    w, h, texels, mask = source
+    colours = [(*texels[3 * i:3 * i + 3], 255 if mask and mask[i] >= 128 else 0) for i in range(w * h)]
+    grids = {n: [((j + 1 / 3) / n, (k + 1 / 3) / n) for j in range(n) for k in range(n - j)]
+             for n in range(4, MARK_SAMPLES + 1)}
+    floor = math.floor
+    out = []
+    for tri in triangles:
+        (u0, v0), (u1, v1), (u2, v2) = ((places[i][0] * w, places[i][1] * h) for i in tri)
+        size = max(max(u0, u1, u2) - min(u0, u1, u2), max(v0, v1, v2) - min(v0, v1, v2))
+        n = max(4, min(MARK_SAMPLES, math.ceil(size)))
+        u1, v1, u2, v2 = u1 - u0, v1 - v0, u2 - u0, v2 - v0
+        out.append([colours[floor(v0 + v1 * a + v2 * b) % h * w + floor(u0 + u1 * a + u2 * b) % w] for a, b in grids[n]])
+    return out
+
+
 def colour_marks(parts):
     """by part and triangle (their triangle_colours), the share of it whose
     colour is strong or the player's, and how far apart its colours are (both
     0..1). What glows without a base map: strong, all. A model nearly all of
     one colour (a skull): strong is what is not that one's shade"""
-    seen = [c for part in parts for colours in part for c in colours or () if not c[3]]
-    mean = [sum(c[k] for c in seen) / max(1, len(seen)) for k in range(3)]
+    # (each colour once, with how often it is there)
+    counts = collections.Counter()
+    for part in parts:
+        for colours in part:
+            counts.update(colours or ())
+    seen = {c: n for c, n in counts.items() if not c[3]}
+    total = sum(seen.values())
+    mean = [sum(c[k] * n for c, n in seen.items()) / max(1, total) for k in range(3)]
     light = max(1.0, sum(mean) / 3)
 
     def apart(c):
@@ -524,16 +552,18 @@ def colour_marks(parts):
         d = [c[k] - mean[k] * level for k in range(3)]
         return max(d) - min(d)
 
-    one = 20 * sum(apart(c) > STRONG_COLOUR for c in seen) <= len(seen)
+    one = 20 * sum(n for c, n in seen.items() if apart(c) > STRONG_COLOUR) <= total
 
     def strong(c):
         least = max(STRONG_COLOUR, max(c[:3]) / 2)
         return max(c[:3]) - min(c[:3]) > least and (not one or apart(c) > least)
 
+    marked = {c for c in counts if c[3] > 0 or strong(c)}
+
     def mark(colours):
         if not colours:
             return (0.0, 0.0) if colours is None else (1.0, 0.0)
-        return (sum(c[3] > 0 or strong(c) for c in colours) / len(colours),
+        return (sum(c in marked for c in colours) / len(colours),
                 max(max(c[k] for c in colours) - min(c[k] for c in colours) for k in range(4)) / 255)
 
     return [[mark(colours) for colours in part] for part in parts]
@@ -1498,6 +1528,8 @@ class ModelConverter:
             for name, value in list(vars(maker).items()):
                 if isinstance(value, (dict, list, set)):
                     setattr(maker, name, copy.copy(value))
+        # (a display is of the map's model alone: whoever makes it, for both)
+        trial.displays = self.displays
         trial.other_caches = tuple(copy.copy(cache) for cache in self.other_caches)
         trial.textures.textures = [copy.copy(texture) for texture in self.textures.textures]
         trial.textures.trial = not sprites
@@ -1612,8 +1644,9 @@ class ModelConverter:
         # (what is held comes on top: the rest keeps its shape)
         held = self.held.get(tag.index, ())
         limits[0] += len(held)
-        marks = colour_marks([self.triangle_colours(bitmap, vertices, triangles)
-                              for vertices, triangles, _, _, bitmap in meshes])
+        coloured = [(self.colour_source(bitmap), [v[2] for v in vertices], triangles)
+                    for vertices, triangles, _, _, bitmap in meshes]
+        marks = colour_marks([triangle_colours(*part) for part in coloured])
         return meshes, cut, first_person.simplified(
             self.map, self.defs, self.first_person_graphs[tag.index], names, nodes_inverse,
             [(vertices, triangles, span, bool(flags & MATERIAL_TWO_SIDED),
@@ -1813,36 +1846,21 @@ class ModelConverter:
                      if a < vertex_count and b < vertex_count and c < vertex_count]
         return vertices, triangles, texture, flags, bitmap
 
-    def triangle_colours(self, bitmap, vertices, triangles):
-        """by triangle, its base map's colours in a grid over it: [(red,
-        green, blue, 255 where the player's colour goes, the change colour's
-        mask, or 0), ...]; None for a map that cannot be read, [] for what
-        glows without one"""
+    def colour_source(self, bitmap):
+        """what triangle_colours looks at: a base map's (width, height, its
+        texels' RGB, the change colour's mask or None); None for a map that
+        cannot be read, () for what glows without one"""
         tag = self.map.tag(bitmap[0]) if bitmap is not None else None
         images = bitmap_images(self.map, tag, self.defs) if tag is not None else []
         if not images:
-            return [[]] * len(triangles)
+            return ()
         try:
             image = decode(self.map, images[0], 128).convert("RGB")
         except ValueError:
-            return [None] * len(triangles)
+            return None
         mask = self.change_mask(bitmap[1], image.size, bitmap[2] if len(bitmap) > 2 else "B") \
             if bitmap[1] is not None else None
-        w, h = image.size
-        pixels, masked = image.load(), mask.load() if mask else None
-        out = []
-        for tri in triangles:
-            (u0, v0), (u1, v1), (u2, v2) = ((vertices[i][2][0] * w, vertices[i][2][1] * h) for i in tri)
-            size = max(max(u0, u1, u2) - min(u0, u1, u2), max(v0, v1, v2) - min(v0, v1, v2))
-            n = max(4, min(MARK_SAMPLES, math.ceil(size)))
-            colours = []
-            for j, k in ((j, k) for j in range(n) for k in range(n - j)):
-                a, b = (j + 1 / 3) / n, (k + 1 / 3) / n
-                at = (int(math.floor(u0 + (u1 - u0) * a + (u2 - u0) * b)) % w,
-                      int(math.floor(v0 + (v1 - v0) * a + (v2 - v0) * b)) % h)
-                colours.append(pixels[at] + (255 if masked and masked[at] >= 128 else 0,))
-            out.append(colours)
-        return out
+        return *image.size, image.tobytes(), mask.tobytes() if mask else None
 
     def window_plan(self, bitmap):
         """how a first-person part's atlas is cut into windows: (its bitmap
