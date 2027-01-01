@@ -2292,6 +2292,92 @@ static sprite_t *hud_sprite(int number)
 	return hud.sprites[number];
 }
 
+#if HUD_PACKING
+/* What a walk over the HUD's tags asked for. In each frame, for each view,
+hud_weapon.c and hud_unit.c walk the tags of the player's HUD and of every
+weapon that the player carries, to ask for the critical sprites and to mark the
+others. On one map the same tags give the same sprites in the same order, so a
+walk is made once, what it asked for is kept under its key, and from then on only
+that is done. A key says all that a walk depends on: the HUD's tag and the
+caller's own conditions (its part of the key), whether there are more views than
+one (card_sprite), and whether the sprites are full-width (n64_hud_place). A new
+map empties the lists. A walk that asks for more than MARKS_MOST is made every
+time */
+#define MARKS_LISTS 16
+#define MARKS_MOST 15
+#define MARK_CARRIED 0x100
+#define MARK_DECORATION 0x200
+
+static struct
+{
+	unsigned generation;
+	/* the list being made (+1; 0 none), its key, and the list made next */
+	int making, next;
+	unsigned long key;
+	unsigned long keys[MARKS_LISTS]; /* 0: none */
+	struct { short count; short marks[MARKS_MOST]; } lists[MARKS_LISTS];
+} marks;
+
+static void mark_keep(int number, int kind)
+{
+	if (marks.making && number >= 0 && number < MAXIMUM_SPRITES)
+	{
+		if (marks.lists[marks.making - 1].count < MARKS_MOST)
+			marks.lists[marks.making - 1].marks[marks.lists[marks.making - 1].count++] = (short)(number | kind);
+		else
+			marks.making = 0;
+	}
+}
+
+/* a walk made again from its list: 1. Else 0: the caller makes the walk, and
+calls n64_hud_marks_end after it. key: not 0, below 1 << 30 */
+int n64_hud_marks_again(unsigned long key)
+{
+	int i, j;
+
+	if (marks.generation != map_generation)
+	{
+		memset(marks.keys, 0, sizeof(marks.keys));
+		marks.generation = map_generation;
+	}
+	key = key << 2 | (hud.view_count > 1) << 1 | (hud.wide != 0);
+	for (i = 0; i < MARKS_LISTS; i++)
+	{
+		if (marks.keys[i] != key)
+			continue;
+		for (j = 0; j < marks.lists[i].count; j++)
+		{
+			int number = marks.lists[i].marks[j] & 0xFF;
+
+			if (marks.lists[i].marks[j] & MARK_CARRIED)
+				hud.carried[number] = (unsigned short)(hud.pass + 1);
+			else if (marks.lists[i].marks[j] & MARK_DECORATION)
+				sprite_set(number, SPRITE_DECORATION);
+			else
+				hud_sprite(number);
+		}
+		return 1;
+	}
+	marks.making = marks.next + 1;
+	marks.key = key;
+	marks.keys[marks.making - 1] = 0;
+	marks.lists[marks.making - 1].count = 0;
+	return 0;
+}
+
+void n64_hud_marks_end(void)
+{
+	if (marks.making)
+	{
+		marks.keys[marks.making - 1] = marks.key;
+		marks.next = marks.making % MARKS_LISTS;
+	}
+	marks.making = 0;
+}
+#else
+#define mark_keep(number, kind) ((void)0)
+#endif
+
 /* Acquire through the existing per-map shared cache. A successful
    preflight and subsequent draw reuse one sprite allocation and owner. */
 int n64_hud_ensure_sprite(int number)
@@ -2300,6 +2386,7 @@ int n64_hud_ensure_sprite(int number)
 	/* (an image drawn whole from its packed box: that sprite) */
 	if (number >= 0 && number < MAXIMUM_SPRITES && hud.whole[number])
 		number = hud.packed[hud.whole[number] - 1].sprite;
+	mark_keep(number, 0);
 	return hud_sprite(number) != NULL;
 }
 
@@ -2312,7 +2399,10 @@ int n64_hud_ensure_sprite_at(int number, float s, float t)
 
 	number = card_sprite(number);
 	packed = packed_sprite(number, s, t, s, t);
-	return packed >= 0 ? hud_sprite(hud.packed[packed].sprite) != NULL : n64_hud_ensure_sprite(number);
+	if (packed < 0)
+		return n64_hud_ensure_sprite(number);
+	mark_keep(hud.packed[packed].sprite, 0);
+	return hud_sprite(hud.packed[packed].sprite) != NULL;
 }
 
 /* the sprite n64_hud_ensure_sprite_at (or, without a point, n64_hud_ensure_sprite)
@@ -2364,6 +2454,7 @@ void n64_hud_mark_carried_at(int number, float s, float t)
 		number = hud.packed[packed].sprite;
 	else if (number >= 0 && number < MAXIMUM_SPRITES && hud.whole[number])
 		number = hud.packed[hud.whole[number] - 1].sprite;
+	mark_keep(number, MARK_CARRIED);
 	if (number >= 0 && number < MAXIMUM_SPRITES)
 		hud.carried[number] = (unsigned short)(hud.pass + 1);
 }
@@ -2381,6 +2472,7 @@ void n64_hud_mark_decoration_at(int number, float s, float t)
 		number = hud.packed[packed].sprite;
 	else if (number >= 0 && number < MAXIMUM_SPRITES && hud.whole[number])
 		number = hud.packed[hud.whole[number] - 1].sprite;
+	mark_keep(number, MARK_DECORATION);
 	if (number >= 0 && number < MAXIMUM_SPRITES)
 		sprite_set(number, SPRITE_DECORATION);
 }

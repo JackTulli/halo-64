@@ -1642,6 +1642,16 @@ void n64_hud_ensure_sprites_patient(const short *sprites, int count);
 unsigned n64_hud_map_generation(void);
 void n64_hud_mark_decoration_at(int number, float s, float t);
 void n64_hud_mark_carried_at(int number, float s, float t);
+/* a walk over HUD tags that asks for sprites and marks them, made again from
+what it asked for the last time: 1. Else 0: make the walk, then call
+n64_hud_marks_end. key: N64_HUD_MARKS and all that the walk depends on */
+int n64_hud_marks_again(unsigned long key);
+void n64_hud_marks_end(void);
+#define N64_HUD_MARKS(kind, tag_index, conditions) \
+	((unsigned long)((tag_index) & 0xFFFF) | (unsigned long)(conditions) << 16 | (unsigned long)(kind) << 24)
+#define N64_HUD_MARKS_WEAPON 1
+#define N64_HUD_MARKS_GRENADE 2
+#define N64_HUD_MARKS_UNIT 3
 void n64_hud_critical_pass(int on);
 /* whether this map's HUD is packed (rom:/hud/<map>.subs): its HUD runs the critical pass */
 int n64_hud_packed(void);
