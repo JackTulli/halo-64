@@ -249,6 +249,8 @@ unsigned long n64_object_map_connections;
 static void n64_objects_of_type_make(void) {}
 static void n64_object_poses_forget(void) {}
 static void n64_object_reaches_forget(void) {}
+static void n64_render_forget_objects(void) {}
+#define n64_object_unlist(object_index) ((void)0)
 static void n64_rider_poses_make(void) {}
 static void n64_change_colors_forget(void) {}
 void n64_objects_seen_reset(void) {}

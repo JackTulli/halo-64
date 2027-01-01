@@ -199,9 +199,13 @@ int main(int argc, char **argv)
 	for (int i = 0; i < count; i++)
 	{
 		struct object_datum *object = &objects[i];
+		int kept = TRUE;
 
 TEST
 		if (frame_object_count >= MAXIMUM_FRAME_OBJECTS)
+			return 1;
+		/* (what goes to the place of another one is made anew) */
+		if (kept && i >= MAXIMUM_FRAME_OBJECTS)
 			return 1;
 		frame_objects[frame_object_count].object_index = i;
 		if (argv[1][i] == '*')
@@ -313,7 +317,7 @@ class Objects(unittest.TestCase):
         cls.run_list = staticmethod(build(fill(OBJECTS, {
             "DEFINES": f"#define MAXIMUM_FRAME_OBJECTS {cls.size}", "FUNCTION": function(text, "frame_objects_make_place"),
             "TEST": between(function(text, "gather_frame_objects"), "		if (frame_object_count == MAXIMUM",
-                            "		entry = &frame_objects")}), folder.name))
+                            "		/* (drawn where the game keeps it")}), folder.name))
 
     def kept(self, kinds):
         listed, said = self.run_list(kinds).split(" ")
