@@ -22,6 +22,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(REPO / "tools" / "release"), str(REPO)]
 import check_package  # noqa: E402
+import check_tools  # noqa: E402
 import notes  # noqa: E402
 import sight_tables  # noqa: E402
 import versions  # noqa: E402
@@ -954,6 +955,89 @@ class PackageTests(unittest.TestCase):
             with patch.dict(self.files):
                 del self.files[name]
                 self.assertEqual(self.check(), [f"no {name}"])
+
+
+@unittest.skipIf(sys.platform == "win32", "the stand-ins are scripts")
+class WindowsToolsTests(unittest.TestCase):
+    """a user's name with any letters is in the paths that the tools get"""
+
+    # a tool as Windows starts it: without the manifest (the file beside it) its paths come in the code page
+    TOOL = """import os, sys
+from pathlib import Path
+tool, arguments = Path(sys.argv[0]), sys.argv[1:]
+if not tool.with_suffix(".manifest").exists():
+    arguments = [a.encode("cp1252", "replace").decode("cp1252") for a in arguments]
+last = Path(arguments[-1])
+if tool.name == "horizon":
+    sys.exit(f"{arguments[0]}: " + ("not a level for this tool" if Path(arguments[0]).is_file() else "Invalid argument"))
+if not last.exists():
+    sys.exit(f"cannot open {last}")
+made = {"mksprite": ".sprite", "audioconv64": ".wav64", "mkasset": ".bin"}
+if tool.name in made:
+    (Path(arguments[arguments.index("-o") + 1]) / last.name).with_suffix(made[tool.name]).write_bytes(b"made")
+elif tool.name == "mkdfs":
+    Path(arguments[0]).write_bytes(b"files")
+elif tool.name == "n64tool":
+    Path(arguments[arguments.index("--output") + 1]).write_bytes(b"rom")
+else:
+    last.write_bytes(last.read_bytes() + b"!")
+"""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        self.names = (*check_package.package.TOOLS, *check_package.package.OWN_TOOLS)
+
+    def stand_in(self, path, code):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(code)
+        path.chmod(0o755)
+
+    def test_a_tool_that_reads_the_code_page_alone_is_found(self):
+        for name in self.names:
+            self.stand_in(self.folder / name, f"#!{sys.executable}\n{self.TOOL}")
+            (self.folder / f"{name}.manifest").touch()
+        self.assertEqual(check_tools.check(self.folder), [])
+        for name in self.names:
+            (self.folder / f"{name}.manifest").unlink()
+            with self.subTest(name):
+                # (ed64romconfig's ROM is n64tool's, which needs the files of mkdfs)
+                self.assertRegex(check_tools.check(self.folder)[0], f"^{name} did not do its work in .*Łukasz")
+            (self.folder / f"{name}.manifest").touch()
+        self.stand_in(self.folder / "mksprite", "#!/bin/sh\n")
+        self.assertRegex(check_tools.check(self.folder)[0], "^mksprite did not do its work")
+        (self.folder / "mkdfs").unlink()
+        self.assertIn("mkdfs did not start", " ".join(check_tools.check(self.folder)))
+
+    def test_the_build_gives_each_tool_the_manifest(self):
+        """build_windows_tools.sh with stand-ins for the compilers, which link what they are given"""
+        source, bin_ = self.folder / "libdragon", self.folder / "bin"
+        for name in ("tools/manifest.rc", "include/a.h", "src/a.c", "LICENSE.md"):
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_text("manifest" if name.endswith(".rc") else "")
+        # (left there by a build on this system)
+        (source / "tools" / "manifest.o").write_text("old")
+        self.stand_in(bin_ / "x86_64-w64-mingw32-windres", '#!/bin/sh\ncat "$1" > "$5"\n')
+        self.stand_in(bin_ / "nproc", "#!/bin/sh\necho 1\n")
+        link = 'for a; do case "$a" in *.o) cat "$a" ;; esac; done'
+        self.stand_in(bin_ / "x86_64-w64-mingw32-gcc", f'#!/bin/sh\nfor a; do [ "$b" = -o ] && out=$a; b=$a; done\n{{ {link}; }} > "$out"\n')
+        # (make MANIFEST=<file> tool...: each tool's own folder, but for two)
+        self.stand_in(bin_ / "make", """#!/bin/sh
+for a; do case "$a" in
+MANIFEST=*) manifest=${a#*=} ;;
+n64tool | ed64romconfig) cat /dev/null $manifest > $a.exe ;;
+*=* | -*) ;;
+*) mkdir -p $a; cat /dev/null $manifest > $a/$a.exe ;;
+esac; done
+""")
+        subprocess.run(["bash", str(REPO / "tools" / "n64" / "build_windows_tools.sh"), str(source), str(self.folder / "out")],
+                       check=True, capture_output=True, env={**os.environ, "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}"})
+        self.assertEqual({path.stem: path.read_text() for path in (self.folder / "out").glob("*.exe")}, dict.fromkeys(self.names, "manifest"))
+
+    def test_the_release_tries_the_tools_of_its_package(self):
+        script = (REPO / "tools" / "release" / "package_windows.ps1").read_text("utf-8")
+        self.assertRegex(script, r'(?m)^python tools/release/check_tools\.py "\$Out/Halo64RomBuilder/_internal/payload/bin"\nif \(\$LASTEXITCODE\) \{ throw ')
 
 
 if __name__ == "__main__":

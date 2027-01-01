@@ -33,6 +33,9 @@ With Python 3.14 on Windows, then:
 tools/release/package_windows.ps1 build/release/programs build/release/tools build/release/package build/release/sight-tables
 ```
 
+It also tries the packaged tools on files in a folder whose name has letters
+that no Windows code page has (`check_tools.py`): a player's name may have them.
+
 `python3 tools/release/notes.py nightly 0.9.0-nightly.20261228` prints a
 nightly's notes, and `tests/test_n64_release.py` tests the scripts.
 
