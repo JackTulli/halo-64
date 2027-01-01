@@ -70,6 +70,16 @@ class DrawingTest(unittest.TestCase):
                 with self.subTest(name, grid=grid):
                     self.assertLessEqual(sum(ink(name, grid).values()) / 15 * down / across, old * 1.1)
 
+    def test_no_level_line_is_in_every_second_picture_alone(self):
+        """480 lines are interlaced: five full pixels side by side have a part of their strength above or below them"""
+        for name in FINE:
+            for grid in ("640x480", "640x480-ws"):
+                pixels = ink(name, grid)
+                for (x, y), alpha in pixels.items():
+                    if all(pixels.get((x + k, y), 0) == 15 for k in range(5)):
+                        with self.subTest(name, grid=grid, x=x, y=y):
+                            self.assertGreaterEqual(pixels.get((x + 2, y - 1), 0) + pixels.get((x + 2, y + 1), 0), 6)
+
     def test_the_gunners_faint_quarters(self):
         """between the rings, the upper left and the lower right one, as strong as Halo's (36 of 255) in sixteenths"""
         for grid, (across, down, middle) in GRIDS.items():
@@ -85,18 +95,10 @@ class DrawingTest(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "no numpy")
     def test_the_table_is_what_the_script_draws(self):
         with tempfile.TemporaryDirectory() as out:
-            made = {}
-            for way in ((), ("--soft-lines",)):
-                subprocess.run([sys.executable, "-B", ROOT / "tools/n64/hudzoom/hud_zoom_gen.py", "--fine", f"{out}/fine.py",
-                                *way], check=True, capture_output=True)
-                made[way] = Path(out, "fine.py").read_text(encoding="utf-8")
-            self.assertEqual(made[()], (ROOT / "tools/n64/hud_reticle_fine.py").read_text(encoding="utf-8"))
-            exec(made["--soft-lines",], soft := {})
-        for name, grids in FINE.items():
-            for grid in grids:
-                self.assertTrue("480" in grid or grids[grid] == soft["FINE"][name][grid], (name, grid))
-        self.assertEqual(FINE["shotgun"], soft["FINE"]["shotgun"])
-        self.assertNotEqual(FINE["fuel_rod"]["640x480"], soft["FINE"]["fuel_rod"]["640x480"])
+            subprocess.run([sys.executable, "-B", ROOT / "tools/n64/hudzoom/hud_zoom_gen.py", "--fine", f"{out}/fine.py"],
+                           check=True, capture_output=True)
+            self.assertEqual(Path(out, "fine.py").read_text(encoding="utf-8"),
+                             (ROOT / "tools/n64/hud_reticle_fine.py").read_text(encoding="utf-8"))
 
 
 # the program's side: the split screen test's heap, files and drawing calls

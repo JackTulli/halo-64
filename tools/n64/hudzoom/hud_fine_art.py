@@ -9,13 +9,14 @@ down. The lines are as heavy as those of the 320x240 drawings
 (hud_zoom_art.py), across and down alike, without an outline; a slant or a
 curve goes from pixel to pixel in steps of alpha, sixteen as the sprites hold
 them, each the part of the pixel (8x8 samples a unit) that the shape covers.
+At 480 lines a level line has a quarter of its strength above and below it too.
 
 A grid: its units a pixel, and where the middle of a drawing is.
   640x240      1 across, 2 down; the aim point across (a pixel's edge: a line
                down the middle is two pixels wide), the middle of the row under
                it down (it is one row high)
   640x480      1 both ways; the middle of the pixel right of and under it: a
-               line is one pixel
+               line is one pixel (a level one: and the two quarters)
   ...-ws       WIDESCREEN's, three quarters of the pixels across for the same
                shapes; also what displays of 480, 512 and 520 pixels across show
 """
@@ -27,10 +28,6 @@ GRIDS = ("640x240", "640x240-ws", "640x480", "640x480-ws")
 WS = 0.75
 SAMPLES = 8     # a unit, both ways
 REACH = 40      # units from the middle to the picture's edge
-# 480 lines on an interlaced television: a level line one line high is in every
-# second picture alone. True: a quarter of its strength above and below it too
-# (hud_zoom_gen.py --soft-lines)
-SOFT_LINES = False
 
 
 def rnd(v):
@@ -87,8 +84,9 @@ class Drawing:
         self.fill((self.x >= x0) & (self.x <= x1) & (self.y >= y0) & (self.y <= y1), 1.0, mirror)
 
     def level(self, y, x0, x1, mirror="xy"):
-        """a level line: a row; at 480 lines with SOFT_LINES half a line more"""
-        half = 1.0 if self.low else 0.75 if SOFT_LINES else 0.5
+        """a level line: a row; at 480 lines a quarter of its strength above and below it too: an interlaced
+        television shows a line one line high in every second picture alone"""
+        half = 1.0 if self.low else 0.75
         self.box(self.edge_x(x0), self.edge_x(x1), self.row(y) - half, self.row(y) + half, mirror)
 
     def upright(self, x, y0, y1, mirror="xy"):
