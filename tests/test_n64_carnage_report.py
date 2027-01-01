@@ -547,6 +547,7 @@ unsigned long n64_ticks(void) { return 0; }
 #define n64_object_idle(header, index) 0
 #define n64_object_holstered(header) ((header)->type == _object_type_weapon)
 #define n64_object_stands(header, index) 0
+#define n64_object_rests(header, index) 0
 #define n64_collision_item_list_hold(list)
 #define n64_object_list_kind(type, kind) (kind)
 #define object_update(index) updates[(index) & 7]++

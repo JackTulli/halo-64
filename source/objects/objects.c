@@ -62,6 +62,7 @@ OBJECTS.C
 #include "structures/structures.h"
 #endif
 #include "units/units.h"
+#include "units/bipeds.h"
 #ifdef HALO_N64
 #include "units/vehicle_datum.h"
 #endif
@@ -1498,6 +1499,33 @@ void objects_free_memory(
 }
 #endif
 
+#ifdef HALO_N64
+/* the objects at rest (n64_object_rests), by their index: a mix of the words of
+each (bits 9 to 63), and whether its next update would change nothing (bit 8).
+One whose words change on every turn is asked ever more seldom: how many of its
+turns are still not asked (bits 0 to 3), and how many there were (bits 4 to 7).
+Not 15: every 16th turn would fall on the same tick of four, and a body whose pose
+is made on another one would never be found at rest */
+enum
+{
+	N64_RESTING_OBJECTS = 512,
+	N64_RESTING_WAIT = 15,
+	N64_RESTING_WAIT_MAXIMUM = 14,
+	N64_RESTING_PROVEN = 256,
+};
+
+#define N64_RESTING_MIX (~511ULL)
+
+static unsigned long long n64_resting_objects[N64_RESTING_OBJECTS];
+
+void n64_resting_objects_forget(
+	void)
+{
+	memset(n64_resting_objects, 0, sizeof(n64_resting_objects));
+}
+
+#endif
+
 void objects_initialize_for_new_map(
 	void)
 {
@@ -1534,6 +1562,7 @@ void objects_initialize_for_new_map(
 	n64_still_objects_forget();
 	n64_object_reaches_forget();
 	n64_render_forget_objects();
+	n64_resting_objects_forget();
 #endif
 	memset(object_globals->last_active_cluster_bits, 0, sizeof(object_globals->last_active_cluster_bits));
 	memset(object_globals->active_cluster_bits, 0, sizeof(object_globals->active_cluster_bits));
@@ -6341,6 +6370,8 @@ static boolean n64_object_holstered(
 		!TEST_FLAG(header->flags, _object_header_connected_to_map_bit) &&
 		TEST_FLAG(((struct item_datum *)object)->item.flags, _item_attached_to_unit_bit);
 }
+/* (the last object's pose was left for a later tick, or needed no new one) */
+static boolean n64_last_pose_waits;
 #endif
 
 static boolean object_update(
@@ -6489,6 +6520,7 @@ static boolean object_update(
 
 			if (!pose_kept)
 				object_postprocess_node_matrices(object_index);
+			n64_last_pose_waits = n64_object_pose_kept;
 		}
 #else
 		// Update children (if we have any)
@@ -7189,6 +7221,337 @@ static boolean n64_object_stands(
 		n64_same_words(&last->up, &object->object.up, sizeof(real_vector3d) / 4);
 }
 
+/* An object at rest is updated again and again, and nothing comes of it: a body
+that lies still (0.4 ms a tick, and there are four or five after a fight), an
+empty vehicle with its gun (0.8 ms), a weapon on the ground (0.16 ms; for equipment
+there is n64_object_stands). Its update reads its own record and those of what it
+carries, the definitions, and a few other things that n64_object_same_again names.
+So when one left every word as it was and took no random number, the next one would
+too: it is not run, only its counters are, as long as the words' mix stays the
+same. Whatever touches the object (damage, a push, a driver) changes a word, and
+the update runs on that tick */
+static __attribute__((hot, optimize("O2"))) unsigned long long n64_mix_words(
+	unsigned long long mix,
+	void const *words,
+	long size)
+{
+	unsigned long const *word = words;
+
+	/* (each step is one to one: where only these 8 bytes differ, the 64 bits do. The
+	table keeps 55 of them, so 1 change in 2^55 would go unseen, by chance) */
+	for (; size > 0 && ((unsigned long)word & 7); size -= sizeof(*word), word++)
+	{
+		mix = (mix ^ *word)*0x9E3779B97F4A7C15ULL;
+		mix ^= mix >> 29;
+	}
+	for (; size >= 8; size -= 8, word += 2)
+	{
+		mix = (mix ^ *(unsigned long long const *)word)*0x9E3779B97F4A7C15ULL;
+		mix ^= mix >> 29;
+	}
+	for (; size > 0; size -= sizeof(*word), word++)
+	{
+		mix = (mix ^ *word)*0x9E3779B97F4A7C15ULL;
+		mix ^= mix >> 29;
+	}
+
+	return mix;
+}
+
+/* ... of an object's record but for the mark that the last search for objects left
+on it. A weapon: nor the time when it was last owned, which is now for one that a
+unit has; but whether its target is still there */
+static unsigned long long n64_object_mix(
+	unsigned long long mix,
+	struct object_datum *object)
+{
+	long const magic_number = object->object.magic_number;
+
+	object->object.magic_number = 0;
+	if (object->object.type == _object_type_weapon)
+	{
+		struct weapon_datum *weapon = (struct weapon_datum *)object;
+		long const last_owned_time = weapon->item.last_owned_time;
+		unsigned long const target = weapon->weapon.tracked_object_index != NONE &&
+			object_try_and_get_and_verify_type(weapon->weapon.tracked_object_index, _object_mask_all) != NULL;
+
+		if (TEST_FLAG(weapon->item.flags, _item_attached_to_unit_bit))
+			weapon->item.last_owned_time = 0;
+		mix = n64_mix_words(mix, weapon, sizeof(*weapon));
+		mix = n64_mix_words(mix, &target, sizeof(target));
+		weapon->item.last_owned_time = last_owned_time;
+	}
+	else
+	{
+		mix = n64_mix_words(mix, object,
+			object->object.type == _object_type_biped ? sizeof(struct biped_datum) : sizeof(struct vehicle_datum));
+	}
+	object->object.magic_number = magic_number;
+
+	return mix;
+}
+
+/* ... and of what it carries, without a unit's counters; and of the part of the level
+that is in, for the ground under an item. (The index comes last: no word is left in
+the bits that an entry of the table does not keep) */
+static unsigned long long n64_resting_mix(
+	long object_index,
+	struct object_datum *object)
+{
+	unsigned long long mix;
+
+	if (TEST_FLAG(_object_mask_unit, object->object.type))
+	{
+		struct unit_datum *unit = (struct unit_datum *)object;
+		short const idle_ticks = object->object.idle_ticks;
+		short const timer = unit->unit.timer;
+		long child_index;
+
+		unit->unit.timer = 0;
+		object->object.idle_ticks = 0;
+		mix = n64_object_mix(global_structure_bsp_index_get(), object);
+		unit->unit.timer = timer;
+		object->object.idle_ticks = idle_ticks;
+		for (child_index = object->object.first_child_object_index; child_index != NONE;)
+		{
+			struct object_datum *child = object_get(child_index);
+
+			mix = n64_object_mix(mix, child);
+			child_index = child->object.next_object_index;
+		}
+	}
+	else
+	{
+		mix = n64_object_mix(global_structure_bsp_index_get(), object);
+	}
+
+	return n64_mix_words(mix, &object_index, sizeof(object_index)) & N64_RESTING_MIX;
+}
+
+/* one that the rule above is for */
+static boolean n64_object_may_rest(
+	struct object_header_datum *header)
+{
+	struct object_datum const *object = header->datum;
+	long child_index;
+
+	if (!TEST_FLAG(object->object.flags, _object_at_rest_bit) ||
+		object->object.parent_object_index != NONE ||
+		TEST_FLAG(header->flags, _object_header_do_not_update_bit))
+	{
+		return FALSE;
+	}
+	switch (header->type)
+	{
+	case _object_type_biped:
+		return object->object.first_child_object_index == NONE &&
+			TEST_FLAG(object->object.damage_flags, _object_dead_bit) &&
+			TEST_FLAG(((struct unit_datum const *)object)->unit.animation.flags, _unit_animation_ignore_translation_bit);
+
+	case _object_type_vehicle:
+		for (child_index = object->object.first_child_object_index; child_index != NONE;)
+		{
+			struct object_datum const *child = object_get(child_index);
+
+			if (child->object.type != _object_type_weapon || child->object.first_child_object_index != NONE)
+				return FALSE;
+			child_index = child->object.next_object_index;
+		}
+		return TRUE;
+
+	case _object_type_weapon:
+		return object->object.first_child_object_index == NONE &&
+			!TEST_FLAG(((struct item_datum const *)object)->item.flags, _item_attached_to_unit_bit);
+	}
+
+	return FALSE;
+}
+
+/* FALSE when a value of the object's functions depends on the time */
+static boolean n64_functions_stand(
+	struct object_datum const *object)
+{
+	struct object_definition const *definition = object_definition_get(object->definition_index);
+	short function_index;
+
+	for (function_index = 0; function_index < definition->object.functions.count; function_index++)
+	{
+		struct object_function_definition const *function = TAG_BLOCK_GET_ELEMENT(
+			&definition->object.functions,
+			function_index,
+			struct object_function_definition);
+
+		if (function->wobble_magnitude != 0.f ||
+			(function->function_type > 1 /* (one, zero) */ &&
+				!(function->scale_function_by_function_index &&
+					OBJECT_INCOMING_FUNCTION_GET_VALUE(object, function->scale_function_by_function_index) == 0.f)))
+		{
+			return FALSE;
+		}
+	}
+
+	return TRUE;
+}
+
+/* FALSE when the animation brings a sound about now */
+static boolean n64_animation_is_silent(
+	long animation_graph_index,
+	struct animation_state const *state)
+{
+	struct animation const *animation;
+
+	if (state->index == NONE)
+		return TRUE;
+	if (animation_graph_index == NONE)
+		return FALSE;
+	animation = TAG_BLOCK_GET_ELEMENT(
+		&animation_graph_definition_get(animation_graph_index)->animations,
+		state->index,
+		struct animation);
+
+	return animation->sound_index == NONE || abs(animation->private_sound_frame_index - state->frame_index) > 1;
+}
+
+/* ... or when an update reads anything else that is not in the records: glass or
+another object under a weapon, a body's turn to settle or to have its pose made, a
+pose that moves with the time, the light at a player's place, a sound that comes
+with the animation's frame */
+static boolean n64_object_same_again(
+	struct object_datum const *object)
+{
+	struct unit_datum const *unit = (struct unit_datum const *)object;
+	long const animation_graph_index = object_definition_get(object->definition_index)->object.animation_graph.index;
+	long child_index;
+
+	if (!n64_functions_stand(object) ||
+		n64_vehicle_pose_runs(object) ||
+		!n64_animation_is_silent(object->object.animation.animation_graph_index, &object->object.animation.state) ||
+		(TEST_FLAG(object->object.flags, _object_garbage_bit) && object->object.parent_object_index != NONE))
+	{
+		return FALSE;
+	}
+	if (!TEST_FLAG(_object_mask_unit, object->object.type))
+	{
+		return object->object.parent_object_index != NONE || n64_item_stands((struct item_datum const *)object);
+	}
+	if (unit->unit.player_index != NONE ||
+		unit->unit.driver_object_index != NONE ||
+		unit->unit.gunner_object_index != NONE ||
+		!n64_animation_is_silent(animation_graph_index, &unit->unit.animation.soft_ping_animation) ||
+		!n64_animation_is_silent(animation_graph_index, &unit->unit.animation.action_animation) ||
+		!n64_animation_is_silent(animation_graph_index, &unit->unit.animation.overlay_action_animation))
+	{
+		return FALSE;
+	}
+	if (object->object.type == _object_type_biped)
+	{
+		struct biped_datum const *biped = (struct biped_datum const *)object;
+
+		return !n64_last_pose_waits && biped->unit.current_weapon_index == NONE &&
+			(!TEST_FLAG(biped->biped.flags, _biped_limp_body_physics_active_bit) ||
+				biped->biped.limp_body_current_relaxation_iterations >= biped->biped.limp_body_max_relaxation_iterations);
+	}
+	for (child_index = object->object.first_child_object_index; child_index != NONE;)
+	{
+		struct object_datum const *child = object_get(child_index);
+
+		if (!n64_object_same_again(child))
+			return FALSE;
+		child_index = child->object.next_object_index;
+	}
+
+	return TRUE;
+}
+
+/* what the clock moves for an object at rest, in its record and beside it. FALSE, with
+nothing done: its update has more to do on this tick */
+static boolean n64_resting_object_count_tick(
+	struct object_header_datum *header,
+	long object_index)
+{
+	struct object_datum *object = header->datum;
+	struct n64_vehicle_pose *pose = NULL;
+	long child_index;
+
+	/* (a vehicle's place among the 12 poses, for its next step: its update gives it one
+	that is free) */
+	if (header->type == _object_type_vehicle)
+	{
+		pose = n64_vehicle_pose_get(object_index, game_time_get(), TRUE);
+		if (pose && pose->object_index != object_index)
+			return FALSE;
+	}
+	if (TEST_FLAG(_object_mask_unit, header->type) && !n64_unit_count_tick(object_index))
+		return FALSE;
+	if (pose)
+		pose->time = game_time_get();
+	if (header->type == _object_type_biped)
+		++object->object.idle_ticks;
+	if (header->type == _object_type_vehicle)
+	{
+		for (child_index = object->object.first_child_object_index; child_index != NONE;)
+		{
+			struct weapon_datum *weapon = (struct weapon_datum *)object_get(child_index);
+
+			if (TEST_FLAG(weapon->item.flags, _item_attached_to_unit_bit))
+				weapon->item.last_owned_time = game_time_get();
+			child_index = weapon->object.next_object_index;
+		}
+	}
+	if (TEST_FLAG(object->object.flags, _object_garbage_bit))
+		++object_globals->active_garbage_object_count;
+
+	return TRUE;
+}
+
+/* TRUE: the object's turn is done. The mix is asked at the start of a turn; one
+like the last says that the object may have come to rest, and an update that
+leaves it as it is proves it */
+static boolean n64_object_rests(
+	struct object_header_datum *header,
+	long object_index)
+{
+	unsigned long long *const entry =
+		&n64_resting_objects[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & (N64_RESTING_OBJECTS - 1)];
+	unsigned long const state = (unsigned long)*entry & (unsigned long)~N64_RESTING_MIX;
+	unsigned long long mix;
+	boolean result = FALSE;
+
+	if (state & N64_RESTING_WAIT)
+	{
+		--*entry;
+		return FALSE;
+	}
+	if (!n64_object_may_rest(header))
+		return FALSE;
+	mix = n64_resting_mix(object_index, header->datum);
+	if ((*entry & N64_RESTING_MIX) == mix)
+	{
+		unsigned long seed;
+		unsigned long local_seed;
+
+		if (state & N64_RESTING_PROVEN)
+			return n64_resting_object_count_tick(header, object_index);
+		seed = *get_global_random_seed_address();
+		local_seed = *get_global_local_random_seed_address();
+		object_update(object_index);
+		if (header->identifier == DATUM_INDEX_TO_IDENTIFIER(object_index) &&
+			seed == *get_global_random_seed_address() &&
+			local_seed == *get_global_local_random_seed_address() &&
+			n64_object_may_rest(header) &&
+			n64_object_same_again(header->datum) &&
+			n64_resting_mix(object_index, header->datum) == mix)
+		{
+			*entry = mix | N64_RESTING_PROVEN;
+			return TRUE;
+		}
+		result = TRUE;
+	}
+	*entry = mix | MIN((state >> 4 & N64_RESTING_WAIT)*2 + 1, N64_RESTING_WAIT_MAXIMUM)*17;
+
+	return result;
+}
+
 /* The list that objects_update holds lasts while the objects that share it take
 turns one after another, weapons and equipment (1) or projectiles (2): dropped
 before an object of another kind is updated. The kind of this one */
@@ -7344,7 +7707,7 @@ void objects_update(
 					{
 						object_type_update(object_index);
 					}
-					else if (!n64_object_stands(object_header, i))
+					else if (!n64_object_stands(object_header, i) && !n64_object_rests(object_header, object_index))
 						object_update(object_index);
 					if (timed)
 					{
