@@ -193,6 +193,16 @@ typedef char motion_sensor_player_size_assert[
 typedef char motion_sensor_globals_size_assert[
 	sizeof(struct motion_sensor_globals_definition) == 0x15A8 ? 1 : -1];
 
+/* the sine and cosine that turn a past state's blips, worked out at its first
+blip: every blip of the state has the same */
+struct blip_turn
+{
+	real yaw;
+	boolean known;
+	real sine;
+	real cosine;
+};
+
 /* ---------- prototypes */
 
 static void tiny_point2d_set(
@@ -222,7 +232,7 @@ static void blip_begin(
 static boolean should_draw_object(
 	long object_index);
 static void render_blip(
-	struct motion_sensor_datum *sensor,
+	struct blip_turn *turn,
 	char blip_type,
 	char blip_size_type,
 	real_point2d const *point,
@@ -688,6 +698,7 @@ static void render_motion_sensor(
 	long stack_buffer[STACK_BUFFER_LENGTH];
 	director_perspective perspective;
 	struct motion_sensor_player *player;
+	static real history_radii[MOTION_SENSOR_HISTORY_COUNT];
 	real relative_scale;
 	real_point2d center;
 	short history_index;
@@ -721,9 +732,19 @@ static void render_motion_sensor(
 		real weight =
 			(real)(MOTION_SENSOR_HISTORY_COUNT - history_index) * 0.1f;
 		real fade = weight * weight;
-		real radius = (real)(
-			power(1.0f - weight, 3.5f) * 7.0 + 1.0);
+		struct blip_turn turn;
+		real radius;
 		short blip_index;
+
+		/* (the same for every view and frame, and never 0) */
+		if (history_radii[history_index] == 0.0f)
+		{
+			history_radii[history_index] = (real)(
+				power(1.0f - weight, 3.5f) * 7.0 + 1.0);
+		}
+		radius = history_radii[history_index];
+		turn.yaw = sensor->yaw;
+		turn.known = FALSE;
 
 		for (blip_index = 0;
 			blip_index < MAXIMUM_MOTION_SENSOR_BLIPS;
@@ -737,7 +758,7 @@ static void render_motion_sensor(
 
 				tiny_point2d_get(&blip->position, &point);
 				render_blip(
-					sensor,
+					&turn,
 					blip->type,
 					blip->size,
 					&point,
@@ -763,7 +784,7 @@ static void render_motion_sensor(
 
 				tiny_point2d_get(&sensor->custom_blips[blip_index], &point);
 				render_blip(
-					sensor,
+					&turn,
 					_blip_type_custom,
 					_hud_blip_type_medium,
 					&point,
@@ -1097,7 +1118,7 @@ static boolean should_draw_object(
 }
 
 static void render_blip(
-	struct motion_sensor_datum *sensor,
+	struct blip_turn *turn,
 	char blip_type,
 	char blip_size_type,
 	real_point2d const *point,
@@ -1119,10 +1140,16 @@ static void render_blip(
 		410,
 		_blip_type_none != blip_type);
 
+	if (!turn->known)
+	{
+		turn->sine = sine(-turn->yaw);
+		turn->cosine = cosine(-turn->yaw);
+		turn->known = TRUE;
+	}
 	rotate_vector2d(
 		(real_vector2d const *)&blip_position,
-		sine(-sensor->yaw),
-		cosine(-sensor->yaw),
+		turn->sine,
+		turn->cosine,
 		(real_vector2d *)&blip_position);
 
 	distance_squared = magnitude_squared2d((real_vector2d const *)&blip_position);

@@ -2547,6 +2547,60 @@ void game_engine_post_rasterize_post_game(
 	return;
 }
 
+#ifdef HALO_N64
+#define FIND_CLOSEST_PLAYER_ANGLE 0.13083334267139435f
+
+/* Whether another player's body passes the tests that the search below makes
+of each body but the ray, by the same words. The search goes through every
+object in all clusters that the camera may see, for each view's HUD, and its
+answer is a player or none: where no player's body passes them, none */
+static boolean player_near_aim(
+	long player_index,
+	real_point3d const *camera_position,
+	real_vector3d const *facing_direction)
+{
+	extern boolean n64_autoaim_target_in_angle(long object_index, real_point3d const *position,
+		real_vector3d const *direction, real maximum_angle, real_point3d *target_position,
+		real_vector3d *target_direction, real *target_distance, real *target_angle);
+	struct data_iterator iterator;
+	struct player_datum *other;
+
+	data_iterator_new(&iterator, player_data);
+	while ((other = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
+	{
+		struct unit_datum *candidate;
+		real x, y, z;
+		real_point3d target_position;
+		real_vector3d target_direction;
+		real target_distance;
+		real target_angle;
+
+		if (iterator.datum_index == player_index || other->unit_index == NONE ||
+			(candidate = unit_try_and_get(other->unit_index)) == NULL)
+			continue;
+		x = candidate->object.position.x - camera_position->x;
+		y = candidate->object.position.y - camera_position->y;
+		z = candidate->object.position.z - camera_position->z;
+		if (y * y + (x * x + z * z) < 400.0f &&
+			find_closest_player_callback(other->unit_index, &player_index) &&
+			n64_autoaim_target_in_angle(
+				other->unit_index,
+				camera_position,
+				facing_direction,
+				FIND_CLOSEST_PLAYER_ANGLE,
+				&target_position,
+				&target_direction,
+				&target_distance,
+				&target_angle))
+		{
+			return TRUE;
+		}
+	}
+
+	return FALSE;
+}
+#endif
+
 static long find_closest_player_index(
 	long player_index)
 {
@@ -2572,6 +2626,10 @@ static long find_closest_player_index(
 		player_control_get_facing_direction(
 			player->local_player_index,
 			&facing_direction);
+#ifdef HALO_N64
+		if (!player_near_aim(player_index, &camera_position, &facing_direction))
+			return NONE;
+#endif
 		object_count = find_objects_from_point_vector(
 			&camera_position,
 			&facing_direction,
@@ -2608,7 +2666,7 @@ static long find_closest_player_index(
 					&camera_position,
 					&facing_direction,
 					player->unit_index,
-					0.13083334267139435f,
+					FIND_CLOSEST_PLAYER_ANGLE,
 					&target_position,
 					&target_direction,
 					&target_distance,
