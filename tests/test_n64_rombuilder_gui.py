@@ -43,6 +43,9 @@ class WindowTests(CardTest):
             def __init__(self, source, output, cartridges, **more):
                 self.call = (output, list(cartridges), more)
                 self.output, self.notes, self.source = Path(output), [], io.BytesIO()
+                self.beside = dict(test.beside)
+
+            not_for_card = rb.RomBuilder.not_for_card
 
             def short_of_room(self):
                 test.looked.append(self.call)
@@ -71,7 +74,7 @@ class WindowTests(CardTest):
                 return test.answer
             return one
 
-        self.fault = ""
+        self.fault, self.beside = "", {}
         for name, value in (("RomBuilder", Builder), ("OldFiles", Box), ("load_settings", lambda: dict(self.settings)),
                             ("save_settings", self.settings.update), ("payload_root", lambda: None),
                             ("default_work_folder", lambda: self.work)):
@@ -324,6 +327,18 @@ class WindowTests(CardTest):
         self.app.build()
         self.assertIn("The build failed", self.done())
         self.assertEqual((self.there(), list(self.work.glob("kept-*")), self.app.waiting), ({}, [], None))
+
+    def test_an_old_rom_is_not_copied_to_the_card(self):
+        """the emulator has halo-n64.z64 open: the new one is beside it, and the copy would take the old one"""
+        self.put_in()
+        self.beside = {"halo-n64.z64": self.root / "out" / "halo-n64 (2).z64"}
+        self.app.build()
+        said = self.done()
+        self.assertIn("The ROMs are finished, but nothing was copied to the SD card: the copy would take the old halo-n64.z64.", said)
+        self.assertIn("First give each new ROM its usual name. Then \"Check card…\" copies them.", said)
+        self.assertEqual((self.there(), self.app.waiting, [kind for kind, _ in self.asked]), ({}, None, ["showerror"]))
+        # (to the folder, where the player renames it)
+        self.assertEqual(self.app.open_button.winfo_manager(), "grid")
 
     def copy_fails(self):
         """a build whose copy fails: the card is taken out before it"""
