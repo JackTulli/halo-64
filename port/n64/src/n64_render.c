@@ -412,6 +412,9 @@ static struct
 	/* by cluster, the box its batches' own boxes make together (N64 units,
 	sides_to_ask) */
 	int16_t (*cluster_boxes)[6];
+	/* the boxes about CLUSTER_RUN clusters each (world units), or NULL: few
+	clusters, or no memory */
+	float (*cluster_runs)[6];
 	/* the level simplified for the distance, or NULL (n64_horizon.h) */
 	struct level_horizon *horizon;
 	/* a streamed level (version 5): the file, its chunks, each chunk's data
@@ -5823,6 +5826,7 @@ __attribute__((cold)) void n64_render_unload_level(void)
 		free(level.cluster_first_group);
 		free(level.cluster_group_count);
 		free(level.cluster_boxes);
+		free(level.cluster_runs);
 		free_horizon_modes();
 		free(level.horizon);
 		for (int i = 0; i < level.header->texture_count; i++)
@@ -6537,12 +6541,53 @@ static __attribute__((cold, noinline)) void build_cluster_boxes(void)
 	}
 }
 
+/* A level of many clusters (Timberland has 296, Ice Fields 224): a box about
+each CLUSTER_RUN of them that follow each other in the file, those without
+batches left out. The view leaves out most of them eight at once (draw_level).
+24 bytes for eight clusters. Made once, with the level (not with one that is read
+in chunks, level.stream): nothing changes a cluster's box or its count of batches
+after that */
+#define CLUSTER_RUN 8
+#define CLUSTERS_MANY 128
+
+/* (box_in_view reads a box as six numbers that follow each other) */
+_Static_assert(offsetof(struct level_cluster, maximum) == offsetof(struct level_cluster, minimum) + 12 &&
+	offsetof(struct level_group, maximum) == offsetof(struct level_group, minimum) + 12, "a box in world units");
+
+static __attribute__((cold, noinline)) void build_cluster_runs(void)
+{
+	int cluster_count = level.header->cluster_count;
+
+	if (cluster_count < CLUSTERS_MANY)
+		return;
+	level.cluster_runs = calloc((cluster_count + CLUSTER_RUN - 1) / CLUSTER_RUN, sizeof(level.cluster_runs[0]));
+	if (!level.cluster_runs)
+		return;
+	for (int c = 0, any = 0; c < cluster_count; c++)
+	{
+		const struct level_cluster *cluster = &level.clusters[c];
+		float *box = level.cluster_runs[c / CLUSTER_RUN];
+
+		if (c % CLUSTER_RUN == 0)
+			any = 0;
+		if (!cluster->batch_count)
+			continue;
+		for (int k = 0; k < 3; k++)
+		{
+			box[k] = any ? n64_min_f(box[k], cluster->minimum[k]) : cluster->minimum[k];
+			box[3 + k] = any ? n64_max_f(box[3 + k], cluster->maximum[k]) : cluster->maximum[k];
+		}
+		any = 1;
+	}
+}
+
 static void build_level_groups(void)
 {
 	int batch_count = level.header->batch_count, cluster_count = level.header->cluster_count;
 	int maximum_groups = batch_count / 4 + cluster_count + 1, group_count = 0;
 
 	build_cluster_boxes();
+	build_cluster_runs();
 	level.groups = malloc(maximum_groups * sizeof(struct level_group));
 	level.group_batches = malloc((batch_count ? batch_count : 1) * sizeof(uint16_t));
 	level.cluster_first_group = calloc(cluster_count ? cluster_count : 1, sizeof(uint16_t));
@@ -8188,14 +8233,16 @@ static __attribute__((noinline)) int batch_in_frustum(const T3DFrustum *frustum,
 /* A side of the view as the search for the level's batches asks it: the
 frustum plane's numbers (least: less its fourth), and where in a box -- its
 minimum, then its maximum -- the corner farthest inside of the plane is:
-worked out once a view, not for each box */
+worked out once a view, not for each box. scale: WORLD_SCALE for boxes in world
+units. It is a power of two, so the plane's numbers times it are exact, and each
+product is the same number as the plane's own times a box in the level's units */
 struct view_side
 {
 	float normal[3], least;
 	uint8_t inner[3];
 };
 
-static void make_view_sides(const T3DFrustum *frustum, struct view_side sides[6])
+static void make_view_sides(const T3DFrustum *frustum, struct view_side sides[6], float scale)
 {
 	for (int i = 0; i < 6; i++)
 	{
@@ -8203,7 +8250,7 @@ static void make_view_sides(const T3DFrustum *frustum, struct view_side sides[6]
 
 		for (int k = 0; k < 3; k++)
 		{
-			sides[i].normal[k] = plane[k];
+			sides[i].normal[k] = plane[k] * scale;
 			sides[i].inner[k] = plane[k] > 0.f ? 3 + k : k;
 		}
 		sides[i].least = -plane[3];
@@ -8244,18 +8291,25 @@ static void sides_to_ask(const struct view_side sides[6], const float box[6], co
 	*ask = NULL;
 }
 
-/* t3d_frustum_vs_aabb_s16 for a batch, at the sides to ask */
-static inline int batch_in_view(const struct view_side *const *ask, const struct level_batch *batch)
+/* t3d_frustum_vs_aabb_s16 for a batch, at the sides to ask. The one that it is
+out at goes first in the list: it often leaves out the next batch as well, and
+the order changes no answer */
+static inline int batch_in_view(const struct view_side *ask[7], const struct level_batch *batch)
 {
 	const int16_t *box = (const int16_t *)((const uint8_t *)batch + offsetof(struct level_batch, minimum));
 
-	for (const struct view_side *side; (side = *ask) != NULL; ask++)
+	for (int i = 0; ask[i]; i++)
 	{
+		const struct view_side *side = ask[i];
 		float p0 = side->normal[0] * box[side->inner[0]];
 		float p1 = side->normal[1] * box[side->inner[1]];
 
 		if (!(p0 + p1 > side->least - side->normal[2] * box[side->inner[2]]))
+		{
+			ask[i] = ask[0];
+			ask[0] = side;
 			return 0;
+		}
 	}
 	return 1;
 }
@@ -8983,7 +9037,8 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	int tiled;
 	const T3DFrustum *frustum = &viewport->viewFrustum;
 	T3DFrustum past_fog;
-	struct view_side sides[6];
+	/* (for boxes in the batches' units, in world units) */
+	struct view_side sides[6], world_sides[6];
 	/* (for the batches of one group or cluster: the sides to ask, and whether
 	the fog ends behind them all) */
 	const struct view_side *ask[7];
@@ -9012,13 +9067,21 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 	/* the batches in view (the eye's potentially visible set of clusters,
 	the frustum), but those the level itself hides from the eye's place... */
 	sight = level_sight_row(view);
-	make_view_sides(frustum, sides);
+	make_view_sides(frustum, sides, 1.f);
+	make_view_sides(frustum, world_sides, WORLD_SCALE);
 	for (int c = 0; c < level.header->cluster_count; c++)
 	{
 		struct level_cluster *cluster = &level.clusters[c];
 		/* (in the batches' units: as the six numbers, as its two corners) */
 		union { float at[6]; T3DVec3 corner[2]; } box;
 
+		/* (a box out of the view has no cluster in the view: its corner
+		farthest inside a side is no less far inside than theirs) */
+		if (level.cluster_runs && c % CLUSTER_RUN == 0 && !box_in_view(world_sides, level.cluster_runs[c / CLUSTER_RUN]))
+		{
+			c += CLUSTER_RUN - 1;
+			continue;
+		}
 		if (!cluster->batch_count)
 			continue;
 		/* out of the eye's potentially visible set: none of its owners in
@@ -9037,14 +9100,15 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 			if (!seen)
 				continue;
 		}
+		if (!box_in_view(world_sides, (const float *)((const uint8_t *)cluster + offsetof(struct level_cluster, minimum))))
+			continue;
 		for (int k = 0; k < 3; k++)
 		{
 			box.at[k] = cluster->minimum[k] * WORLD_SCALE;
 			box.at[3 + k] = cluster->maximum[k] * WORLD_SCALE;
 		}
-		if (!box_in_view(sides, box.at) ||
-			(beyond_fog(cluster->minimum[0], cluster->minimum[1], cluster->minimum[2],
-				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]) && !box_before_sky(&box.corner[0], &box.corner[1])))
+		if (beyond_fog(cluster->minimum[0], cluster->minimum[1], cluster->minimum[2],
+				cluster->maximum[0], cluster->maximum[1], cluster->maximum[2]) && !box_before_sky(&box.corner[0], &box.corner[1]))
 			continue;
 		renderer.clusters++;
 		/* a streamed level's cluster: its chunks in view (each in memory, or
@@ -9105,14 +9169,15 @@ static void draw_level(T3DViewport *viewport, const struct n64_view *view)
 				struct level_group *group = &level.groups[g];
 				uint16_t *list = level.group_batches + group->first;
 
+				if (!box_in_view(world_sides, (const float *)((const uint8_t *)group + offsetof(struct level_group, minimum))))
+					continue;
 				for (int k = 0; k < 3; k++)
 				{
 					box.at[k] = group->minimum[k] * WORLD_SCALE;
 					box.at[3 + k] = group->maximum[k] * WORLD_SCALE;
 				}
-				if (!box_in_view(sides, box.at) ||
-					(beyond_fog(group->minimum[0], group->minimum[1], group->minimum[2],
-						group->maximum[0], group->maximum[1], group->maximum[2]) && !box_before_sky(&box.corner[0], &box.corner[1])))
+				if (beyond_fog(group->minimum[0], group->minimum[1], group->minimum[2],
+						group->maximum[0], group->maximum[1], group->maximum[2]) && !box_before_sky(&box.corner[0], &box.corner[1]))
 					continue;
 				if (frustum_contains(frustum, &box.corner[0], &box.corner[1]) &&
 					within_fog(group->minimum[0], group->minimum[1], group->minimum[2],
