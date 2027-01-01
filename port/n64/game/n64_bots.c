@@ -3766,11 +3766,12 @@ static boolean bot_role_point(
 }
 
 /* King: whom to fight, of the three first (a ray each at most) the first in
-sight: for a bot in the hill, the enemies in it, then the others; for one on
-its way there, one in it as if at half his distance. The nearest alone would
-not do: in a hill with walls that is one behind a wall, kept as he never
-goes far, while others fire. None in sight: the nearest in the hill, for a
-bot in it, else NONE */
+sight: for a bot in the hill, the enemies in it, then the others; for one
+outside, by distance alone (an enemy in the hill counted at half his distance
+drew most of the bots that saw him: on Hang 'Em High's open pillar nobody held
+the hill for long). The nearest alone would not do: in a hill with walls that
+is one behind a wall, kept as he never goes far, while others fire. None in
+sight: the nearest in the hill, for a bot in it, else NONE */
 static long bot_hill_target(
 	struct bot *bot,
 	real_point3d const *position)
@@ -3801,8 +3802,8 @@ static long bot_hill_target(
 		/* (the one it is fighting stays a little nearer than it is) */
 		if (player->unit_index == bot->target_unit && bot->target_visible)
 			d -= 1.f;
-		if (bot_in_hill(&object_get(player->unit_index)->object.bounding_sphere_center, &edge))
-			d = inside ? d - 100.f : 0.5f * d;
+		if (inside && bot_in_hill(&object_get(player->unit_index)->object.bounding_sphere_center, &edge))
+			d -= 100.f;
 		for (k = 3; k > 0 && d < values[k - 1]; k--)
 		{
 			if (k < 3)
