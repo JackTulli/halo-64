@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tools.n64.collision import CHILD_BIAS, CollisionBSP, NONE, compact_rows
-from tools.n64.collision_ball import WORDS, ball, solid_corners, width, write_ball
+from tools.n64.collision_ball import BOX_UNIT, BOX_WORDS, WORDS, bounds, solid_corners, width, write_bounds
 from tools.n64.collision_build import Builder
 from tools.n64.collision_mesh import surfaces_for
 from tools.n64.convert import N64Policy
@@ -64,15 +64,45 @@ def tables(bsp):
     return data
 
 
+def ball(*shape):
+    found = bounds(*shape)
+    return found and found[0]
+
+
+def write_ball(data, offset):
+    found = write_bounds(data, offset)
+    return found and found[0]
+
+
+def read_box(data):
+    """the low and the high corner, as the game reads them"""
+    ends = [struct.unpack_from(">2h", data, w) for w in BOX_WORDS]
+    return [low / BOX_UNIT for low, _ in ends], [high / BOX_UNIT for _, high in ends]
+
+
+def ray_in_box(point, vector, low, high):
+    """the part of the ray that is in the box, or None"""
+    first, last = 0.0, 1.0
+    for p, v, a, b in zip(point, vector, low, high):
+        if v == 0:
+            if not a <= p <= b:
+                return None
+            continue
+        t, u = sorted(((a - p) / v, (b - p) / v))
+        first, last = max(first, t), min(last, u)
+    return (first, last) if first <= last else None
+
+
 class CollisionBallTests(unittest.TestCase):
     def test_what_misses_the_ball_misses_the_bsp(self):
-        """points and rays past the ball of a real BSP, asked of the whole BSP as the game asks it"""
+        """points and rays past the ball or the box of a real BSP, asked of the whole BSP as the game asks it"""
         rng = random.Random(6)
-        away = met = 0
+        away = past_box = met = 0
         for _ in range(60):
             bsp = solid(rng)
             data = tables(bsp)
             centre, radius = write_ball(data, 0)
+            low, high = read_box(data)
             for _ in range(400):
                 way = [rng.gauss(0, 1) for _ in range(3)]
                 far = radius * rng.uniform(0.2, 3) / math.hypot(*way)
@@ -86,8 +116,14 @@ class CollisionBallTests(unittest.TestCase):
                 if math.dist(near, centre) > radius:
                     away += 1
                     self.assertFalse(hit)
+                if inside:
+                    self.assertTrue(all(a <= p <= b for a, p, b in zip(low, point, high)))
+                if ray_in_box(point, vector, low, high) is None:
+                    past_box += math.dist(near, centre) <= radius
+                    self.assertFalse(hit)
                 met += hit
         self.assertGreater(away, 5000)
+        self.assertGreater(past_box, 1000)
         self.assertGreater(met, 500)
 
     def test_solid_space_to_the_cubes_sides_has_no_ball(self):
@@ -173,6 +209,30 @@ class CollisionBallTests(unittest.TestCase):
         shape = planes()[:3]
         self.assertTrue(solid_corners([(0, 1 - CHILD_BIAS, 2 - CHILD_BIAS), (1, 2 - CHILD_BIAS, LEAF), (2, SOLID, LEAF)], shape))
 
+    def test_the_box_holds_every_corner(self):
+        """the surfaces' and the solid cells', with the room for rounding and not much more; along each axis"""
+        rng = random.Random(9)
+        for turn in range(60):
+            bsp = solid(rng)
+            data = tables(bsp)
+            self.assertIsNotNone(write_bounds(data, 0))
+            low, high = read_box(data)
+            held = [v[:3] for v in self.rows(data, 7, ">3fi")] + solid_corners(self.rows(data, 0, ">3h"), self.rows(data, 1, ">4f"))
+            for n in range(3):
+                least, most = min(v[n] for v in held), max(v[n] for v in held)
+                self.assertTrue(least - 1 / 64 - 1 / 255 <= low[n] <= least - 1 / 64)
+                self.assertTrue(most + 1 / 64 <= high[n] <= most + 1 / 64 + 1 / 255)
+        # a shape too far out for the words: a ball, but no box
+        away = planes(150, 1, 1)
+        found, box_ = bounds(box(away), away, corners(150, 1, 1))
+        self.assertIsNotNone(found)
+        self.assertIsNone(box_)
+
+    @staticmethod
+    def rows(data, block, fmt):
+        count, address = struct.unpack_from(">iI", data, 12 * block)
+        return [struct.unpack_from(fmt, data, address + n * struct.calcsize(fmt)) for n in range(count)]
+
     def test_no_nodes_or_no_vertices(self):
         self.assertIsNone(ball([], [], corners()))
         self.assertIsNone(ball(box(planes()), planes(), []))
@@ -193,13 +253,14 @@ class CollisionBallTests(unittest.TestCase):
         centre, radius = write_ball(data, 0)
         self.assertEqual([struct.unpack_from(">f", data, w)[0] for w in WORDS],
                          [struct.unpack(">f", struct.pack(">f", v))[0] for v in (*centre, radius)])
-        for word in WORDS:
+        self.assertEqual([struct.unpack_from(">2h", data, w) for w in BOX_WORDS], [(-517, 517), (-261, 261), (-261, 261)])
+        for word in WORDS + BOX_WORDS:
             self.assertEqual(before[word:word + 4], bytes(4))
             data[word:word + 4] = bytes(4)
         self.assertEqual(bytes(data), before)
 
     def test_the_game_reads_the_words_that_are_written(self):
-        """N64_BSP_BALL_X, _Y, _Z and _RADIUS, by the places of the words in the game's structures"""
+        """N64_BSP_BALL_X, _Y, _Z and _RADIUS and N64_BSP_BOX_X, _Y and _Z, by the places of the words in the game's structures"""
         def members(path, name):
             text = (SOURCE / path).read_text(encoding="latin-1")
             return re.findall(r"^\s*(?:struct )?(\w+) \*?(\w+);", re.search(rf"^struct {name}\s*\{{(.*?)^\}};", text, re.M | re.S)[1], re.M)
@@ -215,6 +276,10 @@ class CollisionBallTests(unittest.TestCase):
         self.assertRegex(text, r"#define N64_BSP_BALL\(bsp, block\) .*\(bsp\)->block\.definition\b")
         blocks = dict(re.findall(r"^#define N64_BSP_BALL_(\w+)\(bsp\) N64_BSP_BALL\(bsp, ([\w.]+)\)", text, re.M))
         self.assertEqual(tuple(4 * places.index(blocks[name] + ".definition") for name in ("X", "Y", "Z", "RADIUS")), WORDS)
+        self.assertRegex(text, r"#define N64_BSP_BOX\(bsp, block\) .*\(bsp\)->block\.definition\)\)?->ends")
+        blocks = dict(re.findall(r"^#define N64_BSP_BOX_(\w+)\(bsp\) N64_BSP_BOX\(bsp, ([\w.]+)\)", text, re.M))
+        self.assertEqual(tuple(4 * places.index(blocks[name] + ".definition") for name in "XYZ"), BOX_WORDS)
+        self.assertRegex(text, rf"#define N64_BSP_BOX_UNIT \(1\.f/{BOX_UNIT}\.f\)")
 
     def test_only_an_objects_bsp_has_one(self):
         policy = N64Policy(None, SimpleNamespace(fields=lambda name: []))
