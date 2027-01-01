@@ -7463,8 +7463,11 @@ static boolean n64_object_same_again(
 	return TRUE;
 }
 
-/* what the clock moves for an object at rest, in its record and beside it. FALSE, with
-nothing done: its update has more to do on this tick */
+/* what the clock moves for an object at rest, in its record and beside it. And the
+tables of poses, where objects share the places by their numbers, hold what they would
+after its update: an entry that it would have put out is found by another object, which
+then keeps a pose that it would have made again. FALSE, with nothing done: its update
+has more to do on this tick */
 static boolean n64_resting_object_count_tick(
 	struct object_header_datum *header,
 	long object_index)
@@ -7473,6 +7476,13 @@ static boolean n64_resting_object_count_tick(
 	struct n64_vehicle_pose *pose = NULL;
 	long child_index;
 
+	/* (a weapon's place in n64_last_poses: its update takes it back from the object
+	that it shares it with) */
+	if (header->type == _object_type_weapon &&
+		n64_last_poses[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 255].object_index != object_index)
+	{
+		return FALSE;
+	}
 	/* (a vehicle's place among the 12 poses, for its next step: its update gives it one
 	that is free) */
 	if (header->type == _object_type_vehicle)
@@ -7495,6 +7505,9 @@ static boolean n64_resting_object_count_tick(
 
 			if (TEST_FLAG(weapon->item.flags, _item_attached_to_unit_bit))
 				weapon->item.last_owned_time = game_time_get();
+			/* (its pose is always made, whatever was made before: object_update) */
+			if (!TEST_FLAG(weapon->object.flags, _object_do_not_recompute_node_matrices_bit))
+				n64_child_pose_made(child_index, (struct object_datum *)weapon);
 			child_index = weapon->object.next_object_index;
 		}
 	}

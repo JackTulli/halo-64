@@ -41,7 +41,7 @@ struct tag_block { int count; void *address; };
 # the records, with the words that the functions name and some more
 WORLD = r'''
 enum { _object_type_biped, _object_type_vehicle, _object_type_weapon, _object_type_equipment, _object_type_projectile = 5, _object_type_scenery = 6 };
-enum { _object_overlay_mode_scale = 1, _object_animates_automatically_bit = 8, _object_at_rest_bit = 5, _object_garbage_bit = 6, _object_dead_bit = 2, _object_header_do_not_update_bit = 3, _unit_animation_ignore_translation_bit = 4,
+enum { _object_overlay_mode_scale = 1, _object_animates_automatically_bit = 8, _object_at_rest_bit = 5, _object_garbage_bit = 6, _object_dead_bit = 2, _object_header_do_not_update_bit = 3, _object_do_not_recompute_node_matrices_bit = 9, _unit_animation_ignore_translation_bit = 4,
 	_item_attached_to_unit_bit = 0, _item_on_structure_bit = 3, _item_on_object_bit = 4, _biped_limp_body_physics_active_bit = 7 };
 struct animation_state { short index, frame_index; };
 struct object_animation_state { int animation_graph_index; struct animation_state state; };
@@ -57,12 +57,26 @@ struct weapon_datum { int definition_index; struct _object_datum object; struct 
 union record { struct object_datum object; struct biped_datum biped; struct vehicle_datum vehicle; struct weapon_datum weapon; u32 words[128]; };
 struct object_header_datum { short identifier; byte flags, type; struct object_datum *datum; };
 enum { GUNS = 32 /* (of the first vehicles) */, STUCK = 42 /* (grenades that stick on something) */, OBJECTS = 52 };
-struct world { struct object_header_datum headers[OBJECTS]; union record records[OBJECTS]; /* (the nodes: not in the record) */ real poses[OBJECTS]; struct unit_globals { short next_timer, highest_timer; boolean used_time; } units; u32 seeds[2]; int garbage, updates[4], lain[OBJECTS]; struct n64_vehicle_pose { int object_index, time; } vehicle_poses[3]; /* (for 8 vehicles) */ };
+struct world { struct object_header_datum headers[OBJECTS]; union record records[OBJECTS]; /* (the nodes: not in the record) */ real poses[OBJECTS]; struct unit_globals { short next_timer, highest_timer; boolean used_time; } units; u32 seeds[2]; int garbage, updates[4], lain[OBJECTS]; struct n64_vehicle_pose { int object_index, time; } vehicle_poses[3]; /* (for 8 vehicles) */
+	/* (the tables of poses: objects whose numbers differ by 256, guns whose numbers differ by 64, share a place) */
+	struct { int object_index, from[3]; } last_poses[256]; struct { int object_index, parent_object_index, from, time; } child_poses[64]; };
 static struct world worlds[2], *world;
 #define n64_vehicle_poses world->vehicle_poses
+#define n64_last_poses world->last_poses
 #define NUMBEROF(array) ((int)(sizeof(array)/sizeof((array)[0])))
 POSE_GET
-static struct object_datum *object_get(int index) { return &world->records[DATUM_INDEX_TO_ABSOLUTE_INDEX(index)].object; }
+/* (the objects' numbers: 16 to 31 have those of 0 to 15 and 256 more; of the guns two of one vehicle, and two pairs of two vehicles, are 64 apart) */
+static int const gun_numbers[STUCK - GUNS] = { 128, 129, 130, 131, 132, 193, 195, 135, 192, 194 };
+static int number_of(int place) { return place < 16 ? place : place < GUNS ? place - 16 + 256 : place < STUCK ? gun_numbers[place - GUNS] : 300 + place; }
+static int place_of(int number) { int k; for (k = 0; k < STUCK - GUNS; k++) if (gun_numbers[k] == number) return GUNS + k; return number < 16 ? number : number < 272 ? number - 256 + 16 : number - 300; }
+#define INDEX_OF(place) (world->headers[place].identifier << 16 | number_of(place))
+static struct object_datum *object_get(int index) { return &world->records[place_of(DATUM_INDEX_TO_ABSOLUTE_INDEX(index))].object; }
+static void n64_child_pose_made(int index, struct object_datum *object)
+{
+	int const slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(index) & 63;
+
+	world->child_poses[slot].object_index = index; world->child_poses[slot].parent_object_index = object->object.parent_object_index; world->child_poses[slot].from = object->object.more[0]; world->child_poses[slot].time = game_time;
+}
 static struct unit_datum *unit_get(int index) { return (struct unit_datum *)object_get(index); }
 #define unit_globals (&world->units)
 static struct { int active_garbage_object_count; } globals_[2], *object_globals;
@@ -80,8 +94,8 @@ enum { _object_mask_all = -1, _object_mask_unit = 1 << _object_type_biped | 1 <<
 static struct object_datum *object_try_and_get_and_verify_type(int index, int mask) { return index == 9 && game_time / 150 % 2 ? &world->records[9].object : 0; }
 struct animation_graph_object_overlay { short animation_index, function_index, mode; };
 static struct animation_graph_object_overlay overlays_[2] = { { 1, 0, 0 }, { 1, 1, _object_overlay_mode_scale } };
-static struct animation_graph { struct tag_block animations, object_overlays; } graph_ = { { 3, animations_ }, { 2, overlays_ } };
-#define animation_graph_definition_get(index) (&graph_)
+static struct animation_graph { struct tag_block animations, object_overlays; } graphs_[2] = { { { 3, animations_ }, { 2, overlays_ } }, { { 3, animations_ }, { 0, overlays_ } } }; /* (a pistol's has no overlays) */
+#define animation_graph_definition_get(index) (&graphs_[index])
 #define OBJECT_INCOMING_FUNCTION_GET_VALUE(object, index) ((object)->object.incoming_function_values[(index) - 1])
 static boolean n64_last_pose_waits;
 static int turn_, sounds_[2], rnd_mark;
@@ -97,6 +111,7 @@ static void part(int index, int gun)
 {
 	union record *record = (union record *)object_get(index); struct object_datum *object = &record->object; int k, at = record - world->records; boolean biped = object->object.type == _object_type_biped;
 
+	if (gun && !TEST_FLAG(object->object.flags, _object_do_not_recompute_node_matrices_bit)) n64_child_pose_made(index, object);
 	if (object->object.type == _object_type_projectile)
 	{
 		/* (it does something to what carries it from time to time) */
@@ -106,6 +121,8 @@ static void part(int index, int gun)
 	world->updates[object->object.type]++; world->updates[3] += gun && TEST_FLAG(record->weapon.item.flags, _item_attached_to_unit_bit);
 	/* (what it lies on takes it away after a while) */
 	if (object->object.type == _object_type_weapon && !gun && TEST_FLAG(record->weapon.item.flags, _item_on_object_bit) && ++world->lain[at] > 12 + game_time % 32) { world->lain[at] = 0; world->headers[at].identifier = 0; world->headers[at].datum = NULL; return; }
+	/* (it falls back to where it lay) */
+	if (object->object.type == _object_type_weapon && record->weapon.item.more[5]) record->weapon.item.more[5] = 0, object->object.flags |= FLAG(_object_at_rest_bit);
 	/* (one that is not as n64_object_may_rest wants it does other things) */
 	if (!gun && (!TEST_FLAG(object->object.flags, _object_at_rest_bit) || TEST_FLAG(world->headers[at].flags, _object_header_do_not_update_bit) ||
 		(biped && (!TEST_FLAG(object->object.damage_flags, _object_dead_bit) || !TEST_FLAG(record->biped.unit.animation.flags, _unit_animation_ignore_translation_bit))) ||
@@ -149,12 +166,25 @@ TIMER_HERE
 	object_compute_function_values(index);
 	/* (the pose: it waits for its turn) */
 	if (!gun) n64_last_pose_waits = object->object.type == _object_type_biped && ((game_time + index) & 3) != 0;
-	if (!biped || !n64_last_pose_waits)
+	int const graph = definitions_[object->definition_index].object.animation_graph.index; boolean const automatic = graph != NONE && TEST_FLAG(object->object.flags, _object_animates_automatically_bit);
+	int const from[3] = { object->object.more[0], object->object.more[1], graph == NONE ? 0 : object->object.animation.state.index << 16 | (word)object->object.animation.state.frame_index };
+	real pose = from[0] % 1000*7 + from[1] % 1000 + from[2] % 100*0.5f;
+
+	if (automatic) pose += game_time % 30;
+	if (graph == 0 && object->object.outgoing_function_values[1] != 0.f && definitions_[object->definition_index].object.functions.count > 1) pose += game_time % 30*object->object.outgoing_function_values[1];
+	if (object->object.type == _object_type_weapon && !gun)
 	{
-		world->poses[at] = object->object.more[0] % 1000*7 + object->object.more[1] % 1000;
-		if (TEST_FLAG(object->object.flags, _object_animates_automatically_bit)) world->poses[at] += game_time % 30;
-		if (object->object.outgoing_function_values[1] != 0.f && definitions_[object->definition_index].object.functions.count > 1) world->poses[at] += game_time % 30*object->object.outgoing_function_values[1];
+		/* (one that lies still keeps its pose while its place among the 256, n64_last_poses, says that it was made there) */
+		int const slot = DATUM_INDEX_TO_ABSOLUTE_INDEX(index) & 255, still = TEST_FLAG(object->object.flags, _object_at_rest_bit) && !automatic && graph != 0, own = world->last_poses[slot].object_index == index;
+
+		if (TEST_FLAG(object->object.flags, _object_do_not_recompute_node_matrices_bit)) {}
+		else if (!still || !own || memcmp(world->last_poses[slot].from, from, sizeof(from)))
+		{
+			if (still) world->last_poses[slot].object_index = index, memcpy(world->last_poses[slot].from, from, sizeof(from)); else if (own) world->last_poses[slot].object_index = NONE;
+			world->poses[at] = pose;
+		}
 	}
+	else if (!biped || !n64_last_pose_waits) world->poses[at] = pose;
 	for (k = object->object.first_child_object_index; k != NONE; k = object_get(k)->object.next_object_index) part(k, 1);
 }
 static void object_update(int object_index) { part(object_index, 0); }
@@ -165,7 +195,7 @@ static void touch(union record *record, unsigned what, unsigned value)
 	/* (a grenade sticks on another object, or falls off) */
 	if (at >= STUCK)
 	{
-		int const index = world->headers[at].identifier << 16 | at, to = value % 3 == 0 ? STUCK - 1 - value / 3 % 2 /* (a vehicle's second gun) */ : value % 3 == 1 ? value / 3 % 8*4 + 1 /* (a vehicle) */ : value / 3 % STUCK; int *link;
+		int const index = INDEX_OF(at), to = value % 3 == 0 ? STUCK - 1 - value / 3 % 2 /* (a vehicle's second gun) */ : value % 3 == 1 ? value / 3 % 8*4 + 1 /* (a vehicle) */ : value / 3 % STUCK; int *link;
 
 		if (object->object.parent_object_index != NONE)
 		{
@@ -174,11 +204,11 @@ static void touch(union record *record, unsigned what, unsigned value)
 		}
 		else
 		{
-			object->object.next_object_index = object_get(to)->object.first_child_object_index; object_get(to)->object.first_child_object_index = index; object->object.parent_object_index = world->headers[to].identifier << 16 | to;
+			object->object.next_object_index = world->records[to].object.object.first_child_object_index; world->records[to].object.object.first_child_object_index = index; object->object.parent_object_index = INDEX_OF(to);
 		}
 		return;
 	}
-	switch (what % 17)
+	switch (what % 18)
 	{
 	case 0: object->object.more[0] = value; break;
 	case 1: value &= 1; object->object.more[value] ^= 0x80000000; object->object.more[value + 2] ^= 0x80000000; break;
@@ -196,6 +226,8 @@ static void touch(union record *record, unsigned what, unsigned value)
 	case 13: if (object->object.type != _object_type_weapon) { struct animation_state *state = (value >> 8) % 3 == 0 ? &record->biped.unit.animation.soft_ping_animation : (value >> 8) % 3 == 1 ? &record->biped.unit.animation.action_animation : &record->biped.unit.animation.overlay_action_animation; state->index = value & 1 ? NONE : 1; state->frame_index = 4; } break;
 	case 14: if (object->object.type != _object_type_weapon && value & 1) SET_FLAG(record->biped.unit.animation.flags, _unit_animation_ignore_translation_bit, rests); else SET_FLAG(world->headers[at].flags, _object_header_do_not_update_bit, !rests); break;
 	case 15: SET_FLAG(object->object.flags, _object_animates_automatically_bit, !rests); break;
+	/* (the game puts a flag back to its stand, a little above it: the pose is made there, without a word to the table, and the flag falls back in its next update) */
+	case 17: if (object->object.type == _object_type_weapon) { object->object.flags &= ~FLAG(_object_at_rest_bit); record->weapon.item.more[5] = 1; world->poses[at] = object->object.more[0] % 1000*7 + object->object.more[1] % 1000 + 0.25f; } break;
 	/* (deleted, and another one made in its place: the same words, and no pose yet) */
 	case 16: if (world->headers[at].identifier) world->headers[at].identifier += 100; else world->headers[at].identifier = 100 + at, world->headers[at].datum = object, record->weapon.item.flags &= ~FLAG(_item_on_object_bit); world->poses[at] = -1; break;
 	}
@@ -239,18 +271,48 @@ static int mixes(void)
 	}
 	return 0;
 }
+/* a flag on its stand (number 2) and a weapon that lies somewhere (number 258) share a place among the poses. The game puts the flag back twice:
+the weapon takes the place at each of its turns, so the flag's pose is made again each time, and has to be with the rule */
+static int neighbours(void)
+{
+	static int const places[2] = { 2, 18 }; int tick, k, n, w;
+
+	memset(worlds, 0, sizeof(worlds)); n64_resting_objects_forget(); game_time = 0;
+	for (n = 0; n < DEFINITIONS; n++) definitions_[n].object.functions.count = 0, definitions_[n].object.animation_graph.index = NONE;
+	for (w = 0; w < 2; w++) for (n = 0; n < 2; n++)
+	{
+		union record *record = &worlds[w].records[places[n]]; struct _object_datum *object = &record->object.object; struct object_header_datum *header = &worlds[w].headers[places[n]];
+
+		object->type = header->type = _object_type_weapon; header->identifier = 100 + n; header->datum = &record->object; object->flags = FLAG(_object_at_rest_bit); object->more[0] = 77 + n;
+		object->first_child_object_index = object->next_object_index = object->parent_object_index = NONE; object->animation.animation_graph_index = object->animation.state.index = NONE; record->weapon.weapon.tracked_object_index = NONE;
+	}
+	for (tick = 0; tick < 300; tick++)
+	{
+		game_time++;
+		for (w = 0; w < 2; w++)
+		{
+			world = &worlds[w]; object_globals = &globals_[w];
+			for (n = 0; n < 2; n++) if (((game_time + places[n]) & 3) == 0 && (!w || !n64_object_rests(&world->headers[places[n]], INDEX_OF(places[n])))) object_update(INDEX_OF(places[n]));
+			if (tick == 100 || tick == 200) touch(&world->records[2], 17, 0);
+		}
+		for (n = 0; n < 2; n++) if (worlds[0].poses[places[n]] != worlds[1].poses[places[n]])
+			return printf("two that share a place, tick %d: the pose of %d is %g, and %g with the rule\n", tick, places[n], worlds[0].poses[places[n]], worlds[1].poses[places[n]]), 1;
+	}
+	return 0;
+}
 int main(void)
 {
 	if (mixes()) return 1;
+	if (neighbours()) return 4;
 	static int const types[] = { _object_type_biped, _object_type_vehicle, _object_type_weapon, _object_type_weapon };
 	long tick, updates[2][4] = { { 0 } }; int held[GUNS]; int match, k, n, w, saved_time = -1, saved_level, saved_glass, loads = 0; static struct world saved[2];
 
-	for (match = 0; match < 300; match++)
+	for (match = 0; match < 400; match++)
 	{
 		boolean const calm = match % 4 > 1; /* (no functions and no animation of their own: most objects rest) */
 
 		memset(worlds, 0, sizeof(worlds)); memset(globals_, 0, sizeof(globals_)); memset(sounds_, 0, sizeof(sounds_)); n64_resting_objects_forget(); glass_ = 0; turn_ = rnd() % 32; memset(held, 0, sizeof(held));
-		for (n = 0; n < DEFINITIONS; n++) { definitions_[n].object.functions.count = calm ? 0 : rnd() % 3; definitions_[n].object.functions.address = functions_[n]; for (k = 0; k < 4; k++) any_function(&functions_[n][k]); }
+		for (n = 0; n < DEFINITIONS; n++) { definitions_[n].object.functions.count = calm ? 0 : rnd() % 3; definitions_[n].object.functions.address = functions_[n]; definitions_[n].object.animation_graph.index = (n & 3) < 2 ? n & 3 : NONE; for (k = 0; k < 4; k++) any_function(&functions_[n][k]); }
 		for (k = 0; k < OBJECTS; k++)
 		{
 			union record *record = &worlds[0].records[k]; struct object_datum *object = &record->object; struct unit_datum *unit = (struct unit_datum *)object;
@@ -262,11 +324,15 @@ int main(void)
 			for (n = 0; n < 4; n++) object->object.incoming_function_values[n] = rnd() % 2 ? 0 : fr(0, 1), object->object.outgoing_function_values[n] = 0;
 			if (object->object.type == _object_type_weapon)
 			{
-				record->weapon.item.flags = k >= GUNS && k % 4; record->weapon.item.bsp_index = rnd() & 1; record->weapon.weapon.tracked_object_index = NONE; record->weapon.weapon.game_time_last_fired = 0;
+				/* (half of them have no animations) */
+				if ((object->object.animation.animation_graph_index = definitions_[object->definition_index].object.animation_graph.index) == NONE) object->object.animation.state.index = NONE;
+				if (rnd() % 8 == 0) object->object.flags |= FLAG(_object_do_not_recompute_node_matrices_bit);
+				record->weapon.item.more[5] = 0; record->weapon.item.flags = k >= GUNS && k % 4; record->weapon.item.bsp_index = rnd() & 1; record->weapon.weapon.tracked_object_index = NONE; record->weapon.weapon.game_time_last_fired = 0;
 				for (n = 5; n < 9; n++) record->weapon.weapon.more[n] = rnd() % 100;
 			}
 			else if (object->object.type != _object_type_projectile)
 			{
+				object->definition_index &= ~3;
 				unit->unit.player_index = unit->unit.driver_object_index = unit->unit.gunner_object_index = NONE; unit->unit.current_weapon_index = NONE; unit->unit.timer = 0;
 				unit->unit.animation.flags = FLAG(_unit_animation_ignore_translation_bit);
 				unit->unit.animation.soft_ping_animation.index = unit->unit.animation.action_animation.index = unit->unit.animation.overlay_action_animation.index = NONE;
@@ -281,7 +347,7 @@ int main(void)
 		{
 			int const at = k%8*4 + 1; struct _object_datum *gun = &worlds[0].records[GUNS + k].object.object, *vehicle = &worlds[0].records[at].object.object;
 
-			gun->next_object_index = vehicle->first_child_object_index; vehicle->first_child_object_index = (100 + GUNS + k) << 16 | (GUNS + k); gun->parent_object_index = (100 + at) << 16 | at;
+			gun->next_object_index = vehicle->first_child_object_index; vehicle->first_child_object_index = (100 + GUNS + k) << 16 | number_of(GUNS + k); gun->parent_object_index = (100 + at) << 16 | number_of(at);
 		}
 		worlds[1] = worlds[0];
 		for (w = 0; w < 2; w++) for (k = 0; k < OBJECTS; k++) worlds[w].headers[k].datum = &worlds[w].records[k].object;
@@ -289,9 +355,9 @@ int main(void)
 		for (tick = 0; tick < 3000; tick++)
 		{
 			/* (a game that was saved is loaded) */
-			if (saved_time >= 0 && game_time > saved_time + 150)
+			if (saved_time >= 0 && game_time > saved_time + 100)
 			{
-				memcpy(worlds, saved, sizeof(worlds)); for (w = 0; w < 2; w++) memset(worlds[w].vehicle_poses, 0, sizeof(worlds[w].vehicle_poses)); game_time = saved_time; level_ = saved_level; glass_ = saved_glass; saved_time = -1; loads++; sounds_[0] = sounds_[1] = 0; memset(held, 0, sizeof(held));
+				memcpy(worlds, saved, sizeof(worlds)); for (w = 0; w < 2; w++) memset(worlds[w].vehicle_poses, 0, sizeof(worlds[w].vehicle_poses)), memset(worlds[w].last_poses, NONE, sizeof(worlds[w].last_poses)); game_time = saved_time; level_ = saved_level; glass_ = saved_glass; saved_time = -1; loads++; sounds_[0] = sounds_[1] = 0; memset(held, 0, sizeof(held));
 AFTER_LOAD
 			}
 			unsigned touched = rnd() % (match & 1 ? 120 : 14) ? OBJECTS : rnd() % OBJECTS, what = rnd(), value = rnd();
@@ -307,15 +373,15 @@ AFTER_LOAD
 				for (k = 0; k < GUNS; k++)
 				{
 					if (!world->headers[k].identifier) continue;
-					int index = world->headers[k].identifier << 16 | k;
+					int index = INDEX_OF(k);
 					if (world->headers[k].type != _object_type_biped && ((game_time + k) & 3)) continue;
 					/* (far from every player for a while) */
 					if (world->headers[k].type == _object_type_vehicle && (game_time/64 + k/4) % 3 == 0) continue;
 					if (!w || !n64_object_rests(&world->headers[k], index)) object_update(index);
 				}
-				if (touched < OBJECTS && (touched < GUNS || touched >= STUCK || what % 17 != 16)) touch(&world->records[touched], what, value);
+				if (touched < OBJECTS && (touched < GUNS || touched >= STUCK || what % 18 != 16)) touch(&world->records[touched], what, value);
 			}
-			if (touched < OBJECTS && saved_time < 0 && rnd() % 4 == 0) memcpy(saved, worlds, sizeof(saved)), saved_time = game_time, saved_level = level_, saved_glass = glass_;
+			if (touched < OBJECTS && saved_time < 0 && rnd() % 2) memcpy(saved, worlds, sizeof(saved)), saved_time = game_time, saved_level = level_, saved_glass = glass_;
 			/* (the marks are not compared, and another search leaves others) */
 			for (w = 0; w < 2; w++) for (k = 0; k < OBJECTS; k++) worlds[w].records[k].object.object.magic_number = tick + k;
 			for (k = 0; k < OBJECTS; k++)
@@ -326,6 +392,7 @@ AFTER_LOAD
 				}
 			for (k = 0; k < OBJECTS; k++) if (worlds[0].poses[k] != worlds[1].poses[k]) return printf("match %d, tick %ld: object %d, type %d: its pose %g, and %g with the rule\n", match, tick, k, worlds[0].headers[k].type, worlds[0].poses[k], worlds[1].poses[k]), 1;
 			if (memcmp(worlds[0].vehicle_poses, worlds[1].vehicle_poses, sizeof(worlds[0].vehicle_poses))) return printf("match %d, tick %ld: a vehicle's place among the poses\n", match, tick), 1;
+			if (memcmp(worlds[0].last_poses, worlds[1].last_poses, sizeof(worlds[0].last_poses)) || memcmp(worlds[0].child_poses, worlds[1].child_poses, sizeof(worlds[0].child_poses))) return printf("match %d, tick %ld: the places that two objects share\n", match, tick), 1;
 			if (sounds_[0] != sounds_[1]) return printf("match %d, tick %ld: %d sounds, %d with the rule\n", match, tick, sounds_[0], sounds_[1]), 1;
 			if (memcmp(worlds[0].seeds, worlds[1].seeds, 8) || memcmp(&worlds[0].units, &worlds[1].units, sizeof(worlds[0].units)) || memcmp(&globals_[0], &globals_[1], sizeof(globals_[0])))
 				return printf("match %d, tick %ld: the random numbers, the units' timers or the garbage\n", match, tick), 1;
@@ -384,12 +451,12 @@ class RestingObjectTests(unittest.TestCase):
             return subprocess.run([f'{folder}/a'], text=True, capture_output=True)
 
     def test_the_same_world(self):
-        """every word of every record, the random numbers, the units' timers and the garbage's count, after each of 900,000 ticks"""
+        """every word of every record, the random numbers, the units' timers and the garbage's count, after each of 1,200,000 ticks"""
         ran = self.run_c()
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 
     def test_a_fault_is_found(self):
-        """(1: the worlds differ; 2: nothing is left out any more)"""
+        """(1: the worlds differ; 2: nothing is left out any more; 4: two that share a place among the poses, alone)"""
         for right, wrong, answer in (
                 ('weapon->weapon.tracked_object_index != NONE &&\n\t\t\tobject_try_and_get_and_verify_type(weapon->weapon.tracked_object_index, _object_mask_all) != NULL;', '0;', 1),
                 ('\t\t\t\tweapon->item.last_owned_time = game_time_get();', ';', 1),
@@ -424,6 +491,9 @@ class RestingObjectTests(unittest.TestCase):
                 ('\tif (pose)\n\t\tpose->time = game_time_get();\n', '', 1),
                 ('game_time_get(), TRUE);\n\t\tif (pose && pose->object_index != object_index)\n\t\t\treturn FALSE;', 'game_time_get(), FALSE);', 1),
                 ('\t\tif (pose && pose->object_index != object_index)\n\t\t\treturn FALSE;', '', 1),
+                (' &&\n\t\tn64_last_poses[DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index) & 255].object_index != object_index)', ' && FALSE)', 4),
+                ('\t\t\t\tn64_child_pose_made(child_index, (struct object_datum *)weapon);\n', '\t\t\t\t;\n', 1),
+                ('\t\t\tif (!TEST_FLAG(weapon->object.flags, _object_do_not_recompute_node_matrices_bit))\n', '', 1),
                 (' &&\n\t\t\tn64_resting_mix(object_index, header->datum) == mix)', ')', 1),
                 ('header->identifier == DATUM_INDEX_TO_IDENTIFIER(object_index) &&\n', '', None),  # (a place that is empty now: the program stops)
                 ('if (state & N64_RESTING_PROVEN)', 'if (TRUE)', 1),
