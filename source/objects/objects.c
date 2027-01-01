@@ -474,6 +474,36 @@ slots a word; it read each header of the map, and that is a cache miss for most
 of them. */
 static unsigned long n64_objects_of_type[NUMBER_OF_OBJECT_TYPES][BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_OBJECTS_PER_MAP)];
 
+/* Two more bits for each slot, for objects_update. It looks at every object of
+the map in each tick, and at most of them only to learn that there is nothing to
+do: a cache miss for the header and two for the object.
+
+n64_objects_still: scenery for which n64_object_idle says yes, and will as long as
+the object is there. It has no animation (object_new) and no shield
+(object_initialize_vitality, as it is made), and whoever attaches it to another
+object or gives it an animation (scenery.c) clears its bit. objects_update passes over it in the three ticks of four
+that are not its turn. Set when it is found so; not set for a new object.
+
+n64_objects_marked: one of the three flags of the header that the end of
+objects_update looks for is set (being created, being deleted, do not update).
+Each has one place that sets it.
+
+For a new map, and when a saved game is loaded, no object is still and all are
+marked: each is then looked at once. */
+static unsigned long n64_objects_still[BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_OBJECTS_PER_MAP)];
+static unsigned long n64_objects_marked[BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_OBJECTS_PER_MAP)];
+
+void n64_object_mark_header(
+	long object_index)
+{
+	short const absolute_index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
+
+	n64_objects_marked[absolute_index >> 5] |= 1UL << (absolute_index & 31);
+	n64_objects_still[absolute_index >> 5] &= ~(1UL << (absolute_index & 31));
+
+	return;
+}
+
 void n64_objects_of_type_make(
 	void)
 {
@@ -481,6 +511,8 @@ void n64_objects_of_type_make(
 	short absolute_index;
 
 	csmemset(n64_objects_of_type, 0, sizeof(n64_objects_of_type));
+	csmemset(n64_objects_still, 0, sizeof(n64_objects_still));
+	csmemset(n64_objects_marked, 0xFF, sizeof(n64_objects_marked));
 	for (absolute_index = 0; absolute_index<object_header_data->count; absolute_index++, header++)
 	{
 		if (header->identifier)
@@ -2516,6 +2548,9 @@ static void object_delete_initial_recursive(
 	}
 
 	SET_FLAG(header->flags, _object_header_being_deleted_bit, TRUE);
+#ifdef HALO_N64
+	n64_object_mark_header(object_index);
+#endif
 
 	object_set_visibility(object_index, FALSE);
 	object_name_list_delete(object_index);
@@ -4848,6 +4883,9 @@ long object_new(
 			boolean success = TRUE;
 
 			SET_FLAG(object_header->flags, _object_header_being_created_bit, TRUE);
+#ifdef HALO_N64
+			n64_object_mark_header(object_index);
+#endif
 			SET_FLAG(object_header->flags, _object_header_automatically_deactivate_bit, TRUE);
 
 			object_header->type = object_definition->object.type;
@@ -5127,6 +5165,9 @@ void object_attach_to_node(
 		{
 			struct object_header_datum *header = object_header_get(child_object_index);
 			SET_FLAG(header->flags, _object_header_do_not_update_bit, TRUE);
+#ifdef HALO_N64
+			n64_object_mark_header(child_object_index);
+#endif
 		}
 
 		object_compute_node_matrices(child_object_index);
@@ -7044,7 +7085,8 @@ scenery that does not animate. objects_update updates them every fourth
 tick: on Blood Gulch they were ~4 ms of a 21 ms tick (15 weapons 1.9,
 19 equipment 0.8, 45 scenery 1.8, 2 vehicles 1.2) */
 static boolean n64_object_idle(
-	struct object_header_datum *header)
+	struct object_header_datum *header,
+	short absolute_index)
 {
 	struct object_datum *object = header->datum;
 
@@ -7066,7 +7108,11 @@ static boolean n64_object_idle(
 		{
 			return FALSE;
 		}
-		return object->object.animation.animation_graph_index == NONE;
+		if (object->object.animation.animation_graph_index != NONE)
+			return FALSE;
+		if (object->object.maximum_shield_vitality <= 0.f)
+			n64_objects_still[absolute_index >> 5] |= 1UL << (absolute_index & 31);
+		return TRUE;
 	}
 	if (header->type == _object_type_vehicle && TEST_FLAG(object->object.flags, _object_at_rest_bit))
 	{
@@ -7183,6 +7229,7 @@ void objects_update(
 	int const stands = n64_game_report_stands(), resting = stood && stands;
 
 	stood = stands;
+	long const now = game_time_get();
 #endif
 
 	object_globals->active_garbage_object_count = 0;
@@ -7243,6 +7290,14 @@ void objects_update(
 	object_header = (struct object_header_datum *)object_header_data->data;
 	for (i = 0; i<object_header_data->count; ++object_header)
 	{
+#ifdef HALO_N64
+		/* (scenery that only waits, and not its turn: nothing below is for it) */
+		if (((now + i) & 3) && (n64_objects_still[i >> 5] >> (i & 31) & 1))
+		{
+			++i;
+			continue;
+		}
+#endif
 		if (object_header->identifier)
 		{
 			if (TEST_FLAG(object_header->flags, _object_header_active_bit) &&
@@ -7258,7 +7313,7 @@ void objects_update(
 #ifdef HALO_N64
 					&& !resting
 					/* (idle: every fourth tick, staggered) */
-					&& (!((game_time_get() + i) & 3) || !n64_object_idle(object_header))
+					&& (!((now + i) & 3) || !n64_object_idle(object_header, i))
 #endif
 					)
 				{
@@ -7305,6 +7360,20 @@ void objects_update(
 	object_header = (struct object_header_datum *)object_header_data->data;
 	for (i = 0; i<object_header_data->count; ++object_header)
 	{
+#ifdef HALO_N64
+		/* (none of the three flags is set: of a whole word of objects at once) */
+		unsigned long const marked = n64_objects_marked[i >> 5] >> (i & 31);
+
+		if (!(marked & 1))
+		{
+			short const step = marked ? 1 : 32 - (i & 31);
+
+			i += step;
+			object_header += step - 1;
+			continue;
+		}
+		n64_objects_marked[i >> 5] &= ~(1UL << (i & 31));
+#endif
 		if (object_header->identifier)
 		{
 #ifdef HALO_N64

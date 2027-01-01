@@ -495,6 +495,9 @@ void object_translate(long object_index, real_point3d const *new_position, struc
 #ifdef HALO_N64
 void n64_object_translate_in_place(long object_index);
 void n64_still_objects_forget(void);
+/* objects_update looks at this object again: a flag of its header was set, or
+scenery was given an animation */
+void n64_object_mark_header(long object_index);
 /* counts every connect and disconnect of an object (damage.c: has one been
 made, removed or moved since) */
 extern unsigned long n64_object_map_connections;
