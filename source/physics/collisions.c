@@ -2419,7 +2419,12 @@ vertices and edges by the walk's own sphere tests, surfaces by their bounding
 spheres (a surface the pill can't reach may come along; it is never hit, as
 the pill can't reach it). Objects move, so they are gathered fresh each tick
 from the kept clusters. The list is the level's geometry: it is dropped with
-the map, and when the BSP or its broken surfaces change. */
+the map, and when the BSP or its broken surfaces change.
+
+Beside them the list keeps what the features of its edges and surfaces are made of
+(collision_features.h, n64_kept_line and n64_kept_surface), each from the first move
+that reaches the piece, in the room that the list's own numbers leave. Without room
+the piece is made for the move alone, as before. */
 
 long game_time_get(void);
 
@@ -2432,6 +2437,14 @@ enum
 	N64_PILL_CACHE_EDGES = 96,
 	N64_PILL_CACHE_SURFACES = 64,
 	N64_PILL_CACHE_CLUSTERS = 8,
+	/* a list's room, in bytes: what as many pieces as it takes need. With fewer the
+	rest is for their numbers */
+	N64_PILL_CACHE_ROOM = N64_PILL_CACHE_SURFACES * (16 + 2 + 1) + N64_PILL_CACHE_EDGES * (2 + 1) + N64_PILL_CACHE_VERTICES * 2,
+	/* (a piece in N64_PILL_CACHE_PIECES: where its numbers are in the room, in
+	eights of bytes, or) */
+	N64_PIECE_NEW = 0,
+	N64_PIECE_NO_ROOM = 254,
+	N64_PIECE_NOTHING = 255, /* an edge without features */
 	N64_PILL_CACHE_RETRY_TICKS = 30, /* after even a thin sphere held more */
 };
 
@@ -2440,6 +2453,12 @@ where the level is too busy for the list (halved each time it overflows,
 and grown back while it has space) */
 #define N64_PILL_CACHE_MARGIN 0.25f
 #define N64_PILL_CACHE_MINIMUM_MARGIN 0.1f /* (thinner, it would refill every tick) */
+
+struct n64_pill_cache_sphere
+{
+	real_point3d center;
+	real radius;
+};
 
 struct n64_pill_cache
 {
@@ -2454,14 +2473,37 @@ struct n64_pill_cache
 	short edge_count;
 	short surface_count;
 	short cluster_count;
-	long vertex_indices[N64_PILL_CACHE_VERTICES];
-	long edge_indices[N64_PILL_CACHE_EDGES];
-	long surface_indices[N64_PILL_CACHE_SURFACES];
-	real_point3d surface_centers[N64_PILL_CACHE_SURFACES];
-	real surface_radii[N64_PILL_CACHE_SURFACES];
+	short room_used;
 	short cluster_indices[N64_PILL_CACHE_CLUSTERS];
 	byte breakable_surface_flags[MAXIMUM_BREAKABLE_SURFACES_PER_MAP / 8];
+	/* the surfaces' spheres; the vertices', edges' and surfaces' indices; a byte for
+	each edge and surface (N64_PIECE_NEW); the numbers of those that were reached */
+	struct n64_pill_cache_sphere room[N64_PILL_CACHE_ROOM / sizeof(struct n64_pill_cache_sphere)];
 };
+
+#define N64_PILL_CACHE_INDICES(cache) ((short *)&(cache)->room[(cache)->surface_count])
+#define N64_PILL_CACHE_PIECES(cache) \
+	((byte *)(N64_PILL_CACHE_INDICES(cache) + (cache)->vertex_count + (cache)->edge_count + (cache)->surface_count))
+
+/* room for a piece's numbers; NULL: none is left */
+static void *n64_pill_cache_piece(
+	struct n64_pill_cache *cache,
+	byte *piece,
+	short size)
+{
+	void *numbers = (byte *)cache->room + cache->room_used;
+
+	size = (size + 7) & ~7;
+	if (cache->room_used + size > N64_PILL_CACHE_ROOM)
+	{
+		*piece = N64_PIECE_NO_ROOM;
+		return NULL;
+	}
+	*piece = (byte)(cache->room_used >> 3);
+	cache->room_used += size;
+
+	return numbers;
+}
 
 static struct n64_pill_cache n64_pill_caches[N64_PILL_CACHES];
 static struct n64_pill_cache *n64_pill_caches_more; /* NULL: none */
@@ -2638,9 +2680,14 @@ static boolean n64_pill_cache_fill(
 	real radius)
 {
 	struct collision_bsp_test_sphere_result result;
+	short *indices;
 	long index;
 
 	cache->bsp = NULL;
+	/* (the list names them in 16 bits, as the map's edges do: tools/n64/collision.py,
+	short16. With more of them the bodies search the level) */
+	if ((bsp->vertices.count | bsp->edges.count | bsp->surfaces.count) > SHRT_MAX)
+		return FALSE;
 	cache->cluster_count = NONE;
 	n64_pill_cache_filled = cache;
 	n64_pill_cache_result = &result;
@@ -2664,21 +2711,27 @@ static boolean n64_pill_cache_fill(
 	}
 
 	cache->vertex_count = (short)result.vertex_count;
-	csmemcpy(cache->vertex_indices, result.vertex_indices, result.vertex_count * sizeof(long));
 	cache->edge_count = (short)result.edge_count;
-	csmemcpy(cache->edge_indices, result.edge_indices, result.edge_count * sizeof(long));
 	cache->surface_count = (short)result.surface_count;
+	indices = N64_PILL_CACHE_INDICES(cache);
+	for (index = 0; index < result.vertex_count; index++)
+		*indices++ = (short)result.vertex_indices[index];
+	for (index = 0; index < result.edge_count; index++)
+		*indices++ = (short)result.edge_indices[index];
+	for (index = 0; index < result.surface_count; index++)
+		*indices++ = (short)result.surface_indices[index];
+	csmemset(indices, N64_PIECE_NEW, result.edge_count + result.surface_count);
+	cache->room_used = (short)(((byte *)indices + result.edge_count + result.surface_count - (byte *)cache->room + 7) & ~7);
 	for (index = 0; index < result.surface_count; index++)
 	{
 		real_point3d points[MAXIMUM_VERTICES_PER_COLLISION_SURFACE];
 		real_point3d minimum;
 		real_point3d maximum;
-		real_point3d *surface_center = &cache->surface_centers[index];
+		real_point3d *surface_center = &cache->room[index].center;
 		real radius_squared = 0.f;
 		short point_count = collision_surface_polygon(bsp, result.surface_indices[index], points);
 		short point_index;
 
-		cache->surface_indices[index] = result.surface_indices[index];
 		minimum = maximum = points[0];
 		for (point_index = 1; point_index < point_count; point_index++)
 		{
@@ -2697,7 +2750,7 @@ static boolean n64_pill_cache_fill(
 			radius_squared = MAX(radius_squared, distance_squared3d(surface_center, &points[point_index]));
 		}
 		/* (a hair more, for the rounding) */
-		cache->surface_radii[index] = square_root(radius_squared) * 1.001f + 0.001f;
+		cache->room[index].radius = square_root(radius_squared) * 1.001f + 0.001f;
 	}
 
 	cache->center = *center;
@@ -2712,6 +2765,82 @@ static boolean n64_pill_cache_fill(
 	}
 
 	return TRUE;
+}
+
+/* collision_features_from_edge and collision_features_from_surface, from the piece's
+kept numbers */
+static void n64_pill_features_from_edge(
+	struct n64_pill_cache *cache,
+	struct collision_bsp const *bsp,
+	long edge_index,
+	byte *piece,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	real height,
+	real width,
+	struct collision_feature_list *features)
+{
+	struct n64_kept_line const *line = (struct n64_kept_line const *)((byte *)cache->room + *piece * 8);
+	struct n64_kept_line made;
+
+	if (*piece == N64_PIECE_NOTHING)
+		return;
+	if (*piece == N64_PIECE_NO_ROOM)
+	{
+		collision_features_from_edge(bsp, edge_index, NULL, height, width, NONE, features);
+		return;
+	}
+	if (*piece == N64_PIECE_NEW)
+	{
+		struct n64_kept_line *kept;
+
+		line = &made;
+		if (!n64_kept_line_make(bsp, edge_index, &made))
+		{
+			*piece = N64_PIECE_NOTHING;
+			return;
+		}
+		kept = n64_pill_cache_piece(cache, piece, sizeof(made));
+		if (kept)
+			*kept = made;
+	}
+	n64_features_from_kept_line(line, point, vector, height, width, features);
+
+	return;
+}
+
+static void n64_pill_features_from_surface(
+	struct n64_pill_cache *cache,
+	struct collision_bsp const *bsp,
+	long surface_index,
+	byte *piece,
+	real height,
+	real width,
+	struct collision_feature_list *features)
+{
+	struct n64_kept_surface const *surface = (struct n64_kept_surface const *)((byte *)cache->room + *piece * 8);
+	struct n64_kept_surface made;
+
+	if (*piece == N64_PIECE_NO_ROOM)
+	{
+		collision_features_from_surface(bsp, surface_index, NULL, height, width, NONE, features);
+		return;
+	}
+	if (*piece == N64_PIECE_NEW)
+	{
+		short size;
+		void *kept;
+
+		surface = &made;
+		n64_kept_surface_make(bsp, surface_index, &made);
+		size = (short)(offsetof(struct n64_kept_surface, points) + made.point_count * sizeof(real_point2d));
+		kept = n64_pill_cache_piece(cache, piece, size);
+		if (kept)
+			csmemcpy(kept, &made, size);
+	}
+	n64_features_from_kept_surface(surface, height, width, features);
+
+	return;
 }
 
 /* collision_get_features_in_sphere for a biped's pill */
@@ -2737,6 +2866,8 @@ static boolean n64_pill_features_in_sphere(
 	struct n64_reach_box box;
 	short edges_left_out = 0;
 	short index;
+	short const *indices;
+	byte *pieces;
 
 	n64_pill_listed = FALSE;
 	if (n64_pill_caches_off ||
@@ -2792,11 +2923,13 @@ static boolean n64_pill_features_in_sphere(
 	/* the walk's tests, on the kept list (collision_surface_test_sphere) */
 	radius = reach;
 	radius_squared = radius * radius;
-	for (index = 0; index < cache->vertex_count; index++)
+	indices = N64_PILL_CACHE_INDICES(cache);
+	pieces = N64_PILL_CACHE_PIECES(cache);
+	for (index = 0; index < cache->vertex_count; index++, indices++)
 	{
 		struct collision_vertex const *vertex = TAG_BLOCK_GET_ELEMENT(
 			&bsp->vertices,
-			cache->vertex_indices[index],
+			*indices,
 			struct collision_vertex);
 		real delta_x = vertex->point.x - center->x;
 		real delta_y = vertex->point.y - center->y;
@@ -2810,14 +2943,14 @@ static boolean n64_pill_features_in_sphere(
 				n64_feature_reach.left_out[_collision_feature_cylinder]++;
 				continue;
 			}
-			collision_features_from_vertex(bsp, cache->vertex_indices[index], NULL, height, width, NONE, features);
+			collision_features_from_vertex(bsp, *indices, NULL, height, width, NONE, features);
 		}
 	}
-	for (index = 0; index < cache->edge_count; index++)
+	for (index = 0; index < cache->edge_count; index++, indices++, pieces++)
 	{
 		struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(
 			&bsp->edges,
-			cache->edge_indices[index],
+			*indices,
 			struct collision_edge);
 		struct collision_vertex const *vertex0 = TAG_BLOCK_GET_ELEMENT(
 			&bsp->vertices,
@@ -2837,15 +2970,15 @@ static boolean n64_pill_features_in_sphere(
 				edges_left_out++;
 				continue;
 			}
-			collision_features_from_edge(bsp, cache->edge_indices[index], NULL, height, width, NONE, features);
+			n64_pill_features_from_edge(cache, bsp, *indices, pieces, &vertex0->point, &edge_vector, height, width, features);
 		}
 	}
-	for (index = 0; index < cache->surface_count; index++)
+	for (index = 0; index < cache->surface_count; index++, indices++, pieces++)
 	{
-		reach = radius + cache->surface_radii[index];
-		if (distance_squared3d(&cache->surface_centers[index], center) <= reach * reach)
+		reach = radius + cache->room[index].radius;
+		if (distance_squared3d(&cache->room[index].center, center) <= reach * reach)
 		{
-			collision_features_from_surface(bsp, cache->surface_indices[index], NULL, height, width, NONE, features);
+			n64_pill_features_from_surface(cache, bsp, *indices, pieces, height, width, features);
 		}
 	}
 
