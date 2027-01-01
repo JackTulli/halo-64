@@ -248,6 +248,36 @@ running notebook. Paths are relative to `source/`.
   behind Chill Out's window and a sixth of Yoyorast's glass. A shader's "two sided" flag
   is not read, for the maps that have it have both sides' triangles (H2 Zanzibar).
 
+### The pieces of a pane that breaks
+
+- Halo makes them in `breakable_surface_effect` (`source/physics/breakable_surfaces.c`):
+  places, number, speeds, spin and radius from its globals and the damage's own tag,
+  which the cartridge has. There the module takes them over (`n64_glass_breaking`) in
+  place of `particle_new`, which the N64 leaves at once. What the particle's tag says
+  (life, fall, least size, picture) is the end of the level's file
+  (`tools/n64/glass_pieces.py`). Of Halo's multiplayer maps only Prisoner has panes
+  that break: two, of 32 to 42 and 48 to 64 pieces (by chance). Some of the campaign's
+  levels have such panes, whose glass is not drawn yet.
+- They are not `n64_particle_spawn`'s: its allowance (64 at once, 32 with three or four
+  views) is the muzzle flash's and the impact's of the same shot too. The module has its
+  own room, 128 pieces, taken from the heap as a pane breaks (8 to 16 KB on Prisoner)
+  and given back when the last one is gone. Of a pane with more (Immure's have about
+  690) as many are kept as have room, by chance.
+- Display only. The game's shared random numbers are not asked for, and the local ones go
+  on as if nothing had been made.
+- Halo's pieces face the eye and turn on the screen, drawn where they are brighter than
+  what is behind them, which at 320x240 is next to nothing. These turn in space, so that
+  their corners are made once for all views, and are blended by an opacity
+  (`glass_pieces.py STRENGTH`). Each is bent along its middle: a flat one that turns its
+  edge to the eye is a line that comes and goes.
+- A view's fog takes the corners' alpha, so a piece whose life ends in the air shrinks in
+  its last moments, where Halo's fades.
+- A piece is gone where it meets the level, as Halo's: its way is looked ahead along, a
+  third of a second at a time, up to a quarter of a pane's pieces a frame, or 8 (more when a
+  frame takes longer than 58 ms). Halo's sound of each piece and its dust there are not
+  made.
+- Their code makes the module 7 KB larger in memory on every level with glass.
+
 ## Simplified models (October 2026)
 
 - Each part of a model (one per shader: glove, hand, gun body...) is

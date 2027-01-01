@@ -350,7 +350,8 @@ def main(argv=None):
     # (and the panes of glass, rom:/glass.dso, loaded with a level that has
     # some: port/n64/src/n64_render.c glass_load; the campaign's converter does
     # not write its levels' glass yet, so that cartridge has no such module)
-    module_sources["port/n64/src/n64_glass.c"] = "glass"
+    for source in ("src/n64_glass.c", "src/n64_glass_pieces.c", "game/n64_glass_game.c"):
+        module_sources[f"port/n64/{source}"] = "glass"
     module_exports["glass"] = "n64_glass_entries"
 
     def module_flags(cflags):
@@ -481,6 +482,9 @@ def main(argv=None):
             # (LIVE SCORE's module: not there, nor on the online cartridge, whose games' scores are the Link's)
             if source.name == "n64_live_score_game.c" and (campaign or "HALO_N64_ONLINE" in extra_defines):
                 continue
+            # (the glass's module: below)
+            if source.name == "n64_glass_game.c" and campaign:
+                continue
             extra_flags = " -std=gnu99" if source.name in {"n64_golden.c", "n64_modifiers.c", "n64_render_game.c"} else ""
             if source.name in {"n64_golden.c", "n64_modifiers.c"}:
                 extra_flags += " -Werror=implicit-function-declaration -Werror=int-conversion"
@@ -514,7 +518,7 @@ def main(argv=None):
             if source.name == "n64_screen_cheat_draw.c" and campaign:
                 continue
             # (the glass's module: the campaign's converter writes no glass yet)
-            if source.name == "n64_glass.c" and campaign:
+            if source.name in ("n64_glass.c", "n64_glass_pieces.c") and campaign:
                 continue
             if source.name == "n64_live_score.c" and (campaign or "HALO_N64_ONLINE" in extra_defines):
                 continue

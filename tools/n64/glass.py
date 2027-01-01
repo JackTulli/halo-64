@@ -35,13 +35,16 @@ The file, big endian, its distances in the level's vertices' units
     pictures     TEXELS x TEXELS of 4 bits each, at a multiple of 16
     vertices     PAIR each: two, as the RSP reads them
     shapes       BB the vertices (even) and the triangles, 3B each triangle,
-                 counter-clockwise from the side that it is seen from"""
+                 counter-clockwise from the side that it is seen from
+    pieces       of the panes that can break (glass_pieces.py); not in a file
+                 of a level without, nor in one of before there were any"""
 
 import copy
 import math
 import struct
 from collections import namedtuple
 
+from . import glass_pieces
 from .bitmaps import bitmap_images, decode
 from .level import POSITION_SCALE, sample_lightmap, unpack_normal
 
@@ -478,7 +481,16 @@ def make(builder, bsp_tag, map_name):
     data = file.data()
     if len(data) > LARGEST:
         raise ValueError(f"{len(data) // 1024} KB of it")
-    return data, dict(triangles=len(triangles), panes=len(file.panes), vertices=2 * len(file.pairs), pictures=len(file.pictures))
+    try:
+        pieces = glass_pieces.make(builder, bsp_tag, triangles)
+        if len(data) + len(pieces) > LARGEST:
+            raise ValueError("no room for them in the file")
+    except (ValueError, IndexError, KeyError, struct.error) as error:
+        # (a pane that breaks is gone at once then, as it was)
+        print(f"{map_name}: its glass breaks without pieces: {error}")
+        pieces = b""
+    return data + pieces, dict(triangles=len(triangles), panes=len(file.panes), vertices=2 * len(file.pairs),
+                               pictures=len(file.pictures), **({"KB of pieces": round(len(pieces) / 1024, 1)} if pieces else {}))
 
 
 def write(builder, bsp_tag, path, map_name):

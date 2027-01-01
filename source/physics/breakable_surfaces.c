@@ -25,6 +25,9 @@ BREAKABLE_SURFACES.C
 #include "sound/game_sound.h"
 #include "structures/structure_bsp_definitions.h"
 #include "tag_files/tag_groups.h"
+#ifdef HALO_N64
+#include "../../port/n64/src/n64.h"
+#endif
 
 /* ---------- structures */
 
@@ -273,6 +276,14 @@ static void breakable_surface_effect(
 	
 	struct structure_bsp *structure_bsp = global_structure_bsp_get();
 	struct collision_bsp *collision_bsp = global_collision_bsp_get();
+#ifdef HALO_N64
+	/* (the pieces are drawn by the glass's module, port/n64/src/n64_glass.c,
+	which has their particle's life and picture: its tag is not on the
+	cartridge. They change nothing of the game: the local random numbers go on
+	as if there were none) */
+	struct n64_glass_break const *pieces = NULL;
+	unsigned long local_random_seed = *get_global_local_random_seed_address();
+#endif
 
 	match_assert("c:\\halo\\SOURCE\\physics\\breakable_surfaces.c", 251, damage_data);
 
@@ -293,6 +304,12 @@ static void breakable_surface_effect(
 		match_assert("c:\\halo\\SOURCE\\physics\\breakable_surfaces.c", 266, collision_surface->breakable_surface_index==breakable_surface_index);
 
 		surface_queue[surface_queue_write_index++] = seed_surface_index;
+
+#ifdef HALO_N64
+		pieces = n64_glass_breaking();
+		if (pieces && !pieces->begin(breakable_surface_index))
+			pieces = NULL;
+#endif
 
 		while (surface_queue_read_index<surface_queue_write_index)
 		{
@@ -417,7 +434,11 @@ static void breakable_surface_effect(
 			{
 				struct breakable_surface_particle_effect const *particle_effect = TAG_BLOCK_GET_ELEMENT(&breakable_surface->particle_effects, particle_index, struct breakable_surface_particle_effect);
 				
+#ifdef HALO_N64
+				if (pieces)
+#else
 				if (particle_effect->particle.index!=NONE)
+#endif
 				{
 					rectangle2d bounds;
 					short t_index;
@@ -546,18 +567,31 @@ static void breakable_surface_effect(
 
 								particle.color.alpha = PIN(particle_effect->tint_lower_bound.alpha + (particle_effect->tint_upper_bound.alpha - particle_effect->tint_lower_bound.alpha) * real_local_random(), 0.0f, 1.0f);
 
+#ifdef HALO_N64
+								pieces->piece(particle.position.n, particle.velocity.n, surface_plane.n.n,
+									particle.rotation, particle.angular_velocity, particle.radius);
+#else
 								if (normalize3d(&particle.direction)==0.0f)
 								{
 									local_random_direction3d(&particle.direction);
 								}
 
 								particle_new(&particle);
+#endif
 							}
 						}
 					}
 				}
 			}
 		}
+
+#ifdef HALO_N64
+		if (pieces)
+		{
+			pieces->end();
+			*get_global_local_random_seed_address() = local_random_seed;
+		}
+#endif
 
 		if (breakable_surface->sound.index != NONE && total_bounds_valid)
 		{

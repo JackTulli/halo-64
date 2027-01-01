@@ -2498,3 +2498,8 @@ void n64_particles_set_enabled(int on)
 {
 	fx.disabled = !on;
 }
+
+int n64_particles_enabled(void)
+{
+	return !fx.disabled;
+}
