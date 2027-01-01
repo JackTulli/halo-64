@@ -1,11 +1,9 @@
 /*
 N64_MENU_PAGES.H
 
-The main menu's CONTROLS and CONTROL STYLE pages are a module
-(rom:/menupages.dso, n64_menu_pages.c), loaded while one of them shows and
-given back when the menu leaves them: a game keeps none of their code. Here
-what the menu (n64_menu.c) and the module share: the screen's layout, the
-colours, and the menu's drawing (n64_menu.c), which the module imports.
+What the main menu (n64_menu.c) and its CONTROLS and CONTROL STYLE pages
+(n64_menu_pages.c) share, both in the menu's module (rom:/menu.dso): the
+screen's layout, the colours, and the menu's drawing.
 */
 
 #ifndef N64_MENU_PAGES_H
@@ -76,15 +74,10 @@ void n64_menu_line_fit(struct n64_font *font, float x, int y, int align, unsigne
 	float maximum, int h);
 void n64_menu_controls_owners(signed char pairs[4], int owner[4]);
 
-/* the module's file and its one export: the two pages, drawn with the
-menu's fonts; CONTROLS with the controller whose help shows (control_pad)
-and each controller's chosen row, CONTROL STYLE for layout_pad */
-#define N64_MENU_PAGES_MODULE "rom:/menupages.dso"
-#define N64_MENU_PAGES_ENTRIES "n64_menu_pages_entries"
-struct n64_menu_pages_entries
-{
-	void (*controls)(struct n64_font *small, struct n64_font *large, int control_pad, const int *control_row);
-	void (*layout)(struct n64_font *small, struct n64_font *large, int layout_pad);
-};
+/* the two pages, drawn with the menu's fonts: CONTROLS with the controller
+whose help shows (control_pad) and each controller's chosen row, CONTROL
+STYLE for layout_pad */
+void n64_menu_pages_controls(struct n64_font *small, struct n64_font *large, int control_pad, const int *control_row);
+void n64_menu_pages_layout(struct n64_font *small, struct n64_font *large, int layout_pad);
 
 #endif

@@ -11,7 +11,8 @@
  * (newlib's scanning, the menu compiled for size) made the objects pass
  * 0.56 to 0.71 ms slower (by build), all of it placement. So:
  *
- * 1. Cold code goes last, in .cold: the menu, its memory, the module loader
+ * 1. Cold code goes last, in .cold: what the program keeps of the menu and its
+ *    memory (n64_menu_store.c, n64_menu_memory.c), the module loader
  *    and n64_cold.c (the COLD files: the same list in each EXCLUDE_FILE
  *    below), main (with its read-only data) and the constructors
  *    (.text.startup), and newlib's members but those a game's frame runs
@@ -90,8 +91,8 @@ SECTIONS {
     */
     .data 0x80000400 : {
         __data_start = .;
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.data)
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.data.*)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.data)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.data.*)
         KEEP(*(keep.data.*))
         *(.gnu.linkonce.d.*)
         . = ALIGN(8);
@@ -125,8 +126,8 @@ SECTIONS {
     last, in a reserved space of COLD_SMALL_DATA bytes) */
     .sdata : {
         _gp = . + 0x8000;
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.sdata)
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.sdata.*)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.sdata)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.sdata.*)
         *(.gnu.linkonce.s.*)
         __cold_small_data = .;
         *libc.a:libc_a-impure.o(.sdata .sdata.*)
@@ -166,11 +167,11 @@ SECTIONS {
     last, in a reserved space of COLD_SMALL_BSS bytes) */
     .sbss : {
          __bss_start = .;
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.sbss)
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.sbss.*)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.sbss)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.sbss.*)
         *(.gnu.linkonce.sb.*)
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.scommon)
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.scommon.*)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.scommon)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.scommon.*)
         __cold_small_bss = .;
         *libc.a:libc_a-impure.o(.sbss .sbss.* .scommon .scommon.*)
         *libc.a:libc_a-mallocr.o(.sbss .sbss.* .scommon .scommon.*)
@@ -192,8 +193,8 @@ SECTIONS {
 
     . = ALIGN(8);
     .bss : {
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.bss)
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.bss*)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.bss)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.bss*)
         *(.gnu.linkonce.b.*)
         *(COMMON)
         . = ALIGN(8);
@@ -208,9 +209,9 @@ SECTIONS {
     main's own (the third statement's patterns are every .rodata.* name but
     .rodata.main and .rodata.main.*), left to .cold */
     .rodata : {
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rdata)
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rodata)
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rodata.[!m]* .rodata.m[!a]* .rodata.ma[!i]* .rodata.mai[!n]* .rodata.main[!.]* .rodata.m .rodata.ma .rodata.mai)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rdata)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rodata)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.rodata.[!m]* .rodata.m[!a]* .rodata.ma[!i]* .rodata.mai[!n]* .rodata.main[!.]* .rodata.m .rodata.ma .rodata.mai)
         KEEP(*(keep.rodata.*))
         *(.gnu.linkonce.r.*)
         . = ALIGN(4);
@@ -232,7 +233,7 @@ SECTIONS {
         tools/n64/function_order.py; empty for a cartridge that has none:
         tools/n64_build.py). The lines below take what it does not name */
         INCLUDE function_order.ld
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.text)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.text)
         /* HOT NEWLIB, in this order */
         *libc.a:libc_a-memset.o(.text .text.*)
         *libc.a:libc_a-memcpy.o(.text .text.*)
@@ -280,7 +281,7 @@ SECTIONS {
         inlines it: always kept, here, so that its arrival does not move the
         code after it */
         KEEP(*libdragon.a:rdpq_rect.o(.text.__rdpq_fill_rectangle_fx))
-        EXCLUDE_FILE(*n64_menu.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.text.[!s]* .text.s[!t]* .text.st[!a]* .text.sta[!r]* .text.star[!t]* .text.start[!u]* .text.startu[!p]* .text.startup[!.]* .text.s .text.st .text.sta .text.star .text.start .text.startu)
+        EXCLUDE_FILE(*n64_menu_store.o *n64_menu_memory.o *n64_module.o *n64_cold.o *libc.a:*) *(.text.[!s]* .text.s[!t]* .text.st[!a]* .text.sta[!r]* .text.star[!t]* .text.start[!u]* .text.startu[!p]* .text.startup[!.]* .text.s .text.st .text.sta .text.star .text.start .text.startu)
         /* HOT NEWLIB's file reads (the streams' fseek and fread), in this
         order, last: a change of them moves no code in front */
         *libc.a:libc_a-fread.o(.text .text.*)
@@ -325,7 +326,7 @@ SECTIONS {
         *libc.a:libc_a-svfprintf.o(.rdata .rodata .data .data.* .bss .bss.*)
         *libc.a:libc_a-strerror.o(.rdata .rodata .data .data.* .bss .bss.*)
         *libc.a:*(.rdata .rodata .data .data.* .bss .bss.*)
-        *n64_menu.o(.data .data.* .bss .bss.*)
+        *n64_menu_store.o(.data .data.* .bss .bss.*)
         *n64_menu_memory.o(.data .data.* .bss .bss.*)
         *n64_module.o(.data .data.* .bss .bss.*)
         *n64_cold.o(.data .data.* .bss .bss.*)

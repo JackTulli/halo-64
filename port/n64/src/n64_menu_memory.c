@@ -11,20 +11,26 @@ struct block { unsigned long size; int free; struct block *next; unsigned long p
 static uint8_t *start, *end;
 static struct block *first;
 
-void n64_menu_memory_begin(void)
+/* the first block's memory (aligned 32, as a module must be) and its size:
+ * the menu's module goes there (n64_menu_run, n64_menu_store.c); NULL and 0
+ * without an arena */
+void *n64_menu_memory_begin(unsigned long *room)
 {
     unsigned long size;
     uint8_t *home = n64_map_home_free_part(&size);
     /* Two 640x480 menu buffers plus their Z buffer, with alignment guards. */
     unsigned long used = 3 * (640 * 480 * 2 + 64) + 512;
-    start = end = NULL; first = NULL;
-    if (!home || size <= used + sizeof(struct block)) return;
-    start = home + used;
+    start = end = NULL; first = NULL; *room = 0;
+    if (!home || size <= used + 32 + sizeof(struct block)) return NULL;
+    /* (the home is aligned 64, the block's own head 16 bytes) */
+    start = home + used + 32 - sizeof(struct block);
     end = home + size;
     first = (struct block *)start;
     first->size = end - start - sizeof(*first);
     first->free = 1;
     first->next = NULL;
+    *room = first->size;
+    return first + 1;
 }
 
 void *n64_menu_alloc(unsigned long size)

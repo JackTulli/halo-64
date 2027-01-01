@@ -2,7 +2,7 @@
 draws of a score (port/n64/src/n64_live_score.c, built for this computer): the bars' lengths, the columns of the
 numbers and words, the words' absence beside Halo's motion tracker, and a recording made again only when something
 changed. And its other half and the program's stub (port/n64/game): whose scores it shows, when it is in memory, and its
-bit in the settings kept (n64_menu.c)."""
+bit in the settings kept (n64_menu_store.c)."""
 import re
 import shutil
 import struct
@@ -744,12 +744,14 @@ class Game(unittest.TestCase):
 
 @unittest.skipUnless(COMPILER, "no C compiler")
 class Kept(unittest.TestCase):
-    """the settings' record: n64_menu.c's own code, from ZOOM SHADE's values to the reading of the record"""
+    """the settings' record: n64_menu_store.c's own code, from ZOOM SHADE's values to the reading of the record"""
 
     def run_record(self, main, *arguments):
-        """main with n64_menu.c's code and the settings it names; what it printed, by lines"""
-        text = (SOURCE / "n64_menu.c").read_text(encoding="utf-8")
-        code = text[text.index("static const int zoom_shades[]"):text.index("static __attribute__((cold)) void settings_load")]
+        """main with n64_menu_store.c's code and the settings it names; what it printed, by lines"""
+        text = (SOURCE / "n64_menu_store.c").read_text(encoding="utf-8")
+        code = text[text.index("static const int zoom_shades[]"):text.index("__attribute__((cold)) void n64_menu_settings_load")]
+        shared = (SOURCE / "n64_menu_store.h").read_text(encoding="utf-8")
+        numbers = "\n".join(re.findall(r"^#define (?:FOV|RESOLUTION|HUD_INSET)_.*$", shared, re.M))
         fields = sorted(set(re.findall(r"\bmenu\.(\w+)", code)))
         self.assertIn("no_live_score", fields)
         with tempfile.TemporaryDirectory() as temp:
@@ -762,6 +764,7 @@ class Kept(unittest.TestCase):
 #include "n64.h"
 #define TRACKER_ROW 1
 #define debugf(...)
+{numbers}
 static struct {{ int {", ".join(fields)}; }} menu;
 static void settings_print(void) {{ {"".join(f'printf("{f} %d ", menu.{f});' for f in fields)} }}
 struct n64_controls n64_controls[4];

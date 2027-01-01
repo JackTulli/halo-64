@@ -2,10 +2,8 @@
 N64_MENU_PAGES.C
 
 The main menu's CONTROLS and CONTROL STYLE pages (n64_menu.c draws the
-rest of the menu): a module, rom:/menupages.dso (n64_menu_pages.h), which
-the menu loads while one of these pages shows and gives back when it
-leaves them, so that a game keeps none of their code. It draws with the
-menu's own drawing, imported from the program.
+rest of the menu), in the menu's module, rom:/menu.dso: they draw with the
+menu's own drawing (n64_menu_pages.h).
 */
 
 #include <libdragon.h>
@@ -696,7 +694,7 @@ static void draw_layout(void)
 	hints("LEFT/RIGHT  CHANGE   B  BACK");
 }
 
-static void pages_controls(struct n64_font *small, struct n64_font *large, int control_pad, const int *control_row)
+void n64_menu_pages_controls(struct n64_font *small, struct n64_font *large, int control_pad, const int *control_row)
 {
 	menu.small = small;
 	menu.large = large;
@@ -705,12 +703,10 @@ static void pages_controls(struct n64_font *small, struct n64_font *large, int c
 	draw_controls();
 }
 
-static void pages_layout(struct n64_font *small, struct n64_font *large, int layout_pad)
+void n64_menu_pages_layout(struct n64_font *small, struct n64_font *large, int layout_pad)
 {
 	menu.small = small;
 	menu.large = large;
 	menu.layout_pad = layout_pad;
 	draw_layout();
 }
-
-const struct n64_menu_pages_entries n64_menu_pages_entries = {pages_controls, pages_layout};

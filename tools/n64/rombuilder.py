@@ -95,7 +95,7 @@ WEIGHTS = {"disc": 2, "map": 10, "campaign map": 60, "ce map": 20, "pc maps": 10
 SD_FOLDER = "HALO64"
 # Halo 64 Online's folder for a PC with a SummerCart64, beside the ROMs
 ONLINE_FOLDER = "Halo64Online"
-# the most Custom Edition maps a cartridge takes (n64_menu.c CUSTOM_MAP_LIMIT)
+# the most Custom Edition maps a cartridge takes (n64_menu_store.c CUSTOM_MAP_LIMIT)
 CUSTOM_MAP_LIMIT = 24
 # a Custom Edition map's file at most (and so a .zip member's)
 CE_MAP_BYTES = 1 << 30
@@ -371,11 +371,11 @@ def elf_files(cartridge):
 # the projectiles' tracers, trails and glows (rom:/projectiles.dso),
 # PROJECTILES FULL's long contrails (rom:/projectiles_full.dso), the bots'
 # (rom:/bots.dso; for games with objectives rom:/bots_objectives.dso),
-# SCREEN CHEAT's (rom:/screencheat.dso), the main menu's CONTROLS and CONTROL
-# STYLE pages' (rom:/menupages.dso), the title's stars' (rom:/titlestars.dso)
-# and the loading screen's (rom:/loading.dso)
+# SCREEN CHEAT's (rom:/screencheat.dso), the main menu (rom:/menu.dso), the
+# title's stars' (rom:/titlestars.dso) and the loading screen's
+# (rom:/loading.dso)
 MODULES = ("projectiles.dso", "projectiles_full.dso", "bots.dso", "bots_objectives.dso", "screencheat.dso",
-           "menupages.dso", "titlestars.dso", "loading.dso")
+           "menu.dso", "titlestars.dso", "loading.dso")
 
 # (and the displays' on the player's own weapons)
 MODULES += ("weapons.dso",)
@@ -1432,7 +1432,7 @@ class RomBuilder:
             tasks.append((f"Converting {name} ({label})", "convert", arguments, weight))
         self.run_parallel(tasks)
         if cartridge == "custom":
-            # (the program's list of its maps: n64_menu.c)
+            # (the program's list of its maps: n64_menu_store.c)
             (fsdir / "maps" / "custom.list").write_text(
                 "".join(f"{m['name']}|{m['display']}|{m['game types']}\n" for m in self.custom), encoding="utf-8",
                 newline="\n")

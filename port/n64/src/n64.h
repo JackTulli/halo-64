@@ -1356,7 +1356,9 @@ struct n64_menu_choice
 /* the score to win of a game that no score ends (an online game, Firefight:
 port/n64/game/n64_game.c) */
 #define N64_SCORE_TO_WIN_NONE 9999
-void n64_menu_memory_begin(void);
+/* the menu's memory, in the maps' home past its pictures: its first block
+(aligned 32) and the bytes there are, for the menu's module */
+void *n64_menu_memory_begin(unsigned long *room);
 void n64_map_boot_complete(void);
 void n64_render_prepare_map_image(void);
 void n64_render_finish_map_image(void);

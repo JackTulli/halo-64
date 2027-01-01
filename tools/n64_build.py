@@ -304,8 +304,10 @@ def main(argv=None):
     # CHEAT's, rom:/screencheat.dso (the program keeps the mode and the
     # bodies' test, port/n64/game/n64_screen_cheat_stub.c; the campaign
     # cartridge, whose menu has no game types, has none), the main menu's
-    # CONTROLS and CONTROL STYLE pages', rom:/menupages.dso (loaded while one
-    # of them shows: n64_menu.c), the title's stars', rom:/titlestars.dso
+    # with its CONTROLS and CONTROL STYLE pages, rom:/menu.dso (loaded as the
+    # menu opens, given back before a map loads; the program keeps its state,
+    # the maps' names and the settings: n64_menu_store.c), the title's
+    # stars', rom:/titlestars.dso
     # (loaded with the title's scene: n64_menu.c), the loading screen's,
     # rom:/loading.dso (the program keeps the hooks,
     # port/n64/src/n64_loading.c), and the weapons' displays',
@@ -317,13 +319,14 @@ def main(argv=None):
                       "port/n64/src/n64_projectiles_full.c": "projectiles_full", "port/n64/game/n64_bots.c": "bots",
                       "port/n64/game/n64_bots_objectives.c": "bots_objectives",
                        "port/n64/game/n64_screen_cheat.c": "screencheat", "port/n64/src/n64_screen_cheat_draw.c": "screencheat",
-                       "port/n64/src/n64_menu_pages.c": "menupages", "port/n64/src/n64_title_stars.c": "titlestars",
+                       "port/n64/src/n64_menu.c": "menu", "port/n64/src/n64_menu_pages.c": "menu",
+                       "port/n64/src/n64_title_stars.c": "titlestars",
                        "port/n64/src/n64_loading_draw.c": "loading", "port/n64/src/n64_weapon_details.c": "weapons",
                        "port/n64/src/n64_pack_card.c": "pack"}
     module_exports = {"projectiles": "n64_projectiles_entries",
                       "projectiles_full": "n64_projectiles_full_entries", "bots": "n64_bots_entries",
                       "bots_objectives": "n64_bots_entries",
-                       "screencheat": "n64_screen_cheat_entries", "menupages": "n64_menu_pages_entries",
+                       "screencheat": "n64_screen_cheat_entries", "menu": "n64_menu_entries",
                        "titlestars": "n64_title_stars_entries", "loading": "n64_loading_entries",
                        "weapons": "n64_weapon_details_entries",
                        "pack": "n64_pack_entries"}
