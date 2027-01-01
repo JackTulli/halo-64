@@ -100,6 +100,17 @@ class FolderTests(unittest.TestCase):
             self.build()
         self.assertEqual((self.there(), system.slept, (self.kit / "link/old").exists()), (self.whole(), [], False))
 
+    def test_a_kit_gets_the_new_rom_when_the_old_one_is_open(self):
+        write(self.out, {ROM: b"old"})
+        # (the stand-in goes by names, and the kit's ROM has the same one: closed after the builder gave up)
+        with Windows(tries=62) as system:
+            system.held.add(ROM)
+            builder = self.build()
+        self.assertEqual((self.out / ROM).read_bytes(), b"old")
+        new = (self.out / "halo-online (2).z64").read_bytes()
+        self.assertNotEqual(new, b"old")
+        self.assertEqual((self.there(), builder.beside), ({**self.whole(), ROM: new}, {ROM: self.out / "halo-online (2).z64"}))
+
     def test_a_kit_without_a_list_goes_by_the_names(self):
         write(self.kit, {**dict.fromkeys(self.names(), b"old"), "link/older.txt": b"?"})
         builder = self.build()

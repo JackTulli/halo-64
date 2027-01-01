@@ -1197,7 +1197,10 @@ class App:
                                  custom_maps=custom_maps, ce_tools=ce_tools,
                                  **({"maps_folder": to_card[0].maps_folder, "to_card": True} if to_card else {}))
             made = builder.run()
-            if to_card:
+            if to_card and builder.beside:
+                self.messages.put(("built", (made, list(builder.notes))))
+                self.messages.put(("card failed", builder.not_for_card() + " Then \"Check card…\" copies them."))
+            elif to_card:
                 roms = [Path(p).name for p in made if Path(p).suffix == ".z64"]
                 if kept:
                     kept = None
@@ -1284,6 +1287,8 @@ class App:
                     self.open_button.grid()
                 elif kind == "card failed":
                     self.finished(False, f"✖  {value}")
+                    if self.outputs:
+                        self.open_button.grid()
                     messagebox.showerror(TITLE, box_text(value))
                 elif kind == "cancelled":
                     self.finished(False, "Stopped.")

@@ -101,7 +101,10 @@ PC needs to play online through a SummerCart64 ("The online cartridge"
 below). It needs about 3 GB of free memory and 2 GB of disk, most of it for
 its work folder (`%LOCALAPPDATA%\Halo64RomBuilder`); the PC maps, map packs
 and Custom Edition maps need more. If the disk may be too full, it says so
-before the build, with what each cartridge takes, and you decide. No
+before the build, with what each cartridge takes, and you decide. If the
+earlier ROM is open in an emulator when a build ends, the new one is saved
+beside it, for example as `halo-n64 (2).z64`, and the builder tells you
+(**Maps on the SD card** stops instead, and says why). No
 pictures, sounds, models or maps of Halo come with it: it carries the game's
 program, built from this repository, and the tools that turn your maps into
 the cartridge's files. It can also carry sight tables: numbers calculated

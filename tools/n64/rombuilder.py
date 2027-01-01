@@ -776,6 +776,9 @@ class RomBuilder:
         # cartridge's too), and the tree they were packed from
         self.multiplayer_dfs = None
         self.multiplayer_fs = None
+        # {a ROM's name: the file with the new one}, where the earlier ROM could
+        # not be replaced (put_in_place)
+        self.beside = {}
 
     # (what each cartridge needs)
     def maps_for(self, cartridge):
@@ -1318,7 +1321,8 @@ class RomBuilder:
         """{name in Halo 64 Online's folder: the file it is a copy of}"""
         template, rom = online_kit_folder(), CARTRIDGES["online"]["rom"]
         return {**{path.relative_to(template).as_posix(): path for path in sorted(template.rglob("*")) if path.is_file()},
-                **{f"maps/{name}.map": maps / f"{name}.map" for name in ["ui", *self.config["maps"]]}, rom: self.output / rom}
+                **{f"maps/{name}.map": maps / f"{name}.map" for name in ["ui", *self.config["maps"]]},
+                rom: self.beside.get(rom, self.output / rom)}
 
     def check_kit_folder(self):
         """can the kit's files be written? Said before the build, not after it"""
@@ -1596,10 +1600,40 @@ class RomBuilder:
                           f"probably full. {free / (1 << 20):.0f} MB are free for {made.parent}. Make room there and "
                           "build again.")
 
-    def make_rom(self, cartridge, dfs, label, publish=lambda made, rom: os.replace(made, rom)):
+    def put_in_place(self, made, rom):
+        """the finished ROM gets its name, or one beside it: Windows does not
+        replace a ROM that an emulator has open, and the work of a whole build
+        would be lost. The path that it has now"""
+        try:
+            os.replace(made, rom)
+            return rom
+        except PermissionError as error:
+            # (not an open ROM: another system, a folder that takes nothing, or the new file is held)
+            if not toolpaths.WINDOWS or not rom.is_file():
+                raise
+            path = free_name(rom)
+            try:
+                os.replace(made, path)
+            except OSError:
+                raise error from None
+        self.beside[rom.name] = path
+        self.notes.append(f"{rom.name} could not be replaced, so it is still the old ROM. Probably another program, such as an emulator, "
+                          f"has it open. The new ROM is {path.name}, in the same folder. To have it under the usual name, close that "
+                          f"program, delete {rom.name} and rename {path.name}. Do this before you copy the ROM to an SD card")
+        # (and now: a later cartridge's error leaves the notes unread)
+        self.log(f"{rom.name} could not be replaced: the new ROM is {path.name}")
+        return path
+
+    def not_for_card(self):
+        """why nothing of this build is copied to a card: the copy takes the
+        ROMs by their names, and those of self.beside are old ones"""
+        return (f"The ROMs are finished, but nothing was copied to the SD card: the copy would take the old {' and '.join(self.beside)}. "
+                "First give each new ROM its usual name.")
+
+    def make_rom(self, cartridge, dfs, label, publish=None):
         """the ROM: the cartridge's program, its symbols, the program's symbols
         for its modules, the files; publish(its finished
-        file, its name) puts it in its place"""
+        file, its name) puts it in its place (else put_in_place)"""
         config = self.config.get("map_packs" if cartridge == "sd_maps" else cartridge, self.config)
         elf, symbols = elf_files(cartridge)
         files = module_files(cartridge)
@@ -1621,7 +1655,10 @@ class RomBuilder:
             size = temporary.stat().st_size
             if size > MAX_ROM_BYTES:
                 raise TooLarge(f"{rom.name} would be {size / (1 << 20):.2f} MiB; maximum ROM size is 64 MiB")
-            publish(temporary, rom)
+            if publish:
+                publish(temporary, rom)
+            else:
+                rom = self.put_in_place(temporary, rom)
         finally:
             temporary.unlink(missing_ok=True)
         self.step(WEIGHTS["rom"], f"{rom.name} made")
@@ -1909,6 +1946,8 @@ def main():
             builder.run()
         for note in builder.notes:
             print(f"note: {note}", file=sys.stderr)
+        if builder.beside and args.sd_card:
+            raise BuildError(f"{builder.not_for_card()} {card.later()}")
         card.copy()
     except BuildError as error:
         print(f"error: {error}", file=sys.stderr)

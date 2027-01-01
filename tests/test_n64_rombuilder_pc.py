@@ -1,4 +1,5 @@
 """Installer contracts exercised without invoking content converters or ROM tools."""
+import contextlib
 import io
 import gc
 import json
@@ -662,6 +663,72 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("halo-n64", str(said.exception).splitlines()[-1])
         self.assertEqual(sum(system.slept), 15)
         self.assertEqual([p.name for p in builder.output.iterdir()], [])
+
+    def test_a_rom_that_an_emulator_has_open_gets_the_new_one_beside_it(self):
+        out = self.root / "out"
+        out.mkdir()
+        (out / "halo-n64.z64").write_bytes(b"old")
+        for number in (2, 3):
+            builder, log = self.builder(["multiplayer", "campaign"]), []
+            builder.log = log.append
+            with self.subTest(number), Windows(tries=1000) as system:
+                system.held.add("halo-n64.z64")
+                made = builder.run()
+                self.assertIn(f"halo-n64.z64 could not be replaced: the new ROM is halo-n64 ({number}).z64", log)
+                self.assertEqual([p.name for p in made], [f"halo-n64 ({number}).z64", "halo-campaign.z64"])
+                self.assertEqual(sum(system.slept), 15)
+                self.assertEqual((out / "halo-n64.z64").read_bytes(), b"old")
+                self.assertGreater(len(made[0].read_bytes()), 1000)
+                note, = builder.notes
+                self.assertIn(f"The new ROM is halo-n64 ({number}).z64", note)
+        self.assertEqual(len([*out.iterdir()]), 4)
+        # (other systems replace an open file, and a refusal there has another reason)
+        builder, replace = self.builder(["multiplayer"]), os.replace
+        def refuse(made, path):
+            if Path(path).name == "halo-n64.z64":
+                raise PermissionError(13, "Operation not permitted", str(path))
+            replace(made, path)
+        with patch.object(os, "replace", refuse), patch("tools.n64.toolpaths.WINDOWS", False), \
+                self.assertRaisesRegex(rb.BuildError, "Operation not permitted"):
+            builder.run()
+        self.assertEqual(len([*out.iterdir()]), 4)
+        # (the next build, when it is closed)
+        builder = self.builder(["multiplayer"])
+        self.assertEqual(([p.name for p in builder.run()], builder.notes, builder.beside), (["halo-n64.z64"], [], {}))
+        self.assertNotEqual((out / "halo-n64.z64").read_bytes(), b"old")
+
+    def test_a_rom_that_can_go_nowhere_is_named(self):
+        """not even under another name: the earlier one stays, and the error is the first one"""
+        builder = self.builder(["multiplayer"])
+        builder.output.mkdir()
+        (builder.output / "halo-n64.z64").write_bytes(b"old")
+        with Windows(tries=1000) as system, patch.object(rb, "free_name", lambda path: path.with_name("held")), \
+                self.assertRaises(rb.BuildError) as said:
+            system.held |= {"halo-n64.z64", "held"}
+            builder.run()
+        self.assertIn("halo-n64", str(said.exception).splitlines()[-1])
+        self.assertEqual([(p.name, p.read_bytes()) for p in builder.output.iterdir()], [("halo-n64.z64", b"old")])
+
+    def test_an_old_rom_is_not_copied_to_the_card(self):
+        """the card's copy takes a ROM by its name: where that is still the old one the command line says so, and how to copy
+        later (the window: test_n64_rombuilder_gui.py)"""
+        out, card = self.root / "out", self.root / "card"
+        for folder in (out, card):
+            folder.mkdir()
+        (out / "halo-n64.z64").write_bytes(b"old")
+        said = io.StringIO()
+        arguments = ["builder", str(self.xbox), "-o", str(out), "--work", str(self.root / "work"), "--multiplayer", "--campaign",
+                     "--sd-card", str(card)]
+        with Windows(tries=1000) as system, patch.object(rb, "RomBuilder", RecordingBuilder), patch.object(sys, "argv", arguments), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(said):
+            system.held.add("halo-n64.z64")
+            with self.assertRaises(SystemExit) as stopped:
+                rb.main()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertRegex(said.getvalue(), r"note: halo-n64\.z64 could not .* The new ROM is halo-n64 \(2\)\.z64")
+        self.assertIn("error: The ROMs are finished, but nothing was copied to the SD card: the copy would take the old halo-n64.z64. "
+                      "First give each new ROM its usual name. To copy them later: python3 -m tools.n64.sd_card ", said.getvalue())
+        self.assertEqual([*card.iterdir()], [])
 
     def test_a_worker_waits_for_a_refused_file(self):
         made, target = self.root / "made", self.root / "a.map"
