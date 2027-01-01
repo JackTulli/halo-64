@@ -196,7 +196,9 @@ struct n64_near_list
 	real slop;
 	unsigned long partition_changes;
 	boolean for_items; /* an item list: weapons and equipment left out (n64_collision_item_list_take) */
+	unsigned long types; /* the types of object it is for, or 0: all (n64_collision_near_list_begin_types) */
 	short cluster_count;
+	long node_index; /* of the level's BSP, for a ray inside the sphere (n64_level_node_around) */
 	struct
 	{
 		short cluster_index;
@@ -206,6 +208,20 @@ struct n64_near_list
 };
 
 void n64_collision_near_list_begin(
+	struct n64_near_list *list,
+	real_point3d const *center,
+	real radius);
+/* A list for queries of these types of object alone (_object_mask_...; each
+with a collision model), which also leaves out an object whose model has no
+surface in the list's sphere */
+void n64_collision_near_list_begin_types(
+	struct n64_near_list *list,
+	real_point3d const *center,
+	real radius,
+	unsigned long types);
+/* holds the list again: FALSE, and it does not, when the sphere does not lie
+inside the list's */
+boolean n64_collision_near_list_resume(
 	struct n64_near_list *list,
 	real_point3d const *center,
 	real radius);

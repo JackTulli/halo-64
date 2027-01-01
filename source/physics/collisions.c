@@ -266,16 +266,92 @@ void n64_collision_near_list_begin(
 		(ABS(center->x) + ABS(center->y) + ABS(center->z) + radius)*(1.0f/8192.0f);
 	list->partition_changes = n64_cluster_partition_changes;
 	list->for_items = FALSE;
+	list->types = 0;
 	list->cluster_count = 0;
+	list->node_index = 0;
 	n64_near_list = ABS(center->x) + ABS(center->y) + ABS(center->z) + radius <= N64_NEAR_LIST_LIMIT ?
 		list :
 		NULL;
+}
+
+/* (A vehicle's queries ask for scenery and machines: the other vehicles, the
+bipeds and the items near it are not for them. And most of the scenery near it
+is out of reach all the same: a tall tree's bounding sphere, and the ball around
+its BSP, hold much free room. A query inside the list's sphere can meet only the
+surfaces that lie in it) */
+void n64_collision_near_list_begin_types(
+	struct n64_near_list *list,
+	real_point3d const *center,
+	real radius,
+	unsigned long types)
+{
+	n64_collision_near_list_begin(list, center, radius);
+	list->types = types;
+	list->node_index = n64_level_node_around(center, radius);
+}
+
+boolean n64_collision_near_list_resume(
+	struct n64_near_list *list,
+	real_point3d const *center,
+	real radius)
+{
+	real room = list->radius - radius;
+
+	if (!(room >= 0.0f && distance_squared3d(center, &list->center) <= room*room &&
+		ABS(list->center.x) + ABS(list->center.y) + ABS(list->center.z) + list->radius <= N64_NEAR_LIST_LIMIT))
+	{
+		return FALSE;
+	}
+	n64_near_list = list;
+
+	return TRUE;
 }
 
 void n64_collision_near_list_end(
 	void)
 {
 	n64_near_list = NULL;
+}
+
+/* TRUE when the list is for every type of object that the query asks for */
+static boolean n64_near_list_for_types(
+	struct n64_near_list const *list,
+	unsigned long flags)
+{
+	flags &= _collision_test_objects_all_types_flags;
+
+	return !list->types ||
+		(flags && !(flags & ~(list->types << _collision_test_objects_first_type_bit)));
+}
+
+/* TRUE when a query of the list's types inside its sphere can meet the object
+or one that it carries */
+static __attribute__((noinline)) boolean n64_near_list_meets_object(
+	struct n64_near_list const *list,
+	struct object_datum const *object,
+	long object_index)
+{
+	long child_index;
+	boolean meets = FALSE;
+
+	if (TEST_FLAG(list->types, object->object.type))
+	{
+		struct collision_model_instance instance;
+
+		meets = collision_model_instance_new(&instance, object_index) &&
+			n64_collision_model_near(&instance, &list->center, list->radius + list->slop);
+	}
+	for (child_index = object->object.first_child_object_index;
+		child_index != NONE;)
+	{
+		struct object_datum const *child = object_get(child_index);
+
+		if (n64_near_list_meets_object(list, child, child_index))
+			meets = TRUE;
+		child_index = child->object.next_object_index;
+	}
+
+	return meets;
 }
 
 /* An item on the map, with no parent and not at rest, casts one ray a tick
@@ -387,13 +463,14 @@ void n64_collision_projectile_list_take(
 
 /* TRUE when the sphere lies wholly inside the near list's sphere */
 static boolean n64_near_list_holds_sphere(
+	unsigned long flags,
 	real_point3d const *center,
 	real radius)
 {
 	struct n64_near_list const *list = n64_near_list;
 	real room;
 
-	if (!list || list->for_items || global_object_marker < 0)
+	if (!list || list->for_items || global_object_marker < 0 || !n64_near_list_for_types(list, flags))
 		return FALSE;
 	room = list->radius - radius;
 	return room >= 0.0f && distance_squared3d(center, &list->center) <= room*room;
@@ -433,7 +510,7 @@ static boolean n64_near_list_holds_vector(
 {
 	struct n64_near_list const *list = n64_near_list;
 
-	if (!list || global_object_marker < 0)
+	if (!list || global_object_marker < 0 || !n64_near_list_for_types(list, flags))
 		return FALSE;
 	if (list->for_items &&
 		(!(flags & _collision_test_objects_all_types_flags) ||
@@ -502,6 +579,12 @@ static long const *n64_near_list_objects(
 			ABS(center->x) + ABS(center->y) + ABS(center->z) + radius > N64_NEAR_LIST_LIMIT ||
 			distance_squared3d(center, &list->center) <= reach*reach)
 		{
+			/* (and one that no query of the list can meet) */
+			if (list->types && object->object.next_object_index == NONE &&
+				!n64_near_list_meets_object(list, object, object_index))
+			{
+				continue;
+			}
 			if (list->clusters[entry_index].object_count == N64_NEAR_LIST_OBJECTS)
 			{
 				list->clusters[entry_index].object_count = NONE;
@@ -512,6 +595,36 @@ static long const *n64_near_list_objects(
 	}
 	*object_count = list->clusters[entry_index].object_count;
 	return list->clusters[entry_index].object_indices;
+}
+
+/* TRUE when the near list has no object in any of the clusters that a query
+reaches by these leaves: there is nothing to walk and to mark */
+static boolean n64_near_list_meets_nothing(
+	struct structure_bsp const *structure_bsp,
+	long const *leaf_indices,
+	long leaf_count)
+{
+	short last_cluster_index = NONE;
+	long leaf_index;
+
+	for (leaf_index = 0; leaf_index < leaf_count; leaf_index++)
+	{
+		short const cluster_index = TAG_BLOCK_GET_ELEMENT(
+			&structure_bsp->leaves,
+			leaf_indices[leaf_index] & LONG_MAX,
+			struct structure_leaf)->cluster_index;
+
+		if (cluster_index != last_cluster_index)
+		{
+			short object_count;
+
+			if (!n64_near_list_objects(cluster_index, &object_count) || object_count > 0)
+				return FALSE;
+			last_cluster_index = cluster_index;
+		}
+	}
+
+	return TRUE;
 }
 #endif
 boolean debug_collision_skip_vectors = FALSE;
@@ -690,6 +803,9 @@ boolean collision_test_vector(
 		boolean test_objects = TEST_FLAG(flags, _collision_test_objects_bit);
 		unsigned long bsp_flags;
 		struct collision_bsp_test_vector_result bsp_result;
+#ifdef HALO_N64
+		boolean near_list = n64_near_list_holds_vector(flags, point, vector);
+#endif
 
 		if (debug_collision_skip_objects)
 		{
@@ -710,11 +826,14 @@ boolean collision_test_vector(
 
 		collision_log_usage(_collision_function_vector_structure);
 		collision_log_start_time(&collision_usage_times.vector_structure);
-		if (collision_bsp_test_vector(
-			bsp_flags,
 #ifdef HALO_N64
+		if (n64_collision_bsp_test_vector_under(
+			near_list ? n64_near_list->node_index : 0,
+			bsp_flags,
 			n64_near_bsp_for_vector(point, vector),
 #else
+		if (collision_bsp_test_vector(
+			bsp_flags,
 			global_collision_bsp_get(),
 #endif
 			MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
@@ -867,11 +986,17 @@ boolean collision_test_vector(
 		if (n64_collision_any_hit && hit)
 			test_objects = FALSE;
 #endif
+#ifdef HALO_N64
+		if (near_list && test_objects &&
+			n64_near_list_meets_nothing(structure_bsp, bsp_result.leaf_indices, bsp_result.leaf_count))
+		{
+			test_objects = FALSE;
+		}
+#endif
 		if (test_objects && bsp_result.leaf_count > 0)
 		{
 			long leaf_index;
 #ifdef HALO_N64
-			boolean near_list = n64_near_list_holds_vector(flags, point, vector);
 			boolean box_made = FALSE;
 			struct n64_reach_box box;
 #endif
@@ -1259,12 +1384,15 @@ boolean collision_get_features_in_sphere(
 				features);
 		}
 
+#ifdef HALO_N64
+		boolean near_list = objects && n64_near_list_holds_sphere(flags, center, radius);
+
+		if (near_list && n64_near_list_meets_nothing(structure_bsp, result.leaf_indices, result.leaf_count))
+			objects = FALSE;
+#endif
 		if (objects && result.leaf_count > 0)
 		{
 			short leaf_reference_index;
-#ifdef HALO_N64
-			boolean near_list = n64_near_list_holds_sphere(center, radius);
-#endif
 
 			if (!(flags & _collision_test_objects_all_types_flags))
 			{

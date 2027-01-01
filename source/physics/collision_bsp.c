@@ -1112,6 +1112,9 @@ static unsigned long n64_sphere_batch_test_surface(
 	real_point3d ends[4];
 	real_vector3d edges[4];
 	real lengths_squared[4];
+	/* (under another plane than its own the corners can turn the other way) */
+	real side_room = surface->plane_designator == plane_designator ? 0.015625f : REAL_MAX;
+	real room = 0.f;
 	long edge_index = surface->first_edge_index;
 	struct n64_batch_sphere const *sphere;
 	unsigned long hits = 0;
@@ -1144,10 +1147,14 @@ static unsigned long n64_sphere_batch_test_surface(
 			struct collision_vertex)->point;
 		vector_from_points3d(&corners[count], &ends[count], &edges[count]);
 		lengths_squared[count] = COLLISION_BSP_DOT_PRODUCT3D(&edges[count], &edges[count]);
+		if (lengths_squared[count] > room)
+			room = lengths_squared[count];
 		count++;
 		edge_index = edge->edge_indices[reverse];
 	}
 	while (edge_index != surface->first_edge_index);
+	/* (a long edge's distance rounds more) */
+	room *= 1.0f/(1 << 20);
 
 	projection = projection_from_vector3d(&plane->n);
 	{
@@ -1163,22 +1170,47 @@ static unsigned long n64_sphere_batch_test_surface(
 	{
 		if (spheres & 1)
 		{
-			real radius_squared = sphere->radius * sphere->radius * 1.001f;
+			real radius_squared = sphere->radius * sphere->radius * 1.001f + room;
 			/* (the center on the surface's plane) */
 			real plane_distance = -COLLISION_BSP_PLANE3D_DISTANCE(plane, &sphere->center);
 			real center0 = plane->n.n[axis0] * plane_distance + sphere->center.n[axis0];
 			real center1 = plane->n.n[axis1] * plane_distance + sphere->center.n[axis1];
 			boolean inside = TRUE;
+			unsigned long outer_edges = 0;
 
+			/* (the center inside is a hit; outside, the surface's nearest
+			place is on an edge that has the center on its outer side: the
+			surface is convex. The room is for a center on an edge's line) */
 			for (index = 0; index < count; index++)
 			{
 				real_point3d const *corner = &corners[index];
 				real_point3d const *end = &ends[index];
+				real side =
+					(corner->n[axis0] - center0) * (end->n[axis1] - center1) -
+					(corner->n[axis1] - center1) * (end->n[axis0] - center0);
+
+				if (side < side_room)
+				{
+					outer_edges |= 1UL << index;
+					if (side < 0.f)
+						inside = FALSE;
+				}
+			}
+			if (inside)
+			{
+				hits |= bit;
+				continue;
+			}
+			for (index = 0; index < count; index++)
+			{
+				real_point3d const *corner = &corners[index];
 				real_vector3d const *edge = &edges[index];
 				real_vector3d delta;
 				real b;
 				real c;
 
+				if (!(outer_edges & (1UL << index)))
+					continue;
 				/* (as in fast_vector_intersects_sphere) */
 				delta.i = corner->x - sphere->center.x;
 				delta.j = corner->y - sphere->center.y;
@@ -1198,14 +1230,8 @@ static unsigned long n64_sphere_batch_test_surface(
 						break;
 					}
 				}
-				if (inside &&
-					(corner->n[axis0] - center0) * (end->n[axis1] - center1) -
-					(corner->n[axis1] - center1) * (end->n[axis0] - center0) < 0.f)
-				{
-					inside = FALSE;
-				}
 			}
-			if (index < count || inside)
+			if (index < count)
 				hits |= bit;
 		}
 	}
@@ -1218,6 +1244,7 @@ static void n64_sphere_batch_walk(
 	long node_index,
 	unsigned long spheres,
 	unsigned long centers, /* the spheres with the center on this side of every plane above */
+	real clearance, /* no center is nearer to the planes above that the ball decided */
 	struct n64_batch_path const *path)
 {
 	struct collision_bsp const *bsp = global_collision_bsp;
@@ -1238,6 +1265,19 @@ static void n64_sphere_batch_walk(
 		unsigned long first = 0;
 		unsigned long second = 0;
 		unsigned long second_centers = 0;
+		/* (most planes on the way down pass the whole vehicle on one side) */
+		real ball_distance = COLLISION_BSP_PLANE3D_DISTANCE(plane, &batch->center);
+		boolean ball_second = ball_distance > 0.f;
+
+		if (!ball_second)
+			ball_distance = -ball_distance;
+		if (ball_distance > batch->reach)
+		{
+			if (ball_distance - batch->spread < clearance)
+				clearance = ball_distance - batch->spread;
+			node_index = BSP_FLAGGED_INDEX(node->children[ball_second]);
+			continue;
+		}
 
 		for (sphere = batch->spheres, bit = 1, left = spheres; left; left >>= 1, bit <<= 1, sphere++)
 		{
@@ -1279,6 +1319,7 @@ static void n64_sphere_batch_walk(
 				BSP_FLAGGED_INDEX(node->children[0]),
 				first,
 				centers & ~second_centers,
+				clearance,
 				&here);
 			if (batch->full)
 				return;
@@ -1288,6 +1329,7 @@ static void n64_sphere_batch_walk(
 				BSP_FLAGGED_INDEX(node->children[1]),
 				second,
 				second_centers,
+				clearance,
 				&here);
 
 			return;
@@ -1299,7 +1341,11 @@ static void n64_sphere_batch_walk(
 	for (sphere = batch->spheres; centers; centers >>= 1, sphere++)
 	{
 		if (centers & 1)
+		{
 			sphere->leaf_index = node_index == NONE ? NONE : node_index & LONG_MAX;
+			if (clearance < sphere->clearance)
+				sphere->clearance = clearance;
+		}
 	}
 
 	if (node_index != NONE)
@@ -1397,10 +1443,38 @@ void n64_sphere_batch_begin(
 	{
 		unsigned long spheres = 0xFFFFFFFFUL >> (MAXIMUM_N64_BATCH_SPHERES - sphere_count);
 		short sphere_index;
+		real room;
 
+		set_real_point3d(&batch->center, 0.f, 0.f, 0.f);
 		for (sphere_index = 0; sphere_index < sphere_count; sphere_index++)
-			batch->spheres[sphere_index].clearance = REAL_MAX;
-		n64_sphere_batch_walk(batch, 0, spheres, spheres, NULL);
+		{
+			batch->center.x += batch->spheres[sphere_index].center.x;
+			batch->center.y += batch->spheres[sphere_index].center.y;
+			batch->center.z += batch->spheres[sphere_index].center.z;
+		}
+		batch->center.x /= sphere_count;
+		batch->center.y /= sphere_count;
+		batch->center.z /= sphere_count;
+		batch->reach = 0.f;
+		batch->spread = 0.f;
+		for (sphere_index = 0; sphere_index < sphere_count; sphere_index++)
+		{
+			struct n64_batch_sphere *sphere = &batch->spheres[sphere_index];
+			real distance = distance3d(&batch->center, &sphere->center);
+
+			sphere->clearance = REAL_MAX;
+			if (distance > batch->spread)
+				batch->spread = distance;
+			if (distance + sphere->radius > batch->reach)
+				batch->reach = distance + sphere->radius;
+		}
+		/* (a normal can be a little longer than 1, and the distances round
+		with the size of the coordinates) */
+		room = 0.015625f + batch->reach*0.03125f +
+			(ABS(batch->center.x) + ABS(batch->center.y) + ABS(batch->center.z))*(1.0f/8192.0f);
+		batch->reach += room;
+		batch->spread += room;
+		n64_sphere_batch_walk(batch, 0, spheres, spheres, REAL_MAX, NULL);
 		if (!batch->full)
 			n64_sphere_batch = batch;
 	}
@@ -1618,6 +1692,41 @@ boolean collision_bsp_test_sphere(
 	return result->surface_count > 0 || result->edge_count > 0;
 }
 
+#ifdef HALO_N64
+/* (the walk down to where the level first divides the ball: at each plane above,
+every query inside the ball takes the same child and does nothing else) */
+long n64_level_node_around(
+	real_point3d const *center,
+	real radius)
+{
+	struct collision_bsp const *bsp = global_collision_bsp;
+	real const reach = radius*1.03125f + 0.015625f +
+		(ABS(center->x) + ABS(center->y) + ABS(center->z))*(1.0f/8192.0f);
+	long node_index = 0;
+
+	for (;;)
+	{
+		struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(
+			&bsp->bsp3d.nodes,
+			node_index,
+			struct bsp3d_node);
+		real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(
+			&bsp->bsp3d.planes,
+			node->plane_designator,
+			real_plane3d);
+		real distance = COLLISION_BSP_PLANE3D_DISTANCE(plane, center);
+		long child_index;
+
+		if (!(distance > reach || distance < -reach))
+			return node_index;
+		child_index = BSP_FLAGGED_INDEX(node->children[distance > 0.f]);
+		/* (wholly in one leaf) */
+		if (child_index & LONG_MIN)
+			return node_index;
+		node_index = child_index;
+	}
+}
+
 boolean collision_bsp_test_vector(
 	unsigned long flags,
 	struct collision_bsp const *bsp,
@@ -1627,6 +1736,40 @@ boolean collision_bsp_test_vector(
 	real_vector3d const *vector,
 	real maximum_t,
 	struct collision_bsp_test_vector_result *result)
+{
+	return n64_collision_bsp_test_vector_under(
+		0,
+		flags,
+		bsp,
+		breakable_surface_count,
+		breakable_surface_flags,
+		point,
+		vector,
+		maximum_t,
+		result);
+}
+
+boolean n64_collision_bsp_test_vector_under(
+	long node_index,
+	unsigned long flags,
+	struct collision_bsp const *bsp,
+	short breakable_surface_count,
+	byte const *breakable_surface_flags,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	real maximum_t,
+	struct collision_bsp_test_vector_result *result)
+#else
+boolean collision_bsp_test_vector(
+	unsigned long flags,
+	struct collision_bsp const *bsp,
+	short breakable_surface_count,
+	byte const *breakable_surface_flags,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	real maximum_t,
+	struct collision_bsp_test_vector_result *result)
+#endif
 {
 	struct collision_bsp_test_vector_context context;
 	short collision_function = 4 + (bsp == global_collision_bsp);
@@ -1654,8 +1797,14 @@ boolean collision_bsp_test_vector(
 	if (bsp == global_collision_bsp && n64_sphere_batch_test_vector(&context))
 		return_value = FALSE;
 	else
-#endif
+		return_value = collision_bsp_test_vector_recursive(
+			&context,
+			bsp == global_collision_bsp ? node_index : 0,
+			0.f,
+			t);
+#else
 	return_value = collision_bsp_test_vector_recursive(&context, 0, 0.f, t);
+#endif
 	collision_log_end_time(
 		collision_function,
 		collision_bsp_usage_times.vector.QuadPart);

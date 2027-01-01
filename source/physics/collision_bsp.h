@@ -125,6 +125,10 @@ struct n64_sphere_batch
 	short leaf_count;
 	short surface_count;
 	boolean full;
+	/* a ball around them all */
+	real_point3d center;
+	real reach; /* (with room for rounding) */
+	real spread; /* the centers' (with the same room) */
 	struct n64_batch_sphere spheres[MAXIMUM_N64_BATCH_SPHERES];
 	struct n64_batch_leaf leaves[MAXIMUM_N64_BATCH_LEAVES];
 	struct n64_batch_surface surfaces[MAXIMUM_N64_BATCH_SURFACES];
@@ -207,6 +211,22 @@ Where many nearly level surfaces meet in a corner, a level's BSP can have
 hundreds of leaves with next to no room in them, and the walk, which tests
 the planes one by one, reaches them all from a few steps away. */
 extern void (*n64_sphere_test_more_leaves)(long leaf_index);
+/* the node of the level's BSP under which a ball lies wholly, with room for
+rounding: a query inside the ball can begin there */
+long n64_level_node_around(
+	real_point3d const *center,
+	real radius);
+/* collision_bsp_test_vector from that node on */
+boolean n64_collision_bsp_test_vector_under(
+	long node_index,
+	unsigned long flags,
+	struct collision_bsp const *bsp,
+	short breakable_surface_count,
+	byte const *breakable_surface_flags,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	real maximum_t,
+	struct collision_bsp_test_vector_result *result);
 #endif
 boolean collision_bsp_test_vector(
 	unsigned long flags,

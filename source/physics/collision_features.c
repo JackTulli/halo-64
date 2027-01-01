@@ -8,6 +8,7 @@ COLLISION_FEATURES.C
 #include "collision_features.h"
 #include "collision_bsp.h"
 #include "collision_bsp_definitions.h"
+#include "collision_models.h"
 #ifdef HALO_N64
 #include "collisions.h"
 #endif
@@ -1385,8 +1386,8 @@ void n64_place_note_level(
 	return;
 }
 
-/* whether the BSP's ball (collision_bsp_definitions.h) is farther from the
-point, both in the BSP's space, than the radius. FALSE too: it has none */
+/* whether the BSP's ball or its box (collision_bsp_definitions.h) is farther from
+the point, both in the BSP's space, than the radius. FALSE too: it has none */
 static boolean n64_place_bsp_beyond(
 	struct collision_bsp const *bsp,
 	real_point3d const *point,
@@ -1396,10 +1397,10 @@ static boolean n64_place_bsp_beyond(
 	real x = point->x - N64_BSP_BALL_X(bsp);
 	real y = point->y - N64_BSP_BALL_Y(bsp);
 	real z = point->z - N64_BSP_BALL_Z(bsp);
+	real reach = radius + ball_radius;
 
-	radius += ball_radius;
-
-	return ball_radius != 0.0f && x * x + y * y + z * z > radius * radius;
+	return ball_radius != 0.0f &&
+		(x * x + y * y + z * z > reach * reach || n64_bsp_box_out_of_sphere(bsp, point, radius));
 }
 
 /* an object's BSP: the pieces that the place's sphere reaches (as in

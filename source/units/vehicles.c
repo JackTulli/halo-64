@@ -2458,6 +2458,9 @@ boolean vehicle_update(
 	real steering_angle;
 	real torque;
 	struct vehicle_definition *definition;
+#ifdef HALO_N64
+	struct n64_near_list near_list;
+#endif
 
 	vehicle = vehicle_datum_get(vehicle_index);
 	definition = vehicle_specific_definition_get(vehicle->definition_index);
@@ -2642,13 +2645,13 @@ boolean vehicle_update(
 	since its last one after the other; the mass points below are filled by
 	the step, so the slipping, suspension, crashing and airborne updates that
 	read them wait for it too) */
-	extern boolean n64_vehicle_physics_turn(long object_index);
+	extern boolean n64_vehicle_physics_turn(long object_index, struct n64_near_list *near_list);
 	extern boolean n64_vehicle_physics_next_tick(void);
 	extern boolean n64_vehicle_physics_last_tick(void);
 
 	if (definition->unit.object.physics.index!=NONE &&
 		!TEST_FLAG(vehicle->object.flags, _object_at_rest_bit) &&
-		n64_vehicle_physics_turn(vehicle_index))
+		n64_vehicle_physics_turn(vehicle_index, &near_list))
 #else
 	if (definition->unit.object.physics.index!=NONE &&
 		!TEST_FLAG(vehicle->object.flags, _object_at_rest_bit))
@@ -2690,8 +2693,21 @@ boolean vehicle_update(
 		{
 #endif
 		create_slipping_effects(vehicle_index, powered_mass_points, mass_points);
+#ifdef HALO_N64
+		{
+			boolean sounded;
+
+			/* (the wheels' rays ask for the same objects) */
+			n64_collision_near_list_resume(&near_list, &near_list.center, 0.0f);
+			sounded = update_suspension(vehicle_index);
+			n64_collision_near_list_end();
+			if (!sounded)
+				create_crashing_effects(vehicle_index, &previous_velocity, mass_points);
+		}
+#else
 		if (!update_suspension(vehicle_index))
 			create_crashing_effects(vehicle_index, &previous_velocity, mass_points);
+#endif
 		compute_airborne_ticks(vehicle_index, mass_points, powered_mass_points);
 
 		if (TEST_FLAG(vehicle->object.flags, _object_at_rest_bit))

@@ -26,6 +26,21 @@ struct collision_model_instance
 
 boolean collision_model_instance_new(struct collision_model_instance *instance, long object_index);
 
+#ifdef HALO_N64
+struct collision_bsp;
+/* TRUE when a sphere in the node's place touches nothing of its BSP */
+boolean n64_bsp_box_out_of_sphere(
+	struct collision_bsp const *bsp,
+	real_point3d const *center,
+	real radius);
+/* FALSE when no surface of the object's model, in whichever permutations it
+shows (damage can change them), can be in the ball */
+boolean n64_collision_model_near(
+	struct collision_model_instance const *instance,
+	real_point3d const *center,
+	real radius);
+#endif
+
 
 
 boolean collision_model_test_sphere(

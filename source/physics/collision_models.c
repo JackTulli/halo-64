@@ -116,6 +116,110 @@ static __attribute__((hot, optimize("O2"))) boolean n64_bsp_out_of_reach(
 }
 #endif
 
+#ifdef HALO_N64
+/* TRUE when a sphere in the node's place touches nothing of the BSP: it stays out of
+the box around it (collision_bsp_definitions.h) */
+__attribute__((hot, optimize("O2"))) boolean n64_bsp_box_out_of_sphere(
+	struct collision_bsp const *bsp,
+	real_point3d const *center,
+	real radius)
+{
+	short const *x = N64_BSP_BOX_X(bsp);
+	short const *y = N64_BSP_BOX_Y(bsp);
+	short const *z = N64_BSP_BOX_Z(bsp);
+	real squared = 0.f;
+	real away;
+
+	if (x[0] == x[1])
+		return FALSE;
+	/* (to the box's nearest place) */
+	if ((away = x[0]*N64_BSP_BOX_UNIT - center->x) > 0.f || (away = center->x - x[1]*N64_BSP_BOX_UNIT) > 0.f)
+		squared = away*away;
+	if ((away = y[0]*N64_BSP_BOX_UNIT - center->y) > 0.f || (away = center->y - y[1]*N64_BSP_BOX_UNIT) > 0.f)
+		squared += away*away;
+	if ((away = z[0]*N64_BSP_BOX_UNIT - center->z) > 0.f || (away = center->z - z[1]*N64_BSP_BOX_UNIT) > 0.f)
+		squared += away*away;
+
+	return squared > radius*radius;
+}
+
+/* ... and a ray: one of the box's axes or of their cross products with the ray
+divides them. (All of it doubled: no halves) */
+static __attribute__((hot, optimize("O2"))) boolean n64_bsp_box_out_of_ray(
+	struct collision_bsp const *bsp,
+	real_point3d const *point,
+	real_vector3d const *vector)
+{
+	short const *ends = N64_BSP_BOX_X(bsp);
+	real const along_x = fabsf(vector->i);
+	real const along_y = fabsf(vector->j);
+	real const along_z = fabsf(vector->k);
+	real x;
+	real y;
+	real z;
+	real size_x;
+	real size_y;
+	real size_z;
+
+	if (ends[0] == ends[1])
+		return FALSE;
+	size_x = (ends[1] - ends[0])*N64_BSP_BOX_UNIT;
+	x = point->x + point->x + vector->i - (ends[1] + ends[0])*N64_BSP_BOX_UNIT;
+	if (fabsf(x) > size_x + along_x)
+		return TRUE;
+	ends = N64_BSP_BOX_Y(bsp);
+	size_y = (ends[1] - ends[0])*N64_BSP_BOX_UNIT;
+	y = point->y + point->y + vector->j - (ends[1] + ends[0])*N64_BSP_BOX_UNIT;
+	if (fabsf(y) > size_y + along_y)
+		return TRUE;
+	ends = N64_BSP_BOX_Z(bsp);
+	size_z = (ends[1] - ends[0])*N64_BSP_BOX_UNIT;
+	z = point->z + point->z + vector->k - (ends[1] + ends[0])*N64_BSP_BOX_UNIT;
+	if (fabsf(z) > size_z + along_z)
+		return TRUE;
+
+	return
+		fabsf(y*vector->k - z*vector->j) > size_y*along_z + size_z*along_y ||
+		fabsf(z*vector->i - x*vector->k) > size_z*along_x + size_x*along_z ||
+		fabsf(x*vector->j - y*vector->i) > size_x*along_y + size_y*along_x;
+}
+
+boolean n64_collision_model_near(
+	struct collision_model_instance const *instance,
+	real_point3d const *center,
+	real radius)
+{
+	short node_index;
+	short bsp_index;
+
+	for (node_index = 0; node_index < instance->model->nodes.count; node_index++)
+	{
+		struct collision_node const *node = TAG_BLOCK_GET_ELEMENT(&instance->model->nodes, node_index, struct collision_node);
+		real_matrix4x3 const *matrix = &instance->matrices[node_index];
+
+		if (node->region_index == NONE)
+			continue;
+		for (bsp_index = 0; bsp_index < node->bsps.count; bsp_index++)
+		{
+			struct collision_bsp const *bsp = TAG_BLOCK_GET_ELEMENT(&node->bsps, bsp_index, struct collision_bsp);
+
+			if (bsp->bsp3d.nodes.count > 0 && !n64_bsp_out_of_reach(bsp, matrix, center, NULL, radius))
+			{
+				real_matrix4x3 inverted_matrix;
+				real_point3d transformed_center;
+
+				matrix4x3_inverse(matrix, &inverted_matrix);
+				matrix4x3_transform_point(&inverted_matrix, center, &transformed_center);
+				if (!n64_bsp_box_out_of_sphere(bsp, &transformed_center, inverted_matrix.scale * radius))
+					return TRUE;
+			}
+		}
+	}
+
+	return FALSE;
+}
+#endif
+
 boolean collision_model_instance_new(
 	struct collision_model_instance *instance,
 	long object_index)
@@ -268,6 +372,10 @@ boolean collision_model_test_vector(
 					matrix4x3_inverse(&instance->matrices[node_index], &inverted_matrix);
 					matrix4x3_transform_point(&inverted_matrix, point, &transformed_point);
 					matrix4x3_transform_vector(&inverted_matrix, vector, &transformed_vector);
+#ifdef HALO_N64
+					if (n64_bsp_box_out_of_ray(collision_bsp, &transformed_point, &transformed_vector))
+						continue;
+#endif
 
 					if (collision_bsp_test_vector(flags, collision_bsp, 0, NULL, &transformed_point, &transformed_vector, result->bsp_result.t, &result->bsp_result))
 					{
@@ -404,6 +512,10 @@ boolean collision_model_get_features_in_sphere(
 					matrix4x3_transform_point(&inverted_matrix, center, &transformed_center);
 
 					scaled_radius = inverted_matrix.scale * radius;
+#ifdef HALO_N64
+					if (n64_bsp_box_out_of_sphere(collision_bsp, &transformed_center, scaled_radius))
+						continue;
+#endif
 
 					if (collision_bsp_test_sphere(
 						collision_bsp,
