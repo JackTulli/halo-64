@@ -1103,6 +1103,11 @@ static void n64_weapon_hud_sprites(
 	short definition_count = 0;
 	short i, j;
 
+	/* (the zoom only as it is asked below) */
+	if (hud_index == NONE ||
+		n64_hud_marks_again(N64_HUD_MARKS(N64_HUD_MARKS_WEAPON, hud_index, (map_type_flags & 7) | (crosshairs_only != 0) << 3 |
+			(crosshair != 0) << 4 | (mark != 0) << 5 | (!mark && zoom < 0) << 6 | (!mark && zoom > 0) << 7)))
+		return;
 	while (hud_index != NONE && definition_count++ < MAXIMUM_WEAPON_HUD_DEFINITION_DEPTH)
 	{
 		struct weapon_hud_interface_definition *definition = weapon_hud_interface_definition_get(hud_index);
@@ -1182,6 +1187,7 @@ static void n64_weapon_hud_sprites(
 		}
 		hud_index = definition->parent_hud.index;
 	}
+	n64_hud_marks_end();
 }
 
 void hud_weapon_n64_load_critical_first(
@@ -1255,7 +1261,8 @@ void hud_weapon_n64_load_critical_first(
 			(parent->unit.driver_object_index == player->unit_index || parent->unit.gunner_object_index == player->unit_index);
 
 		if (grenade_hud != NONE && unit->unit.current_grenade_index != NONE && !controls_parent &&
-			!weapon_prevents_grenade_throwing(own_weapon_index))
+			!weapon_prevents_grenade_throwing(own_weapon_index) &&
+			!n64_hud_marks_again(N64_HUD_MARKS(N64_HUD_MARKS_GRENADE, grenade_hud, 0)))
 		{
 			struct grenade_hud_interface_definition *grenades = grenade_hud_interface_definition_get(grenade_hud);
 
@@ -1265,6 +1272,7 @@ void hud_weapon_n64_load_critical_first(
 				grenades->grenade_count_panel.background.sequence_index);
 			/* (the grenade type icon: frag or plasma) */
 			hud_draw_n64_load_overlays_first(&grenades->overlays, FALSE);
+			n64_hud_marks_end();
 		}
 	}
 }

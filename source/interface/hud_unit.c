@@ -88,6 +88,9 @@ symbols in this file:
 #include "tag_files/tag_groups.h"
 #include "units/unit_definitions.h"
 #include "units/units.h"
+#ifdef HALO_N64
+#include "../../port/n64/src/n64.h"
+#endif
 
 /* ---------- constants */
 
@@ -780,6 +783,7 @@ void hud_unit_n64_load_meters_first(
 	struct unit_hud_interface_definition const *definition;
 	struct unit_datum *unit;
 	long hud_index, player_index;
+	boolean shield, health, motion_sensor;
 
 	if (player->unit_index == NONE)
 		return;
@@ -789,8 +793,16 @@ void hud_unit_n64_load_meters_first(
 		local_player_count() > 1);
 	if (hud_index == NONE)
 		return;
-	definition = unit_hud_interface_definition_get(hud_index);
 	player_index = local_player_get_player_index(player->local_player_index);
+	shield = game_engine_has_shield(player_index) &&
+		!TEST_FLAG(unit_hud_globals->script_flags, _hud_panel_shield_dont_show_bit);
+	health = !TEST_FLAG(unit_hud_globals->script_flags, _hud_panel_health_dont_show_bit);
+	motion_sensor = !TEST_FLAG(unit_hud_globals->script_flags, _hud_panel_motion_sensor_dont_show_bit) &&
+		game_engine_hud_draw_motion_sensor(player_index);
+	if (n64_hud_marks_again(N64_HUD_MARKS(N64_HUD_MARKS_UNIT, hud_index, (shield != 0) | (health != 0) << 1 |
+		(motion_sensor != 0) << 2 | (local_player_count() > 1) << 3)))
+		return;
+	definition = unit_hud_interface_definition_get(hud_index);
 	/* (each where hud_render_unit_interface draws it) */
 	/* (the HUD's frame and the meters' panels: decoration, given back first
 	for a critical sprite) */
@@ -800,13 +812,11 @@ void hud_unit_n64_load_meters_first(
 		definition->shield_meter.background.sequence_index);
 	hud_draw_n64_mark_sequence_decoration(definition->health_meter.background.interface_bitmap.index,
 		definition->health_meter.background.sequence_index);
-	if (game_engine_has_shield(player_index) &&
-		!TEST_FLAG(unit_hud_globals->script_flags, _hud_panel_shield_dont_show_bit))
+	if (shield)
 		n64_load_first(definition->shield_meter.meter.meter_bitmap.index, definition->shield_meter.meter.sequence_index);
-	if (!TEST_FLAG(unit_hud_globals->script_flags, _hud_panel_health_dont_show_bit))
+	if (health)
 		n64_load_first(definition->health_meter.meter.meter_bitmap.index, definition->health_meter.meter.sequence_index);
-	if (!TEST_FLAG(unit_hud_globals->script_flags, _hud_panel_motion_sensor_dont_show_bit) &&
-		game_engine_hud_draw_motion_sensor(player_index))
+	if (motion_sensor)
 	{
 		n64_load_first(definition->motion_sensor.background.interface_bitmap.index,
 			definition->motion_sensor.background.sequence_index);
@@ -819,6 +829,7 @@ void hud_unit_n64_load_meters_first(
 	with more than one player, 2.6 KB with one) */
 	n64_load_first(hud_globals->damage_indicators.indicator_bitmap.index, local_player_count() > 1 ?
 		hud_globals->damage_indicators.multiplayer_sequence_index : hud_globals->damage_indicators.sequence_index);
+	n64_hud_marks_end();
 }
 #endif
 
