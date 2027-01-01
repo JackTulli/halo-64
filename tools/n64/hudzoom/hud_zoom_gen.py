@@ -19,8 +19,6 @@ It writes:
             (tools/n64/hud_reticles.py);
   --fine    tools/n64/hud_reticle_fine.py: the reticles of hud_fine_art.py,
             for the displays 640 pixels across and those of 480 lines.
-            --soft-lines: at 480 lines a level line with a quarter of its
-            strength above and below it (hud_fine_art.py SOFT_LINES).
 
 The first two carry the same tables id (ZOOM_TABLES_ID), and each file its length: the
 game refuses a file whose id is not its tables' (write both from one run) or
@@ -346,7 +344,6 @@ def main():
     ap.add_argument("--header")
     ap.add_argument("--sheet")
     ap.add_argument("--fine")
-    ap.add_argument("--soft-lines", action="store_true")
     a = ap.parse_args()
     data = Data()
     lines = header_lines(data)
@@ -359,7 +356,6 @@ def main():
     if a.sheet:
         Path(a.sheet).write_text("\n".join(sheet_lines()) + "\n")
     if a.fine:
-        hud_fine_art.SOFT_LINES = a.soft_lines
         Path(a.fine).write_text("\n".join(fine_lines()) + "\n")
     print(f"tables id 0x{ident:04X}")
 
