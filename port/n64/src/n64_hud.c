@@ -3885,7 +3885,8 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 	int upright, drawn_upright;
 	int mode = _mode_over, point = hud.point, whole = 0;
 	int averaged = sprite && !n64_hud_sprite_redrawn(in->sprite);
-	float scale_x = 0.f, scale_y = 0.f;
+	/* (how far the picture's top is moved to a whole row) */
+	float scale_x = 0.f, scale_y = 0.f, down = 0.f;
 
 	if (n64_hud_dense)
 		mode = _mode_dense;
@@ -3936,12 +3937,21 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 		t0 = it0, t1 = it1;
 		whole = 1;
 	}
-	/* (a meter at 3D RESOLUTION's 512, 520 or 480 across, where a texel is no
-	whole number of pixels: as many rows as whole_texels takes -- the next one
-	in its sheet is another meter's) */
-	else if (quad->meter && upright && !averaged &&
+	/* (3D RESOLUTION's 512, 520 or 480 across, where a texel is no whole
+	number of pixels: the top on a whole row, as whole_texels has it) */
+	else if (upright && !averaged &&
 		n64_render_layout_scale_x() * 2 != floor_int(n64_render_layout_scale_x() * 2))
-		it1 = MIN(it1, it0 + MAX(1, floor_int(t1 - max_f(t0, 0) + 0.02f)));
+	{
+		/* (the RDP leaves out a row that a rectangle begins inside of, at 240
+		lines an odd line of 480, but counts the texels from it: the image's
+		first row lost, its last there twice. A higher slot: the row above) */
+		down = floor_int(quad->y[0] + (hud.higher[quad->sprite / 32] >> quad->sprite % 32 & 1 ? 0.f : 0.5f)) -
+			quad->y[0];
+		/* (a meter: as many rows as whole_texels takes -- the next one in its
+		sheet is another meter's) */
+		if (quad->meter)
+			it1 = MIN(it1, it0 + MAX(1, floor_int(t1 - max_f(t0, 0) + 0.02f)));
+	}
 	if (quad->meter)
 	{
 		unsigned long meter_start = TICKS_READ();
@@ -3998,6 +4008,7 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 		int width = is1 - is0, height = it1 - it0;
 		int flip_x = quad->s[0] > quad->s[2], flip_y = quad->t[0] > quad->t[2];
 		int row_bytes = (TEX_FORMAT_PIX2BYTES(surface_get_format(&surface), width) + 7) & ~7;
+		float top = quad->y[0] + down;
 
 		/* a rectangle of the sprite that fits TMEM, unflipped: one upload
 		(none when the last quad's is still there) and one scaled rectangle
@@ -4005,14 +4016,14 @@ void n64_hud_quad(const struct n64_hud_quad *in)
 		if (!flip_x && !flip_y && !quad->meter && row_bytes * height <= 4096)
 		{
 			load_texels(&surface, is0, it0, is1, it1);
-			rdpq_texture_rectangle_scaled(TILE0, quad->x[0], quad->y[0],
-				quad->x[0] + width * scale_x, quad->y[0] + height * scale_y, is0, it0, is1, it1);
+			rdpq_texture_rectangle_scaled(TILE0, quad->x[0], top,
+				quad->x[0] + width * scale_x, top + height * scale_y, is0, it0, is1, it1);
 			hud.fast_quads++;
 		}
 		else
 		{
 			hud.tmem_pixels = NULL;
-			rdpq_tex_blit(&surface, quad->x[0], quad->y[0], &(rdpq_blitparms_t){
+			rdpq_tex_blit(&surface, quad->x[0], top, &(rdpq_blitparms_t){
 				.s0 = is0, .t0 = it0, .width = width, .height = height,
 				.scale_x = scale_x, .scale_y = scale_y, .flip_x = flip_x, .flip_y = flip_y,
 			});
