@@ -9,7 +9,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
-from math import floor
+from math import ceil, floor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -136,6 +136,8 @@ class NestTest(unittest.TestCase):
                 for image, file in enumerate(files):
                     alpha = cls.sprites[name, longer][image].getchannel("A")
                     (folder / "hud" / f"{file}.sprite").write_bytes(struct.pack("=HHHH", *alpha.size, 1, image) + alpha.tobytes())
+                # (the second picture as the empty slots of the first)
+                (folder / "hud" / f"slots{name}.list").write_text("#9\n" + "\n".join(files) + "=\n")
 
     @classmethod
     def tearDownClass(cls):
@@ -237,6 +239,51 @@ class NestTest(unittest.TestCase):
                 rows = ("16", "8") if size == 0.75 and width in (640, 320) else ("15", "7")
                 with self.subTest(display=(width, height), squeeze=squeeze, views=views, size=size):
                     self.assertEqual(drawn, [[row, f"{2 * down * size:g}"] for row in rows])
+
+    def test_every_row_of_a_picture_is_drawn_once(self):
+        """the frame, the fill and the cells at 3D RESOLUTION's displays, from a line of 480 that is whole at 240 and from
+        one that is not: each row of the picture on a row of its own at 240 lines, on two at 480, the same rows of the
+        display at every width. (The RDP leaves out a row that a rectangle begins inside of, and counts the texels from
+        it: the picture's first row would be lost)"""
+        def texels(top, high, scale):
+            rows = range(ceil(top), ceil(top + high * scale))
+            return rows[0], [min(floor((row - floor(top)) / scale), high - 1) for row in rows]
+
+        for (height, widths), squeeze, views, top in itertools.product(
+                ((240, (640, 520, 480, 320)), (480, (640, 512))), (1.0, 0.75), (1, 4), (10, 11, 12)):
+            places = set()
+            for width in widths:
+                scale, down = width / 640, height / 480
+                lines = [f"map shield1 {views} {squeeze} {scale} {int(width == 640)}", f"lines {down}"]
+                for quad in quads((0, top, 640, 480, 320), squeeze, scale):
+                    _, image, *numbers = quad.split()
+                    x0, y0, x1, y1, *rest = map(float, numbers)
+                    lines.append(f"{'meter' if image == '1' else 'quad'} {image} {x0} {y0 * 2 * down} {x1} {y1 * 2 * down} "
+                                 f"{' '.join(map(str, rest))}")
+                drawn = []
+                for word, *numbers in map(str.split, self.said(lines)):
+                    if word == "draw":
+                        _, y0, _, y1, _, t0, _, t1 = map(float, numbers)
+                        drawn.append(texels(y0, int(t1 - t0), (y1 - y0) / (t1 - t0)))
+                    elif word == "blit":
+                        drawn.append(texels(float(numbers[0]), int(numbers[1]), float(numbers[2])))
+                with self.subTest(display=(width, height), squeeze=squeeze, views=views, top=top):
+                    times = height // 240
+                    self.assertEqual([rows for _, rows in drawn],
+                                     [[row // times for row in range(high * times)] for high in (16, 15, 7)])
+                    places.add(tuple(first for first, _ in drawn))
+                    self.assertEqual(len(places), 1, places)
+
+    def test_empty_slots_are_on_the_rows_of_their_rounds(self):
+        """the pistol's: Halo places the empty ones a line of 480 under its rounds; at 240 lines both begin on one row"""
+        for width, squeeze, line in itertools.product((640, 520, 480, 320), (1.0, 0.75), (30, 31, 32, 33)):
+            scale = width / 640
+            lines = [f"map slots 1 {squeeze} {scale} {int(width == 640)}", "lines 0.5"]
+            lines += [f"quad {image} {20 * scale} {y * 0.5} {80 * scale} {y * 0.5 + 8} 0 0 {30 / squeeze} 8"
+                      for image, y in enumerate((line, line + 1))]
+            tops = [float(said.split()[2]) for said in self.said(lines) if said.startswith("draw")]
+            with self.subTest(width=width, squeeze=squeeze, line=line):
+                self.assertEqual(tops, [(line + 1) // 2] * 2)
 
     def test_the_cells_are_as_from_halos_picture(self):
         """the test's picture gives the cells that Halo's does: the first one's column, the columns from one to the next"""
