@@ -769,7 +769,6 @@ def level_collision(xmap, defs, bsp_tag, verify_rays=3000, log=print):
     campaign cartridge's compact layout. Returns a dict: 'blocks' (field
     name -> (count, bytes)), 'clusters' (each new leaf's cluster),
     'pathfinding' (each surface's flags), 'bsp' (the CollisionBSP)"""
-    import random
     import sys
     from .collision import NONE as COLLISION_NONE
     from .collision import SIGN, BLOCK_NAMES, CollisionBSP, compact_rows, signed

@@ -40,7 +40,6 @@ packs with every other map's into the cartridge's one bank file.
 
 import hashlib
 import struct
-import subprocess
 import tempfile
 from pathlib import Path
 

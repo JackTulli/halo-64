@@ -20,7 +20,6 @@ would have had to carry), which the menu streams from the cartridge:
 
 import argparse
 import struct
-import subprocess
 import tempfile
 from pathlib import Path
 

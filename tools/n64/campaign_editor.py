@@ -17,7 +17,7 @@ import struct
 import sys
 from pathlib import Path
 
-from .campaign import (PLACEMENTS, DROPPED_PLACEMENTS, CAMPAIGN_VEHICLES, Placements, actor_kinds, campaign_closure,
+from .campaign import (DROPPED_PLACEMENTS, CAMPAIGN_VEHICLES, Placements, actor_kinds, campaign_closure,
                        encounter_table)
 from .repack import Repacker
 from .xboxmap import XboxMap
