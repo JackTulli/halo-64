@@ -21,6 +21,7 @@ import struct
 import sys
 from pathlib import Path
 
+from .kept import kept
 from .repack import NONE, External, Policy, Repacker, swap_array
 from .xboxmap import XboxMap
 
@@ -913,12 +914,16 @@ def main():
                         help="a Custom Edition map made an Xbox map (tools/n64/ce_prepare.py) for the custom "
                         "cartridge: its compressed animations decoded, its big static models reduced")
     parser.add_argument("--tags-only", action="store_true", help="the tag image alone (measuring)")
+    parser.add_argument("--kept", type=Path,
+                        help="a folder that the maps' conversions share for what their long steps made (tools/n64/kept.py): "
+                        "the same weapons on another map are not made again")
     parser.add_argument("--sight-tables", type=Path, default=Path(__file__).resolve().parents[2] / "sight_tables",
                         help="a folder of the levels' sight tables (tools/n64/level_sight.py; default: the repository's "
                         "sight_tables): those made from the same levels go onto the cartridge")
     args = parser.parse_args()
     if args.custom and (args.campaign or args.pc_expansion):
         parser.error("--custom is a cartridge of its own")
+    kept.use(args.kept)
     xmap, repacker, size, relocs = convert(args.map, args.output, None if args.tags_only else args.filesystem,
                                            campaign=args.campaign, pc_expansion=args.pc_expansion,
                                            pc_maps=args.pc_maps, custom=args.custom)

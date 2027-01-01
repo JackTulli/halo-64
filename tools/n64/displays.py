@@ -88,6 +88,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 from .bitmaps import bitmap_images, decode
+from .kept import kept
 
 MAGIC, VERSION = b"N64W", 4
 # the displays that the file holds, and its room for them where there are fewer
@@ -883,7 +884,12 @@ def fewer(vertices, triangles, lit):
     those fewer, a point drawn into another as long as each such place stays
     within MESH_ERROR of the mesh's size of where it was: the RDP's time is
     most of all its triangles' rows"""
-    uv, place = [v[2] for v in vertices], [v[1] for v in vertices]
+    inputs = [v[2] for v in vertices], [v[1] for v in vertices], [tuple(t) for t in triangles], lit
+    return kept("fewer of a display", inputs, lambda: fewer_shown(*inputs))
+
+
+def fewer_shown(uv, place, triangles, lit):
+    """fewer, of a mesh's places in the picture and in space"""
     double = lambda t: (uv[t[1]][0] - uv[t[0]][0]) * (uv[t[2]][1] - uv[t[0]][1]) - \
         (uv[t[2]][0] - uv[t[0]][0]) * (uv[t[1]][1] - uv[t[0]][1])
 
@@ -897,7 +903,7 @@ def fewer(vertices, triangles, lit):
             places.append(shares and [sum(s * place[i][k] for s, i in zip(shares, t)) for k in range(3)])
         return [t for t in mesh if t in used], places
 
-    mesh, places = shown([tuple(t) for t in triangles])
+    mesh, places = shown(triangles)
     wanted = [(at, p) for at, p in zip(lit, places) if p]
     lit = [at for at, _ in wanted]
     if not mesh or len({double(t) > 0 for t in mesh}) > 1:

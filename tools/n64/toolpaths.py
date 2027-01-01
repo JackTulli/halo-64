@@ -7,6 +7,7 @@ slashes: mksprite names its output after its input's part past the last
 
 import contextlib
 import functools
+import hashlib
 import os
 import stat
 import subprocess
@@ -29,6 +30,12 @@ def tool(name):
     else:
         base = Path(os.environ.get("N64_INST", Path.home() / "n64" / "toolchain")) / "bin"
     return str(base / (name + ".exe" if sys.platform == "win32" else name))
+
+
+@functools.lru_cache
+def contents(path):
+    """the hash of a tool's file: what it makes is kept by it (kept.py)"""
+    return hashlib.sha256(Path(path).read_bytes()).digest()
 
 
 def run(command, **options):

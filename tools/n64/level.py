@@ -44,6 +44,7 @@ from PIL import Image
 from . import dither as dithering
 from . import level_light, level_mist, toolpaths
 from .bitmaps import bitmap_images, decode
+from .kept import kept
 
 POSITION_SCALE = 64.0
 TEXTURE_FORMAT = os.environ.get("N64_TEXTURE_FORMAT", "CI4")
@@ -636,6 +637,25 @@ class Terrain:
                 for k, c in enumerate(colour[:3])]
 
 
+def sprite_of(png, *options):
+    """a saved image made a sprite beside it: the sprite's path, the image is
+    gone. The same image for another set of models, or another map, is made
+    once (kept.py)"""
+    made = png.with_suffix(".sprite")
+
+    def make():
+        toolpaths.run([MKSPRITE, *options, "--compress", "1", "-o", str(png.parent), str(png)], check=True,
+                      capture_output=True)
+        return made.read_bytes()
+
+    sprite = kept("sprite", (toolpaths.contents(MKSPRITE), png.read_bytes(), options), make)
+    # (one there already may be another image's, of a conversion cut off)
+    if not made.exists() or made.read_bytes() != sprite:
+        made.write_bytes(sprite)
+    png.unlink()
+    return made
+
+
 def share_file(path, directory, suffix):
     """moves a made file to directory/<hash of its contents><suffix> (the
     same contents made for another map is one file) and returns the hash"""
@@ -1162,10 +1182,8 @@ class LevelBuilder:
         if self.trial:
             png.unlink()
             return ""
-        toolpaths.run([MKSPRITE, "--format", fmt, "--mipmap", "BOX" if mipmaps else "NONE",
-                        "--compress", "1", "-o", str(png.parent), str(png)], check=True, capture_output=True)
-        png.unlink()
-        name = share_file(png.with_suffix(".sprite"), self.out_dir / "tex", ".sprite")
+        name = share_file(sprite_of(png, "--format", fmt, "--mipmap", "BOX" if mipmaps else "NONE"),
+                          self.out_dir / "tex", ".sprite")
         self.used_textures.add(name)
         return name
 

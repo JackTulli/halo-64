@@ -159,7 +159,7 @@ class Surfaces:
         vertices, _, indices = struct.unpack_from(">3I", data, 36)
         self.data = data
         self.filesystem = Path(filesystem)
-        self.images, self.counts = {}, {}
+        self.images, self.counts, self.means = {}, {}, {}
         self.textures = []
         for i in range(texture_count):
             name = data[textures + i * 28:textures + i * 28 + 24].split(b"\0")[0].decode()
@@ -219,8 +219,10 @@ class Surfaces:
         return self.images[texture]
 
     def mean(self, texture):
-        _, _, texels = self.image(texture)
-        return [sum(t[k] for t in texels) / len(texels) for k in range(3)]
+        if texture not in self.means:
+            _, _, texels = self.image(texture)
+            self.means[texture] = tuple(sum(t[k] for t in texels) / len(texels) for k in range(3))
+        return self.means[texture]
 
     def greys(self, texture):
         """how many of a texture's texels have each brightness"""

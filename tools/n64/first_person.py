@@ -38,10 +38,13 @@ it has more than `least` and the collapse costs at most `error`.
 Only + - * / and square roots: the same file on every system.
 """
 
+import bisect
 import heapq
 import math
 import struct
 import weakref
+
+from .kept import digest, kept
 
 # the poses sampled of a model, about; and per animation at most
 POSES = 170
@@ -460,7 +463,6 @@ class Shape:
 
     def __init__(self, parts, two_sided, poses, nodes_inverse):
         self.limits = [None] * len(parts)
-        self.made = None
         self.to_node = [inverse_rows(m) for m in nodes_inverse]
         self.from_node = [matrix_inverse(m) for m in self.to_node]
         # the vertices by node and place: groups; their corners: wedges
@@ -926,9 +928,11 @@ def inverse_rows(m):
             f[2] * scale, l[2] * scale, u[2] * scale, t[0], t[1], t[2])
 
 
-# the last models set up, by their contents: a map's sets (the VIEW MODEL
-# qualities, the 3-4 players' lighter ones) simplify the same ones. By map
-# object: a map's caches end with it
+# the hash of the poses sampled of a model (sample_poses), by its animation
+# graphs and its nodes' names. By map object: a map's caches end with it
+POSES_OF = weakref.WeakKeyDictionary()
+# the last models set up: a map's sets (the VIEW MODEL qualities, the 3-4
+# players' lighter ones) simplify the same ones
 PREPARED = weakref.WeakKeyDictionary()
 PREPARED_MOST = 64
 
@@ -940,28 +944,35 @@ def simplified(xmap, defs, graphs, names, nodes_inverse, parts, most, least, err
     [(node, place)] that stay as they are (gap_corners)"""
     if not any(p[1] for p in parts):
         return None
-    limits = [p[2] for p in parts]
-    prepared = PREPARED.setdefault(xmap, {})
-    key = (tuple(g.index for g in graphs), tuple(names), repr(nodes_inverse),
-           repr([(v, t, two_sided, solid, marks) for v, t, _, two_sided, solid, marks in parts]))
-    shape = prepared.get(key)
-    if shape is None:
-        poses = sample_poses([AnimationGraph(xmap, g, defs) for g in graphs], names)
-        if not poses:
-            return None
-        while len(prepared) >= PREPARED_MOST:
-            del prepared[next(iter(prepared))]
-        shape = prepared[key] = Shape([(v, t, solid, marks) for v, t, _, _, solid, marks in parts],
-                                      [p[3] for p in parts], poses, nodes_inverse)
-    # (the last way it was made is kept: a trial's, then the model's own)
-    way = most, least, error, repr(limits), frozenset(held)
-    if shape.made is None or shape.made[0] != way:
+    known = POSES_OF.setdefault(xmap, {})
+    key = tuple(g.index for g in graphs), tuple(names)
+
+    def sampled():
+        return sample_poses([AnimationGraph(xmap, g, defs) for g in graphs], names)
+
+    if key not in known:
+        poses = sampled()
+        known[key] = digest(poses) if poses else None
+    if known[key] is None:
+        return None
+    shapes = [(v, t, solid, marks) for v, t, _, _, solid, marks in parts]
+    two_sided, limits, held = [p[3] for p in parts], [p[2] for p in parts], sorted(held)
+
+    def make():
+        prepared = PREPARED.setdefault(xmap, {})
+        contents = digest(shapes, two_sided, known[key], nodes_inverse)
+        shape = prepared.get(contents)
+        if shape is None:
+            while len(prepared) >= PREPARED_MOST:
+                del prepared[next(iter(prepared))]
+            shape = prepared[contents] = Shape(shapes, two_sided, sampled(), nodes_inverse)
         made = shape.copy()
         made.limits = limits
         if held:
             made.hold(held)
-        shape.made = way, made.simplify(most, least, error).parts(len(parts))
-    return shape.made[1]
+        return made.simplify(most, least, error).parts(len(parts))
+
+    return kept("simplified", (shapes, two_sided, known[key], nodes_inverse, limits, most, least, error, held), make)
 
 
 def outline_poses(xmap, defs, graph):
@@ -1133,18 +1144,37 @@ def light_spot(whole, shown, made):
     return largest([a & b & ~c for a, b, c in zip(whole, made, shown)])
 
 
+def model_gaps(source, triangles, matrices):
+    """what a model lacks of its source in a pose: ([(pixels, rows) of its gaps
+    and its light_spot, the rows only of those larger than GAP_CLOSE], the
+    pixels of its lump)"""
+    def outline():
+        return covered(source, matrices, SCREEN), lights(source, matrices)
+
+    def make():
+        whole, lit = kept("outline", (source, matrices), outline)
+        made = covered(triangles, matrices, SCREEN)
+        found = gaps(whole, made) + [light_spot(whole, lit, lights(triangles, matrices))]
+        return [(pixels, rows if pixels > GAP_CLOSE else []) for pixels, rows in found], lump(whole, made)[0]
+
+    return kept("gaps", (source, triangles, matrices), make)
+
+
 def gap_corners(gap, triangles, matrices):
     """the corners {(node, place)} of the source triangles nearest to the eye
     that cover a gap's rows in a pose: held (Shape.hold), they close it"""
     out = set()
+    left = {y: row for y, row in enumerate(gap) if row}
     near = sorted(triangles, key=lambda t: sum(matrix_point(matrices[n], place)[0] for n, place in t[0]))
     for triangle in near:
-        if not any(gap):
+        if not left:
             break
-        rows = covered([triangle], matrices, SCREEN)
-        if any(a & b for a, b in zip(gap, rows)):
+        rows = {}
+        for _, y, first, last, _ in spans([triangle], matrices, SCREEN):
+            rows[y] = rows.get(y, 0) | (1 << last) - (1 << first)
+        if any(left.get(y, 0) & row for y, row in rows.items()):
             out.update(triangle[0])
-            gap = [a & ~b for a, b in zip(gap, rows)]
+            left = {y: row for y, row in ((y, row & ~rows.get(y, 0)) for y, row in left.items()) if row}
     return out
 
 
@@ -1223,35 +1253,50 @@ def cover(boxes, spans):
     """few groups of boxes (x0, y0, x1, y1), each group within one of the
     spans (width, height): [[box, ...], ...]. Every box fits one alone"""
     def reach(low, high, span):
-        """{a low edge: the boxes (bits) within the span from there}"""
-        out = {}
-        for start in sorted({b[low] for b in boxes}):
-            bits = 0
-            for i, b in enumerate(boxes):
-                if b[low] >= start and b[high] - start <= span:
-                    bits |= 1 << i
-            out[start] = bits
+        """the boxes (bits) from each low edge on that end within the span of
+        it"""
+        ends = sorted(range(len(boxes)), key=lambda i: boxes[i][high])
+        before = [0]
+        for i in ends:
+            before.append(before[-1] | 1 << i)
+        ends = [boxes[i][high] for i in ends]
+        out, bits, starts = set(), 0, {}
+        for i, b in enumerate(boxes):
+            starts[b[low]] = starts.get(b[low], 0) | 1 << i
+        for start in sorted(starts, reverse=True):
+            bits |= starts[start]
+            out.add(bits & before[bisect.bisect_right(ends, span, key=lambda end: end - start)])
         return out
 
-    windows = []
+    windows = set()
     for w, h in spans:
         across, down = reach(0, 2, w), reach(1, 3, h)
-        windows += {a & d for a in across.values() for d in down.values()} - {0}
+        windows.update({a & d for a in across for d in down})
+    windows.discard(0)
     # the window that holds the most of what is left, again and again (what a
     # window holds of it only shrinks: one still first once counted again is it)
     left = (1 << len(boxes)) - 1
-    heap = [(-bin(window).count("1"), window) for window in sorted(set(windows))]
+    heap = [(-window.bit_count(), window) for window in windows]
     heapq.heapify(heap)
     out = []
+    # (what windows hold of what is left: of those that hold the same, the least
+    # number is always the one taken)
+    held = {}
     while left:
-        window = heap[0][1]
+        count, window = heap[0]
         mine = window & left
-        now = (-bin(mine).count("1"), window)
-        if now > heap[0]:
-            heapq.heapreplace(heap, now)
-            continue
+        now = (-mine.bit_count(), window)
+        if now[0] != count:
+            if held.setdefault(mine, window) < window or not mine:
+                heapq.heappop(heap)
+                continue
+            held[mine] = window
+            if now > heap[0]:
+                heapq.heapreplace(heap, now)
+                continue
         out.append([i for i in range(len(boxes)) if mine >> i & 1])
         left &= ~window
+        held = {}
     return out
 
 
@@ -1280,35 +1325,38 @@ def tight(boxes, spans):
     def area(b):
         return (b[2] - b[0] + 3) * (b[3] - b[1] + 3)
 
-    def union(a, b):
-        return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
-
-    groups = {i: (b, [i]) for i, b in enumerate(boxes)}
-    heap = []
-
-    def offer(i, j):
-        a, b = groups[i][0], groups[j][0]
-        # (further apart than their margins: nothing saved)
-        if b[0] - a[2] > 3 or a[0] - b[2] > 3 or b[1] - a[3] > 3 or a[1] - b[3] > 3:
-            return
-        both = union(a, b)
+    def offer(i, j, a, b):
+        """two groups that lie no further apart than their margins (else
+        nothing is saved), and their boxes"""
+        both = min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
         saved = area(a) + area(b) - area(both)
         if saved >= 0 and any(both[2] - both[0] <= w - 2 and both[3] - both[1] <= h - 2 for w, h in spans):
             heapq.heappush(heap, (-saved, i, j))
 
-    for i in range(len(boxes)):
-        for j in range(i):
-            offer(j, i)
+    groups = {i: (b, [i]) for i, b in enumerate(boxes)}
+    heap = []
+    # (from left to right: those that do not end before the next begins)
+    along = []
+    for j in sorted(groups, key=lambda i: boxes[i][0]):
+        b = boxes[j]
+        x0, y0, _, y1 = b
+        along = [i for i in along if x0 - boxes[i][2] <= 3]
+        for i in along:
+            a = boxes[i]
+            if y0 - a[3] <= 3 and a[1] - y1 <= 3:
+                offer(min(i, j), max(i, j), a, b)
+        along.append(j)
     following = len(boxes)
     while heap:
         _, i, j = heapq.heappop(heap)
         if i not in groups or j not in groups:
             continue
         (a, mine), (b, more) = groups.pop(i), groups.pop(j)
-        groups[following] = (union(a, b), mine + more)
-        for k in groups:
-            if k != following:
-                offer(k, following)
+        x0, y0, x1, y1 = both = min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
+        for k, (other, _) in groups.items():
+            if x0 - other[2] <= 3 and other[0] - x1 <= 3 and y0 - other[3] <= 3 and other[1] - y1 <= 3:
+                offer(k, following, other, both)
+        groups[following] = both, mine + more
         following += 1
     return [sorted(members) for _, members in groups.values()]
 
@@ -1350,6 +1398,11 @@ def packed(boxes, corners, shapes):
     texels as they are, with one more all around for the filtering"""
     if not boxes:
         return []
+    return kept("packed", (boxes, corners, shapes), lambda: packed_best(boxes, corners, shapes))
+
+
+def packed_best(boxes, corners, shapes):
+    """packed, of the ways tried the one with the fewest textures"""
     spans = [(w - 2, h - 2) for w, h in shapes]
     pieces = []
     for island in islands(corners):
@@ -1421,34 +1474,60 @@ def texels_used(triangles, width, height):
 
 def batch_order(nodes, triangles, cache):
     """the triangles in the order that fills a batch of the vertex cache
-    best: each next the one that adds the fewest slots (a node's vertices are
-    loaded in pairs, a load each node)"""
-    left = list(triangles)
+    best: each next the first of those that add the fewest slots (a node's
+    vertices are loaded in pairs, a load each node)"""
+    triangles = list(triangles)
+    users = {}
+    for t, tri in enumerate(triangles):
+        for i in tri:
+            users.setdefault(i, []).append(t)
+    # the triangles left by what they would load, ((node, vertices), ...):
+    # alike, they cost alike, and the first of them is the one to take
+    kinds, alike = [], {}
+
+    def kind_of(tri):
+        fresh = {}
+        for i in {*tri} - loaded:
+            fresh[nodes[i]] = fresh.get(nodes[i], 0) + 1
+        return tuple(sorted(fresh.items()))
+
+    loaded = set()
+    for t, tri in enumerate(triangles):
+        kinds.append(kind_of(tri))
+        alike.setdefault(kinds[t], []).append(t)
     out = []
-    groups = {}
+    have = {}
     used = 0
-    while left:
+    while len(out) < len(triangles):
         best = None
-        for k, tri in enumerate(left):
-            fresh = {}
-            for i in tri:
-                if i not in groups.get(nodes[i], ()):
-                    fresh.setdefault(nodes[i], set()).add(i)
-            slots = new = 0
-            for node, more in fresh.items():
-                have = len(groups.get(node, ()))
-                slots += (have + len(more) + 1) // 2 * 2 - (have + 1) // 2 * 2
-                new += not have
-            cost = (slots + 2 * new, sum(len(m) for m in fresh.values()))
+        for kind in list(alike):
+            first = alike[kind]
+            while first and kinds[first[0]] != kind:
+                heapq.heappop(first)
+            if not first:
+                del alike[kind]
+                continue
+            slots = new = count = 0
+            for node, more in kind:
+                count += more
+                here = have.get(node, 0)
+                slots += (here + more + 1) // 2 * 2 - (here + 1) // 2 * 2
+                new += not here
+            cost = slots + 2 * new, count, first[0]
             if best is None or cost < best[0]:
-                best = (cost, k, fresh, slots)
-                if cost == (0, 0):
-                    break
-        _, k, fresh, slots = best
+                best = cost, slots, kind
+        (_, _, t), slots, kind = best
         if out and used + slots > cache:
             break
         used += slots
-        for node, more in fresh.items():
-            groups.setdefault(node, set()).update(more)
-        out.append(left.pop(k))
-    return out + left
+        for node, more in kind:
+            have[node] = have.get(node, 0) + more
+        out.append(t)
+        kinds[t] = None
+        more = {*triangles[t]} - loaded
+        loaded |= more
+        for other in sorted({o for i in more for o in users[i]}):
+            if kinds[other] is not None:
+                kinds[other] = kind_of(triangles[other])
+                heapq.heappush(alike.setdefault(kinds[other], []), other)
+    return [triangles[t] for t in out] + [tri for t, tri in enumerate(triangles) if kinds[t] is not None]

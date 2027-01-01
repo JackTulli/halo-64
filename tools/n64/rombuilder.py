@@ -122,6 +122,8 @@ PREPARED = 4
 # while the build runs
 INPUTS = "inputs-"
 INPUTS_MARK = "building.lock"
+# in it: what the maps' conversions made and can use again, all cartridges' (kept.py)
+KEPT = "kept"
 # the folder of a builder without this mark (0.9.0 and before) is an old one when
 # nothing in it changed for this long
 UNMARKED_SECONDS = 2 * 86400
@@ -1422,7 +1424,7 @@ class RomBuilder:
         for name in names:
             source_maps = self.source_folder(cartridge, name, maps)
             arguments = [str(source_maps / f"{name}.map"), "-o", str(fsdir / "maps" / f"{name}.map"),
-                         "--filesystem", str(fsdir), *sight_tables()]
+                         "--filesystem", str(fsdir), "--kept", str(self.input_stage / KEPT), *sight_tables()]
             if cartridge == "campaign":
                 arguments.append("--campaign")
             elif cartridge == "custom":

@@ -11,6 +11,8 @@ entry each texel takes changes.
 
 from PIL import Image
 
+from .kept import kept
+
 # (dx, dy, sixteenths)
 SPREAD = ((1, 0, 7), (-1, 1, 3), (0, 1, 5), (1, 1, 1))
 
@@ -187,7 +189,21 @@ def fitted(img, used, mask=None, transparent=None):
     the mask (level.py split_palette) entries 8-15, outside 0-7; with
     `transparent` (the least opaque alpha) entry 15, or 7 of a split palette,
     is transparent. The paletted image and its PNG transparency (or None)"""
-    rgba = list(img.convert("RGBA").getdata())
+    img = img.convert("RGBA")
+    palette, indices = kept("fitted", (img.size, img.tobytes(), list(map(bool, used)), mask and mask.tobytes(), transparent),
+                            lambda: fitted_colours(img, used, mask, transparent))
+    out = Image.new("P", img.size)
+    out.putpalette([c for colour in palette for c in colour])
+    out.putdata(indices)
+    if transparent is None:
+        return out, None
+    each = 16 if mask is None else 8
+    return out, bytes([255] * (each - 1) + [0] + [255] * (16 - each))
+
+
+def fitted_colours(img, used, mask, transparent):
+    """fitted's palette, and each texel's entry"""
+    rgba = list(img.getdata())
     halves = [0] * len(rgba) if mask is None else [int(m >= 128) for m in mask.getdata()]
     cut = [transparent is not None and p[3] < transparent for p in rgba]
     each = 16 if mask is None else 8
@@ -215,9 +231,4 @@ def fitted(img, used, mask=None, transparent=None):
             cache[key] = min(range(half * each, half * each + size),
                              key=lambda i: sum((palette[i][k] - p[k]) ** 2 for k in range(3)))
         indices.append(cache[key])
-    out = Image.new("P", img.size)
-    out.putpalette([c for colour in palette for c in colour])
-    out.putdata(indices)
-    if transparent is None:
-        return out, None
-    return out, bytes([255] * (each - 1) + [0] + [255] * (16 - each))
+    return palette, indices
