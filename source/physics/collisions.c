@@ -546,11 +546,20 @@ boolean collision_test_sphere(
 {
 	boolean result;
 	struct collision_bsp_test_sphere_result sphere_result;
+#ifdef HALO_N64
+	struct collision_bsp const *bsp = n64_near_bsp_for_sphere(center, radius);
+
+	if (bsp3d_test_point(&bsp->bsp3d, 0, center) != NONE)
+	{
+		result = collision_bsp_test_sphere(
+			bsp,
+#else
 
 	if (bsp3d_test_point(global_bsp3d_get(), 0, center) != NONE)
 	{
 		result = collision_bsp_test_sphere(
 			global_collision_bsp_get(),
+#endif
 			MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
 			breakable_surface_flags_get(),
 			center,
@@ -703,7 +712,11 @@ boolean collision_test_vector(
 		collision_log_start_time(&collision_usage_times.vector_structure);
 		if (collision_bsp_test_vector(
 			bsp_flags,
+#ifdef HALO_N64
+			n64_near_bsp_for_vector(point, vector),
+#else
 			global_collision_bsp_get(),
+#endif
 			MAXIMUM_BREAKABLE_SURFACES_PER_MAP,
 			breakable_surface_flags_get(),
 			point,
@@ -1216,6 +1229,11 @@ boolean collision_get_features_in_sphere(
 			&result) &&
 			structure_flags)
 		{
+#ifdef HALO_N64
+			if (n64_pill_place)
+				n64_place_note_level(n64_pill_place, collision_bsp, &result);
+			else
+#endif
 			collision_bsp_get_features_in_sphere(
 				collision_bsp,
 				&result,
@@ -1320,7 +1338,10 @@ boolean collision_get_features_in_sphere(
 }
 
 /* (collision_fix_pill's work, with the feature list it fills and reads
-given: collision_fix_pill) */
+given: collision_fix_pill. On the N64 only where n64_fix_pill_at has no room) */
+#ifdef HALO_N64
+__attribute__((noinline, cold))
+#endif
 static boolean collision_fix_pill_with(
 	unsigned long flags,
 	real_point3d const *old_position,
@@ -1474,19 +1495,270 @@ static boolean collision_fix_pill_with(
 	return result;
 }
 
-/* The feature list is 43 KB (256 spheres, cylinders and prisms). On the
-stack it made collision_fix_pill's frame the deepest of the game's: a unit
-leaving a seat (biped_fix_position) runs it under the vehicle's physics
-(physics_compute_unit_collisions, 52 KB of its own), which set how big the
-stack must be. On the N64 it uses the list it shares with the limp body's
-relaxation (collision_features.c), which does not run inside it, nor it
-inside that: the same tests on the same features, so the same results. A
-call that finds the shared list in use -- none does in the game -- takes a
-list on its own stack, as before. */
 #ifdef HALO_N64
-__attribute__((noinline, cold))
-#endif
-static boolean collision_fix_pill_own_list(
+/* The place's data in a feature list, of which the first two features of each
+type are used as such. */
+static struct n64_pill_place *n64_pill_place_new(
+	struct collision_feature_list *features)
+{
+	struct n64_pill_place *place = (struct n64_pill_place *)&features->prisms[2];
+
+	place->features = features;
+	place->result = (struct collision_bsp_test_sphere_result *)&features->spheres[2];
+	place->words = (unsigned long *)&features->cylinders[2];
+	place->bsps = (struct n64_place_bsp *)(place + 1);
+	place->bsp_count = 0;
+
+	return place;
+}
+
+typedef char n64_pill_place_size_assert[
+	sizeof(struct collision_bsp_test_sphere_result) <= (MAXIMUM_COLLISION_FEATURES_PER_TEST - 2) * sizeof(struct collision_sphere) &&
+	sizeof(struct n64_pill_place) + MAXIMUM_N64_PLACE_BSPS * sizeof(struct n64_place_bsp) <=
+		(MAXIMUM_COLLISION_FEATURES_PER_TEST - 2) * sizeof(struct collision_prism) ? 1 : -1];
+
+/* The work of collision_fix_pill. (Whether the place is free takes the features
+near one pill, where its center is: the points around it are asked about only if
+it is not.) */
+static boolean n64_fix_pill_at(
+	struct n64_pill_place *place,
+	unsigned long flags,
+	real_point3d const *old_position,
+	real distance,
+	real height,
+	real width,
+	long ignore_object_index,
+	real_point3d *new_position)
+{
+	static real_vector3d const offsets[17] =
+	{
+		{ { -1.0f, 0.0f, 0.0f } },
+		{ { 1.0f, 0.0f, 0.0f } },
+		{ { 0.0f, -1.0f, 0.0f } },
+		{ { 0.0f, 1.0f, 0.0f } },
+		{ { -0.70710677f, -0.70710677f, 0.0f } },
+		{ { 0.70710677f, 0.70710677f, 0.0f } },
+		{ { 0.70710677f, -0.70710677f, 0.0f } },
+		{ { -0.70710677f, 0.70710677f, 0.0f } },
+		{ { 0.0f, 0.0f, 1.0f } },
+		{ { -0.70710677f, 0.0f, 0.70710677f } },
+		{ { 0.70710677f, 0.0f, 0.70710677f } },
+		{ { 0.0f, -0.70710677f, 0.70710677f } },
+		{ { 0.0f, 0.70710677f, 0.70710677f } },
+		{ { -0.57735026f, -0.57735026f, 0.57735026f } },
+		{ { 0.57735026f, 0.57735026f, 0.57735026f } },
+		{ { 0.57735026f, -0.57735026f, 0.57735026f } },
+		{ { -0.57735026f, 0.57735026f, 0.57735026f } },
+	};
+	/* (the points beside the place, the one above it, those between) */
+	static byte const point_ends[] = { 8, 9, NUMBEROF(offsets) };
+	struct n64_place_point points[8];
+	struct n64_place_ray ray;
+	struct collision_plane collision;
+	real_point3d fallback;
+	boolean have_fallback = FALSE;
+	boolean test_point_asked = TRUE;
+	short point_count = 0;
+	short offset_index = 0;
+	byte const *point_end = point_ends;
+	real radius = height * 0.5f + distance + width;
+
+	place->flags = flags;
+	place->distance = distance;
+	place->height = height;
+	place->width = width;
+	place->ignore_object_index = ignore_object_index;
+	set_real_point3d(
+		&place->center,
+		old_position->x,
+		old_position->y,
+		height * 0.5f + old_position->z);
+	place->radius = radius + 0.0625f; /* (as there) */
+	n64_place_begin(place);
+	n64_pill_place = place;
+	collision_get_features_in_sphere(
+		flags,
+		&place->center,
+		radius,
+		height,
+		width,
+		ignore_object_index,
+		place->features);
+	n64_pill_place = NULL;
+	if (place->full)
+	{
+		/* (it has no room for all: with the list, which takes the room) */
+		struct collision_feature_list *features = place->features;
+		boolean result = collision_fix_pill_with(flags, old_position, distance, height, width, ignore_object_index,
+			new_position, features);
+
+		n64_pill_place_new(features);
+		return result;
+	}
+
+	points[0].point = *old_position;
+	if (!collision_test_point(flags, old_position, ignore_object_index) &&
+		n64_place_ask(place, points, 1, &test_point_asked))
+	{
+		*new_position = *old_position;
+		return TRUE;
+	}
+
+	/* (the first point with ground close under it, or the way back from the
+	first point) */
+	for (;;)
+	{
+		if (offset_index == (point_end == point_ends ? 0 : point_end[-1]) && offset_index < NUMBEROF(offsets))
+		{
+			short first_index = offset_index;
+
+			for (point_count = 0; first_index + point_count < *point_end; point_count++)
+			{
+				real_vector3d const *offset = &offsets[first_index + point_count];
+				struct n64_place_point *point = &points[point_count];
+
+				point->point.x = offset->i * distance + old_position->x;
+				point->point.y = offset->j * distance + old_position->y;
+				point->point.z = offset->k * distance + old_position->z;
+				point->index = first_index + point_count;
+			}
+			point_end++;
+			test_point_asked = FALSE;
+			point_count = n64_place_ask(place, points, point_count, &test_point_asked);
+		}
+		ray.down = offset_index < NUMBEROF(offsets);
+		if (ray.down)
+		{
+			struct n64_place_point const *point = points;
+			struct n64_place_point const *end = point + point_count;
+
+			while (point < end && point->index != offset_index)
+				point++;
+			offset_index++;
+			if (point == end ||
+				(!test_point_asked && collision_test_point(flags, &point->point, ignore_object_index)))
+			{
+				continue;
+			}
+			ray.point = point->point;
+			ray.vector.i = global_down3d->i * distance;
+			ray.vector.j = global_down3d->j * distance;
+			ray.vector.k = global_down3d->k * distance;
+			if (!have_fallback)
+			{
+				fallback = ray.point;
+				have_fallback = TRUE;
+			}
+		}
+		else
+		{
+			if (!have_fallback)
+				break;
+			ray.point = fallback;
+			ray.vector.i = old_position->x - fallback.x;
+			ray.vector.j = old_position->y - fallback.y;
+			ray.vector.k = old_position->z - fallback.z;
+		}
+
+		n64_place_cast(place, &ray);
+		if (ray.down && (ray.feature_type == NONE || !(ray.normal_k > 0.76604444f)))
+			continue;
+		if (ray.feature_type != NONE)
+		{
+			collision.t = ray.t;
+			point_from_line3d(&ray.point, &ray.vector, collision.t, &collision.point);
+		}
+		else
+		{
+			collision.t = 1.0f;
+			collision.point.x = ray.point.x + ray.vector.i;
+			collision.point.y = ray.point.y + ray.vector.j;
+			collision.point.z = ray.point.z + ray.vector.k;
+		}
+		collision_fix_pill_nudge_collision(
+			flags,
+			&ray.point,
+			&ray.vector,
+			ignore_object_index,
+			&collision);
+		*new_position = collision.point;
+		return TRUE;
+	}
+
+	return FALSE;
+}
+
+/* (a call that finds the shared list in use takes one on its own stack) */
+static __attribute__((noinline, cold)) boolean n64_fix_pill_own_list(
+	unsigned long flags,
+	real_point3d const *old_position,
+	real distance,
+	real height,
+	real width,
+	long ignore_object_index,
+	real_point3d *new_position)
+{
+	struct collision_feature_list features;
+
+	return n64_fix_pill_at(n64_pill_place_new(&features), flags, old_position, distance, height, width, ignore_object_index, new_position);
+}
+
+/* The feature list is 43 KB (256 spheres, cylinders and prisms): its room is
+the one shared with the limp body's relaxation (collision_features.c), which does
+not run inside collision_fix_pill, nor it inside that. Between
+n64_fix_pills_begin and n64_fix_pills_end nothing moves: what is known of an
+object's BSPs stays for the next call. */
+static struct n64_pill_place *n64_fix_pills_place;
+
+void n64_fix_pills_begin(
+	void)
+{
+	if (!collision_shared_features_busy)
+	{
+		collision_shared_features_busy = TRUE;
+		n64_fix_pills_place = n64_pill_place_new(&collision_shared_features);
+	}
+
+	return;
+}
+
+void n64_fix_pills_end(
+	void)
+{
+	if (n64_fix_pills_place)
+	{
+		n64_fix_pills_place = NULL;
+		collision_shared_features_busy = FALSE;
+	}
+
+	return;
+}
+
+boolean collision_fix_pill(
+	unsigned long flags,
+	real_point3d const *old_position,
+	real distance,
+	real height,
+	real width,
+	long ignore_object_index,
+	real_point3d *new_position)
+{
+	boolean alone = !n64_fix_pills_place;
+	boolean result;
+
+	if (alone)
+		n64_fix_pills_begin();
+	/* (in use -- it never is in the game) */
+	if (!n64_fix_pills_place)
+		return n64_fix_pill_own_list(flags, old_position, distance, height, width, ignore_object_index, new_position);
+	result = n64_fix_pill_at(n64_fix_pills_place, flags, old_position, distance, height, width, ignore_object_index, new_position);
+	if (alone)
+		n64_fix_pills_end();
+
+	return result;
+}
+#else
+boolean collision_fix_pill(
 	unsigned long flags,
 	real_point3d const *old_position,
 	real distance,
@@ -1500,32 +1772,7 @@ static boolean collision_fix_pill_own_list(
 	return collision_fix_pill_with(flags, old_position, distance, height, width, ignore_object_index, new_position,
 		&features);
 }
-
-boolean collision_fix_pill(
-	unsigned long flags,
-	real_point3d const *old_position,
-	real distance,
-	real height,
-	real width,
-	long ignore_object_index,
-	real_point3d *new_position)
-{
-#ifdef HALO_N64
-	boolean result;
-
-	if (collision_shared_features_busy)
-		return collision_fix_pill_own_list(flags, old_position, distance, height, width, ignore_object_index,
-			new_position);
-	collision_shared_features_busy = TRUE;
-	result = collision_fix_pill_with(flags, old_position, distance, height, width, ignore_object_index,
-		new_position, &collision_shared_features);
-	collision_shared_features_busy = FALSE;
-	return result;
-#else
-	return collision_fix_pill_own_list(flags, old_position, distance, height, width, ignore_object_index,
-		new_position);
 #endif
-}
 
 boolean collision_test_pill_new(
 	unsigned long flags,
@@ -2857,6 +3104,13 @@ static void object_get_features_in_sphere(
 								real pill_height;
 								real pill_width;
 
+#ifdef HALO_N64
+								if (n64_pill_place)
+								{
+									n64_place_note_bsp(n64_pill_place, NULL, NULL, object_index);
+									break;
+								}
+#endif
 								biped_get_physics_pill(
 									object_index,
 									&base,
@@ -2886,6 +3140,14 @@ static void object_get_features_in_sphere(
 						{
 							struct physics_instance instance;
 
+#ifdef HALO_N64
+							if (n64_pill_place)
+							{
+								/* (no search for a place asks for these: with the list) */
+								n64_pill_place->full = TRUE;
+								break;
+							}
+#endif
 							if (physics_instance_new(&instance, object_index))
 							{
 								physics_get_features_in_sphere(

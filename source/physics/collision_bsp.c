@@ -344,17 +344,37 @@ static boolean bsp2d_test_pill_recursive(
 static boolean bsp3d_test_pill_recursive(
 	struct collision_bsp_test_pill_context *data,
 	long node_index);
+#ifdef HALO_N64
+/* the vertices, edges and surfaces of a small BSP a sphere test has listed
+(n64_feature_hash_begin) */
+enum
+{
+	_n64_piece_vertex = 0,
+	_n64_piece_edge,
+	_n64_piece_surface,
+	NUMBER_OF_N64_PIECE_TYPES,
+	MAXIMUM_N64_MARKED_PIECES = 1024, /* of each type */
+};
+
+typedef long n64_piece_marks_t[BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_N64_MARKED_PIECES)];
+
+static void n64_feature_hash_begin(
+	struct collision_bsp const *bsp,
+	n64_piece_marks_t *marks,
+	struct n64_missed_surfaces *missed);
+static void n64_surface_test_sphere(
+	struct collision_bsp_test_sphere_context *data,
+	long surface_index,
+	long plane_designator);
+#else
 static void add_feature(
 	long *count,
 	long *indices,
 	long index);
-#ifdef HALO_N64
-static void n64_feature_hash_begin(
-	struct n64_missed_surfaces *missed);
-#endif
 static void collision_surface_test_sphere(
 	struct collision_bsp_test_sphere_context *data,
 	long surface_index);
+#endif
 static void bsp2d_test_sphere_recursive(
 	struct collision_bsp_test_sphere_context *data,
 	long child_index);
@@ -1518,6 +1538,7 @@ boolean collision_bsp_test_sphere(
 	struct collision_bsp_test_sphere_context context;
 #ifdef HALO_N64
 	struct n64_missed_surfaces missed;
+	n64_piece_marks_t marks[NUMBER_OF_N64_PIECE_TYPES];
 #endif
 	short collision_function = 6 + (bsp == global_collision_bsp);
 
@@ -1537,7 +1558,7 @@ boolean collision_bsp_test_sphere(
 	result->vertex_count = 0;
 #ifdef HALO_N64
 	context.reference_plane = NONE;
-	n64_feature_hash_begin(&missed);
+	n64_feature_hash_begin(bsp, marks, &missed);
 #endif
 
 #ifdef HALO_N64
@@ -1603,38 +1624,54 @@ boolean collision_bsp_test_vector(
 read the whole list to find out whether one was there already: thousands of
 compares for a biped's pill every tick, as each surface is reached from
 several leaves and each vertex and edge from several surfaces. A hash of the
-entries answers instead (stamped with the test, so it never needs clearing),
+entries answers instead (stamped with the test, so it seldom needs clearing),
 and a surface already listed is not walked again: its vertices and edges were
 listed with it, as the same sphere hits them again. The lists come out the
-same, in the same order. */
+same, in the same order.
+
+An object's collision model has few enough of each to mark them with a bit
+(n64_piece_marks): the marks stay in the data cache, where the hash and the
+lists it points into do not. */
 enum
 {
 	N64_FEATURE_HASH_BITS = 10, /* the three lists hold 768 at most, the missed surfaces 128 */
 	N64_FEATURE_HASH_SIZE = 1 << N64_FEATURE_HASH_BITS,
 };
 
-static unsigned long n64_feature_hash[N64_FEATURE_HASH_SIZE]; /* stamp << 16 | position + 1 */
-static unsigned long n64_feature_stamp;
+static unsigned short n64_feature_hash[N64_FEATURE_HASH_SIZE]; /* stamp << 9 | position + 1 */
+static unsigned short n64_feature_stamp;
+static n64_piece_marks_t *n64_piece_marks; /* this test's (collision_bsp_test_sphere's); NULL: it uses the hash */
 
 static struct n64_missed_surfaces *n64_missed_surfaces; /* this test's; their entries have positions from 256 */
 
 static void n64_feature_hash_begin(
+	struct collision_bsp const *bsp,
+	n64_piece_marks_t *marks,
 	struct n64_missed_surfaces *missed)
 {
 	n64_missed_surfaces = missed;
 	missed->count = 0;
-	n64_feature_stamp += 0x10000;
+	n64_piece_marks = NULL;
+	if (bsp->vertices.count <= MAXIMUM_N64_MARKED_PIECES &&
+		bsp->edges.count <= MAXIMUM_N64_MARKED_PIECES &&
+		bsp->surfaces.count <= MAXIMUM_N64_MARKED_PIECES)
+	{
+		csmemset(marks, 0, NUMBER_OF_N64_PIECE_TYPES * sizeof(*marks));
+		n64_piece_marks = marks;
+		return;
+	}
+	n64_feature_stamp += 1 << 9;
 	if (!n64_feature_stamp)
 	{
 		csmemset(n64_feature_hash, 0, sizeof(n64_feature_hash));
-		n64_feature_stamp = 0x10000;
+		n64_feature_stamp = 1 << 9;
 	}
 
 	return;
 }
 
 /* the slot holding the index in the list, or the free one ending its run */
-static unsigned long *n64_feature_slot(
+static unsigned short *n64_feature_slot(
 	long const *count,
 	long const *indices,
 	long index)
@@ -1646,9 +1683,9 @@ static unsigned long *n64_feature_slot(
 	for (;;)
 	{
 		unsigned long entry = n64_feature_hash[slot];
-		long position = (long)(entry & 0xFFFF) - 1;
+		long position = (long)(entry & 0x1FF) - 1;
 
-		if ((entry & 0xFFFF0000) != n64_feature_stamp ||
+		if ((entry & 0xFE00) != n64_feature_stamp ||
 			(position < *count && indices[position] == index))
 		{
 			return &n64_feature_hash[slot];
@@ -1658,7 +1695,7 @@ static unsigned long *n64_feature_slot(
 }
 
 /* n64_feature_slot for a surface, listed or missed */
-static unsigned long *n64_surface_slot(
+static unsigned short *n64_surface_slot(
 	struct collision_bsp_test_sphere_result const *result,
 	long surface_index)
 {
@@ -1669,9 +1706,9 @@ static unsigned long *n64_surface_slot(
 	for (;;)
 	{
 		unsigned long entry = n64_feature_hash[slot];
-		long position = (long)(entry & 0xFFFF) - 1;
+		long position = (long)(entry & 0x1FF) - 1;
 
-		if ((entry & 0xFFFF0000) != n64_feature_stamp ||
+		if ((entry & 0xFE00) != n64_feature_stamp ||
 			(position < 256 ?
 				position < result->surface_count && result->surface_indices[position] == surface_index :
 				n64_missed_surfaces->indices[position - 256] == surface_index))
@@ -1701,10 +1738,28 @@ static boolean n64_surface_known(
 	struct collision_bsp_test_sphere_context const *data,
 	long surface_index)
 {
-	unsigned long const entry = *n64_surface_slot(data->result, surface_index);
+	long index;
 
-	return (entry & 0xFFFF0000) == n64_feature_stamp &&
-		((entry & 0xFFFF) <= 256 || n64_own_plane(data, surface_index));
+	if (!n64_piece_marks)
+	{
+		unsigned long const entry = *n64_surface_slot(data->result, surface_index);
+
+		return (entry & 0xFE00) == n64_feature_stamp &&
+			((entry & 0x1FF) <= 256 || n64_own_plane(data, surface_index));
+	}
+	if (!BIT_VECTOR_TEST_FLAG(n64_piece_marks[_n64_piece_surface], surface_index))
+		return FALSE;
+	if (n64_own_plane(data, surface_index))
+		return TRUE;
+	/* (one mark for both: listed, or it is asked again as a new one) */
+	for (index = 0; index < data->result->surface_count; index++)
+	{
+		if (data->result->surface_indices[index] == surface_index)
+			return TRUE;
+	}
+	BIT_VECTOR_SET_FLAG(n64_piece_marks[_n64_piece_surface], surface_index, FALSE);
+
+	return FALSE;
 }
 
 static void n64_surface_missed(
@@ -1713,29 +1768,61 @@ static void n64_surface_missed(
 {
 	struct n64_missed_surfaces *missed = n64_missed_surfaces;
 
-	if (missed->count < MAXIMUM_N64_MISSED_SURFACES && n64_own_plane(data, surface_index))
+	if (!n64_own_plane(data, surface_index))
+		return;
+	if (n64_piece_marks)
 	{
-		unsigned long *slot = n64_surface_slot(data->result, surface_index);
+		BIT_VECTOR_SET_FLAG(n64_piece_marks[_n64_piece_surface], surface_index, TRUE);
+	}
+	else if (missed->count < MAXIMUM_N64_MISSED_SURFACES)
+	{
+		unsigned short *slot = n64_surface_slot(data->result, surface_index);
 
 		missed->indices[missed->count++] = surface_index;
-		*slot = n64_feature_stamp | (unsigned long)(256 + missed->count);
+		*slot = (unsigned short)(n64_feature_stamp | (256 + missed->count));
 	}
 
 	return;
 }
 
-static void add_feature(
+/* whether the piece is listed already; a marked piece may also be one the
+full list had no room for */
+static __inline__ __attribute__((always_inline)) boolean n64_piece_listed(
+	short type,
+	long const *count,
+	long const *indices,
+	long index)
+{
+	return n64_piece_marks ?
+		BIT_VECTOR_TEST_FLAG(n64_piece_marks[type], index) != 0 :
+		(*n64_feature_slot(count, indices, index) & 0xFE00) == n64_feature_stamp;
+}
+
+static void n64_add_piece(
+	short type,
 	long *count,
 	long *indices,
 	long index)
 {
-	unsigned long *slot = n64_feature_slot(count, indices, index);
+	unsigned short *slot = NULL;
+	boolean listed;
 
-	if ((*slot & 0xFFFF0000) != n64_feature_stamp && *count < 256)
+	if (n64_piece_marks)
 	{
-		indices[*count] = index;
-		(*count)++;
-		*slot = n64_feature_stamp | (unsigned long)*count;
+		listed = BIT_VECTOR_TEST_FLAG(n64_piece_marks[type], index) != 0;
+		BIT_VECTOR_SET_FLAG(n64_piece_marks[type], index, TRUE);
+	}
+	else
+	{
+		slot = n64_feature_slot(count, indices, index);
+		listed = (*slot & 0xFE00) == n64_feature_stamp;
+	}
+
+	if (!listed && *count < 256)
+	{
+		indices[(*count)++] = index;
+		if (slot)
+			*slot = (unsigned short)(n64_feature_stamp | *count);
 	}
 
 	return;
@@ -1764,6 +1851,186 @@ static void add_feature(
 }
 #endif
 
+#ifdef HALO_N64
+/* the sphere's center on the reference's plane, for the tests in the plane */
+static void n64_project_sphere(
+	struct collision_bsp_test_sphere_context *data,
+	long plane_designator)
+{
+	real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(
+		&data->bsp->bsp3d.planes,
+		plane_designator & LONG_MAX,
+		real_plane3d);
+	real plane_distance = -COLLISION_BSP_PLANE3D_DISTANCE(plane, data->center);
+	real_point3d projected_center;
+	short projection = projection_from_vector3d(&plane->n);
+
+	point_from_line3d(data->center, &plane->n, plane_distance, &projected_center);
+	data->projection_axis = projection;
+	data->projection_sign =
+		projection_sign_from_vector3d(&plane->n, projection) !=
+		(plane_designator & LONG_MIN ? TRUE : FALSE);
+	project_point3d(
+		&projected_center,
+		data->projection_axis,
+		data->projection_sign,
+		&data->center2d);
+
+	return;
+}
+
+/* The original's test (below) went around the surface once for its vertices
+and once more for its edges. Once is enough: they go to lists of their own, so
+each list keeps its order. An edge that begins inside the sphere is hit
+(fast_vector_intersects_sphere's own first test), and a vertex and an edge
+that are both listed were hit by this same sphere: neither needs its points
+read again. The center goes on the surface's plane (plane_designator, NONE
+when it is there already) only for a surface with no edge in reach. */
+static void n64_surface_test_sphere(
+	struct collision_bsp_test_sphere_context *data,
+	long surface_index,
+	long plane_designator)
+{
+	struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(
+		&data->bsp->surfaces,
+		surface_index,
+		struct collision_surface);
+	byte breakable_surface_index;
+	long edge_index;
+	real radius_squared;
+	boolean hit_feature = FALSE;
+
+	/* (the walk has asked already for a reference that leads to this surface only) */
+	if (plane_designator == NONE && n64_surface_known(data, surface_index))
+		return;
+	if (TEST_FLAG(surface->flags, _collision_surface_breakable_bit))
+	{
+		breakable_surface_index = surface->breakable_surface_index;
+		if (breakable_surface_index < data->breakable_surface_count &&
+			!BIT_VECTOR_TEST_FLAG(
+				(long const *)data->breakable_surface_flags,
+				breakable_surface_index))
+		{
+			return;
+		}
+	}
+
+	radius_squared = data->radius * data->radius;
+	edge_index = surface->first_edge_index;
+	do
+	{
+		struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(
+			&data->bsp->edges,
+			edge_index,
+			struct collision_edge);
+		boolean reverse = edge->surface_indices[1] == surface_index;
+		long vertex_index = edge->vertex_indices[reverse];
+
+		if (n64_piece_marks &&
+			BIT_VECTOR_TEST_FLAG(n64_piece_marks[_n64_piece_vertex], vertex_index) &&
+			BIT_VECTOR_TEST_FLAG(n64_piece_marks[_n64_piece_edge], edge_index))
+		{
+			hit_feature = TRUE;
+		}
+		else
+		{
+			struct collision_vertex const *vertex0 = TAG_BLOCK_GET_ELEMENT(
+				&data->bsp->vertices,
+				vertex_index,
+				struct collision_vertex);
+			real delta_x = vertex0->point.x - data->center->x;
+			real delta_y = vertex0->point.y - data->center->y;
+			real delta_z = vertex0->point.z - data->center->z;
+			real distance_squared =
+				delta_x * delta_x +
+				delta_y * delta_y +
+				delta_z * delta_z;
+			real c = distance_squared - radius_squared;
+			boolean hit_edge = c < 0.f;
+
+			if (distance_squared <= radius_squared)
+			{
+				n64_add_piece(
+					_n64_piece_vertex,
+					&data->result->vertex_count,
+					data->result->vertex_indices,
+					vertex_index);
+				hit_feature = TRUE;
+			}
+
+			/* (fast_vector_intersects_sphere, here: the walk asks it of every
+			edge, and a call can share the loop's lines in the cache) */
+			if (!hit_edge)
+			{
+				struct collision_vertex const *vertex1 = TAG_BLOCK_GET_ELEMENT(
+					&data->bsp->vertices,
+					edge->vertex_indices[!reverse],
+					struct collision_vertex);
+				real edge_i = vertex1->point.x - vertex0->point.x;
+				real edge_j = vertex1->point.y - vertex0->point.y;
+				real edge_k = vertex1->point.z - vertex0->point.z;
+				real b = edge_i * delta_x + edge_j * delta_y + edge_k * delta_z;
+
+				if (!(b >= 0.f))
+				{
+					real a = edge_i * edge_i + edge_j * edge_j + edge_k * edge_k;
+					real discriminant = b * b - a * c;
+
+					if (!(discriminant <= 0.f))
+					{
+						real a_plus_b = a + b;
+
+						hit_edge = a_plus_b > 0.f || a_plus_b * a_plus_b < discriminant;
+					}
+				}
+			}
+			if (hit_edge)
+			{
+				n64_add_piece(
+					_n64_piece_edge,
+					&data->result->edge_count,
+					data->result->edge_indices,
+					edge_index);
+				hit_feature = TRUE;
+			}
+		}
+
+		edge_index = edge->edge_indices[reverse];
+	}
+	while (edge_index != surface->first_edge_index);
+
+	if (!hit_feature)
+	{
+		real_point2d center2d;
+
+		/* (whether the center is inside the surface, as the original asked:
+		collision_surface_test_point2d asks it from the plane's other side,
+		where the two axes change places and the products only their sign) */
+		if (plane_designator != NONE)
+			n64_project_sphere(data, plane_designator);
+		set_real_point2d(&center2d, data->center2d.y, data->center2d.x);
+		if (!collision_surface_test_point2d(
+			data->bsp,
+			surface_index,
+			data->projection_axis,
+			!data->projection_sign,
+			&center2d))
+		{
+			n64_surface_missed(data, surface_index);
+			return;
+		}
+	}
+
+	n64_add_piece(
+		_n64_piece_surface,
+		&data->result->surface_count,
+		data->result->surface_indices,
+		surface_index);
+
+	return;
+}
+
+#else
 static void collision_surface_test_sphere(
 	struct collision_bsp_test_sphere_context *data,
 	long surface_index)
@@ -1777,10 +2044,6 @@ static void collision_surface_test_sphere(
 	real radius_squared;
 	boolean hit_feature = FALSE;
 
-#ifdef HALO_N64
-	if (n64_surface_known(data, surface_index))
-		return;
-#endif
 	if (TEST_FLAG(surface->flags, _collision_surface_breakable_bit))
 	{
 		breakable_surface_index = surface->breakable_surface_index;
@@ -1900,12 +2163,7 @@ static void collision_surface_test_sphere(
 			vector_from_points2d(&data->center2d, &point0, &vector0);
 			vector_from_points2d(&data->center2d, &point1, &vector1);
 			if (cross_product2d(&vector0, &vector1) < 0.f)
-			{
-#ifdef HALO_N64
-				n64_surface_missed(data, surface_index);
-#endif
 				return;
-			}
 
 			edge_index = edge->edge_indices[reverse];
 		}
@@ -1919,6 +2177,7 @@ static void collision_surface_test_sphere(
 
 	return;
 }
+#endif
 
 static boolean collision_surface_test_point(
 	struct collision_bsp const *bsp,
@@ -2150,7 +2409,11 @@ static void bsp2d_test_sphere_recursive(
 		child_index = node->child_indices[1];
 	}
 
+#ifdef HALO_N64
+	n64_surface_test_sphere(data, child_index & LONG_MAX, NONE);
+#else
 	collision_surface_test_sphere(data, child_index & LONG_MAX);
+#endif
 
 	return;
 }
@@ -2402,7 +2665,7 @@ static void bsp3d_test_sphere_recursive(
 #ifdef HALO_N64
 			long root_index = BSP_FLAGGED_INDEX(reference->root_index);
 
-			data->reference_plane = BSP_FLAGGED_INDEX(reference->plane_designator);
+			data->reference_plane = plane_designator;
 			if ((root_index & LONG_MIN) && n64_surface_known(data, root_index & LONG_MAX))
 				continue;
 #endif
@@ -2411,6 +2674,16 @@ static void bsp3d_test_sphere_recursive(
 			{
 				if (data->plane_stack[stack_index] == plane_designator)
 				{
+#ifdef HALO_N64
+					/* (a single surface: no walk in its plane, and mostly
+					no need of the center there) */
+					if (root_index & LONG_MIN)
+					{
+						n64_surface_test_sphere(data, root_index & LONG_MAX, plane_designator);
+						break;
+					}
+					n64_project_sphere(data, plane_designator);
+#else
 					real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(
 						&data->bsp->bsp3d.planes,
 						plane_designator & LONG_MAX,
@@ -2444,6 +2717,7 @@ static void bsp3d_test_sphere_recursive(
 						data->projection_axis,
 						data->projection_sign,
 						&data->center2d);
+#endif
 					bsp2d_test_sphere_recursive(data, BSP_FLAGGED_INDEX(reference->root_index));
 					break;
 				}
@@ -3175,3 +3449,149 @@ static boolean bsp3d_test_pill_recursive(
 
 	return hit;
 }
+
+#ifdef HALO_N64
+/* The queries of one tick of a falling body's relaxation, about 72 rays and 30
+spheres, all stay in a small sphere, and each walked the level's BSP from its
+root, over the same nodes.
+
+The near BSP has the part of the level's 3D nodes that such queries can tell
+apart. A node with the whole sphere on one side of its plane, by more than a
+query's own rounding, is left out: every query inside the sphere takes that one
+child and does nothing else there. The other nodes are copied in the same
+order. Their planes, and the leaves under them, are the level's own. So the
+walks above find the same leaves and surfaces in the same order.
+
+A query not wholly inside the sphere walks the level's BSP as before, and so
+do all when the copy has no room. */
+static struct n64_near_bsp *n64_near_bsp;
+
+/* copies what is under a node; returns its index in the copy, or the leaf, as
+a node's child has it */
+static long n64_near_bsp_add(
+	struct n64_near_bsp *near_bsp,
+	long node_index)
+{
+	while (!(node_index & LONG_MIN))
+	{
+		struct bsp3d_node const *node = TAG_BLOCK_GET_ELEMENT(
+			&global_collision_bsp->bsp3d.nodes,
+			node_index,
+			struct bsp3d_node);
+		real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(
+			&global_collision_bsp->bsp3d.planes,
+			node->plane_designator,
+			real_plane3d);
+		real distance =
+			near_bsp->center.x*plane->n.i +
+			near_bsp->center.y*plane->n.j +
+			near_bsp->center.z*plane->n.k - plane->d;
+		/* (a normal can be a little longer than 1) */
+		real length_squared =
+			plane->n.i*plane->n.i + plane->n.j*plane->n.j + plane->n.k*plane->n.k;
+		real reach = MAX(length_squared, 1.0f)*near_bsp->radius + near_bsp->slop;
+
+		if (distance > reach)
+		{
+			node_index = BSP_FLAGGED_INDEX(node->children[1]);
+		}
+		else if (distance < -reach)
+		{
+			node_index = BSP_FLAGGED_INDEX(node->children[0]);
+		}
+		else
+		{
+			long near_index = near_bsp->node_count;
+			short child;
+
+			if (near_index == MAXIMUM_N64_NEAR_BSP_NODES)
+			{
+				near_bsp->full = TRUE;
+				return NONE;
+			}
+			near_bsp->node_count++;
+			near_bsp->nodes[near_index].plane_designator = node->plane_designator;
+			for (child = 0; child < 2; child++)
+			{
+				long child_index = n64_near_bsp_add(near_bsp, BSP_FLAGGED_INDEX(node->children[child]));
+
+				near_bsp->nodes[near_index].children[child] = BSP_CHILD_FROM_INDEX(child_index);
+				if (near_bsp->full)
+					return NONE;
+			}
+
+			return near_index;
+		}
+	}
+
+	return node_index;
+}
+
+void n64_near_bsp_begin(
+	struct n64_near_bsp *near_bsp,
+	real_point3d const *center,
+	real radius)
+{
+	real extent = ABS(center->x) + ABS(center->y) + ABS(center->z) + radius;
+
+	near_bsp->center = *center;
+	near_bsp->radius = radius;
+	/* (a query's rounding grows with the coordinates) */
+	near_bsp->slop = 0.015625f + extent*(1.0f/8192.0f);
+	near_bsp->node_count = 0;
+	near_bsp->full = FALSE;
+	/* (a sphere wholly in one leaf has no node to begin at: no copy; and
+	none so far out that a query's products might not stay finite) */
+	if (extent <= 65536.0f &&
+		!(n64_near_bsp_add(near_bsp, 0) & LONG_MIN) &&
+		!near_bsp->full)
+	{
+		near_bsp->bsp = *global_collision_bsp;
+		near_bsp->bsp.bsp3d.nodes.address = near_bsp->nodes;
+		n64_near_bsp = near_bsp;
+	}
+}
+
+void n64_near_bsp_end(
+	void)
+{
+	n64_near_bsp = NULL;
+}
+
+/* the BSP for a query of a sphere: the near one where the sphere lies wholly
+inside its own, or the level's */
+struct collision_bsp const *n64_near_bsp_for_sphere(
+	real_point3d const *center,
+	real radius)
+{
+	if (n64_near_bsp)
+	{
+		real room = n64_near_bsp->radius - radius;
+
+		if (room >= 0.0f && distance_squared3d(center, &n64_near_bsp->center) <= room*room)
+			return &n64_near_bsp->bsp;
+	}
+
+	return global_collision_bsp;
+}
+
+/* the BSP for a query of a ray, in the same way */
+struct collision_bsp const *n64_near_bsp_for_vector(
+	real_point3d const *point,
+	real_vector3d const *vector)
+{
+	struct collision_bsp const *bsp = n64_near_bsp_for_sphere(point, 0.0f);
+
+	if (bsp != global_collision_bsp)
+	{
+		real_point3d end;
+
+		end.x = point->x + vector->i;
+		end.y = point->y + vector->j;
+		end.z = point->z + vector->k;
+		bsp = n64_near_bsp_for_sphere(&end, 0.0f);
+	}
+
+	return bsp;
+}
+#endif

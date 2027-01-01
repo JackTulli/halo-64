@@ -31,6 +31,8 @@ enum { _x, _y, _z };
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define square_root sqrtf
+#define BIT_VECTOR_SIZE_IN_LONGS(bits) (((bits) + 31) >> 5)
+#define BIT_VECTOR_SET_FLAG(vector, bit, on) ((on) ? ((vector)[(bit) >> 5] |= 1U << ((bit) & 31)) : ((vector)[(bit) >> 5] &= ~(1U << ((bit) & 31))))
 #define TEST_FLAG(flags, bit) (((flags) & (1U << (bit))) != 0)
 #define BIT_VECTOR_TEST_FLAG(vector, bit) (((vector)[(bit) >> 5] >> ((bit) & 31)) & 1)
 struct tag_block { int count; void *address; void *definition; };
@@ -39,6 +41,10 @@ struct tag_block { int count; void *address; void *definition; };
 #define COLLISION_BSP_PLANE2D_DISTANCE(plane, point) (((plane)->n.i*(point)->x + (plane)->n.j*(point)->y) - (plane)->d)
 #define COLLISION_BSP_DOT_PRODUCT3D(a, b) ((a)->i*(b)->i + (a)->j*(b)->j + (a)->k*(b)->k)
 enum { _collision_surface_breakable_bit = 3, MAXIMUM_BSP3D_DEPTH = 128 };
+#define N64_BSP_BALL_X(bsp) 0.f
+#define N64_BSP_BALL_Y(bsp) 0.f
+#define N64_BSP_BALL_Z(bsp) 0.f
+#define N64_BSP_BALL_RADIUS(bsp) 0.f
 #define collision_log_usage(function)
 #define collision_log_start_time(time)
 #define collision_log_end_time(function, time)
@@ -130,16 +136,22 @@ int main(void)
 		k = grow(0, stack, 0); if (k < 0) continue;
 		bsp.bsp3d.nodes.address = nodes; bsp.bsp3d.planes.address = planes; bsp.leaves.address = leaves; bsp.bsp2d_references.address = references; bsp.bsp2d.nodes.address = nodes2d;
 		bsp.surfaces.address = surfaces; bsp.edges.address = edges; bsp.vertices.address = vertices;
+		/* (a small BSP has a bit for each piece, a large one the hash) */
+		bsp.vertices.count = n % 8 < 4 ? SURFACES*4 : 1 << 20; bsp.edges.count = SURFACES*4; bsp.surfaces.count = SURFACES;
 		for (m = 0; m < 12; m++)
 		{
 			center.x = fr(-2.5, 2.5); center.y = fr(-2.5, 2.5); center.z = fr(-1, 1); radius = fr(0.05, 1.5);
 			for (once = 0; once < 2; once++) { asked = 0; memset(&result[once], 0, sizeof(result[once])); collision_bsp_test_sphere(&bsp, 0, NULL, &center, radius, &result[once]); full[once] += asked; }
 			if (memcmp(&result[0], &result[1], sizeof(result[0])))
 				return printf("tree %ld, radius %g: %d %d %d before, %d %d %d now\n", n, radius, result[0].surface_count, result[0].edge_count, result[0].vertex_count, result[1].surface_count, result[1].edge_count, result[1].vertex_count), 1;
+			for (k = 1; k < result[1].surface_count; k++)
+				for (int i = 0; i < k; i++)
+					if (result[1].surface_indices[i] == result[1].surface_indices[k])
+						return printf("tree %ld, radius %g: a surface is listed twice\n", n, radius), 1;
 			balls++; found += result[0].surface_count;
 		}
 	}
-	return printf("%ld spheres, %ld surfaces found, %ld asked, %ld when each is asked once\n", balls, found, full[0], full[1]), found < balls / 4 || full[1] >= full[0];
+	return printf("%ld spheres, %ld surfaces found, %ld asked, %ld when each is asked once\n", balls, found, full[0], full[1]), found < balls / 4 || full[1] > full[0]*0.9;
 }
 '''
 
@@ -166,8 +178,7 @@ def small_math():
     math, code = text_of('math/real_math.h'), text_of('math/real_math.c')
     found = [cut(math, 'union real_point2d\n', 'union real_vector4d\n'), cut(math, 'struct real_plane2d\n', 'typedef struct real_plane2d real_plane2d;', True),
              cut(math, 'struct real_plane3d\n', 'typedef struct real_plane3d real_plane3d;', True), 'static ' + cut(code, 'short const global_projection3d_mappings', '};', True)]
-    for name in ('set_real_point2d set_real_point3d set_real_vector3d vector_from_points2d cross_product2d projection_sign_from_vector3d project_point3d '
-                 'vector_from_points3d magnitude_squared3d distance_squared3d').split():
+    for name in 'set_real_point2d vector_from_points2d cross_product2d projection_from_vector3d projection_sign_from_vector3d project_point3d set_real_vector3d set_real_point3d point_from_line3d vector_from_points3d magnitude_squared3d distance_squared3d'.split():
         found.append(re.search(rf'^__inline \w+ \*?{name}\([^;{{]*\{{.*?^\}}\n', math, re.M | re.S)[0].replace('__inline', 'static', 1))
     found.append('static ' + cut(code, 'boolean fast_vector_intersects_sphere(\n', '\n}\n', True))
     return '\n'.join(found)
@@ -175,26 +186,29 @@ def small_math():
 
 @unittest.skipUnless(CC, 'no C compiler on this machine')
 class CollisionOnceTests(unittest.TestCase):
-    def run_c(self, change=lambda text: text):
+    def run_c(self, change=lambda text: text, main=MAIN):
         header, code = text_of('physics/collision_bsp.h'), text_of('physics/collision_bsp.c')
         structures = [cut(header, 'struct collision_bsp_test_sphere_result\n', '};', True), 'enum { ' + cut(code, 'MAXIMUM_N64_MISSED_SURFACES = ', ',') + ' };',
                       cut(code, 'struct n64_missed_surfaces\n', '};', True), cut(code, 'struct collision_bsp_test_sphere_context\n', '};', True)]
-        walk = '#ifdef HALO_N64\n' + cut(code, 'enum\n{\n\tN64_FEATURE_HASH_BITS', 'static boolean collision_surface_test_point(')
+        marks = cut(code, 'enum\n{\n\t_n64_piece_', '\ntypedef long n64_piece_marks_t[', True)
+        marks = marks + cut(code, 'typedef long n64_piece_marks_t[', ';', True)[len('typedef long n64_piece_marks_t['):]
+        walk = marks + '\n' + cut(code, 'enum\n{\n\tN64_FEATURE_HASH_BITS', '#else\nstatic void add_feature(')
+        walk += cut(code, 'boolean collision_surface_test_point2d(\n', '\n}\n', True)
+        walk += cut(code, '/* the sphere\'s center on the reference\'s plane', '#else\nstatic void collision_surface_test_sphere(')
         walk += '\n'.join(cut(code, f'static void {name}(\n\tstruct collision_bsp_test_sphere_context *data,\n\tlong {index})\n{{', '\n}\n', True) for name, index in
                           (('bsp2d_test_sphere_recursive', 'child_index'), ('bsp3d_test_sphere_recursive', 'node_index')))
         walk += cut(code, '\nboolean collision_bsp_test_sphere(\n', '\n}\n', True)
+        # (the batch and the leaves past the list: none here)
+        walk = 'static void (*n64_sphere_test_more_leaves)(long);\nstatic int n64_sphere_batch_test_sphere() { return 0; }\n' + walk
         # (the walk to compare with notes no missed surface, so it asks each time)
-        walk = walk.replace('if (missed->count < MAXIMUM_N64_MISSED_SURFACES', 'if (once && missed->count < MAXIMUM_N64_MISSED_SURFACES')
+        walk = walk.replace('if (!n64_own_plane(data, surface_index))\n\t\treturn;', 'if (!once || !n64_own_plane(data, surface_index))\n\t\treturn;')
         walk = walk.replace('\tradius_squared = data->radius * data->radius;\n', '\tasked++;\n\tradius_squared = data->radius * data->radius;\n', 1)
-        self.assertEqual((walk.count('once &&'), walk.count('asked++')), (1, 1))
-        # (what else a walk may ask first answers no)
-        others = set(re.findall(r'\b(n64_\w+)\(', walk)) - set(re.findall(r'\b(n64_\w+)\([^;{]*\)\n\{', walk))
-        walk = ''.join(f'static int {name}() {{ return 0; }}\n' for name in sorted(others)) + walk
+        self.assertEqual((walk.count('!once ||'), walk.count('asked++')), (1, 1))
         with tempfile.TemporaryDirectory() as folder:
             program = Path(folder) / 'once'
             # (the N64's CPU has no fused multiply-add)
             made = subprocess.run([CC, '-std=gnu11', '-O2', '-w', '-fno-strict-aliasing', '-ffp-contract=off', '-x', 'c', '-', '-o', str(program), '-lm'],
-                                  input='\n'.join((PRELUDE, small_math(), TREE, whole_words('\n'.join(structures)), whole_words(change(walk)), MAIN)), text=True, capture_output=True)
+                                  input='\n'.join((PRELUDE, small_math(), TREE, whole_words('\n'.join(structures)), whole_words(change(walk)), main)), text=True, capture_output=True)
             self.assertEqual(made.returncode, 0, made.stderr[:3000])
             return subprocess.run([str(program)], text=True, capture_output=True)
 
@@ -210,6 +224,42 @@ class CollisionOnceTests(unittest.TestCase):
             self.assertIn(rule, text)
             return text.replace(rule, 'TRUE')
         self.assertIn('before', self.run_c(fault).stdout)
+
+    def test_the_original_walk(self):
+        """the walk against the original one, which the same file holds for other machines: the same lists in the same order"""
+        code = text_of('physics/collision_bsp.c')
+        heads = ['static void add_feature(\n\tlong *count,\n\tlong *indices,\n\tlong index)\n{',
+                 'static void collision_surface_test_sphere(\n\tstruct collision_bsp_test_sphere_context *data,\n\tlong surface_index)\n{',
+                 'static void bsp2d_test_sphere_recursive(\n\tstruct collision_bsp_test_sphere_context *data,\n\tlong child_index)\n{',
+                 'static void bsp3d_test_sphere_recursive(\n\tstruct collision_bsp_test_sphere_context *data,\n\tlong node_index)\n{']
+        old = '\n'.join(cut(code, head, '\n}\n', True) for head in heads)
+        old = re.sub(r'\b(add_feature|collision_surface_test_sphere|bsp2d_test_sphere_recursive|bsp3d_test_sphere_recursive)\b', r'\1_old', old)
+        old = '#undef HALO_N64\n' + whole_words(old) + """
+static void old_walk(struct collision_bsp const *bsp, real_point3d const *center, real radius, struct collision_bsp_test_sphere_result *result)
+{
+	struct collision_bsp_test_sphere_context context;
+
+	memset(&context, 0, sizeof(context));
+	context.bsp = bsp; context.center = center; context.radius = radius; context.result = result;
+	result->leaf_count = result->surface_count = result->edge_count = result->vertex_count = 0;
+	bsp3d_test_sphere_recursive_old(&context, 0);
+}
+#define HALO_N64
+"""
+        both = ('for (once = 0; once < 2; once++) { asked = 0; memset(&result[once], 0, sizeof(result[once])); collision_bsp_test_sphere(&bsp, 0, NULL, &center, radius, &result[once]); full[once] += asked; }',
+                'memset(result, 0, sizeof(result)); once = 1; old_walk(&bsp, &center, radius, &result[0]); collision_bsp_test_sphere(&bsp, 0, NULL, &center, radius, &result[1]);')
+        # (now and then the sphere just touches a corner)
+        touch = ('radius = fr(0.05, 1.5);', 'radius = fr(0.05, 1.5);\n\t\t\tif (m % 4 == 3) { center = vertices[rnd() % (SURFACES*3)].point; if (rnd() % 2) center.x += radius; }')
+        main = MAIN
+        for text, other in (both, touch, (' || full[1] > full[0]*0.9;', ';')):
+            self.assertEqual(main.count(text), 1, text)
+            main = main.replace(text, other)
+        self.assertEqual(self.run_c(main=old + main).returncode, 0)
+
+        def fault(text):
+            self.assertIn('radius_squared = data->radius * data->radius;', text)
+            return text.replace('radius_squared = data->radius * data->radius;', 'radius_squared = data->radius * data->radius * 0.99f;')
+        self.assertIn('before', self.run_c(fault, old + main).stdout)
 
 
 if __name__ == '__main__':

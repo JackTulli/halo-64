@@ -8,6 +8,9 @@ COLLISION_FEATURES.C
 #include "collision_features.h"
 #include "collision_bsp.h"
 #include "collision_bsp_definitions.h"
+#ifdef HALO_N64
+#include "collisions.h"
+#endif
 #include "render/render_debug.h"
 #include "tag_files/tag_groups.h"
 
@@ -26,6 +29,7 @@ COLLISION_FEATURES.C
 relaxation, collision_features.h) */
 struct collision_feature_list collision_shared_features;
 boolean collision_shared_features_busy = FALSE;
+struct n64_feature_reach n64_feature_reach;
 #endif
 
 /* ---------- public code */
@@ -42,8 +46,6 @@ A line's rounding grows with its length: some room more for that, and a line
 longer than N64_LONG_LINE stays. */
 #define N64_LONG_LINE 512.f
 #define N64_LINE_ROOM (1.f/1024.f)
-
-struct n64_feature_reach n64_feature_reach;
 
 #define N64_FEATURE_ROOM(features, type) \
 	((features)->count[type] + n64_feature_reach.left_out[type] < MAXIMUM_COLLISION_FEATURES_PER_TEST)
@@ -699,6 +701,927 @@ void collision_features_from_surface(
 
 	return;
 }
+
+#ifdef HALO_N64
+/* collision_fix_pill asks of up to 18 points whether anything blocks each: a
+feature of its list that holds the point, or collision_test_point. Beside a
+vehicle the list has up to 768 features, 43 KB, and a body that leaves a vehicle
+asks at up to 27 places from the seat and 27 more around the vehicle.
+
+Here no list is made. The walk that made it (collision_get_features_in_sphere)
+notes the BSPs that the place's sphere may reach, in its order, and a BSP is
+looked at when a point is still open after those before it (n64_place_more):
+its pieces -- vertices, edges and surfaces -- are kept for the points asked about
+later. A feature is a piece grown by the pill, so it holds a point only if the
+pill standing there touches the piece: that is asked first, in the BSP's own
+space. Where the answer is clear by far more than the rounding of the tests it
+stands; else the piece's features are made and tested, by the very tests of the
+list. The list held the first 256 of each type: once there may be more, the
+pieces' features are counted (n64_place_count). */
+enum
+{
+	N64_FEW_PLACE_POINTS = 4,
+	/* (in a place's pieces: how many of a BSP follow, and which one it is) */
+	N64_PLACE_COUNT_SHIFT = 16,
+	/* (a piece there: the type in the two top bits, how many of its features
+	the list has room for, two bits for each type, and the index) */
+	N64_PLACE_PIECE_BITS = 22,
+	N64_PLACE_PIECE_INDEX = (1 << N64_PLACE_PIECE_BITS) - 1,
+	/* (two spheres and a cylinder; two cylinders and two prisms; a prism) */
+	N64_VERTEX_FEATURES = 0x06,
+	N64_EDGE_FEATURES = 0x28,
+	N64_SURFACE_FEATURES = 0x10,
+};
+
+struct n64_pill_place *n64_pill_place;
+
+/* how near the outside of a piece's features the pieces' own tests decide: far
+more than the rounding of either (about 0.0001 at most); the same along a
+piece, where short sides make more of it */
+#define N64_PLACE_SLOP 0.00390625f
+#define N64_PLACE_SIDE_SLOP 0.015625f
+/* (a model's corner in the world is where it is in the model but for 1/1024, a
+few times the rounding there: a short edge may point elsewhere. The square of
+twice that) */
+#define N64_PLACE_TURN (1.0f / (512.0f * 512.0f))
+
+/* the points or the ray that a place's pieces are held against */
+struct n64_place_sieve
+{
+	struct n64_place_point *points; /* (a ray: the lower end or the middle of its way, as far as it goes) */
+	short point_count;
+	short far_count; /* the first ones are far from the BSP looked at */
+	boolean points_only; /* no ray */
+	real rise; /* a ray down: how far up from there it begins */
+	real reach; /* a ray back: how far around there it goes */
+
+	/* in the space of the BSP looked at */
+	struct collision_bsp const *bsp;
+	boolean level;
+	boolean sure; /* points that a piece is sure to hold are taken out at once */
+	real_vector3d up;
+	real width; /* the pill's, the reach and the slop */
+	real inner_width; /* the pill's without the slop */
+	real under; /* the reach and the slop */
+	real height; /* the pill's */
+	real top; /* the pill's and the rise */
+	real around; /* from the middle of the pill to all of it */
+	real around_squared;
+	real local_rise;
+};
+
+/* the piece's features, alone in the list */
+static void n64_place_make_features(
+	struct n64_pill_place const *place,
+	struct n64_place_bsp const *here,
+	unsigned long type,
+	long index)
+{
+	struct collision_feature_list *features = place->features;
+
+	/* (collision_features_new, here: with one more call the compiler makes a
+	function of it, and physics_compute_unit_collisions grows by 1 KB) */
+	features->count[_collision_feature_sphere] = 0;
+	features->count[_collision_feature_cylinder] = 0;
+	features->count[_collision_feature_prism] = 0;
+	if (!here->bsp)
+	{
+		real_point3d base;
+		real height;
+		real width;
+
+		biped_get_physics_pill(here->object_index, &base, &height, &width);
+		base.z += height;
+		collision_features_from_point(&base, height + place->height, width + place->width,
+			here->object_index, NONE, 0, (byte)NONE, NONE, features);
+	}
+	else
+	{
+		(type == _collision_feature_sphere ? collision_features_from_vertex :
+			type == _collision_feature_cylinder ? collision_features_from_edge :
+			collision_features_from_surface)(
+			here->bsp, index, here->matrix, place->height, place->width, here->object_index, features);
+	}
+
+	return;
+}
+
+/* Which features an edge has (collision_features_from_edge): none (0) if its
+surfaces do not stick out there, two cylinders (1), and two prisms (2) unless it
+is upright. */
+static unsigned long n64_place_edge_features(
+	struct n64_pill_place const *place,
+	struct n64_place_bsp const *here,
+	long edge_index)
+{
+	struct collision_bsp const *bsp = here->bsp;
+	struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+	long designator0 = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, edge->surface_indices[0], struct collision_surface)->plane_designator;
+	long designator1 = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, edge->surface_indices[1], struct collision_surface)->plane_designator;
+	real_vector3d vector;
+	real length_squared;
+	real rise;
+	real limit;
+
+	if (designator0 == designator1)
+		return 0;
+	vector_from_points3d(
+		&TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[0], struct collision_vertex)->point,
+		&TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[1], struct collision_vertex)->point,
+		&vector);
+	if ((designator0 ^ designator1) & LONG_MAX)
+	{
+		real product = triple_product3d(
+			&TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, designator0 & LONG_MAX, real_plane3d)->n,
+			&TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, designator1 & LONG_MAX, real_plane3d)->n,
+			&vector);
+
+		if (!((designator0 ^ designator1) & LONG_MIN ? product < _real_epsilon : product > -_real_epsilon))
+			return 0;
+	}
+
+	/* (nearly upright: as its features say. The squares of a long edge lose more
+	to rounding) */
+	rise = dot_product3d(&vector, &here->inverse.up);
+	limit = here->inverse.scale * 0.001953125f;
+	length_squared = magnitude_squared3d(&vector);
+	if (length_squared - rise * rise > limit * limit + 0.00001f * length_squared)
+		return 2;
+	n64_place_make_features(place, here, _collision_feature_cylinder, edge_index);
+
+	return place->features->count[_collision_feature_prism] ? 2 : 1;
+}
+
+/* The next of the BSP's pieces that the pill at one of the points may touch, or
+the end. (Where the list has room for all features of a piece, the points that
+they are sure to hold are taken out at once. No point left: the end.) */
+static unsigned long const *n64_points_next_near_piece(
+	struct n64_pill_place const *place,
+	struct n64_place_bsp const *here,
+	struct n64_place_sieve *sieve,
+	unsigned long const *word,
+	unsigned long const *word_end)
+{
+	struct collision_bsp const *bsp = sieve->bsp;
+	struct n64_place_point *first = sieve->points + sieve->far_count;
+	struct n64_place_point *end = sieve->points + sieve->point_count;
+	boolean near = FALSE;
+	real up_i = sieve->up.i;
+	real up_j = sieve->up.j;
+	real up_k = sieve->up.k;
+	real width = sieve->width;
+	real width_squared = width * width;
+	real inner_squared = sieve->inner_width * sieve->inner_width;
+	real height = sieve->height;
+	real top = sieve->top;
+	real around_squared = sieve->around_squared;
+
+	for (; word < word_end && first < end; word++)
+	{
+		unsigned long const type = *word >> 30;
+		long const index = *word & N64_PLACE_PIECE_INDEX;
+		unsigned long const features = *word >> N64_PLACE_PIECE_BITS & 0x3F;
+		struct n64_place_point *point = first;
+
+		if (type == _collision_feature_sphere)
+		{
+			struct collision_vertex const *vertex = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, index, struct collision_vertex);
+			real x = vertex->point.x;
+			real y = vertex->point.y;
+			real z = vertex->point.z;
+
+			while (point < end)
+			{
+				real i = x - point->middle.x;
+				real j = y - point->middle.y;
+				real k = z - point->middle.z;
+				real rise;
+				real distance_squared;
+
+				if (i * i + j * j + k * k > around_squared)
+				{
+					point++;
+					continue;
+				}
+				i = x - point->local.x;
+				j = y - point->local.y;
+				k = z - point->local.z;
+				rise = i * up_i + j * up_j + k * up_k;
+				distance_squared = i * i + j * j + k * k - rise * rise;
+				/* (above the pill, or below it) */
+				if (rise > top)
+					rise -= top;
+				else if (rise > 0.0f)
+					rise = 0.0f;
+				distance_squared += rise * rise;
+				if (distance_squared < inner_squared && features == N64_VERTEX_FEATURES && sieve->sure)
+				{
+					*point = *--end;
+					continue;
+				}
+				near |= distance_squared <= width_squared;
+				point++;
+			}
+		}
+		else if (type == _collision_feature_cylinder)
+		{
+			struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, index, struct collision_edge);
+			struct collision_vertex const *vertex0 = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[0], struct collision_vertex);
+			struct collision_vertex const *vertex1 = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[1], struct collision_vertex);
+			real x = vertex0->point.x;
+			real y = vertex0->point.y;
+			real z = vertex0->point.z;
+			real edge_i = vertex1->point.x - x;
+			real edge_j = vertex1->point.y - y;
+			real edge_k = vertex1->point.z - z;
+			real edge_rise = edge_i * up_i + edge_j * up_j + edge_k * up_k;
+			real lowest = (edge_rise < 0.0f ? edge_rise : 0.0f) - width - top;
+			real highest = (edge_rise > 0.0f ? edge_rise : 0.0f) + width;
+			/* (the edge's length seen from above; its square and the points' lose
+			more to rounding the longer it is) */
+			real edge_squared = edge_i * edge_i + edge_j * edge_j + edge_k * edge_k;
+			real length_squared = edge_squared - edge_rise * edge_rise;
+			real reach_squared = width_squared + 0.000002f * edge_squared;
+			/* (no less than the square of half the edge and the pill's half) */
+			real far_squared = edge_squared * 0.5f + around_squared * 2.0f;
+			real middle_x = x + edge_i * 0.5f;
+			real middle_y = y + edge_j * 0.5f;
+			real middle_z = z + edge_k * 0.5f;
+
+			boolean whole = sieve->sure && features == N64_EDGE_FEATURES &&
+				length_squared >= 0.00390625f && edge_rise * edge_rise <= length_squared * 16.0f;
+			short has = NONE;
+
+			while (point < end)
+			{
+				real i = point->middle.x - middle_x;
+				real j = point->middle.y - middle_y;
+				real k = point->middle.z - middle_z;
+				real rise;
+
+				if (i * i + j * j + k * k > far_squared)
+				{
+					point++;
+					continue;
+				}
+				i = point->local.x - x;
+				j = point->local.y - y;
+				k = point->local.z - z;
+				rise = i * up_i + j * up_j + k * up_k;
+				if (rise >= lowest && rise <= highest)
+				{
+					real along = i * edge_i + j * edge_j + k * edge_k - rise * edge_rise;
+					real distance_squared = i * i + j * j + k * k - rise * rise;
+
+					boolean close;
+					boolean sure = FALSE;
+
+					if (along <= 0.0f || along >= length_squared)
+					{
+						if (along > 0.0f)
+							distance_squared += length_squared - along - along;
+						close = distance_squared <= reach_squared;
+					}
+					else
+					{
+						real across = distance_squared * length_squared - along * along;
+
+						close = across <= reach_squared * length_squared + 0.0000001f;
+						if (whole && across < inner_squared * length_squared)
+						{
+							real side = N64_PLACE_SIDE_SLOP * N64_PLACE_SIDE_SLOP * length_squared;
+							real other = length_squared - along;
+
+							/* (between its ends, and the pill from below it to
+							above it there) */
+							rise = edge_rise * along - rise * length_squared;
+							sure = along * along > side && other * other > side &&
+								rise > N64_PLACE_SIDE_SLOP * length_squared &&
+								rise < (height - N64_PLACE_SIDE_SLOP) * length_squared;
+						}
+					}
+					if (close)
+					{
+						if (has == NONE)
+							has = n64_place_edge_features(place, here, index);
+						if (!has)
+							break;
+						if (sure && has == 2)
+						{
+							*point = *--end;
+							continue;
+						}
+						near = TRUE;
+					}
+				}
+				point++;
+			}
+		}
+		else
+		{
+			struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, index, struct collision_surface);
+			long plane_designator = surface->plane_designator;
+			real_plane3d const *plane = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, plane_designator & LONG_MAX, real_plane3d);
+			real normal_i = plane->n.i;
+			real normal_j = plane->n.j;
+			real normal_k = plane->n.k;
+			real plane_d = plane->d;
+			real under = sieve->under;
+			real local_rise = sieve->local_rise;
+			real way_squared = local_rise * local_rise + under * under;
+			real normal_up;
+			real rise;
+			real highest;
+			real lowest;
+
+			if (plane_designator & LONG_MIN)
+			{
+				normal_i = -normal_i;
+				normal_j = -normal_j;
+				normal_k = -normal_k;
+				plane_d = -plane_d;
+			}
+			normal_up = normal_i * up_i + normal_j * up_j + normal_k * up_k;
+			/* (one that faces down is met by the pill's top) */
+			rise = normal_up < 0.0f ? height : 0.0f;
+			plane_d -= rise * normal_up;
+			lowest = -under;
+			highest = width;
+			if (normal_up < 0.0f)
+				highest -= local_rise * normal_up;
+			else
+				lowest -= local_rise * normal_up;
+			for (; point < end; point++)
+			{
+				real distance = point->local.x * normal_i + point->local.y * normal_j + point->local.z * normal_k - plane_d;
+
+				if (distance >= lowest && distance <= highest)
+				{
+					real x = point->local.x + rise * up_i;
+					real y = point->local.y + rise * up_j;
+					real z = point->local.z + rise * up_k;
+					boolean sure = features == N64_SURFACE_FEATURES && sieve->sure && distance > N64_PLACE_SLOP &&
+						distance < sieve->inner_width;
+					long edge_index = surface->first_edge_index;
+
+					/* (a model's plane that stands may be met by either end) */
+					if (!sieve->level && normal_up > -0.0001f && normal_up < 0.0001f)
+					{
+						near = TRUE;
+						break;
+					}
+					do
+					{
+						struct collision_edge const *edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+						boolean reverse = edge->surface_indices[1] == index;
+						struct collision_vertex const *vertex0 = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[reverse], struct collision_vertex);
+						struct collision_vertex const *vertex1 = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[!reverse], struct collision_vertex);
+						real edge_i = vertex1->point.x - vertex0->point.x;
+						real edge_j = vertex1->point.y - vertex0->point.y;
+						real edge_k = vertex1->point.z - vertex0->point.z;
+						real i = x - vertex0->point.x;
+						real j = y - vertex0->point.y;
+						real k = z - vertex0->point.z;
+						real inside = (edge_j * k - edge_k * j) * normal_i + (edge_k * i - edge_i * k) * normal_j +
+							(edge_i * j - edge_j * i) * normal_k;
+						real length_squared = edge_i * edge_i + edge_j * edge_j + edge_k * edge_k;
+
+						if (local_rise > 0.0f)
+						{
+							/* (the most on a ray's way down) */
+							real higher = local_rise * ((edge_j * up_k - edge_k * up_j) * normal_i +
+								(edge_k * up_i - edge_i * up_k) * normal_j + (edge_i * up_j - edge_j * up_i) * normal_k);
+
+							if (higher > 0.0f)
+								inside += higher;
+						}
+						if (inside < 0.0f ?
+							inside * inside > 2.0f * under * under * length_squared + N64_PLACE_TURN * (i * i + j * j + k * k + way_squared) :
+							inside * inside < N64_PLACE_SIDE_SLOP * N64_PLACE_SIDE_SLOP * length_squared + 0.000004f)
+						{
+							sure = FALSE;
+							if (inside < 0.0f)
+								break;
+						}
+						else if (inside < 0.0f)
+						{
+							sure = FALSE;
+						}
+						edge_index = edge->edge_indices[reverse];
+					}
+					while (edge_index != surface->first_edge_index);
+					if (edge_index == surface->first_edge_index)
+					{
+						if (sure)
+							*point-- = *--end;
+						else
+							near = TRUE;
+					}
+				}
+			}
+		}
+		if (near)
+			break;
+	}
+	sieve->point_count = end - sieve->points;
+
+	return first < end ? word : word_end;
+}
+
+/* takes out the points that the piece's features hold (the last open point takes
+a blocked one's place) */
+static void n64_points_ask_features(
+	struct n64_place_sieve *sieve,
+	struct collision_feature_list const *features)
+{
+	struct n64_place_point *open = sieve->points + sieve->far_count;
+	struct collision_plane collision;
+
+	while (open < sieve->points + sieve->point_count)
+	{
+		if (collision_features_test_point(features, &open->point, &collision))
+			*open = sieve->points[--sieve->point_count];
+		else
+			open++;
+	}
+
+	return;
+}
+
+/* the ray against the piece's features: the closest hit, as
+collision_features_test_vector finds it going through a list type by type (of two
+as close, the first of the lower type) */
+static void n64_ray_ask_features(
+	struct n64_place_ray *ray,
+	struct collision_feature_list *features)
+{
+	short counts[NUMBER_OF_COLLISION_FEATURE_TYPES];
+	short feature_type;
+
+	for (feature_type = 0; feature_type < NUMBER_OF_COLLISION_FEATURE_TYPES; feature_type++)
+	{
+		counts[feature_type] = features->count[feature_type];
+		features->count[feature_type] = 0;
+	}
+	for (feature_type = 0; feature_type < NUMBER_OF_COLLISION_FEATURE_TYPES; feature_type++)
+	{
+		struct collision_plane collision;
+
+		if (!counts[feature_type])
+			continue;
+		features->count[feature_type] = counts[feature_type];
+		if (collision_features_test_vector(features, &ray->point, &ray->vector, &collision) &&
+			(ray->t > collision.t || (ray->t == collision.t && ray->feature_type > feature_type)))
+		{
+			ray->t = collision.t;
+			ray->normal_k = collision.plane.n.k;
+			ray->feature_type = feature_type;
+		}
+		features->count[feature_type] = 0;
+	}
+
+	return;
+}
+
+/* Counts which of the pieces' features the list has room for, from this BSP's
+on. (last: the last BSP's: its pieces without any are left out. Those of the BSPs
+before it are all in the list, for they were asked about as if it were so.) */
+static void n64_place_count(
+	struct n64_pill_place *place,
+	unsigned long *word,
+	unsigned long const *last)
+{
+	long spheres = place->rooms[_collision_feature_sphere];
+	long cylinders = place->rooms[_collision_feature_cylinder];
+	long prisms = place->rooms[_collision_feature_prism];
+	unsigned long *to = word;
+
+	while (word < place->word_end)
+	{
+		struct n64_place_bsp const *here = &place->bsps[*word & ((1 << N64_PLACE_COUNT_SHIFT) - 1)];
+		unsigned long *first = to;
+		unsigned long *end = word + 1 + (*word >> N64_PLACE_COUNT_SHIFT);
+		real height = place->height;
+		boolean tall;
+
+		if (!here->bsp)
+		{
+			real_point3d base;
+			real width;
+
+			biped_get_physics_pill(here->object_index, &base, &height, &width);
+			height += place->height;
+		}
+		/* (a pill without height, a ball, has fewer features) */
+		tall = height > 0.0f;
+		for (to++, word++; word < end; word++)
+		{
+			unsigned long const type = *word >> 30;
+			long const index = *word & N64_PLACE_PIECE_INDEX;
+			unsigned long features = 0;
+			long taken;
+
+			if (type == _collision_feature_sphere)
+			{
+				taken = MIN(spheres, tall ? 2 : 1);
+				features = taken;
+				spheres -= taken;
+				if (cylinders && tall)
+				{
+					features |= 1 << 2;
+					cylinders--;
+				}
+			}
+			else if (type == _collision_feature_cylinder)
+			{
+				short has = cylinders | prisms ? n64_place_edge_features(place, here, index) : 0;
+
+				if (has)
+				{
+					taken = MIN(cylinders, tall ? 2 : 1);
+					features = taken << 2;
+					cylinders -= taken;
+				}
+				if (has == 2 && tall)
+				{
+					taken = MIN(prisms, 2);
+					features |= taken << 4;
+					prisms -= taken;
+				}
+			}
+			else if (prisms)
+			{
+				features = 1 << 4;
+				prisms--;
+			}
+			if (features || first != last)
+				*to++ = type << 30 | features << N64_PLACE_PIECE_BITS | index;
+		}
+		*first = (to - first - 1) << N64_PLACE_COUNT_SHIFT | (*first & ((1 << N64_PLACE_COUNT_SHIFT) - 1));
+	}
+	place->rooms[_collision_feature_sphere] = spheres;
+	place->rooms[_collision_feature_cylinder] = cylinders;
+	place->rooms[_collision_feature_prism] = prisms;
+	place->word_end = to;
+
+	return;
+}
+
+/* adds the pieces of the BSP that its walk found, the vertices first, then the
+edges and the surfaces, as collision_bsp_get_features_in_sphere takes them */
+static void n64_place_add_pieces(
+	struct n64_pill_place *place,
+	short bsp_index,
+	struct collision_bsp_test_sphere_result const *result)
+{
+	unsigned long *first = place->word_end;
+	unsigned long *word = first + 1;
+	long const *index;
+	short type;
+
+	for (index = result->vertex_indices; index < result->vertex_indices + result->vertex_count; )
+		*word++ = (unsigned long)N64_VERTEX_FEATURES << N64_PLACE_PIECE_BITS | *index++;
+	for (index = result->edge_indices; index < result->edge_indices + result->edge_count; )
+		*word++ = 1UL << 30 | (unsigned long)N64_EDGE_FEATURES << N64_PLACE_PIECE_BITS | *index++;
+	for (index = result->surface_indices; index < result->surface_indices + result->surface_count; )
+		*word++ = 2UL << 30 | (unsigned long)N64_SURFACE_FEATURES << N64_PLACE_PIECE_BITS | *index++;
+	*first = (word - first - 1) << N64_PLACE_COUNT_SHIFT | bsp_index;
+	place->word_end = word;
+
+	if (!place->counted)
+	{
+		/* (as many as they have at most) */
+		place->rooms[_collision_feature_sphere] -= 2 * result->vertex_count;
+		place->rooms[_collision_feature_cylinder] -= result->vertex_count + 2 * result->edge_count;
+		place->rooms[_collision_feature_prism] -= 2 * result->edge_count + result->surface_count;
+		if (place->rooms[_collision_feature_sphere] >= 0 &&
+			place->rooms[_collision_feature_cylinder] >= 0 &&
+			place->rooms[_collision_feature_prism] >= 0)
+		{
+			return;
+		}
+		place->counted = TRUE;
+		for (type = 0; type < NUMBER_OF_COLLISION_FEATURE_TYPES; type++)
+			place->rooms[type] = MAXIMUM_COLLISION_FEATURES_PER_TEST;
+		n64_place_count(place, place->words, first);
+	}
+	else
+	{
+		n64_place_count(place, first, first);
+	}
+
+	return;
+}
+
+/* the place looked at from now on (its BSPs are noted next) */
+void n64_place_begin(
+	struct n64_pill_place *place)
+{
+	short type;
+
+	/* (room for the BSPs of this one: more than it meets) */
+	if (place->bsp_count > MAXIMUM_N64_PLACE_BSPS / 2)
+		place->bsp_count = 0;
+	place->word_end = place->words;
+	place->noted_count = 0;
+	place->next_noted = 0;
+	place->full = FALSE;
+	place->counted = FALSE;
+	for (type = 0; type < NUMBER_OF_COLLISION_FEATURE_TYPES; type++)
+		place->rooms[type] = MAXIMUM_COLLISION_FEATURES_PER_TEST;
+
+	return;
+}
+
+/* a BSP (NULL: a body) that the place's sphere may reach: known from a place
+before, or new */
+void n64_place_note_bsp(
+	struct n64_pill_place *place,
+	struct collision_bsp const *bsp,
+	real_matrix4x3 const *matrix,
+	long object_index)
+{
+	struct n64_place_bsp *here = place->bsps;
+
+	while (here < place->bsps + place->bsp_count &&
+		(here->bsp != bsp || here->matrix != matrix || here->object_index != object_index))
+	{
+		here++;
+	}
+	if (here == place->bsps + place->bsp_count)
+	{
+		if (place->bsp_count == MAXIMUM_N64_PLACE_BSPS)
+		{
+			place->full = TRUE;
+			return;
+		}
+		place->bsp_count++;
+		here->bsp = bsp;
+		here->matrix = matrix;
+		here->object_index = object_index;
+		here->inverted = FALSE;
+	}
+	if (place->noted_count == MAXIMUM_N64_PLACE_BSPS)
+		place->full = TRUE;
+	else
+		place->noted[place->noted_count++] = here - place->bsps;
+
+	return;
+}
+
+/* the level: walked already */
+void n64_place_note_level(
+	struct n64_pill_place *place,
+	struct collision_bsp const *bsp,
+	struct collision_bsp_test_sphere_result const *result)
+{
+	struct n64_place_bsp *here;
+
+	n64_place_note_bsp(place, bsp, NULL, NONE);
+	here = &place->bsps[place->noted[place->next_noted]];
+	here->inverse = *global_identity4x3;
+	n64_place_add_pieces(place, place->noted[place->next_noted++], result);
+
+	return;
+}
+
+/* whether the BSP's ball (collision_bsp_definitions.h) is farther from the
+point, both in the BSP's space, than the radius. FALSE too: it has none */
+static boolean n64_place_bsp_beyond(
+	struct collision_bsp const *bsp,
+	real_point3d const *point,
+	real radius)
+{
+	real ball_radius = N64_BSP_BALL_RADIUS(bsp);
+	real x = point->x - N64_BSP_BALL_X(bsp);
+	real y = point->y - N64_BSP_BALL_Y(bsp);
+	real z = point->z - N64_BSP_BALL_Z(bsp);
+
+	radius += ball_radius;
+
+	return ball_radius != 0.0f && x * x + y * y + z * z > radius * radius;
+}
+
+/* an object's BSP: the pieces that the place's sphere reaches (as in
+collision_model_get_features_in_sphere). FALSE: none */
+static boolean n64_place_walk_bsp(
+	struct n64_pill_place *place,
+	struct n64_place_bsp *here)
+{
+	real_point3d center;
+	real radius;
+
+	if (!here->inverted)
+	{
+		here->inverted = TRUE;
+		matrix4x3_inverse(here->matrix, &here->inverse);
+	}
+	matrix4x3_transform_point(&here->inverse, &place->center, &center);
+	radius = here->inverse.scale * place->radius;
+	if (n64_place_bsp_beyond(here->bsp, &center, radius))
+		return FALSE;
+
+	return collision_bsp_test_sphere(here->bsp, 0, NULL, &center, radius, place->result);
+}
+
+/* adds the next BSP's pieces to the place's. FALSE: there are no more */
+static boolean n64_place_more(
+	struct n64_pill_place *place)
+{
+	while (place->next_noted < place->noted_count &&
+		(!place->counted || place->rooms[0] || place->rooms[1] || place->rooms[2]))
+	{
+		short bsp_index = place->noted[place->next_noted++];
+		struct n64_place_bsp *here = &place->bsps[bsp_index];
+
+		if (!here->bsp)
+		{
+			/* (a body has a vertex's features) */
+			place->result->vertex_count = 1;
+			place->result->vertex_indices[0] = 0;
+			place->result->edge_count = 0;
+			place->result->surface_count = 0;
+		}
+		else if (!n64_place_walk_bsp(place, here))
+		{
+			continue;
+		}
+		n64_place_add_pieces(place, bsp_index, place->result);
+		return TRUE;
+	}
+
+	return FALSE;
+}
+
+/* the sieve in the space of a BSP; FALSE: all its points are far from it */
+static boolean n64_place_sieve_enter(
+	struct n64_pill_place const *place,
+	struct n64_place_sieve *sieve,
+	struct n64_place_bsp const *here)
+{
+	real scale = here->inverse.scale;
+	short point_index;
+
+	sieve->bsp = here->bsp;
+	sieve->level = here->matrix == NULL;
+	sieve->sure = sieve->points_only && !sieve->level && scale == 1.0f;
+	sieve->far_count = 0;
+	if (!sieve->bsp)
+		return TRUE;
+	sieve->up = here->inverse.up;
+	sieve->under = (sieve->reach + N64_PLACE_SLOP) * scale;
+	sieve->width = place->width * scale + sieve->under;
+	sieve->inner_width = (place->width - N64_PLACE_SLOP) * scale;
+	sieve->height = place->height * scale;
+	sieve->local_rise = sieve->rise * scale;
+	sieve->top = sieve->height + sieve->local_rise;
+	sieve->around = sieve->top * 0.5f + sieve->width;
+	sieve->around_squared = sieve->around * sieve->around;
+	for (point_index = 0; point_index < sieve->point_count; point_index++)
+	{
+		struct n64_place_point *point = &sieve->points[point_index];
+
+		matrix4x3_transform_point(&here->inverse, &point->point, &point->local);
+		point_from_line3d(&point->local, &sieve->up, sieve->top * 0.5f, &point->middle);
+		if (!sieve->level && n64_place_bsp_beyond(here->bsp, &point->middle, sieve->around))
+		{
+			struct n64_place_point far = *point;
+
+			*point = sieve->points[sieve->far_count];
+			sieve->points[sieve->far_count++] = far;
+		}
+	}
+
+	return sieve->far_count < sieve->point_count;
+}
+
+/* the sieve's point for a ray, as far as its closest hit so far */
+static void n64_place_sieve_ray(
+	struct n64_pill_place const *place,
+	struct n64_place_sieve *sieve,
+	struct n64_place_ray const *ray)
+{
+	real t = MIN(ray->t, 1.0f);
+	real way = ray->down ? t : t * 0.5f;
+
+	point_from_line3d(&ray->point, &ray->vector, way, &sieve->points->point);
+	sieve->rise = ray->down ? place->distance * way : 0.0f;
+	sieve->reach = ray->down ? 0.0f : place->distance * way;
+
+	return;
+}
+
+/* goes through the place's pieces: the points (those a feature holds are
+taken out), or the ray */
+static void n64_place_sift(
+	struct n64_pill_place *place,
+	struct n64_place_sieve *sieve,
+	struct n64_place_ray *ray,
+	boolean *test_point_asked)
+{
+	struct collision_feature_list *features = place->features;
+	unsigned long const *word;
+	unsigned long const *word_end;
+
+	sieve->points_only = !ray;
+	for (word = place->words; word < place->word_end || n64_place_more(place); word = word_end)
+	{
+		struct n64_place_bsp const *here = &place->bsps[*word & ((1 << N64_PLACE_COUNT_SHIFT) - 1)];
+		boolean near = n64_place_sieve_enter(place, sieve, here);
+
+		word_end = word + 1 + (*word >> N64_PLACE_COUNT_SHIFT);
+		for (word++; near; word++)
+		{
+			real t = ray ? ray->t : 0.0f;
+
+			if (sieve->bsp)
+				word = n64_points_next_near_piece(place, here, sieve, word, word_end);
+			if (word < word_end)
+			{
+				short feature_type;
+
+				n64_place_make_features(place, here, *word >> 30, *word & N64_PLACE_PIECE_INDEX);
+				for (feature_type = 0; feature_type < NUMBER_OF_COLLISION_FEATURE_TYPES; feature_type++)
+				{
+					short room = *word >> (N64_PLACE_PIECE_BITS + 2 * feature_type) & 3;
+
+					features->count[feature_type] = MIN(features->count[feature_type], room);
+				}
+				if (ray)
+					n64_ray_ask_features(ray, features);
+				else
+					n64_points_ask_features(sieve, features);
+			}
+			if (ray)
+			{
+				if (ray->t < t)
+				{
+					n64_place_sieve_ray(place, sieve, ray);
+					near = n64_place_sieve_enter(place, sieve, here);
+				}
+			}
+			else if (sieve->point_count <= N64_FEW_PLACE_POINTS && !*test_point_asked)
+			{
+				struct n64_place_point *point = sieve->points;
+
+				*test_point_asked = TRUE;
+				sieve->far_count = 0;
+				while (point < sieve->points + sieve->point_count)
+				{
+					if (collision_test_point(place->flags, &point->point, place->ignore_object_index))
+						*point = sieve->points[--sieve->point_count];
+					else
+						point++;
+				}
+			}
+			if (!sieve->point_count)
+				return;
+			if (word >= word_end || sieve->far_count == sieve->point_count)
+				break;
+		}
+	}
+
+	return;
+}
+
+/* the points that no feature of the place's list holds: they come first, their
+number. *test_point_asked: collision_test_point has found them free too */
+short n64_place_ask(
+	struct n64_pill_place *place,
+	struct n64_place_point *points,
+	short point_count,
+	boolean *test_point_asked)
+{
+	struct n64_place_sieve sieve;
+
+	sieve.points = points;
+	sieve.point_count = point_count;
+	sieve.rise = 0.0f;
+	sieve.reach = 0.0f;
+	n64_place_sift(place, &sieve, NULL, test_point_asked);
+
+	return sieve.point_count;
+}
+
+/* the ray's closest hit on a feature of the place's list */
+void n64_place_cast(
+	struct n64_pill_place *place,
+	struct n64_place_ray *ray)
+{
+	struct n64_place_sieve sieve;
+	struct n64_place_point point;
+
+	ray->t = REAL_MAX;
+	ray->feature_type = NONE;
+	sieve.points = &point;
+	sieve.point_count = 1;
+	n64_place_sieve_ray(place, &sieve, ray);
+	n64_place_sift(place, &sieve, ray, NULL);
+
+	return;
+}
+
+#endif
 
 void collision_bsp_get_features_in_sphere(
 	struct collision_bsp const *bsp,

@@ -233,6 +233,22 @@ void render_debug_collision_surface(
 	real_matrix4x3 const *matrix,
 	real_argb_color const *color);
 
+#ifdef HALO_N64
+struct n64_near_bsp;
+void n64_near_bsp_begin(
+	struct n64_near_bsp *near_bsp,
+	real_point3d const *center,
+	real radius);
+void n64_near_bsp_end(
+	void);
+struct collision_bsp const *n64_near_bsp_for_sphere(
+	real_point3d const *center,
+	real radius);
+struct collision_bsp const *n64_near_bsp_for_vector(
+	real_point3d const *point,
+	real_vector3d const *vector);
+#endif
+
 /* ---------- globals */
 
 /* ---------- public code */
