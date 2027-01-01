@@ -756,8 +756,9 @@ FPS COUNTER setting shows it.
   with the game's ABI; `n64_*.c` are libdragon code: `n64_render.c` (the
   renderer), `n64_hud.c` (the HUD's quads, meters, text and blips),
   `n64_particles.c` (particles and explosions), `n64_sound.c` (the mixer's
-  voices), `n64_anim.c` (animation streaming), `n64_menu.c` (the menu) and
-  `n64_font.c` (Halo's fonts), `n64_exceptions.c` (x86 behaviour the game
+  voices), `n64_anim.c` (animation streaming), `n64_menu.c` (the menu, a
+  module that a game does not keep; `n64_menu_store.c` has its settings and
+  its lists of maps and game types), `n64_font.c` (Halo's fonts), `n64_exceptions.c` (x86 behaviour the game
   relies on: unaligned access, NaN arithmetic, float-to-integer overflow),
   `n64_profile.c` (a sampling profiler). `n64_main.c` gives the game a
   deeper stack (112 KB, below the heap's top) than libdragon's 64 KB.

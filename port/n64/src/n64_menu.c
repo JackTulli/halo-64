@@ -29,6 +29,12 @@ game's end, its setup again (the game's carnage report showed the
 scores; after Firefight's end, its results page first; the pause menu's
 MAIN MENU goes to the title). n64_menu_run returns the choices; the
 game side (port/n64/game/n64_game.c) makes the game.
+
+This file and the CONTROLS pages (n64_menu_pages.c) are a module,
+rom:/menu.dso: the program loads it as the menu opens and gives it back
+before the chosen map loads (n64_menu_run, n64_menu_store.c). What a game
+needs of the menu -- the maps' names, the settings -- stays in the program
+(n64_menu_store.h), with the menu's state for its next time.
 */
 
 #include <libdragon.h>
@@ -43,214 +49,40 @@ game side (port/n64/game/n64_game.c) makes the game.
 #include "n64_pack.h"
 #endif
 #include "n64_menu_pages.h"
+#include "n64_menu_store.h"
 #ifdef HALO_N64_ONLINE
 #include "n64_link.h"
 #endif
 
-/* Settings: ANIMATIONS HALF RATE, read by the game's object updates
-(source/objects/objects.c n64_object_unmoved) */
-int n64_half_animation_rate;
-/* Settings: FIELD OF VIEW, the first person's degrees across a 4:3 view
-(source/main/main.c set_window_camera_values) */
-int n64_field_of_view = 70;
-
-/* ---------- what can be played */
-
-#ifdef HALO_N64_CUSTOM_MAPS
-/* the custom cartridge's maps (Custom Edition maps the ROM Builder made Xbox
-maps of: tools/n64/ce_prepare.py), named by its file maps/custom.list, a
-line a map: "<folder>|<NAME>|<game types>" (tools/n64/rombuilder.py). The
-third part names those of placed_types that the map has the places for; a
-line without it, an earlier ROM Builder's, allows them all */
-#define CUSTOM_MAP_LIMIT 24
-static struct
-{
-	char folder[32], name[24];
-	int picture;
-	int unsupported; /* a bit for each of placed_types */
-} maps[CUSTOM_MAP_LIMIT];
-/* the game types that need places in the map: flags, a hill, a ball, a track */
-static const char *const placed_types[] = {"ctf", "king", "oddball", "race"};
-#define PLACED_TYPE_COUNT ((int)(sizeof(placed_types) / sizeof(placed_types[0])))
-static int custom_map_count = -1;
-
-static int custom_maps(void)
-{
-	char line[96];
-	FILE *file;
-
-	if (custom_map_count >= 0)
-		return custom_map_count;
-	custom_map_count = 0;
-	if (!(file = fopen("rom:/maps/custom.list", "rb")))
-		n64_fatal("this cartridge has no list of its maps (maps/custom.list)");
-	while (custom_map_count < CUSTOM_MAP_LIMIT && fgets(line, sizeof(line), file))
-	{
-		char *name = strchr(line, '|'), *types;
-
-		if (!name)
-			continue;
-		*name++ = 0;
-		name[strcspn(name, "\r\n")] = 0;
-		if ((types = strchr(name, '|')))
-			*types++ = 0;
-		if (!line[0] || strlen(line) >= sizeof(maps[0].folder))
-			continue;
-		snprintf(maps[custom_map_count].folder, sizeof(maps[0].folder), "%.*s", (int)sizeof(maps[0].folder) - 1, line);
-		snprintf(maps[custom_map_count].name, sizeof(maps[0].name), "%.*s", (int)sizeof(maps[0].name) - 1,
-			name[0] ? name : line);
-		maps[custom_map_count].picture = -1;
-		for (int i = 0; types && i < PLACED_TYPE_COUNT; i++)
-			maps[custom_map_count].unsupported |= !strstr(types, placed_types[i]) << i;
-		custom_map_count++;
-	}
-	fclose(file);
-	if (!custom_map_count)
-		n64_fatal("this cartridge's list of maps is empty (maps/custom.list)");
-	return custom_map_count;
-}
-#define MAP_COUNT custom_maps()
-/* (Firefight's Covenant are imported into each of them: convert.py) */
-#define FIREFIGHT_MAP_COUNT MAP_COUNT
-#else
-#ifdef HALO_N64_PC_EXPANSION
-static struct /* (closed up over the maps the cartridge has not: cartridge_maps) */
-#else
-static const struct
+/* what the program keeps (n64_menu_store.h), under the names used here */
+#define menu n64_menu_state
+#define camera n64_menu_state.camera
+#define pad n64_menu_pad
+#define pads n64_menu_state.pads
+#ifdef HALO_N64_ONLINE
+#define naming n64_menu_state.naming
+#define online_port n64_menu_state.online_port
 #endif
-{
-	const char *folder, *name;
-	int picture; /* in ui/mp_map_grafix's order */
-} maps[] = {
-#ifdef HALO_N64_CAMPAIGN
-	/* (the campaign cartridge's levels: port/n64/game/n64_campaign.c) */
-	{"a30", "HALO", -1},
-#else
-	{"beavercreek", "BATTLE CREEK", 0},
-	{"sidewinder", "SIDEWINDER", 1},
-	{"damnation", "DAMNATION", 2},
-	{"ratrace", "RAT RACE", 3},
-	{"prisoner", "PRISONER", 4},
-	{"hangemhigh", "HANG 'EM HIGH", 5},
-	{"chillout", "CHILL OUT", 6},
-	{"carousel", "DERELICT", 7},
-	{"boardingaction", "BOARDING ACTION", 8},
-	{"bloodgulch", "BLOOD GULCH", 9},
-	{"wizard", "WIZARD", 10},
-	{"putput", "CHIRON TL-34", 11},
-	{"longest", "LONGEST", 12},
-	/* PC-only maps require the matching converted PC map bank. */
-#ifdef HALO_N64_PC_EXPANSION
-	{"dangercanyon", "DANGER CANYON", 15},
-	{"deathisland", "DEATH ISLAND", 14},
-	{"gephyrophobia", "GEPHYROPHOBIA", 18},
-	{"icefields", "ICE FIELDS", 13},
-	{"infinity", "INFINITY", 16},
-	{"timberland", "TIMBERLAND", 17},
-#endif
-#endif
-};
-#define LISTED_MAP_COUNT ((int)(sizeof(maps) / sizeof(maps[0])))
-#define LISTED_XBOX_MAPS 13
-#ifdef HALO_N64_PC_EXPANSION
-/* the maps this cartridge has, and those of the Xbox game among them (the
-list's first; Firefight's Covenant are only in these). All 19 do not fit in
-a ROM's 64 MB: the ROM Builder leaves some of the Xbox game's out
-(tools/n64/rombuilder.py). First asked for at boot (n64_map_home_reserve) */
-static int map_count, xbox_map_count;
-
-static int cartridge_maps(void)
-{
-#ifdef HALO_N64_MAP_PACKS
-	/* (a line for each map that has a pack, and one with a slash for their
-	folder when it is not HALO64: tools/n64/map_pack.py) */
-	char packs[1024];
-	FILE *base;
-#endif
-
-	if (map_count)
-		return map_count;
-#ifdef HALO_N64_MAP_PACKS
-	packs[0] = 0;
-	if ((base = fopen("rom:/maps/pack.base", "rb")))
-	{
-		packs[fread(packs, 1, sizeof(packs) - 1, base)] = 0;
-		fclose(base);
-	}
-#endif
-	for (int i = 0; i < LISTED_MAP_COUNT; i++)
-	{
-		char path[32];
-
-		snprintf(path, sizeof(path), "maps/%s.map", maps[i].folder);
-#ifdef HALO_N64_MAP_PACKS
-		if (!dfs_rom_addr(path) && !n64_pack_key(packs, maps[i].folder))
-			continue;
-#else
-		if (!dfs_rom_addr(path))
-			continue;
-#endif
-		xbox_map_count += i < LISTED_XBOX_MAPS;
-		maps[map_count++] = maps[i];
-	}
-	if (!xbox_map_count)
-		n64_fatal("this cartridge has none of the Xbox game's maps");
-	return map_count;
-}
-#define MAP_COUNT cartridge_maps()
-#define FIREFIGHT_MAP_COUNT xbox_map_count
-#else
-#define MAP_COUNT LISTED_MAP_COUNT
-#define FIREFIGHT_MAP_COUNT LISTED_XBOX_MAPS
-#endif
-/* the maps' pictures (ui/map<number>.sprite: the list's numbers, whatever maps there are) */
-#define MAP_PICTURE_COUNT LISTED_MAP_COUNT
-#endif
-#ifndef MAP_PICTURE_COUNT
-#define MAP_PICTURE_COUNT MAP_COUNT
-#endif
-
-static const struct
-{
-	const char *variant, *name;
-	int teams;
-	int picture; /* in ui/game_type_grafix's order (6: Screen Cheat's own, ui.py --emblem) */
-	const char *unit;
-	int scores[5];
-	int default_score;
-} game_types[] = {
-	{"slayer", "SLAYER", 0, 2, "KILLS", {5, 10, 15, 25, 50}, 2},
-	{"team_slayer", "TEAM SLAYER", 1, 2, "KILLS", {10, 25, 50, 75, 100}, 2},
-	/* (slayer with everyone starting with a pistol and an assault rifle:
-	port/n64/game/n64_game.c) */
-	{"slayer_pro", "SLAYER PRO", 0, 2, "KILLS", {5, 10, 15, 25, 50}, 2},
-	{"team_slayer_pro", "TEAM SLAYER PRO", 1, 2, "KILLS", {10, 25, 50, 75, 100}, 2},
-	{"ctf", "CAPTURE THE FLAG", 1, 0, "FLAGS", {1, 3, 5, 7, 10}, 1},
-	{"king", "KING OF THE HILL", 0, 1, "MINUTES", {1, 2, 3, 5, 10}, 1},
-	{"team_king", "TEAM KING", 1, 1, "MINUTES", {1, 2, 3, 5, 10}, 1},
-	{"oddball", "ODDBALL", 0, 3, "MINUTES", {1, 2, 3, 5, 10}, 1},
-	{"team_oddball", "TEAM ODDBALL", 1, 3, "MINUTES", {1, 2, 3, 5, 10}, 1},
-	{"race", "RACE", 0, 4, "LAPS", {1, 3, 5, 7, 10}, 1},
-	{"team_race", "TEAM RACE", 1, 4, "LAPS", {1, 3, 5, 7, 10}, 1},
-	/* (Slayer and Team Slayer in which no player sees another: port/n64/
-	game/n64_screen_cheat_stub.c; their picture assets/gametype, original
-	art, tools/n64/ui.py --emblem) */
-	{"screen_cheat", "SCREEN CHEAT", 0, 6, "KILLS", {5, 10, 15, 25, 50}, 1},
-	{"team_screen_cheat", "TEAM SCREEN CHEAT", 1, 6, "KILLS", {10, 25, 50, 75, 100}, 1},
-};
-#define GAME_TYPE_COUNT ((int)(sizeof(game_types) / sizeof(game_types[0])))
+#define maps n64_menu_maps
+#define MAP_COUNT n64_menu_map_count()
+#define FIREFIGHT_MAP_COUNT n64_menu_firefight_map_count()
+#define game_types n64_menu_game_types
+#define GAME_TYPE_COUNT n64_menu_game_type_count()
+#define script n64_menu_state.script
+#define script_position n64_menu_state.script_position
+#define difficulty_chosen n64_menu_state.difficulty_chosen
+#define MAP_PICTURE_COUNT n64_menu_map_picture_count()
+#define zoom_shade_step(shade, step) n64_menu_zoom_shade_step(shade, step)
+#define sound_crunchy(quality) n64_menu_sound_is_crunchy(quality)
+#define name_order(a, b) n64_menu_name_order(a, b)
+#define settings_load() n64_menu_settings_load()
+#define settings_save() n64_menu_settings_save()
 
 /* the players' colours (Halo's colour indices: red, blue, green, yellow)
 and how the menu shows them */
 static const int player_colors[4] = {2, 3, 6, 5};
 static const unsigned long player_rgb[4] = {0xC82020, 0x2050D8, 0x20A040, 0xE0C820};
 static const unsigned long team_rgb[2] = {0xC82020, 0x2050D8};
-
-const char *n64_menu_map_folder(int map) { return map >= 0 && map < MAP_COUNT ? maps[map].folder : maps[0].folder; }
-int n64_menu_map_count(void) { return MAP_COUNT; }
-const char *n64_menu_map_name(int map) { return map >= 0 && map < MAP_COUNT ? maps[map].name : ""; }
-const char *n64_menu_game_variant(int type) { return type >= 0 && type < GAME_TYPE_COUNT ? game_types[type].variant : "slayer"; }
-int n64_menu_game_teams(int type) { return type >= 0 && type < GAME_TYPE_COUNT && game_types[type].teams; }
 
 /* the index-th player's colour, as before (its place's; the team's with
 teams; Firefight's red: it plays as one team, Halo's red one, n64_game.c),
@@ -291,16 +123,6 @@ static unsigned long card_colour(const struct n64_menu_choice *c, int index)
 	return n64_colour_shade(rgb, earlier);
 }
 
-int n64_menu_map_from_folder(const char *folder)
-{
-	for (int i = 0; i < MAP_COUNT; i++)
-	{
-		if (!strcmp(maps[i].folder, folder))
-			return i;
-	}
-	return -1;
-}
-
 /* whether the chosen map has the places for the chosen game type: a Custom
 Edition map may have no flags, hill, ball or race track. A type without them
 stays in the list and cannot be started */
@@ -334,104 +156,22 @@ static int map_playable(int map) { return n64_pack_state(map) <= N64_PACK_FOUND;
 
 /* ---------- the menu's things */
 
-/* the map's or the game type's picture on the screen, read into a place of
-its own that the next picture of its kind reuses: scrolling through the maps
-asks the heap for nothing (it used to load each picture before the one it
-replaced was freed, and ran out of memory when scrolled through quickly) */
-struct shown_picture
-{
-	sprite_t *sprite;
-	/* the picture's number + 1 (0: none yet; a picture with no room for it
-	is not tried again until another one is shown) */
-	int shown;
-	void *place;
-	int place_size;
-};
-
 /* the most groups the ring's scene file may give (tools/n64/ui.py's
 RING_GROUPS_MAXIMUM) */
 #define RING_GROUPS_MAXIMUM 64
 
+/* the scene file's tables, read at each load */
 static struct
 {
-	int loaded;
-	struct n64_font *large, *small;
-	sprite_t *logo;
-	struct shown_picture map_picture, type_picture;
-	/* the settings (particles: on unless turned off); the 3D's resolution:
-	0 standard, 1 medium (256 of 320), 2 chunky (half), 3 high detail
-	(640x240), 4 ultra detail (480i: n64_render_set_high_detail) */
-	int chunky;
-	/* the anamorphic picture */
-	int widescreen;
-	/* the models' poses at half their rate (n64_half_animation_rate) */
-	int half_animation;
-	int no_particles;
-	/* 0 low, 1 medium, 2 high */
-	int view_model;
-	/* ARMS: N64_ARMS_* (n64_render_set_arms) */
-	int arms;
-	/* pixels, HUD_INSET_STEP at a time up to HUD_INSET_MAXIMUM */
-	int hud_inset;
-	int fps_counter;
-	/* SOUND QUALITY: N64_SOUND_QUALITY_*; and the last speed measure's
-	answer, kept for AUTO's choice at the next start: SOUND_MEASURE_* */
-	int sound_quality, sound_measure;
-	/* TERRAIN DETAIL (n64_render_set_terrain_detail): full, high, medium,
-	low */
-	int terrain_detail;
-	/* DECALS off (n64_paint_set_decals), ANTI-ALIASING and DEDITHER on
-	(n64_render_set_antialias, n64_render_set_dedither) */
-	int no_decals, antialias, dedither;
-	/* HUD RESOLUTION STANDARD: the HUD 320 across, not at high detail
-	(n64_render_set_hud_detail) */
-	int hud_standard;
-	/* OBSTACLE STAND-INS off (n64_render_set_standins) */
-	int no_standins;
-	/* TEAMMATE MARKERS off (n64_render_set_markers; CONTENT OPTIONS, the
-	online cartridge's SETTINGS; saved) */
-	int no_markers;
-	/* MOTION TRACKER off (n64_menu_choice.no_tracker at a game's start;
-	CONTENT OPTIONS; saved) */
-	int no_tracker;
-	/* LIVE SCORE off (n64_live_score_on; CONTENT OPTIONS; saved) */
-	int no_live_score;
-	/* HIGH DETAIL VIDEO STANDARD; 0, SAFE, the default (a temporary
-	workaround: n64_render_set_standard_video) */
-	int standard_video;
-	/* PROJECTILES: 0 off, 1 light, 2 heavy, 3 full (n64_projectiles_set_mode) */
-	int projectiles;
-	/* SHIELD FLARE: 0 off, 1 simple, 2 standard
-	(n64_render_set_shield_flare) */
-	int shield_flare;
-	/* ZOOM SHADE (the HUD's zoomed views): N64_ZOOM_SHADE_*, one of
-	zoom_shades (n64_hud_set_zoom_shade) */
-	int zoom_shade;
-	/* FIELD OF VIEW: degrees, FOV_MINIMUM to FOV_MAXIMUM a FOV_STEP at a
-	time (n64_field_of_view) */
-	int field_of_view;
-	/* the CONTROLS page: each controller's chosen row (CONTROL_*), and the
-	controller whose row the help line explains */
-	int control_row[4];
-	int control_pad;
-	/* the CONTROL STYLE page (Z on CONTROLS): the controller whose scheme it
-	pictures */
-	int layout_pad;
-	/* the scene */
-	int sky_model, ring_model;
-	float ring[13];
 	/* the ring's groups by place (tools/n64/ui.py, RING_GROUP): each its
 	node, at its origin in the ring's node space (world units); none from
 	a scene file without them */
-	int ring_groups;
 	float ring_origins[RING_GROUPS_MAXIMUM][3];
 	/* the ui scenario's camera points: position, forward, up, horizontal
 	field of view */
 	char point_names[16][32];
 	float points[16][10];
-	int point_count;
-	float frame;
-} menu;
+} scene;
 
 /* the title's camera, as Halo's: the ui scenario's script ring_loop sets
 the camera to uicam, then to point_2 ... point_11 in turn, round and round,
@@ -449,16 +189,6 @@ static const char *const camera_path[] = {
 #define CAMERA_TRANSITION 13.f
 /* the frames of Halo's intro movie, which plays before its title */
 #define CAMERA_INTRO_FRAMES 481
-
-static struct
-{
-	int started;
-	unsigned long long last_ticks;
-	float time;
-	float position[3], velocity[3], acceleration[3];
-	float forward[3], up[3], spin_velocity[3], spin_acceleration[3];
-	float field_of_view;
-} camera;
 
 static sprite_t *picture(struct shown_picture *shown, const char *kind, int number)
 {
@@ -526,7 +256,7 @@ static void load_scene(void)
 	uint32_t count = 0, groups = 0;
 
 	menu.sky_model = menu.ring_model = -1;
-	menu.ring_groups = 0;
+	menu.ring_groups = menu.point_count = 0;
 	if (!file)
 		return;
 	if (fread(header, 1, 8, file) == 8 && !memcmp(header, "H64S", 4))
@@ -536,18 +266,17 @@ static void load_scene(void)
 		fread(menu.ring, 4, 13, file);
 		fread(&count, 4, 1, file);
 		/* the camera points (the title's camera goes from one to the next) */
-		menu.point_count = 0;
 		for (uint32_t i = 0; i < count && menu.point_count < 16; i++)
 		{
-			if (fread(menu.point_names[menu.point_count], 1, 32, file) != 32 ||
-				fread(menu.points[menu.point_count], 4, 10, file) != 10)
+			if (fread(scene.point_names[menu.point_count], 1, 32, file) != 32 ||
+				fread(scene.points[menu.point_count], 4, 10, file) != 10)
 				break;
-			menu.point_names[menu.point_count][31] = 0;
+			scene.point_names[menu.point_count][31] = 0;
 			menu.point_count++;
 		}
 		/* the ring's groups, after every camera point (72 bytes each) */
 		if (fseek(file, 8 + 13 * 4 + 4 + (long)count * 72, SEEK_SET) == 0 && fread(&groups, 4, 1, file) == 1 &&
-			groups <= RING_GROUPS_MAXIMUM && fread(menu.ring_origins, 12, groups, file) == groups)
+			groups <= RING_GROUPS_MAXIMUM && fread(scene.ring_origins, 12, groups, file) == groups)
 			menu.ring_groups = (int)groups;
 	}
 	fclose(file);
@@ -584,7 +313,6 @@ static void menu_load(void)
 {
 	if (!menu.loaded)
 	{
-		n64_menu_memory_begin();
 		menu.large = n64_font_load("large");
 		menu.small = n64_font_load("small");
 		menu.logo = n64_menu_sprite_load("rom:/ui/logo.sprite");
@@ -616,7 +344,6 @@ static void menu_unload(void)
 	menu.loaded = 0;
 	stars_free();
 	n64_render_load_scene(NULL);
-	n64_menu_memory_end();
 }
 
 /* ---------- drawing */
@@ -625,10 +352,10 @@ static const float *camera_point(const char *name)
 {
 	for (int i = 0; i < menu.point_count; i++)
 	{
-		if (!strcmp(menu.point_names[i], name))
-			return menu.points[i];
+		if (!strcmp(scene.point_names[i], name))
+			return scene.points[i];
 	}
-	return menu.point_count ? menu.points[0] : NULL;
+	return menu.point_count ? scene.points[0] : NULL;
 }
 
 /* one value's step toward its target (observer.c's polynomial): the
@@ -892,7 +619,7 @@ static void draw_scene(void)
 
 		for (int n = 0; n < nodes; n++)
 		{
-			const float *o = menu.ring_groups ? menu.ring_origins[n] : NULL;
+			const float *o = menu.ring_groups ? scene.ring_origins[n] : NULL;
 
 			memcpy(placed[n], menu.ring, sizeof(placed[n]));
 			placed[n][0] *= SCENE_SCALE;
@@ -1152,22 +879,10 @@ void hints(const char *text)
 
 /* ---------- input: any controller, with the stick's repeats */
 
-struct pad
-{
-	joypad_buttons_t pressed;
-	int up, down, left, right; /* this frame, from the d-pad or the stick */
-	int stick_held, stick_timer;
-};
-
-static struct pad pads[4];
-
 /* testing (port.json flag "debug_menu=<script>"): a press every 20 frames,
 one character each: u d l r (d-pad), a b z s (A, B, Z, START) on port 1,
 upper case on port 2, '.' none; right after a game, the next press waits
 until the setup has settled (n64_menu_run), so none is lost */
-static char script[64];
-static int script_position = -1;
-
 static void scripted_press(void)
 {
 	char c;
@@ -1257,7 +972,7 @@ static const char *const weapon_sets[] = {"MAP DEFAULT", "PISTOL + AR",
 #ifdef HALO_N64_MAP_PACKS
 /* (a cartridge that was made without Halo PC's maps has not their weapons and
 vehicles: the multiplayer cartridge's choices) */
-#define HALO_PC_CHOICES (MAP_COUNT != xbox_map_count)
+#define HALO_PC_CHOICES (MAP_COUNT != FIREFIGHT_MAP_COUNT)
 #define WEAPON_SET_COUNT (HALO_PC_CHOICES ? (int)(sizeof(weapon_sets) / sizeof(weapon_sets[0])) : 2)
 #else
 #define WEAPON_SET_COUNT ((int)(sizeof(weapon_sets) / sizeof(weapon_sets[0])))
@@ -1294,29 +1009,15 @@ costs ~2.7 ms of a tick: many will be slow). Eight are EXPERIMENTAL (measured
 slow), from BURNING_BOTS the menu warns that the console will burn */
 #define EXPERIMENTAL_BOTS 8
 #define BURNING_BOTS 9
-#ifdef HALO_N64_CAMPAIGN
-/* (the campaign cartridge: CAMPAIGN where MULTIPLAYER is, no FIREFIGHT) */
+/* the title's items */
+#if CAMPAIGN_CARTRIDGE || ONLINE_CARTRIDGE
+/* (CAMPAIGN or ONLINE where MULTIPLAYER is, no FIREFIGHT) */
 enum { TITLE_MULTIPLAYER, TITLE_CONTROLS, TITLE_SETTINGS, TITLE_COUNT, TITLE_FIREFIGHT = -1 };
-#define CAMPAIGN_CARTRIDGE 1
-#define ONLINE_CARTRIDGE 0
-#elif defined(HALO_N64_ONLINE)
-/* (the online cartridge: ONLINE where MULTIPLAYER is, no FIREFIGHT:
-port/n64/docs/online) */
-enum { TITLE_MULTIPLAYER, TITLE_CONTROLS, TITLE_SETTINGS, TITLE_COUNT, TITLE_FIREFIGHT = -1 };
-#define CAMPAIGN_CARTRIDGE 0
-#define ONLINE_CARTRIDGE 1
 #else
 enum { TITLE_MULTIPLAYER, TITLE_FIREFIGHT, TITLE_CONTROLS, TITLE_SETTINGS, TITLE_COUNT };
-#define CAMPAIGN_CARTRIDGE 0
-#define ONLINE_CARTRIDGE 0
 #endif
-/* MOTION TRACKER's row and its saved bit: the cartridges with a game setup
-of their own (on the online cartridge the Link's game decides) */
-#define TRACKER_ROW (!CAMPAIGN_CARTRIDGE && !ONLINE_CARTRIDGE)
 /* a game played at a difficulty, not to a score: Firefight, a campaign */
 #define DIFFICULTY_GAME(c) ((c)->firefight || (c)->campaign)
-/* the buzz a controller gives when its rumble is turned on (frames) */
-#define RUMBLE_PULSE_FRAMES 12
 static const char *const difficulties[4] = {"EASY", "NORMAL", "HEROIC", "LEGENDARY"};
 /* the SETTINGS rows, in the page's order: its groups (settings_groups),
 each from its first row. TEAMMATE MARKERS is on the online cartridge's
@@ -1325,9 +1026,6 @@ enum { SETTING_CHUNKY, SETTING_HUD, SETTING_VIDEO, SETTING_WIDESCREEN, SETTING_H
 	SETTING_DEDITHER, SETTING_FIELD_OF_VIEW, SETTING_ZOOM_SHADE, SETTING_MARKERS, SETTING_ANIMATIONS,
 	SETTING_PARTICLES, SETTING_PROJECTILES, SETTING_SHIELD_FLARE, SETTING_DECALS, SETTING_VIEW_MODEL, SETTING_ARMS,
 	SETTING_TERRAIN, SETTING_STANDINS, SETTING_SOUND_QUALITY, SETTING_COUNTER, SETTING_BACK, SETTING_COUNT };
-/* (the speed measure's answer kept in the record: none yet, fast, slow) */
-enum { SOUND_MEASURE_NONE, SOUND_MEASURE_FAST, SOUND_MEASURE_SLOW };
-
 /* the Settings rows shown: HUD RESOLUTION is not on the campaign cartridge
 (its level leaves no room for a 640x240 HUD after the menu: the row would do
 nothing); TEAMMATE MARKERS only on the online cartridge (it has no game
@@ -1353,30 +1051,8 @@ static const struct row_group settings_groups[] = {
 
 /* ZOOM SHADE's values, in the order the row steps through them, and their
 names (n64.h's N64_ZOOM_SHADE_*) */
-static const int zoom_shades[] = {N64_ZOOM_SHADE_AUTO, N64_ZOOM_SHADE_DITHER, N64_ZOOM_SHADE_BLEND};
-#define ZOOM_SHADE_COUNT ((int)(sizeof(zoom_shades) / sizeof(zoom_shades[0])))
 static const char *const zoom_shade_names[3] = {"AUTO", "DITHER", "BLEND"};
 
-/* the next or previous value of zoom_shades (from one not in it: AUTO) */
-static int zoom_shade_step(int shade, int step)
-{
-	int i = 0;
-
-	while (i < ZOOM_SHADE_COUNT && zoom_shades[i] != shade)
-		i++;
-	if (i == ZOOM_SHADE_COUNT)
-		return zoom_shades[0];
-	return zoom_shades[(i + step + ZOOM_SHADE_COUNT) % ZOOM_SHADE_COUNT];
-}
-#define FOV_DEFAULT 70
-#define FOV_MINIMUM 60
-#define FOV_MAXIMUM 110
-#define FOV_STEP 5
-
-/* the 3D's resolutions from the lowest (menu.chunky's values) */
-#define RESOLUTION_HIGH 3
-#define RESOLUTION_ULTRA 4
-#define RESOLUTION_COUNT 5
 static const int resolution_order[RESOLUTION_COUNT] = {2, 1, 0, RESOLUTION_HIGH, RESOLUTION_ULTRA};
 
 static int resolution_step(int chunky, int step)
@@ -1395,380 +1071,6 @@ static int terrain_step(int value, int step)
 {
 	return (value + step + 4) % 4;
 }
-#define HUD_INSET_STEP 4
-#define HUD_INSET_MAXIMUM 20
-
-/* ---------- the settings kept: the SETTINGS page and each controller's
-CONTROLS, in the cartridge's EEPROM (4 kbit: the ROM's header asks for it,
-tools/n64_build.py ed64romconfig --savetype eeprom4k; ares keeps it in a
-save file). Read when the menu first runs; written when the SETTINGS or
-CONTROLS page is left and when a game starts, if anything changed. A
-missing or damaged record leaves the defaults. */
-
-#define SAVED_BYTES 48 /* six of the EEPROM's 8-byte blocks */
-#define SAVED_VERSION 1
-#define SAVED_CONTROLS 16 /* where the controllers' start, 6 bytes each */
-
-static unsigned char saved[SAVED_BYTES];
-static int saved_read, saved_present;
-
-/* the players' names (N64_PLAYER_NAMES), a record of their own from byte
-64, past the settings and the online cartridge's name (48-63): seven blocks,
-"H64P", its version, each controller's name as its text (11 bytes, 0 after
-a shorter one), the checksum last. A name the list has not got, or a
-missing or damaged record: none (PLAYER and the port's number) */
-#define NAMES_AT 64
-#define NAMES_BYTES 56
-#define NAMES_VERSION 1
-#define NAMES_LENGTH 11 /* each name's bytes */
-
-static unsigned char names_saved[NAMES_BYTES];
-
-/* two names in the list's alphabetical order, case ignored: below 0, 0 or
-above 0, as strcmp */
-static int name_order(const char *a, const char *b)
-{
-	while (*a && (*a | (*a >= 'A' && *a <= 'Z') << 5) == (*b | (*b >= 'A' && *b <= 'Z') << 5))
-		a++, b++;
-	return (*a | (*a >= 'A' && *a <= 'Z') << 5) - (*b | (*b >= 'A' && *b <= 'Z') << 5);
-}
-
-static unsigned char saved_checksum(const unsigned char *bytes, int size)
-{
-	unsigned sum = 0x5A;
-
-	for (int i = 0; i < size - 1; i++)
-		sum = sum * 31 + bytes[i];
-	return (unsigned char)(sum ^ (sum >> 8) ^ (sum >> 16));
-}
-
-static __attribute__((cold)) void settings_pack(unsigned char *bytes)
-{
-	memset(bytes, 0, SAVED_BYTES);
-	memcpy(bytes, "H64S", 4);
-	bytes[4] = SAVED_VERSION;
-	bytes[5] = (unsigned char)menu.chunky;
-	bytes[6] = (unsigned char)menu.half_animation;
-	bytes[7] = (unsigned char)menu.no_particles;
-	/* (SHIELD FLARE in bits 6 and 7, kept as 0 STANDARD, 2 OFF, 3 SIMPLE: 0,
-	STANDARD, in the records kept before it; 1 is read as STANDARD) */
-	bytes[8] = (unsigned char)(menu.view_model | (menu.shield_flare ^ 2) << 6);
-	/* (byte 9 was the display's 480i, then high detail when that was 480i:
-	set with ultra detail, so a record from then -- 3 with byte 9 -- is read
-	as the ultra detail it was) */
-	bytes[9] = (unsigned char)(menu.chunky == RESOLUTION_ULTRA);
-	bytes[10] = (unsigned char)menu.widescreen;
-	bytes[11] = (unsigned char)menu.hud_inset;
-	bytes[12] = (unsigned char)menu.fps_counter;
-	/* (byte 14: TERRAIN DETAIL in bits 0-5; HIGH DETAIL VIDEO STANDARD in
-	bit 6, 0 in the records kept before it, so that they read SAFE; TEAMMATE
-	MARKERS off in bit 7, 0, on, in the records kept before the row. A build
-	from before the rows reads a record with either set as TERRAIN DETAIL out
-	of range: its default) */
-	bytes[14] = (unsigned char)(menu.terrain_detail | (menu.standard_video != 0) << 6 | (menu.no_markers != 0) << 7);
-	/* (byte 15, a bit each, 0 in the records kept before them: DECALS off,
-	ANTI-ALIASING on, DEDITHER on, HUD RESOLUTION STANDARD; bit 4 not used:
-	a setting that is gone, HUD STYLE, 1 in some records; OBSTACLE STAND-INS
-	off, bit 5, so that a record from before the row reads on; ZOOM SHADE in
-	bits 6 and 7, N64_ZOOM_SHADE_*: 0, AUTO, in the records kept before
-	it) */
-	bytes[15] = (unsigned char)((menu.no_decals != 0) | (menu.antialias != 0) << 1 | (menu.dedither != 0) << 2 |
-		(menu.hud_standard != 0) << 3 | (menu.no_standins != 0) << 5 |
-		(menu.zoom_shade & 3) << 6);
-	/* (FIELD OF VIEW in degrees after the controllers', 0 in the records
-	kept before it: the default) */
-	bytes[40] = (unsigned char)menu.field_of_view;
-	/* (PROJECTILES after it, kept as 0 LIGHT, 1 HEAVY, 2 OFF, 3 FULL: 0,
-	LIGHT, in the records kept before it) */
-	bytes[41] = (unsigned char)(menu.projectiles == 0 ? 2 : menu.projectiles == 3 ? 3 : menu.projectiles - 1);
-	/* (a bit a controller with its Rumble Pak off: 0 in the records kept
-	before there was one, so theirs are on) */
-	for (int p = 0; p < 4; p++)
-		bytes[13] |= (unsigned char)((n64_controls[p].no_rumble != 0) << p);
-	/* (SOUND QUALITY in bits 4 and 5 of the same byte, N64_SOUND_QUALITY_*,
-	and the speed measure's answer in bits 6 and 7, SOUND_MEASURE_*: 0, AUTO
-	and none, in the records kept before them; the player's choice kept as
-	made, AUTO's never) */
-	bytes[13] |= (unsigned char)((menu.sound_quality & 3) << 4 | (menu.sound_measure & 3) << 6);
-	/* (two bits a controller, its SECOND PAD: 0 automatic, else the other
-	port as the port's number xor it -- 1 to 3; 0 in the records kept before
-	there was one) */
-	for (int p = 0; p < 4; p++)
-		if (n64_controls[p].partner)
-			bytes[42] |= (unsigned char)((((n64_controls[p].partner - 1) ^ p) & 3) << (p * 2));
-	/* (ARMS after it, N64_ARMS_*: 0, AUTO, in the records kept before it,
-	so that they load with AUTO; the player's choice kept as made) */
-	bytes[43] = (unsigned char)menu.arms;
-	for (int p = 0; p < 4; p++)
-	{
-		unsigned char *controls = bytes + SAVED_CONTROLS + p * 6;
-
-		controls[0] = n64_controls[p].scheme;
-		controls[1] = n64_controls[p].toggle_crouch;
-		controls[2] = n64_controls[p].inverted;
-		controls[3] = n64_controls[p].swap_fire;
-		controls[4] = (unsigned char)n64_controls[p].stick_speed;
-		controls[5] = (unsigned char)n64_controls[p].c_speed;
-	}
-	/* (bytes 44 to 46, five bits a controller from the lowest: its player's
-	colour, 0 none -- its place's -- in the records kept before there was
-	one) */
-	if (N64_PLAYER_COLOURS)
-	{
-		unsigned long colours = 0;
-
-		for (int p = 0; p < 4; p++)
-			colours |= (unsigned long)(n64_controls[p].colour & 31) << (p * 5);
-		bytes[44] = (unsigned char)colours;
-		bytes[45] = (unsigned char)(colours >> 8);
-		bytes[46] = (unsigned char)(colours >> 16);
-	}
-	/* (byte 46's bit 4, past the colours' 20 bits: MOTION TRACKER off; 0,
-	on, in the records kept before the row. A build from before it reads
-	only the colours' bits) */
-	if (TRACKER_ROW)
-		bytes[46] |= (unsigned char)((menu.no_tracker != 0) << 4);
-	/* (and its bit 5: LIVE SCORE off) */
-	bytes[46] |= (unsigned char)((menu.no_live_score != 0) << 5);
-	bytes[SAVED_BYTES - 1] = saved_checksum(bytes, SAVED_BYTES);
-}
-
-static __attribute__((cold)) void names_pack(unsigned char *bytes)
-{
-	memset(bytes, 0, NAMES_BYTES);
-	memcpy(bytes, "H64P", 4);
-	bytes[4] = NAMES_VERSION;
-	for (int p = 0; p < 4; p++)
-		if (n64_controls[p].name)
-			strncpy((char *)bytes + 5 + p * NAMES_LENGTH, n64_player_name(n64_controls[p].name - 1), NAMES_LENGTH);
-	bytes[NAMES_BYTES - 1] = saved_checksum(bytes, NAMES_BYTES);
-}
-
-static __attribute__((cold)) int names_unpack(const unsigned char *bytes)
-{
-	if (memcmp(bytes, "H64P", 4) || bytes[4] != NAMES_VERSION ||
-		bytes[NAMES_BYTES - 1] != saved_checksum(bytes, NAMES_BYTES))
-		return 0;
-	for (int p = 0; p < 4; p++)
-	{
-		char text[NAMES_LENGTH + 1];
-
-		memcpy(text, bytes + 5 + p * NAMES_LENGTH, NAMES_LENGTH);
-		text[NAMES_LENGTH] = 0;
-		n64_controls[p].name = 0;
-		for (int i = 0; text[0] && i < n64_player_name_count(); i++)
-			if (!name_order(text, n64_player_name(i)))
-				n64_controls[p].name = (unsigned short)(i + 1);
-	}
-	return 1;
-}
-
-/* the record's settings taken, each checked (out of range: its default) */
-static __attribute__((cold)) int settings_unpack(const unsigned char *bytes)
-{
-	if (memcmp(bytes, "H64S", 4) || bytes[4] != SAVED_VERSION ||
-		bytes[SAVED_BYTES - 1] != saved_checksum(bytes, SAVED_BYTES))
-		return 0;
-	menu.chunky = bytes[5] < RESOLUTION_COUNT ? bytes[5] : 0;
-	/* (480i asked for in a record from before high detail, or high detail
-	when it was 480i: ultra detail) */
-	if (bytes[9] && (menu.chunky == 0 || menu.chunky == RESOLUTION_HIGH))
-		menu.chunky = RESOLUTION_ULTRA;
-	menu.half_animation = bytes[6] != 0;
-	menu.no_particles = bytes[7] != 0;
-	menu.view_model = (bytes[8] & 0x3F) <= 3 ? bytes[8] & 0x3F : 0;
-	menu.shield_flare = (bytes[8] >> 6 & 3) ^ 2;
-	if (menu.shield_flare > N64_SHIELD_FLARE_STANDARD)
-		menu.shield_flare = N64_SHIELD_FLARE_STANDARD;
-	menu.widescreen = bytes[10] != 0;
-	menu.hud_inset = bytes[11] <= HUD_INSET_MAXIMUM && !(bytes[11] % HUD_INSET_STEP) ? bytes[11] : 0;
-	menu.fps_counter = bytes[12] != 0;
-	menu.terrain_detail = (bytes[14] & 0x3F) <= 3 ? bytes[14] & 0x3F : 0;
-	menu.standard_video = (bytes[14] >> 6) & 1;
-	menu.no_markers = bytes[14] >> 7;
-	menu.no_tracker = TRACKER_ROW && ((bytes[46] >> 4) & 1);
-	menu.no_live_score = (bytes[46] >> 5) & 1;
-	menu.no_decals = bytes[15] & 1;
-	menu.antialias = (bytes[15] >> 1) & 1;
-	menu.dedither = (bytes[15] >> 2) & 1;
-	menu.hud_standard = (bytes[15] >> 3) & 1;
-	menu.no_standins = (bytes[15] >> 5) & 1;
-	/* (a value the row does not offer: AUTO) */
-	menu.zoom_shade = zoom_shade_step((bytes[15] >> 6) & 3, 0);
-	menu.field_of_view = bytes[40] >= FOV_MINIMUM && bytes[40] <= FOV_MAXIMUM && !(bytes[40] % FOV_STEP) ?
-		bytes[40] : FOV_DEFAULT;
-	menu.projectiles = bytes[41] < 2 ? bytes[41] + 1 : bytes[41] == 2 ? 0 : bytes[41] == 3 ? 3 : 1;
-	menu.arms = bytes[43] <= N64_ARMS_OFF ? bytes[43] : N64_ARMS_AUTO;
-	/* (3, which neither offers: AUTO, no measure) */
-	menu.sound_quality = ((bytes[13] >> 4) & 3) % 3;
-	menu.sound_measure = (bytes[13] >> 6) % 3;
-	/* (the menu's display made next takes it too) */
-	n64_render_set_dedither(menu.dedither);
-	for (int p = 0; p < 4; p++)
-	{
-		const unsigned char *controls = bytes + SAVED_CONTROLS + p * 6;
-		signed char stick = (signed char)controls[4], c_speed = (signed char)controls[5];
-
-		n64_controls[p].scheme = controls[0] < N64_SCHEME_COUNT ? controls[0] : 0;
-		n64_controls[p].toggle_crouch = controls[1] != 0;
-		n64_controls[p].inverted = controls[2] != 0;
-		n64_controls[p].swap_fire = controls[3] != 0;
-		/* (the 1-10 levels less 5) */
-		n64_controls[p].stick_speed = stick >= -4 && stick <= 5 ? stick : 0;
-		n64_controls[p].c_speed = c_speed >= -4 && c_speed <= 5 ? c_speed : 0;
-		n64_controls[p].no_rumble = (bytes[13] >> p) & 1;
-		{
-			int other = (bytes[42] >> (p * 2)) & 3;
-
-			n64_controls[p].partner = other ? (unsigned char)((p ^ other) + 1) : 0;
-		}
-		if (N64_PLAYER_COLOURS)
-		{
-			/* (its player's colour, bytes 44 to 46; over N64_COLOURS: none) */
-			unsigned long colours = bytes[44] | (unsigned long)bytes[45] << 8 | (unsigned long)bytes[46] << 16;
-			int colour = (int)(colours >> (p * 5)) & 31;
-
-			n64_controls[p].colour = (unsigned char)(colour <= N64_COLOURS ? colour : 0);
-		}
-	}
-	return 1;
-}
-
-static __attribute__((cold)) void settings_load(void)
-{
-	if (saved_read)
-		return;
-	saved_read = 1;
-	menu.field_of_view = FOV_DEFAULT;
-	menu.projectiles = 1;
-	menu.shield_flare = N64_SHIELD_FLARE_STANDARD;
-	saved_present = eeprom_present() != EEPROM_NONE;
-	if (!saved_present)
-	{
-		debugf("n64: no EEPROM, the settings are not kept\n");
-		return;
-	}
-	/* (read at start-up, before the sound is made: block by block straight
-	from the EEPROM, so that libdragon's EEPROM cache is still made where
-	n64_main.c makes it, after the sound. The same command, port and data
-	bytes as libdragon's eeprom_read_block_hw: 0x04, the EEPROM's read block
-	command (libdragon's constant is in an internal header), 8 data bytes
-	back. libdragon marks joybus_exec_cmd experimental: re-check this on a
-	libdragon update) */
-	for (int block = 0; block < SAVED_BYTES / EEPROM_BLOCK_SIZE; block++)
-	{
-		const uint8_t read_block[2] = {0x04, (uint8_t)block};
-
-		joybus_exec_cmd(4, sizeof(read_block), EEPROM_BLOCK_SIZE, read_block, saved + block * EEPROM_BLOCK_SIZE);
-	}
-	debugf("n64: settings %s\n", settings_unpack(saved) ? "read" : "not kept yet (defaults)");
-	if (N64_PLAYER_NAMES)
-	{
-		for (int block = 0; block < NAMES_BYTES / EEPROM_BLOCK_SIZE; block++)
-		{
-			const uint8_t read_block[2] = {0x04, (uint8_t)(NAMES_AT / EEPROM_BLOCK_SIZE + block)};
-
-			joybus_exec_cmd(4, sizeof(read_block), EEPROM_BLOCK_SIZE, read_block,
-				names_saved + block * EEPROM_BLOCK_SIZE);
-		}
-		/* (none kept: the record as it would be written now, so that it is
-		written only once a name is chosen) */
-		debugf("n64: names %s\n", names_unpack(names_saved) ? "read" : "not kept yet");
-		if (memcmp(names_saved, "H64P", 4))
-			names_pack(names_saved);
-	}
-}
-
-static __attribute__((cold)) void settings_save(void)
-{
-	unsigned char now[NAMES_BYTES > SAVED_BYTES ? NAMES_BYTES : SAVED_BYTES];
-
-	if (!saved_present)
-		return;
-	if (N64_PLAYER_NAMES)
-	{
-		names_pack(now);
-		if (memcmp(now, names_saved, NAMES_BYTES))
-		{
-			eeprom_write_bytes(now, NAMES_AT, NAMES_BYTES);
-			memcpy(names_saved, now, NAMES_BYTES);
-		}
-	}
-	settings_pack(now);
-	if (!memcmp(now, saved, SAVED_BYTES))
-		return;
-	eeprom_write_bytes(now, 0, SAVED_BYTES);
-	memcpy(saved, now, SAVED_BYTES);
-}
-
-/* SOUND QUALITY's rate at start-up (n64_main.c, before the sound is made):
-the record read now, not as the menu first runs; 11,025 Hz for CRUNCHY,
-and for AUTO where the last session's measure found the system slow */
-static int sound_crunchy(int quality)
-{
-	return quality == N64_SOUND_QUALITY_CRUNCHY ||
-		(quality == N64_SOUND_QUALITY_AUTO && menu.sound_measure == SOUND_MEASURE_SLOW);
-}
-
-__attribute__((cold)) int n64_menu_sound_crunchy(void)
-{
-	settings_load();
-	return sound_crunchy(menu.sound_quality);
-}
-
-void n64_controls_save(void)
-{
-	settings_save();
-}
-
-void n64_controls_step(int port, int row, int step, int cycle)
-{
-	struct n64_controls *controls;
-	if (port < 0 || port >= 4 || row < 0 || row >= CONTROL_COUNT || !step)
-		return;
-	controls = &n64_controls[port];
-	/* (a GameCube controller: one scheme of its own, no C buttons; the port's
-	N64 scheme and C button speed kept as they are) */
-	if (n64_input_gamecube(port) && (row == CONTROL_SCHEME || row == CONTROL_C_SPEED))
-		return;
-	if (row == CONTROL_SCHEME)
-	{
-		controls->scheme = (controls->scheme + N64_SCHEME_COUNT + (step < 0 ? -1 : 1)) % N64_SCHEME_COUNT;
-		/* A crouch toggle or prior aim gesture must not cross a preset change. */
-		controls->crouched = 0;
-		controls->last_buttons = 0;
-	}
-	else if (row == CONTROL_CROUCH)
-		controls->toggle_crouch = !controls->toggle_crouch;
-	else if (row == CONTROL_LOOK)
-		controls->inverted = !controls->inverted;
-	else if (row == CONTROL_FIRE)
-		controls->swap_fire = !controls->swap_fire;
-	else if (row == CONTROL_RUMBLE)
-	{
-		controls->no_rumble = !controls->no_rumble;
-		if (!controls->no_rumble)
-			n64_input_rumble_pulse(port, RUMBLE_PULSE_FRAMES);
-	}
-	/* (two controllers: the C buttons do not look; the row chooses the
-	second controller) */
-	else if (row == CONTROL_C_SPEED && N64_SCHEME_IS_DUAL(controls->scheme))
-		n64_input_partner_step(port, step);
-	/* (a look speed that does nothing in this scheme, shown as -: kept for
-	the schemes where it turns the player) */
-	else if (!n64_look_speed_acts(port, row == CONTROL_C_SPEED))
-		return;
-	else
-	{
-		signed char *speed = row == CONTROL_STICK_SPEED ? &controls->stick_speed : &controls->c_speed;
-		int level = 5 + *speed;
-		level = cycle ? level % 10 + 1 : level + (step < 0 ? -1 : 1);
-		if (level < 1) level = 1;
-		if (level > 10) level = 10;
-		*speed = (signed char)(level - 5);
-	}
-}
-
 /* a choice in a list: brighter, framed and pulsing when chosen (y its
 baseline) */
 static void list_item(int center, int y, int width, int selected, const char *text)
@@ -1803,22 +1105,11 @@ keyboard (R) */
 
 #define NAME_RECORD 48
 #define NAME_RECORD_BYTES 16
-#define NAME_LENGTH 11
 /* the keyboard: its rows of keys (the menu's fonts have the capitals) */
 #define KEY_ROWS 3
 #define KEY_COLUMNS 13
 
 static const char keys[KEY_ROWS][KEY_COLUMNS + 1] = {"ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "0123456789-._"};
-
-static struct
-{
-	char name[NAME_LENGTH + 1];
-	int read;
-	/* the keyboard: open, its text, the key chosen */
-	int open;
-	char text[NAME_LENGTH + 1];
-	int row, column;
-} naming;
 
 static int name_character(char c)
 {
@@ -3200,40 +2491,27 @@ static int load_pack(int map, int automatic)
 
 /* ---------- the menu */
 
-/* the CONTROLS and CONTROL STYLE pages: their module (n64_menu_pages.h),
-loaded when one of them shows and given back when the menu leaves them, so
-that a game keeps none of it; without its file or the room for it, the
-page's title alone. While they show, the buttons' drawing is recorded and
-replayed (n64_icon_cache): those pages draw many buttons every frame */
-static void *pages_module;
-static const struct n64_menu_pages_entries *pages;
+/* the CONTROLS and CONTROL STYLE pages (n64_menu_pages.c). While they show,
+the buttons' drawing is recorded and replayed (n64_icon_cache): those pages
+draw many buttons every frame */
+static int pages_shown;
 
-static void pages_free(void)
+static void pages_leave(void)
 {
-	if (pages_module)
+	if (pages_shown)
 		n64_icon_cache(0);
-	n64_module_free(pages_module);
-	pages_module = NULL;
-	pages = NULL;
+	pages_shown = 0;
 }
 
 static void draw_pages(int layout)
 {
-	if (!pages_module)
-	{
-		void *address = NULL;
-
-		pages_module = n64_module_load_spare(N64_MENU_PAGES_MODULE, N64_MENU_PAGES_ENTRIES, 0, &address);
-		pages = pages_module ? address : NULL;
-		if (pages_module)
-			n64_icon_cache(1);
-	}
-	if (!pages)
-		page(layout ? "CONTROL STYLE" : "CONTROLS", NULL);
-	else if (layout)
-		pages->layout(menu.small, menu.large, menu.layout_pad);
+	if (!pages_shown)
+		n64_icon_cache(1);
+	pages_shown = 1;
+	if (layout)
+		n64_menu_pages_layout(menu.small, menu.large, menu.layout_pad);
 	else
-		pages->controls(menu.small, menu.large, menu.control_pad, menu.control_row);
+		n64_menu_pages_controls(menu.small, menu.large, menu.control_pad, menu.control_row);
 }
 
 /* (testing, "debug_cycle") */
@@ -3254,15 +2532,12 @@ static int next_map(const struct n64_menu_choice *c)
 #define next_map(c) (((c)->map + 1) % ((c)->firefight ? FIREFIGHT_MAP_COUNT : MAP_COUNT))
 #endif
 
-int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int result_count)
+static int menu_run(struct n64_menu_choice *c, const char *const *results, int result_count)
 {
-	static int score_index = -1;
 	int screen = result_count > 0 ? SCREEN_RESULTS : (c->player_count && !c->to_title ? SCREEN_SETUP : SCREEN_TITLE);
 	int row = ROW_GAME_TYPE, item = TITLE_MULTIPLAYER, setting = SETTING_CHUNKY, content = CONTENT_WEAPONS;
 #ifdef HALO_N64_ONLINE
 	int online_chosen = 0;
-	/* (the controller that joined the game: the player's) */
-	static int online_port;
 	/* (testing, port.json flag "debug_online": ONLINE at once, the first
 	game the Link lists joined) */
 	int online_test = n64_debug_flag("debug_online");
@@ -3288,9 +2563,6 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		item = TITLE_FIREFIGHT;
 	c->to_title = 0;
 
-	/* the menu at 640x480 interlaced (the game's display given back at the
-	start of a game) */
-	n64_render_set_menu_display(1);
 	menu_load();
 	settings_load();
 	/* One stable name/profile plan for the live lobby and its next match. */
@@ -3311,8 +2583,8 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		c->enhanced_fx = N64_IMPACT_FX_ENHANCED;
 	if (c->game_type < 0 || c->game_type >= GAME_TYPE_COUNT)
 		c->game_type = 0;
-	if (score_index < 0)
-		score_index = game_types[c->game_type].default_score;
+	if (menu.score_index < 0)
+		menu.score_index = game_types[c->game_type].default_score;
 	/* (testing, "debug_cycle": the next map, started by itself after a
 	second -- the settings as the test's flags have them) */
 	char cycle_text[16];
@@ -3370,14 +2642,13 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 			scripted_press();
 #ifdef HALO_N64_ONLINE
 		{
-			static enum n64_link_state was;
 			char map[32];
 			int teams, team;
 
 			n64_link_update();
-			if (n64_link_state() == N64_LINK_CONNECTED && was != N64_LINK_CONNECTED)
+			if (n64_link_state() == N64_LINK_CONNECTED && menu.link_was != N64_LINK_CONNECTED)
 				n64_link_list();
-			was = n64_link_state();
+			menu.link_was = n64_link_state();
 			/* the game the Link joined has begun: a game of the cartridge's own
 			on its map, the player's unit played here and the rest drawn as the
 			Link sends it (port/n64/game/n64_online_game.c) */
@@ -3457,8 +2728,6 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 				if (c->firefight && c->map >= FIREFIGHT_MAP_COUNT) c->map = 0;
 				{
 					/* (normal, the first time) */
-					static int difficulty_chosen;
-
 					if (DIFFICULTY_GAME(c) && !difficulty_chosen)
 					{
 						c->difficulty = 1;
@@ -3800,7 +3069,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 					else if (row == ROW_GAME_TYPE)
 					{
 						c->game_type = (c->game_type + GAME_TYPE_COUNT + step) % GAME_TYPE_COUNT;
-						score_index = game_types[c->game_type].default_score;
+						menu.score_index = game_types[c->game_type].default_score;
 					}
 					else if (row == ROW_MAP)
 					{
@@ -3808,7 +3077,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 						c->map = (c->map + count + step) % count;
 					}
 					else if (row == ROW_SCORE)
-						score_index = (score_index + 5 + step) % 5;
+						menu.score_index = (menu.score_index + 5 + step) % 5;
 					else if (row == ROW_BOTS)
 						c->bots = setup_bot_step(c->bots, step, c->player_count);
 				}
@@ -3816,7 +3085,7 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 					start = c->player_count > 0;
 			}
 		}
-		c->score = game_types[c->game_type].scores[score_index];
+		c->score = game_types[c->game_type].scores[menu.score_index];
 		for (int i = 0; i < c->player_count; i++)
 			c->colors[i] = player_colour(c, i);
 
@@ -3870,10 +3139,9 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 		else if (screen == SCREEN_CONTROLS || screen == SCREEN_LAYOUT)
 			draw_pages(screen == SCREEN_LAYOUT);
 		else
-			draw_setup(c, row, score_index);
-		/* (left them: their module given back) */
+			draw_setup(c, row, menu.score_index);
 		if (screen != SCREEN_CONTROLS && screen != SCREEN_LAYOUT)
-			pages_free();
+			pages_leave();
 		n64_render_frame_end();
 		if (start)
 		{
@@ -3945,10 +3213,12 @@ int n64_menu_run(struct n64_menu_choice *c, const char *const *results, int resu
 				n64_controls[p].last_buttons = 0;
 			}
 			n64_render_set_clear_color(0x60708C);
-			pages_free();
+			pages_leave();
 			menu_unload();
 			n64_music_stop();
 			return 1;
 		}
 	}
 }
+
+const struct n64_menu_entries n64_menu_entries = {menu_run};
