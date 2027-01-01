@@ -7130,13 +7130,16 @@ static boolean n64_object_idle(
 }
 
 /* An object whose whole update (object_update) would change nothing: scenery that
-no script animates (scenery_update), or equipment -- a grenade, a health pack, a
-power-up -- that lies still (n64_item_stands); no shield, no die flag and no timer
-that runs (object_damage_update), no value to export and no function
+no script animates (scenery_update), equipment -- a grenade, a health pack, a
+power-up -- that lies still (n64_item_stands), or a sound of the map (sound
+scenery, whose type has no update); no shield, no die flag and no timer that runs
+(object_damage_update), no value to export and no function
 (object_export_function_values, object_compute_function_values), no scaled
-colour, no light to connect, no child, and its pose is the one of its place
-(n64_object_unmoved, which stays as it is). Most trees and rocks and all of the
-game's equipment are such; a weapon has functions, and is not looked at */
+colour, no child, and its pose is the one of its place (n64_object_unmoved, which
+stays as it is). Every item asks for its lights to be connected, always
+(item_new); the N64 has none (object_connect_lights). Most trees and rocks, all of
+the game's equipment and its sounds are such; a weapon has functions, and is not
+looked at */
 static boolean n64_object_stands(
 	struct object_header_datum const *header,
 	short absolute_index)
@@ -7147,14 +7150,14 @@ static boolean n64_object_stands(
 
 	if (header->type == _object_type_scenery ?
 		((struct scenery_datum const *)object)->flags != 0 :
-		header->type != _object_type_equipment || !n64_item_stands((struct item_datum const *)object))
+		header->type != _object_type_sound_scenery &&
+			(header->type != _object_type_equipment || !n64_item_stands((struct item_datum const *)object)))
 	{
 		return FALSE;
 	}
 	return
 		!(object->object.flags &
-			(FLAG(_object_garbage_bit) | FLAG(_object_dynamic_lighting_recompute_bit) |
-				FLAG(_object_do_not_recompute_node_matrices_bit))) &&
+			(FLAG(_object_garbage_bit) | FLAG(_object_do_not_recompute_node_matrices_bit))) &&
 		object->object.maximum_shield_vitality <= 0.f &&
 		!(object->object.damage_flags &
 			(FLAG(_object_shield_charging_bit) | FLAG(_object_die_act_of_god_bit) |
