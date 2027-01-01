@@ -11,6 +11,7 @@ edge's colour to the text's, its alpha is the letter with its edge.
 
 #include <libdragon.h>
 #include <malloc.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -277,7 +278,7 @@ void n64_text_draw_on(const struct n64_font *font, float x, int y, unsigned long
 
 	if (!font)
 	{
-		rdpq_text_print(NULL, FONT_BUILTIN_DEBUG_MONO, x, y, text);
+		n64_plain_text(x, y, "%s", text);
 		return;
 	}
 	atlas = sprite_get_pixels(font->atlas);
@@ -385,5 +386,119 @@ void n64_text_draw_on(const struct n64_font *font, float x, int y, unsigned long
 			}
 		}
 		x += g->advance * x_scale;
+	}
+}
+
+/* ---------- plain text: the FPS counter's lines, and a text whose own font
+is not there. libdragon's built-in font (monogram by datagoblin, CC0: 6
+pixels across), drawn with the commands that its rdpq_text_printf gives for
+a line of ASCII without a style, width or wrapping; its text, paragraph and
+font code (17 KB more, for any font and layout) is not in the program. Only
+the font's data is linked: its file's (libdragon's rdpq_font_internal.h,
+version 11) fixed places are read here */
+extern unsigned char __fontdb_monogram[];
+#define PLAIN_GLYPHS 0x70 /* the glyphs from the space on */
+#define PLAIN_ATLAS 0x580 /* the sprite: CI4, a letter in each two bits */
+#define PLAIN_ATLAS_BYTES 1832
+#define PLAIN_ASCENT 11
+#define PLAIN_DESCENT (-2)
+
+struct plain_glyph
+{
+	uint8_t advance;
+	int8_t left, top, right, bottom; /* from the cursor on the baseline */
+	uint8_t s, t;
+	uint8_t atlas : 6, tile : 2; /* (one atlas; the two bits' tile) */
+};
+_Static_assert(sizeof(struct plain_glyph) == 8, "a glyph of libdragon's fonts");
+
+/* the font's mode and texture, recorded once */
+static rspq_block_t *plain_setup;
+
+__attribute__((cold)) void n64_plain_text_load(void)
+{
+	sprite_t *sprite;
+	surface_t atlas;
+
+	assertf(!memcmp(__fontdb_monogram, "FNT\v", 4), "libdragon's built-in font has changed (n64_font.c)");
+	sprite = sprite_load_buf(__fontdb_monogram + PLAIN_ATLAS, PLAIN_ATLAS_BYTES);
+	atlas = sprite_get_pixels(sprite);
+	rspq_block_begin();
+	rdpq_mode_begin();
+		rdpq_set_mode_standard();
+		rdpq_mode_combiner(RDPQ_COMBINER1((PRIM,ENV,TEX0,ENV), (TEX0,0,PRIM,0)));
+		rdpq_mode_antialias(AA_REDUCED);
+		rdpq_mode_tlut(TLUT_IA16);
+	rdpq_mode_end();
+	/* (the alpha times the coverage: what is clear in the texture stays so) */
+	rdpq_change_other_modes_raw(SOM_BLALPHA_MASK, SOM_BLALPHA_CVG_TIMES_CC);
+	rdpq_tex_upload_tlut(sprite_get_palette(sprite), 0, 32);
+	rdpq_tex_multi_begin();
+	rdpq_tex_upload(TILE0, &atlas, NULL);
+	rdpq_tex_reuse(TILE1, &(rdpq_texparms_t){.palette = 1});
+	rdpq_tex_multi_end();
+	rdpq_sync_load();
+	plain_setup = rspq_block_end();
+}
+
+static const struct plain_glyph *plain_glyph(char c)
+{
+	return c >= FIRST_CHARACTER && c < FIRST_CHARACTER + CHARACTER_COUNT ?
+		(const struct plain_glyph *)(__fontdb_monogram + PLAIN_GLYPHS) + (c - FIRST_CHARACTER) : NULL;
+}
+
+/* a line of text from x on, y its baseline */
+__attribute__((cold)) void n64_plain_text(float x, float y, const char *format, ...)
+{
+	char text[128];
+	va_list arguments;
+	int cursor = 0, left = 0, right = 0, letters = 0;
+
+	va_start(arguments, format);
+	vsnprintf(text, sizeof(text), format, arguments);
+	va_end(arguments);
+	for (const char *c = text; *c; c++)
+	{
+		const struct plain_glyph *g = plain_glyph(*c);
+
+		if (!g)
+			continue;
+		if (g->right) /* (the space has none) */
+		{
+			if (!letters++)
+				left = cursor + g->left;
+			right = cursor + g->right;
+		}
+		cursor += g->advance;
+	}
+	if (!letters)
+		return;
+	/* (behind the text a box that changes only the coverage, so that the
+	VI's anti-aliasing takes no pixel of it) */
+	rdpq_mode_begin();
+		rdpq_set_mode_standard();
+		rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+		rdpq_mode_combiner(RDPQ_COMBINER1((0,0,0,0), (0,0,0,0)));
+	rdpq_mode_end();
+	rdpq_fill_rectangle(x + left - 3, y - PLAIN_ASCENT - 1, x + right + 6, y - PLAIN_DESCENT + 1 + 2);
+	rspq_block_run(plain_setup);
+	rdpq_set_env_color(RGBA32(0x40, 0x40, 0x40, 0x40));
+	rdpq_set_prim_color(RGBA32(0xFF, 0xFF, 0xFF, 0xFF));
+	rdpq_mode_blender(RDPQ_BLENDER_MULTIPLY);
+	cursor = 0;
+	for (const char *c = text; *c; c++)
+	{
+		const struct plain_glyph *g = plain_glyph(*c);
+
+		if (!g)
+			continue;
+		if (g->right)
+		{
+			float at = x + (cursor + g->left), top = y + g->top;
+
+			rdpq_texture_rectangle((rdpq_tile_t)g->tile, at, top, at + (g->right - g->left), top + (g->bottom - g->top),
+				g->s, g->t);
+		}
+		cursor += g->advance;
 	}
 }

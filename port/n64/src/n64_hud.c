@@ -4121,7 +4121,7 @@ void n64_hud_text(int x, int y, unsigned long color, const char *text)
 	if (!font)
 	{
 		rdpq_sync_pipe();
-		rdpq_text_print(&(rdpq_textparms_t){0}, FONT_BUILTIN_DEBUG_MONO, x, y + 8, text);
+		n64_plain_text(x, y + 8, "%s", text);
 		return;
 	}
 	/* (squeezed across with the anamorphic picture, as the rest of the HUD) */

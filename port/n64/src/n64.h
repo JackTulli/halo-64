@@ -1194,6 +1194,11 @@ n64_text_glass.h; an atlas without an edge: whole) */
 #define N64_GLASS 0xFFFFFFFEu
 void n64_text_draw_on(const struct n64_font *font, float x, int y, unsigned long color, unsigned long ground,
 	const char *text, float x_scale, const void **held);
+/* text without a font of the game's: a line of ASCII in libdragon's built-in
+font, 6 pixels a letter, x its left and y its baseline (the FPS counter's);
+_load: once, as the renderer starts */
+void n64_plain_text_load(void);
+void n64_plain_text(float x, float y, const char *format, ...) __attribute__((format(printf, 3, 4)));
 /* a character's left, top, width and height from the cursor on the baseline */
 void n64_font_box(const struct n64_font *font, int c, int box[4]);
 
