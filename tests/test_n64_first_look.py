@@ -1,6 +1,7 @@
 """A view's first look at the objects (port/n64/src/n64_render.c, n64_render_sift) against render_object's own tests, which it stands
 before: on random views and objects it must keep every object that render_object finds in the view, and few of the others. Half of the views
-have far hills (n64_horizon.h). Both are cut from the file and compiled for this machine; no map is needed. Faults put into the code on purpose must be found."""
+have far hills (n64_horizon.h). It asks first the side of the view that left out the last object: it must keep the same objects as
+it does with the sides in their order. Both are cut from the file and compiled for this machine; no map is needed. Faults put into the code on purpose must be found."""
 import re
 import shutil
 import subprocess
@@ -49,7 +50,7 @@ static void unit(float *v) { float l; do { for (int k = 0; k < 3; k++) v[k] = rn
 static void cross(const float *a, const float *b, float *c) { c[0] = a[1] * b[2] - a[2] * b[1]; c[1] = a[2] * b[0] - a[0] * b[2]; c[2] = a[0] * b[1] - a[1] * b[0]; }
 int main(void)
 {
-	static struct n64_object objects[256]; static struct viewport viewport; uint32_t kept[8]; int64_t drawn = 0, looked = 0, all = 0, past = 0, two[2] = {0, 0}; int near_edge = 0;
+	static struct n64_object objects[256]; static struct viewport viewport; uint32_t kept[8], in_order[8]; int64_t drawn = 0, looked = 0, all = 0, past = 0, two[2] = {0, 0}; int near_edge = 0;
 	for (int view = 0; view < 20000; view++)
 	{
 		float forward[3], right[3], up[3], other[3], tall = tanf(rnd(0.1f, 0.6f)), wide = tall * rnd(0.6f, 2.7f), shift = view % 3 ? 0.f : rnd(0.f, 4.f); int const count = (int)rnd(1, 256.99f);
@@ -89,6 +90,8 @@ int main(void)
 			}
 		}
 		memset(kept, 0x55, sizeof(kept)); n64_render_sift(objects[0].center, sizeof(objects[0]), count, (void *)kept);
+		memset(in_order, 0x55, sizeof(in_order)); sift_in_order(objects[0].center, sizeof(objects[0]), count, (void *)in_order);
+		if (memcmp(kept, in_order, sizeof(kept))) return printf("view %d: the order of the sides changes what is kept\n", view), 1;
 		for (int i = 0; i < count; i++)
 		{
 			int const in = kept[i >> 5] >> (i & 31) & 1;
@@ -110,6 +113,9 @@ class FirstLookTests(unittest.TestCase):
         code = RENDER.read_text(encoding='latin-1').replace('\r\n', '\n')
         start = code.index('void n64_render_sift(')
         cls.sift = code[start:code.index('\n}\n', start) + 3]
+        first = '\t\t\t\torder[p] = order[0];\n\t\t\t\torder[0] = plane;\n'
+        assert cls.sift.count(first) == 1
+        cls.in_order = cls.sift.replace(first, '').replace('void n64_render_sift(', 'static void sift_in_order(')
         body = code[code.index('\nstatic void render_object(const struct n64_object *object)\n{'):]
         first, last = body.index('\tif (!renderer.first_person)\n\t{\n'), body.index('\tobject_in_view = 1;\n')
         horizon = (SOURCES / 'n64_horizon.h').read_text(encoding='latin-1').replace('\r\n', '\n')
@@ -123,7 +129,7 @@ class FirstLookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             program = Path(folder) / 'program'
             made = subprocess.run([CC, '-std=gnu11', '-O2', '-w', '-ffp-contract=off', '-x', 'c', '-', '-o', str(program), '-lm'],
-                                  input=PRELUDE + sift + self.tests + VIEWS, text=True, capture_output=True)
+                                  input=PRELUDE + sift + self.in_order + self.tests + VIEWS, text=True, capture_output=True)
             self.assertEqual(made.returncode, 0, made.stderr[:4000])
             ran = subprocess.run([str(program)], text=True, capture_output=True)
             return ran.returncode, ran.stdout
@@ -137,7 +143,8 @@ class FirstLookTests(unittest.TestCase):
                 ('renderer.cull_eye[0], eye_y = renderer.cull_eye[1], eye_z = renderer.cull_eye[2]', 'renderer.eye[0], eye_y = renderer.eye[1], eye_z = renderer.eye[2]'),
                 ('plane[0] * renderer.cull_shift[0] + plane[1] * renderer.cull_shift[1] + plane[2] * renderer.cull_shift[2] +', ''),
                 ('/ WORLD_SCALE + 1.f;', '/ WORLD_SCALE - 0.5f;'),
-                ('+ planes[p][3] + radius < 0.f', '+ planes[p][3] < 0.f'),
+                ('+ plane[3] + radius < 0.f', '+ plane[3] < 0.f'),
+                ('\t\t\t\torder[p] = order[0];\n', ''),
                 ('renderer.fog_end + 1.f', 'renderer.fog_end - 1.f'),
                 ('renderer.fog && !renderer.horizon', 'renderer.fog'),
                 ('(range + radius) * (range + radius)', 'range * range'),

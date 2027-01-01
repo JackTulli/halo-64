@@ -10098,10 +10098,13 @@ It leaves out only what render_object leaves out too: what is outside the
 frustum, past the fog's end or smaller than a pixel and a half. Each test has a
 margin of a unit, far more than the floats' rounding. Before far hills nothing
 ends with the fog, and what stands past the game's range ends at more pixels than
-that (horizon_least_pixels: 2.1 and up on the maps that have hills) */
+that (horizon_least_pixels: 2.1 and up on the maps that have hills). The side of
+the view that left out the last object is asked first: it often leaves out the
+next as well, and the order changes no answer */
 void n64_render_sift(const float *first, int stride, int count, unsigned long *kept)
 {
 	float planes[6][4];
+	const float *order[6];
 	/* (as render_object: from the eye the objects are culled from, and with the
 	drawn eye's shift at the frustum, which is the drawn eye's) */
 	float const eye_x = renderer.cull_eye[0], eye_y = renderer.cull_eye[1], eye_z = renderer.cull_eye[2];
@@ -10124,6 +10127,7 @@ void n64_render_sift(const float *first, int stride, int count, unsigned long *k
 		planes[p][2] = plane[2];
 		planes[p][3] = plane[0] * renderer.cull_shift[0] + plane[1] * renderer.cull_shift[1] + plane[2] * renderer.cull_shift[2] +
 			(plane[3] + 8.0f) / WORLD_SCALE + 1.f;
+		order[p] = planes[p];
 	}
 	for (int i = 0; i < count; i++, first = (const float *)((const char *)first + stride))
 	{
@@ -10131,11 +10135,17 @@ void n64_render_sift(const float *first, int stride, int count, unsigned long *k
 		int in = 1;
 
 		for (int p = 0; p < 6; p++)
-			if (planes[p][0] * x + planes[p][1] * y + planes[p][2] * z + planes[p][3] + radius < 0.f)
+		{
+			const float *plane = order[p];
+
+			if (plane[0] * x + plane[1] * y + plane[2] * z + plane[3] + radius < 0.f)
 			{
 				in = 0;
+				order[p] = order[0];
+				order[0] = plane;
 				break;
 			}
+		}
 		if (in)
 		{
 			float const dx = x - eye_x, dy = y - eye_y, dz = z - eye_z;
