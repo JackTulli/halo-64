@@ -35,6 +35,7 @@ enum { _object_at_rest_bit, _object_deleted_when_deactivated_bit, _item_attached
 #define DATUM_INDEX_TO_ABSOLUTE_INDEX(index) ((index) & 0xFFFF)
 #define csmemcmp memcmp
 #define csmemset memset
+#define n64_object_rests(header, index) 0
 #define match_assert(file, line, what)
 struct profile_section { char const *name; int a, b; };
 #define profile_enter(section) ((void)(section))

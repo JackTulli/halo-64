@@ -562,6 +562,10 @@ void unit_delete(
 void unit_exit_seat_end(
 	long unit_index);
 void units_update(void);
+#ifdef HALO_N64
+boolean n64_unit_count_tick(
+	long unit_index);
+#endif
 
 short unit_get_zoom_level(
 	long unit_index);

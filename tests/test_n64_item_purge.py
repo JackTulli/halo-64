@@ -28,6 +28,7 @@ enum { FALSE, TRUE, NONE = -1 };
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define NUMBEROF(a) ((int)(sizeof(a) / sizeof((a)[0])))
 #define csmemset memset
+#define n64_resting_objects_forget()
 #define match_assert(file, line, what)
 #define match_vassert(file, line, what, text)
 #define data_verify(data)

@@ -215,6 +215,7 @@ static game_state_after_load_proc after_load_procs[] =
 	structure_detail_objects_flush,
 #ifdef HALO_N64
 	n64_object_poses_forget,
+	n64_resting_objects_forget,
 #endif
 	game_state_set_revert_time,
 	player_control_fix_for_loaded_game_state,

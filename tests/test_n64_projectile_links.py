@@ -247,6 +247,7 @@ static void n64_cluster_partition_refresh(struct cluster_partition *p, long obje
 }
 unsigned long n64_object_map_connections;
 static void n64_objects_of_type_make(void) {}
+static void n64_resting_objects_forget(void) {}
 static void n64_object_poses_forget(void) {}
 static void n64_object_reaches_forget(void) {}
 static void n64_render_forget_objects(void) {}

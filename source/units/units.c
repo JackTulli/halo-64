@@ -6293,6 +6293,26 @@ boolean unit_update(
 }
 
 
+#ifdef HALO_N64
+/* unit_update's first lines, for a unit at rest (objects.c, n64_object_rests): its
+timer alone. FALSE, with nothing done: it is the one whose light is looked up on
+this tick */
+boolean n64_unit_count_tick(
+	long unit_index)
+{
+	struct unit_datum *unit = unit_get(unit_index);
+	short const timer = unit->unit.timer + 1;
+
+	if (unit_globals->used_time == 0 && timer > unit_globals->next_timer)
+		return FALSE;
+	unit->unit.timer = timer;
+	if (timer > unit_globals->highest_timer)
+		unit_globals->highest_timer = timer;
+
+	return TRUE;
+}
+#endif
+
 void unit_unzoom(
 	long unit_index)
 {
