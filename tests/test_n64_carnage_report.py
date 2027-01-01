@@ -5,7 +5,6 @@ module, which loads before the report records its HUD and leaves nothing behind 
 that it shows, kept as long as that rests; the objects, which rest behind it; the sound's fade to
 Halo's gains and back; the header pictures that the converter writes."""
 import re
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path

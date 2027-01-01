@@ -6,7 +6,7 @@ from unittest import mock
 
 from tools.n64 import level
 from tools.n64.level import LevelBuilder
-from tools.n64.level_panels import MATERIAL_NEARER, MATERIAL_NEARER_LAYERS, NEARER_STEPS, PICTURE_LAYERS
+from tools.n64.level_panels import MATERIAL_NEARER, NEARER_STEPS, PICTURE_LAYERS
 
 WALL, PLATE, STRIP, GLASS, LEDGE, GRATING = range(6)
 
