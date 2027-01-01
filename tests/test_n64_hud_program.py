@@ -714,7 +714,7 @@ static struct
 static unsigned long n64_hud_view_model_room(unsigned long free) { return asked; }
 /* what the map's models need, those that are in counted */
 #define DISPLAY_MENU 0
-static struct { void *data; } level = {&heap};
+static struct { void *data, *horizon; } level = {&heap};
 static int display_mode = 1;
 static long need = 500 * 1024;
 static unsigned long hud_detail_models_room(void) { return need; }
@@ -749,6 +749,10 @@ static void *malloc_uncached(size_t size)
 	return &renderer;
 }
 static void free_uncached(void *block) { blocks_held--; }
+/* (no far hills on this map: tests/test_n64_far_hills.py has them) */
+static struct { unsigned long bytes; } space;
+static unsigned long horizon_bytes(void) { return 0; }
+static void hills_leave(void) { EXPECT(0); }
 """ + functions(RENDER, "n64_render_room_beside_models", "n64_render_many_players") + functions(PARTICLES, "projectiles_module_first", "projectiles_module_start") + r"""
 static void lists(void)
 {

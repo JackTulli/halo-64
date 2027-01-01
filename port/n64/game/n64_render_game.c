@@ -849,8 +849,6 @@ static void gather_frame_objects(
 	frame_object_count = 0;
 	frame_objects_frame = render.frame_index;
 	frame_objects_stale = 0;
-	if (player_data->actual_count > 12)
-		n64_render_many_players();
 	csmemset(frame_object_stars, 0, sizeof(frame_object_stars));
 	/* (OFF: one test, no flare looked up) */
 	int shield_flare = n64_render_shield_flare() != N64_SHIELD_FLARE_OFF;
@@ -2086,6 +2084,8 @@ void render_frame(
 		n64_render_set_blank(report_frame);
 	}
 	render_frame_begin();
+	if (player_data->actual_count > 12)
+		n64_render_many_players();
 	for (window_index = 0; window_index < window_count; window_index++)
 	{
 		struct render_window *window = &windows[window_index];

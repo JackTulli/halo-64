@@ -376,6 +376,10 @@ static __attribute__((cold)) void settings_pack(unsigned char *bytes)
 		bytes[46] |= (unsigned char)((menu.no_tracker != 0) << 4);
 	/* (and its bit 5: LIVE SCORE off) */
 	bytes[46] |= (unsigned char)((menu.no_live_score != 0) << 5);
+	/* (and its bits 6 and 7: FAR HILLS, N64_FAR_HILLS_*: 0, AUTO, in the
+	records kept before the row) */
+	if (FAR_HILLS_ROW)
+		bytes[46] |= (unsigned char)((menu.far_hills & 3) << 6);
 	bytes[SAVED_BYTES - 1] = saved_checksum(bytes, SAVED_BYTES);
 }
 
@@ -434,6 +438,8 @@ static __attribute__((cold)) int settings_unpack(const unsigned char *bytes)
 	menu.no_markers = bytes[14] >> 7;
 	menu.no_tracker = TRACKER_ROW && ((bytes[46] >> 4) & 1);
 	menu.no_live_score = (bytes[46] >> 5) & 1;
+	/* (3, which the row does not offer: AUTO) */
+	menu.far_hills = FAR_HILLS_ROW ? (bytes[46] >> 6) % 3 : N64_FAR_HILLS_AUTO;
 	menu.no_decals = bytes[15] & 1;
 	menu.antialias = (bytes[15] >> 1) & 1;
 	menu.dedither = (bytes[15] >> 2) & 1;

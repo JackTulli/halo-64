@@ -556,7 +556,7 @@ extern unsigned long n64_render_blend_ticks;
 extern int n64_render_blend_slow, n64_render_blend_chosen;
 int n64_render_blend_choose(void);
 /* the system's speed as the Settings' AUTO rows read it (ZOOM SHADE,
-ARMS): 1 where the system draws at about the N64's speed, 0 where it
+ARMS, FAR HILLS): 1 where the system draws at about the N64's speed, 0 where it
 draws faster. It is the measure above, made once, as the first game starts
 (made at once if asked before), and kept until the power is off;
 n64_render_speed_known: whether it is made yet */
@@ -566,7 +566,7 @@ int n64_render_speed_known(void);
 <map>-low.lvl where there is one); FALSE if there is none */
 /* the game's local players (before its level loads: the model cache's tiers) */
 void n64_render_set_players(int count);
-/* a game of more than 12 players, before a frame's first object */
+/* a game of more than 12 players, each frame, before anything of it is drawn */
 void n64_render_many_players(void);
 int n64_render_load_level(const char *map_name, int low);
 /* the level loaded has a sight table: the batches that open air sees, by
@@ -725,6 +725,11 @@ game leaves them out (n64_render_game.c) */
 enum { N64_ARMS_AUTO, N64_ARMS_ON, N64_ARMS_OFF };
 void n64_render_set_arms(int arms);
 int n64_render_arms_hidden(void);
+/* FAR HILLS (Settings): whether a game shows the far hills of a level that has
+them, with Halo's sky over them, or the fog alone. AUTO: n64_horizon.h
+horizon_wanted. Set as a game starts, read as its level loads */
+enum { N64_FAR_HILLS_AUTO, N64_FAR_HILLS_ON, N64_FAR_HILLS_OFF };
+extern int n64_far_hills;
 /* (the custom cartridge) the first-person model handed to the renderer
 next is the arms, on: they keep the model cache's whole margin, the weapon
 a smaller one (n64_render.c load_model) */
