@@ -158,7 +158,6 @@ struct particle
 	uint32_t color; /* RGBA */
 	uint8_t cell, flags;
 	int8_t local_player;
-	uint8_t live;
 };
 
 struct fx_index
@@ -170,6 +169,8 @@ struct fx_index
 static struct
 {
 	struct particle particles[MAXIMUM_PARTICLES];
+	/* which of them live, a bit each (next_living) */
+	uint32_t living[MAXIMUM_PARTICLES / 32];
 	int next;
 	int live;
 	/* the map's records: the index, the file's cartridge address, the atlas */
@@ -203,6 +204,31 @@ static struct
 	uint8_t explosion_seed, paint_splash_budget;
 	surface_t fireball;
 } fx;
+
+static void particles_forget(void)
+{
+	memset(fx.particles, 0, sizeof(fx.particles));
+	memset(fx.living, 0, sizeof(fx.living));
+	fx.live = 0;
+}
+
+/* the first particle that lives, from i on; MAXIMUM_PARTICLES: none. (To ask
+each particle itself took a line of the data cache for each of the 128, twice a
+view) */
+static inline int next_living(int i)
+{
+	for (; i < MAXIMUM_PARTICLES; i = (i | 31) + 1)
+	{
+		uint32_t living = fx.living[i >> 5] >> (i & 31);
+
+		if (!living)
+			continue;
+		for (; !(living & 1); living >>= 1)
+			i++;
+		return i;
+	}
+	return MAXIMUM_PARTICLES;
+}
 
 /* Eight fading shot ribbons, each a bullet's joined moves from the muzzle:
 224 bytes, no heap. */
@@ -526,8 +552,7 @@ void n64_particles_release(void)
 	flame_cell = 0;
 	reset_sniper_ribbons();
 	projectiles_reset(0, 0);
-	memset(fx.particles, 0, sizeof(fx.particles));
-	fx.live = 0;
+	particles_forget();
 	memset(fx.explosions, 0, sizeof(fx.explosions));
 	burns_reset();
 	if (N64_PC_FLAMES)
@@ -681,7 +706,7 @@ __attribute__((cold)) void n64_particles_load(const char *map_name)
     n64_paint_reset(map_name);
     fx_free();
     flame_cell = 0;
-    memset(fx.particles, 0, sizeof(fx.particles)); fx.live = 0;
+    particles_forget();
     burns_reset();
     memset(fx.explosions, 0, sizeof(fx.explosions)); fx.paint_splash_budget = 4;
     if (!fx.fireball.buffer) make_fireball();
@@ -907,7 +932,9 @@ const struct n64_fx_emitter *n64_fx_event(int effect_tag_index, int event_index,
 
 void n64_particle_spawn(const struct n64_particle_spawn *spawn)
 {
-	struct particle *p = &fx.particles[fx.next];
+	int const slot = fx.next;
+	uint32_t const bit = 1u << (slot & 31);
+	struct particle *p = &fx.particles[slot];
 
 	if (fx.disabled)
 		return;
@@ -922,8 +949,9 @@ void n64_particle_spawn(const struct n64_particle_spawn *spawn)
 
 	/* (full: the oldest goes) */
 	fx.next = (fx.next + 1) % MAXIMUM_PARTICLES;
-	if (!p->live)
+	if (!(fx.living[slot >> 5] & bit))
 		fx.live++;
+	fx.living[slot >> 5] |= bit;
 	memcpy(p->position, spawn->position, sizeof(p->position));
 	memcpy(p->velocity, spawn->velocity, sizeof(p->velocity));
 	p->age = 0.f;
@@ -948,7 +976,6 @@ void n64_particle_spawn(const struct n64_particle_spawn *spawn)
 	p->cell = spawn->cell;
 	p->flags = spawn->flags;
 	p->local_player = spawn->local_player;
-	p->live = 1;
 	fx.spawned++;
 }
 
@@ -1148,17 +1175,15 @@ void n64_particles_update(float dt)
 	if (dt > 0.25f)
 		dt = 0.25f;
 	int popping = 0;
-	for (int i = 0; i < MAXIMUM_PARTICLES; i++)
+	for (int i = next_living(0); i < MAXIMUM_PARTICLES; i = next_living(i + 1))
 	{
 		struct particle *p = &fx.particles[i];
 		float keep;
 
-		if (!p->live)
-			continue;
 		p->age += dt;
 		if (p->age >= p->life)
 		{
-			p->live = 0;
+			fx.living[i >> 5] &= ~(1u << (i & 31));
 			fx.live--;
 			continue;
 		}
@@ -1595,12 +1620,12 @@ static void draw_pops(const struct n64_particle_view *view, float m22, float m32
 
 	if (!pops || !pops->loaded)
 		return;
-	for (int i = 0; i < MAXIMUM_PARTICLES; i++)
+	for (int i = next_living(0); i < MAXIMUM_PARTICLES; i = next_living(i + 1))
 	{
 		struct particle const *p = &fx.particles[i];
 		int key, k;
 
-		if (!p->live || !(p->flags & N64_PARTICLE_POP) ||
+		if (!(p->flags & N64_PARTICLE_POP) ||
 			((p->flags & N64_PARTICLE_THIRD_PERSON_ONLY) && p->local_player == view->local_player))
 			continue;
 		key = (p->cell & 3) * POP_FRAMES + pop_frame(p, &pops->pictures[p->cell & 3]);
@@ -1926,14 +1951,14 @@ static void draw_particles(const struct n64_particle_view *view)
 	largest = MAXIMUM_PIXELS * view->pixels_per_unit / 207.f;
 	if (!view->first_person)
 		count = fires_drawn(drawn, view, m22, m32, largest);
-	for (int i = 0; i < MAXIMUM_PARTICLES && fx.live; i++)
+	for (int i = next_living(0); i < MAXIMUM_PARTICLES; i = next_living(i + 1))
 	{
 		struct particle const *p = &fx.particles[i];
 		struct drawn *d = &drawn[count];
 		float x, y, z, radius, alpha;
 		int first_person = p->flags & N64_PARTICLE_FIRST_PERSON;
 
-		if (!p->live || first_person != (view->first_person ? N64_PARTICLE_FIRST_PERSON : 0))
+		if (first_person != (view->first_person ? N64_PARTICLE_FIRST_PERSON : 0))
 			continue;
 		if (p->flags & N64_PARTICLE_POP)
 		{
