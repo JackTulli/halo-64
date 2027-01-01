@@ -35,7 +35,7 @@ static unsigned char mark_nearer_steps[PAINT_MARKS];
 /* a ball about each mark's vertices, a little larger (keep_ball,
 n64_paint_draw) */
 #define PAINT_BALL_SLACK 0.01f
-static struct { float centre[3], radius; } mark_balls[PAINT_MARKS];
+static struct { float centre[3], radius; } mark_balls[PAINT_MARKS] __attribute__((aligned(16)));
 static unsigned char masks[3 * PAINT_CELL * PAINT_CELL / 2] __attribute__((aligned(16)));
 static int masks_loaded;
 static int paint_no_depth = -1;
@@ -542,23 +542,24 @@ void n64_paint_draw(const struct n64_particle_view *view)
 	{
 		int index = (next_mark + i) % PAINT_MARKS;
 		const struct paint_mark *mark = &marks[index];
-		float pull_rate = (PAINT_PULL_STEPS + mark_nearer_steps[index]) * step_rate;
+		float pull_rate, alpha;
 		float camera[N64_PAINT_VERTICES][5], clipped[PAINT_CLIP_VERTICES][5];
 		float projected[PAINT_CLIP_VERTICES][6];
 		float (*shape)[5] = camera;
-		float alpha = mark->fade > 0.f && mark->age > mark->lifetime - mark->fade ? (mark->lifetime - mark->age) / mark->fade : 1.f;
 		float min_z = view->z_far;
 		int count, where;
 		surface_t surface;
-		if (!mark->count) continue;
+		/* A mark wholly outside one side of the view is left out before a
+		vertex is worked out: of it the clipping leaves nothing. Most marks
+		are, in most views: so this is asked before the mark itself is read
+		(the ball of one that is gone stays behind) */
+		where = ball_in_view(sides, view->eye, index);
+		if (where < 0 || !mark->count) continue;
 		if (mark->pattern != 255 && (!n64_paint_enabled() || !masks_loaded)) continue;
 		if (mark->pattern == 255 && (!decals_on || mark->native_slot >= DECAL_SLOTS ||
 			!decals[mark->native_slot].offset)) continue;
-		/* A mark wholly outside one side of the view is left out before a
-		vertex is worked out: of it the clipping leaves nothing. Most marks
-		are, in most views */
-		where = ball_in_view(sides, view->eye, index);
-		if (where < 0) continue;
+		pull_rate = (PAINT_PULL_STEPS + mark_nearer_steps[index]) * step_rate;
+		alpha = mark->fade > 0.f && mark->age > mark->lifetime - mark->fade ? (mark->lifetime - mark->age) / mark->fade : 1.f;
 		for (int v = 0; v < mark->count; v++)
 		{
 			float d[3];
