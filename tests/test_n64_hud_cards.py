@@ -34,6 +34,10 @@ CLEAR = {
 }
 
 PROGRAM = r"""
+#include "libdragon.h"
+static unsigned last_prim;
+#undef rdpq_set_prim_color
+#define rdpq_set_prim_color(c) (last_prim = (c))
 #include "n64_hud.c"
 #undef fopen
 static float squeeze = 1.f, across = 1.f, down = .5f;
@@ -102,7 +106,7 @@ static void unit_interface(int player)
 }
 /* lines in: "map <name> <views> <squeeze> <pixels across for a unit> <full width>",
 "lines <pixels down for a unit>", "at <the anchor's x> <y>",
-"part <image> <its place in its tag> <digit's place> <digit>", "color <argb>",
+"part <image> <its place in its tag> <digit's place> <digit>", "color <argb>", "drawn" (the last thing's colour and alpha),
 "window <a view's left, top, right, bottom>", "early <image>" (asked for early, then as a nav point's distance is),
 "quad <image> <its left, top, right, bottom in pixels> <the same in the half-size set's texels>", "meter" as quad */
 int main(void)
@@ -147,7 +151,9 @@ int main(void)
 			printf("distance %d %d\n", sprite, hud.sprites[image] != NULL);
 		}
 		else if (!strcmp(what, "color"))
-			scanf("%lx", &color), printf("deep %08lx\n", deep_color(color));
+			scanf("%lx", &color);
+		else if (!strcmp(what, "drawn"))
+			printf("drawn %08x\n", last_prim);
 		else if (!strcmp(what, "quad") || !strcmp(what, "meter"))
 		{
 			struct n64_hud_quad in = {0};
@@ -207,9 +213,13 @@ def program(folder, flags):
     for number, (name, across) in enumerate(SETS.items()):
         sheet, places = hud_cards.sheet(across)
         files = [f"{number}{image:015d}" for image in range(SHEET + 1)]
-        (hud / f"map{name}.list").write_text(
-            hud_cards.lines(cards(), across, places, lambda image: image) + "#9\n" +
-            "".join(f"{file}\n" for file in files[:-1]) + files[-1] + "<\n")
+        made = hud_cards.lines(cards(), across, places, lambda image: image)
+        rest = "#9\n" + "".join(f"{file}\n" for file in files[:-1]) + files[-1] + "<\n"
+        (hud / f"map{name}.list").write_text(made + rest)
+        # (a map converted before: -1 in a panel's line)
+        was = [re.sub(" 0$", " -1", line) if line.split()[0] in (f"#<{IMAGES['panel']}", f"#<{IMAGES["grenades' panel"]}") else line
+               for line in made.splitlines()]
+        (hud / f"was{name}.list").write_text("\n".join(was) + "\n" + rest)
         (hud / f"old{name}.list").write_text("#9\n" + "".join(f"{file}\n" for file in files))
         for file in files:
             size = sheet.size if file is files[-1] else (8, 8)
@@ -452,9 +462,32 @@ class CardsTest(unittest.TestCase):
         self.assertEqual(said[1:], ["part 0"] * 3)
 
     def test_the_panels_colour(self):
-        """deep enough for light digits, whole (the panel's texels alone are see-through); Halo's blue and orange"""
-        said = self.said(["color 962896ff", "color 96ff8c00", "color 0", "color ffffffff"])
-        self.assertEqual(said, ["deep ff1053b2", "deep ffb24b00", "deep ff000000", "deep ffb2b2b2"])
+        """a card's panel has the colour of Halo's own (its HUD tags' blue, orange and red, 220 or 200 of 255 strong), as
+        the same image drawn as an ordinary quad has; and the strength of Halo's picture (191 to 136 of 255)"""
+        for colour in "dc2896ff", "c82896ff", "dcff552b", "c8ff0000":
+            for image in IMAGES["panel"], IMAGES["grenades' panel"]:
+                said = self.said(["map map 2 1 1 1", "at 60 18", f"color {colour}", f"part {image} -1 -1 0 0", "drawn",
+                                  f"quad {image} 0 0 64 16 0 0 64 16", "drawn"])
+                card, quad = (line for line in said if line.startswith("drawn"))
+                with self.subTest(colour, image=image):
+                    self.assertIn("part 1", said)
+                    self.assertEqual(card, quad)
+                    self.assertEqual(card[-2:], colour[:2])
+        for name, across in SETS.items():
+            for grenades in range(2):
+                rows = hud_cards.face(across, grenades, False)
+                inside = [max(row) for row in rows[1:-1]]
+                with self.subTest(name, grenades=grenades):
+                    self.assertEqual(inside, sorted(inside, reverse=True))
+                    self.assertTrue(180 <= inside[0] <= 191 and 136 <= inside[-1] <= 145, inside)
+
+    def test_a_map_converted_before(self):
+        """its lists have -1 in the panels' lines: every part at the same place as with 0, whatever digit came before"""
+        for _, scale, squeeze, full in self.screens():
+            said = [self.said([f"map {name} 4 {squeeze} {scale} {full}", "at 60 18", *scene("rounds", 8), *scene("frags", 3)])
+                    for name in ("map", "was")]
+            self.assertEqual(*said)
+            self.assertNotIn("part 0", said[0])
 
     def test_the_lists_lines_fit_the_programs(self):
         for across in SETS.values():
