@@ -115,6 +115,22 @@ union n64_ball_word
 	real value;
 };
 
+/* The box around the same surfaces and solid space, along the node's axes: the low
+and the high end of each in 256ths, in the next three blocks. The ball around a
+tall tree's trunk is a hundred times as large. Both 0: none (a BSP without a ball,
+or a map converted before it) */
+#define N64_BSP_BOX(bsp, block) (((union n64_box_word const *)&(bsp)->block.definition)->ends)
+#define N64_BSP_BOX_X(bsp) N64_BSP_BOX(bsp, bsp2d.nodes)
+#define N64_BSP_BOX_Y(bsp) N64_BSP_BOX(bsp, surfaces)
+#define N64_BSP_BOX_Z(bsp) N64_BSP_BOX(bsp, edges)
+#define N64_BSP_BOX_UNIT (1.f/256.f)
+
+union n64_box_word
+{
+	struct tag_block_definition *definition;
+	short ends[2];
+};
+
 /* The level's BSP with the few 3D nodes around a falling body (collision_bsp.c,
 n64_near_bsp_begin). The body's relaxation keeps it on its stack. */
 enum

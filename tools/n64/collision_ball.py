@@ -1,6 +1,6 @@
-"""The ball around an object's collision BSP: what lies outside it, the BSP
-need not be asked about (source/physics/collision_models.c
-n64_bsp_out_of_reach).
+"""The ball and the box around an object's collision BSP: what lies outside one
+of them, the BSP need not be asked about (source/physics/collision_models.c
+n64_bsp_out_of_reach, n64_bsp_box_...).
 
 A ray or a point meets a BSP's solid space, a sphere its surfaces. A ball that
 holds all vertices is not always enough: where a BSP's planes leave a piece of
@@ -15,7 +15,12 @@ that line.
 
 The ball is written in the blocks' third words, the address of a definition
 that only the original's tools use: centre and radius in those of the first
-four blocks. Radius 0: no ball."""
+four blocks. Radius 0: no ball.
+
+The box holds the same corners as the ball, along the node's own axes: the ball
+around a tall tree's thin trunk is a hundred times as large. It is written in the
+next three blocks, one axis each: the low end and the high end in 256ths. Both 0:
+no box (a BSP without a ball has none)."""
 
 import math
 import struct
@@ -35,6 +40,10 @@ ROOM = 1 / 64
 ROOM_CENTRE = 1 / 256
 
 WORDS = (8, 20, 32, 44)
+
+BOX_UNIT = 256      # the box's ends are whole numbers of this part of a unit
+BOX_ROOM = 1 / 64   # for the rounding of the N64's walk
+BOX_WORDS = (56, 68, 80)
 
 
 def _cube():
@@ -128,9 +137,9 @@ def surface_corners(surfaces, edges, vertices):
         yield corners
 
 
-def ball(nodes, planes, vertices, surfaces=()):
-    """(centre, radius) with the room in it, or None. surfaces: the corners of
-    each"""
+def bounds(nodes, planes, vertices, surfaces=()):
+    """((centre, radius), box) with the room in them, or None. surfaces: the
+    corners of each. box: each axis's low and high end in 256ths, or None"""
     if not nodes or not vertices or any(width(corners) < THIN for corners in surfaces):
         return None
     centre = [(min(v[n] for v in vertices) + max(v[n] for v in vertices)) / 2 for n in range(3)]
@@ -140,12 +149,18 @@ def ball(nodes, planes, vertices, surfaces=()):
     if solid > radius * FAR + ROOM or any(abs(n) >= CUBE for p in cells for n in p):
         return None
     radius = max(radius, solid)
-    return centre, radius * (1 + ROOM_PART) + ROOM + math.hypot(*centre) * ROOM_CENTRE
+    box = []
+    for n in range(3):
+        along = [v[n] for v in vertices] + [p[n] for p in cells]
+        box.append((math.floor((min(along) - BOX_ROOM) * BOX_UNIT), math.ceil((max(along) + BOX_ROOM) * BOX_UNIT)))
+    if any(low < -0x8000 or high > 0x7FFF for low, high in box):
+        box = None
+    return (centre, radius * (1 + ROOM_PART) + ROOM + math.hypot(*centre) * ROOM_CENTRE), box
 
 
-def write_ball(data, offset):
-    """writes the ball of the BSP (its blocks finished, in the compact
-    layout) at an offset of the image's bytes"""
+def write_bounds(data, offset):
+    """writes the ball and the box of the BSP (its blocks finished, in the
+    compact layout) at an offset of the image's bytes"""
     def rows(block, fmt):
         count, address = struct.unpack_from(">iI", data, offset + 12 * block)
         size = struct.calcsize(fmt)
@@ -153,10 +168,13 @@ def write_ball(data, offset):
     vertices = [v[:3] for v in rows(7, ">3fi")]
     surfaces = surface_corners([row[1] for row in rows(5, ">iiBBh")], rows(6, ">6h"), vertices)
     try:
-        found = ball(rows(0, ">3h"), rows(1, ">4f"), vertices, surfaces)
+        found = bounds(rows(0, ">3h"), rows(1, ">4f"), vertices, surfaces)
     except IndexError:  # (a damaged map: a number past its table)
         found = None
     if found is not None:
-        for place, value in zip(WORDS, (*found[0], found[1])):
+        (centre, radius), box = found
+        for place, value in zip(WORDS, (*centre, radius)):
             struct.pack_into(">f", data, offset + place, value)
+        for place, ends in zip(BOX_WORDS, box or ()):
+            struct.pack_into(">2h", data, offset + place, *ends)
     return found

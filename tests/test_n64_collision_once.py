@@ -155,6 +155,57 @@ int main(void)
 }
 '''
 
+# the spheres of a vehicle's step, all in one walk: what the notes say of each against its own walk
+BATCH = MAIN[:MAIN.index('int main(void)')] + r'''
+static int leaf_of(struct collision_bsp const *bsp, real_point3d const *point)
+{
+	int at = 0;
+	while (at >= 0) { real_plane3d const *plane = &planes[nodes[at].plane_designator]; at = nodes[at].children[COLLISION_BSP_PLANE3D_DISTANCE(plane, point) >= 0]; }
+	return at == NONE ? NONE : at & INT_MAX;
+}
+static real nearest_plane(real_point3d const *point)
+{
+	int at = 0; real nearest = 1e9f;
+	while (at >= 0) { real distance = COLLISION_BSP_PLANE3D_DISTANCE(&planes[nodes[at].plane_designator], point); if (fabsf(distance) < nearest) nearest = fabsf(distance); at = nodes[at].children[distance >= 0]; }
+	return nearest;
+}
+int main(void)
+{
+	static struct collision_bsp_test_sphere_result result[2]; static struct collision_bsp bsp; static struct n64_sphere_batch batch;
+	long n, balls = 0, found = 0, held = 0, met = 0, decided = 0, clear = 0;
+	for (n = 0; n < 40000; n++)
+	{
+		int k, stack[PLANES], count = 1 + rnd() % 32, tries; double size = fr(0.1, 2), x = fr(-2.5, 2.5), y = fr(-2.5, 2.5), z = fr(-1.5, 1.5);
+TREE_MADE_HERE
+		global_collision_bsp = &bsp; batch.sphere_count = count;
+		for (k = 0; k < count; k++)
+		{
+			batch.spheres[k].center.x = x + fr(-size, size); batch.spheres[k].center.y = y + fr(-size, size); batch.spheres[k].center.z = z + fr(-size, size)*0.3; batch.spheres[k].radius = rnd() % 4 ? fr(0.05, 0.6) : 0.25;
+			if (rnd() % 8 == 0) { batch.spheres[k].center = vertices[rnd() % (SURFACES*3)].point; if (rnd() % 2) batch.spheres[k].center.x += batch.spheres[k].radius; }
+		}
+		n64_sphere_batch_begin(&batch, count); held += n64_sphere_batch != 0;
+		for (k = 0; k < count; k++)
+		{
+			struct n64_batch_sphere const *ball = &batch.spheres[k];
+			if (n64_sphere_batch == 0) break;
+			if (ball->leaf_index != leaf_of(&bsp, &ball->center)) return printf("tree %ld: another leaf\n", n), 1;
+			/* (the clearance: no plane on the center's way down is nearer) */
+			if (ball->clearance > nearest_plane(&ball->center)) return printf("tree %ld: a plane is nearer than the clearance %g\n", n, ball->clearance), 1;
+			clear += ball->clearance > 0.1f;
+			n64_sphere_batch = &batch; once = 1; collision_bsp_test_sphere(&bsp, 0, NULL, &ball->center, ball->radius, &result[1]); decided += asked_notes; asked_notes = 0;
+			n64_sphere_batch = 0; collision_bsp_test_sphere(&bsp, 0, NULL, &ball->center, ball->radius, &result[0]); n64_sphere_batch = &batch;
+			if (result[0].leaf_count != result[1].leaf_count || result[0].surface_count != result[1].surface_count || result[0].edge_count != result[1].edge_count || result[0].vertex_count != result[1].vertex_count ||
+				memcmp(result[0].leaf_indices, result[1].leaf_indices, 4*result[0].leaf_count) || memcmp(result[0].surface_indices, result[1].surface_indices, 4*result[0].surface_count) ||
+				memcmp(result[0].edge_indices, result[1].edge_indices, 4*result[0].edge_count) || memcmp(result[0].vertex_indices, result[1].vertex_indices, 4*result[0].vertex_count))
+				return printf("tree %ld, sphere %d: %d %d %d by itself, %d %d %d by the notes\n", n, k, result[0].surface_count, result[0].edge_count, result[0].vertex_count, result[1].surface_count, result[1].edge_count, result[1].vertex_count), 1;
+			balls++; met += result[0].surface_count > 0 || result[0].edge_count > 0;
+		}
+		n64_sphere_batch_end();
+	}
+	return printf("%ld spheres in %ld batches, %ld by the notes; %ld met a surface, %ld with a clearance\n", balls, held, decided, met, clear), balls < 300000 || decided < balls*0.99 || met < balls / 20 || clear < balls / 20 ? 2 : 0;
+}
+'''
+
 
 def text_of(path):
     return (SOURCE / path).read_text(encoding='latin-1').replace('\r\n', '\n')
@@ -178,7 +229,7 @@ def small_math():
     math, code = text_of('math/real_math.h'), text_of('math/real_math.c')
     found = [cut(math, 'union real_point2d\n', 'union real_vector4d\n'), cut(math, 'struct real_plane2d\n', 'typedef struct real_plane2d real_plane2d;', True),
              cut(math, 'struct real_plane3d\n', 'typedef struct real_plane3d real_plane3d;', True), 'static ' + cut(code, 'short const global_projection3d_mappings', '};', True)]
-    for name in 'set_real_point2d vector_from_points2d cross_product2d projection_from_vector3d projection_sign_from_vector3d project_point3d set_real_vector3d set_real_point3d point_from_line3d vector_from_points3d magnitude_squared3d distance_squared3d'.split():
+    for name in 'set_real_point2d vector_from_points2d cross_product2d projection_from_vector3d projection_sign_from_vector3d project_point3d set_real_vector3d set_real_point3d point_from_line3d vector_from_points3d magnitude_squared3d distance_squared3d magnitude3d distance3d'.split():
         found.append(re.search(rf'^__inline \w+ \*?{name}\([^;{{]*\{{.*?^\}}\n', math, re.M | re.S)[0].replace('__inline', 'static', 1))
     found.append('static ' + cut(code, 'boolean fast_vector_intersects_sphere(\n', '\n}\n', True))
     return '\n'.join(found)
@@ -186,7 +237,7 @@ def small_math():
 
 @unittest.skipUnless(CC, 'no C compiler on this machine')
 class CollisionOnceTests(unittest.TestCase):
-    def run_c(self, change=lambda text: text, main=MAIN):
+    def run_c(self, change=lambda text: text, main=MAIN, batch=False):
         header, code = text_of('physics/collision_bsp.h'), text_of('physics/collision_bsp.c')
         structures = [cut(header, 'struct collision_bsp_test_sphere_result\n', '};', True), 'enum { ' + cut(code, 'MAXIMUM_N64_MISSED_SURFACES = ', ',') + ' };',
                       cut(code, 'struct n64_missed_surfaces\n', '};', True), cut(code, 'struct collision_bsp_test_sphere_context\n', '};', True)]
@@ -198,8 +249,16 @@ class CollisionOnceTests(unittest.TestCase):
         walk += '\n'.join(cut(code, f'static void {name}(\n\tstruct collision_bsp_test_sphere_context *data,\n\tlong {index})\n{{', '\n}\n', True) for name, index in
                           (('bsp2d_test_sphere_recursive', 'child_index'), ('bsp3d_test_sphere_recursive', 'node_index')))
         walk += cut(code, '\nboolean collision_bsp_test_sphere(\n', '\n}\n', True)
-        # (the batch and the leaves past the list: none here)
-        walk = 'static void (*n64_sphere_test_more_leaves)(long);\nstatic int n64_sphere_batch_test_sphere() { return 0; }\n' + walk
+        if batch:
+            notes = cut(code, 'static struct n64_sphere_batch *n64_sphere_batch;', '/* collision_bsp_test_vector for a ray too short')
+            notes = re.sub(r'^(?:long n64_level_test_point|void n64_level_points_forget)\(.*?^}\n', '', notes, flags=re.M | re.S).replace('\tbit = 1UL << (sphere - batch->spheres);\n', '\tbit = 1UL << (sphere - batch->spheres); asked_notes = 1;\n')
+            walk = ('static int asked_notes;\n#define ABS(x) fabsf(x)\n#define NUMBEROF(array) (sizeof(array) / sizeof((array)[0]))\nstatic void bsp2d_test_sphere_recursive(struct collision_bsp_test_sphere_context *data, long child_index);\nstatic void bsp3d_test_sphere_recursive(struct collision_bsp_test_sphere_context *data, long node_index);\n'
+                    + cut(header, 'enum\n{\n\tMAXIMUM_N64_BATCH_SPHERES', '#endif') + notes + walk)
+        else:
+            # (the batch: not here)
+            walk = 'static int n64_sphere_batch_test_sphere() { return 0; }\n' + walk
+        # (nor are the leaves past the list)
+        walk = 'static void (*n64_sphere_test_more_leaves)(long);\n' + walk
         # (the walk to compare with notes no missed surface, so it asks each time)
         walk = walk.replace('if (!n64_own_plane(data, surface_index))\n\t\treturn;', 'if (!once || !n64_own_plane(data, surface_index))\n\t\treturn;')
         walk = walk.replace('\tradius_squared = data->radius * data->radius;\n', '\tasked++;\n\tradius_squared = data->radius * data->radius;\n', 1)
@@ -216,6 +275,24 @@ class CollisionOnceTests(unittest.TestCase):
         """the same leaves, corners, edges and surfaces, in the same order, with fewer surfaces asked"""
         ran = self.run_c()
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_the_spheres_of_a_step(self):
+        """one walk for them all: each sphere's leaves, surfaces, edges and corners in the order of its own walk"""
+        tree = cut(MAIN, '\t\tnode_count = leaf_count = reference_count', '\t\tfor (m = 0; m < 12; m++)').replace('\t\tnode_count', '\t\t{ int m;\n\t\tnode_count', 1).replace('k = grow(0, stack, 0); if (k < 0) continue;', 'k = grow(0, stack, 0); if (k < 0) continue; }')
+        main = BATCH.replace('TREE_MADE_HERE', tree)
+        ran = self.run_c(main=main, batch=True)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        for right, wrong in (('batch->reach += room;', 'batch->reach *= 0.6f;'),  # (the ball around them all too small)
+                             ('== plane_designator ? 0.015625f : REAL_MAX;', '== plane_designator ? -0.05f : REAL_MAX;'),  # (an edge that has the center just outside)
+                             ('== plane_designator ? 0.015625f : REAL_MAX;', '== plane_designator ? 0.015625f : 0.015625f;'),  # (a surface under another plane)
+                             ('sphere->radius * sphere->radius * 1.001f + room;', 'sphere->radius * sphere->radius * 0.9f;'),
+                             ('\t\t\t\tclearance = ball_distance - batch->spread;', '\t\t\t\tclearance = ball_distance;'),  # (a ray that is too near to a plane)
+                             ('\t\t\tif (clearance < sphere->clearance)\n', '\t\t\tif (FALSE)\n')):
+            with self.subTest(fault=wrong):
+                def fault(text):
+                    self.assertEqual(text.count(right), 1)
+                    return text.replace(right, wrong)
+                self.assertEqual(self.run_c(fault, main, True).returncode, 1)
 
     def test_another_plane_asks_again(self):
         """if every reference skips a missed surface, one is lost: the trees above find that"""

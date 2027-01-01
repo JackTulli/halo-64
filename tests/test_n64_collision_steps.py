@@ -75,7 +75,7 @@ static int make(int depth)
 }
 int main(void)
 {
-	long tree, ray, hits = 0, many = 0;
+	long tree, ray, hits = 0, many = 0, lower = 0;
 	for (tree = 0; tree < 400; tree++)
 	{
 		struct collision_bsp bsp; int k;
@@ -92,24 +92,30 @@ int main(void)
 		bsp.bsp3d.nodes.address = nodes; bsp.bsp3d.planes.address = planes; bsp.leaves.address = leaves; bsp.surfaces.address = surfaces;
 		for (ray = 0; ray < 500; ray++)
 		{
-			struct collision_bsp_test_vector_result result[2]; struct collision_bsp_test_vector_context data; int answer[2], count[2]; uint64_t told[2];
+			struct collision_bsp_test_vector_result result[3]; struct collision_bsp_test_vector_context data; int answer[3], count[3], start; uint64_t told[3];
 			real_point3d point = {fr(-4, 4), fr(-4, 4), fr(-4, 4)}; real_vector3d vector = way(); real length = rnd() % 3 ? fr(0, 1) : fr(0, 12), t = rnd() % 4 ? 1.f : fr(0, 2), hit = 1.f;
 			unsigned flags = rnd() % 32;
 			vector.i *= length; vector.j *= length; vector.k *= length; if (rnd() % 3 == 0) hit = fr(0, 1); /* (something nearer is known) */
 			if (tree % 5 == 0) point.x = tree % 2 ? 4 : -4, vector.i = tree % 2 ? -8 : 8, t = 1.f;
-			for (k = 0; k < 2; k++)
+			/* (the third time from the first node that divides a ball around the ray) */
+			real size = rnd() % 2 ? 0 : fr(0, 1), half = (t > 1.f ? t : 1.f)/2; real_vector3d aside = way();
+			real_point3d middle = {point.x + vector.i*half + aside.i*size, point.y + vector.j*half + aside.j*size, point.z + vector.k*half + aside.k*size};
+			global_collision_bsp = &bsp; start = n64_level_node_around(&middle, sqrtf(vector.i*vector.i + vector.j*vector.j + vector.k*vector.k)*half + size); lower += start != 0;
+			for (k = 0; k < 3; k++)
 			{
 				memset(&data, 0, sizeof(data)); memset(&result[k], 0, sizeof(result[k])); result[k].t = t*hit;
 				data.flags = flags; data.bsp = &bsp; data.point = &point; data.vector = &vector; data.result = &result[k];
 				data.last_leaf_index = data.last_plane_index = NONE; data.last_contents = 255; asked = 14695981039346656037ull; asked_count = 0;
-				answer[k] = (k ? walk_new : walk_old)(&data, 0, 0.f, t); told[k] = asked; count[k] = asked_count;
+				answer[k] = (k ? walk_new : walk_old)(&data, k == 2 ? start : 0, 0.f, t); told[k] = asked; count[k] = asked_count;
 			}
 			if (answer[0] != answer[1] || told[0] != told[1] || memcmp(&result[0], &result[1], sizeof(result[0])))
 				return printf("tree %ld ray %ld differs: %d %d, t %g %g, leaves %d %d\n", tree, ray, answer[0], answer[1], result[0].t, result[1].t, result[0].leaf_count, result[1].leaf_count), 1;
+			if (answer[1] != answer[2] || told[1] != told[2] || memcmp(&result[1], &result[2], sizeof(result[1])))
+				return printf("tree %ld ray %ld differs from node %d\n", tree, ray, start), 2;
 			hits += answer[0]; many += count[0] > 2;
 		}
 	}
-	return printf("%ld hits, %ld with surfaces asked more than twice\n", hits, many), hits < 1000 || many < 1000;
+	return printf("%ld hits, %ld with surfaces asked more than twice, %ld from a lower node\n", hits, many, lower), hits < 1000 || many < 1000 || lower < 20000;
 }
 '''
 
@@ -321,6 +327,54 @@ int main(void)
 }
 '''
 
+BOXES = r'''
+static short ends(real low) { return (short)(low*256.f); }
+/* how far a place is from the box: 0 inside */
+static double away(double const *low, double const *high, double const *p)
+{ double sum = 0; int k; for (k = 0; k < 3; k++) { double d = low[k] - p[k] > 0 ? low[k] - p[k] : p[k] - high[k] > 0 ? p[k] - high[k] : 0; sum += d*d; } return sqrt(sum); }
+int main(void)
+{
+	long n, out[2] = {0, 0}, met[2] = {0, 0}, kept[2] = {0, 0};
+	for (n = 0; n < 3000000; n++)
+	{
+		struct collision_bsp bsp; union { void *word; short ends[2]; } words[3]; double low[3], high[3], p[3], v[3], first = 0, last = 1, far; int k, ray = n & 1, miss = 0, said;
+		real span = rnd() % 4 ? 3 : 60; real_point3d point; real_vector3d vector = way(); real length = ray ? fr(0.001f, rnd() % 2 ? 2 : 200) : 0, radius = fr(0.01f, 2);
+		memset(&bsp, 0, sizeof(bsp));
+		for (k = 0; k < 3; k++)
+		{
+			real a = fr(-span, span), b = a + fr(0.03f, rnd() % 3 ? 1 : span);
+			words[k].word = 0; words[k].ends[0] = ends(a); words[k].ends[1] = ends(b) + 1; low[k] = words[k].ends[0]/256.; high[k] = words[k].ends[1]/256.;
+		}
+		bsp.bsp2d.nodes.definition = words[0].word; bsp.surfaces.definition = words[1].word; bsp.edges.definition = words[2].word;
+		vector.i *= length; vector.j *= length; vector.k *= length; if (rnd() % 8 == 0) vector.j = 0; if (rnd() % 8 == 0) vector.i = 0;
+		v[0] = vector.i; v[1] = vector.j; v[2] = vector.k;
+		for (k = 0; k < 3; k++) p[k] = fr(low[k] - 1.5f*radius, high[k] + 1.5f*radius) - (ray ? v[k]*fr(0, 1) : 0) + (rnd() % 16 ? 0 : fr(-span, span));
+		point.x = p[0]; point.y = p[1]; point.z = p[2]; p[0] = point.x; p[1] = point.y; p[2] = point.z;
+		if (ray)
+		{
+			for (k = 0; k < 3; k++)
+			{
+				double t, u, w;
+				if (v[k] == 0) { if (p[k] < low[k] || p[k] > high[k]) miss = 1; continue; }
+				t = (low[k] - p[k])/v[k]; u = (high[k] - p[k])/v[k]; if (t > u) w = t, t = u, u = w; if (t > first) first = t; if (u < last) last = u;
+			}
+			miss |= first > last; said = n64_bsp_box_out_of_ray(&bsp, &point, &vector);
+			/* (1/64 of room is in the box: a ray that crosses the box's inner part is never passed over) */
+			if (said && !miss && (last - first)*length > 0.002) return printf("ray %ld: in the box for %g, said to miss it\n", n, (last - first)*length), 1;
+		}
+		else
+		{
+			far = away(low, high, p); miss = far > radius; said = n64_bsp_box_out_of_sphere(&bsp, &point, radius);
+			if (said && far < radius*0.99999 - 0.00002) return printf("sphere %ld: %g from the box, radius %g, said to miss it\n", n, far, radius), 1;
+		}
+		out[ray] += said; met[ray] += !miss; kept[ray] += miss && !said;
+		words[0].word = 0; bsp.bsp2d.nodes.definition = 0; if (ray ? n64_bsp_box_out_of_ray(&bsp, &point, &vector) : n64_bsp_box_out_of_sphere(&bsp, &point, radius)) return puts("without a box, but passed over"), 1;
+	}
+	return printf("spheres: %ld out, %ld in, %ld kept for nothing; rays: %ld, %ld, %ld\n", out[0], met[0], kept[0], out[1], met[1], kept[1]), out[0] < 200000 || met[0] < 200000 || out[1] < 200000 || met[1] < 50000 || kept[0] > 200 || kept[1] > 200;
+}
+'''
+
+
 def text_of(path):
     return (SOURCE / path).read_text(encoding='latin-1').replace('\r\n', '\n')
 
@@ -357,7 +411,7 @@ def small_math():
 
 @unittest.skipUnless(CC, 'no C compiler on this machine')
 class CollisionStepTests(unittest.TestCase):
-    def run_c(self, *parts):
+    def run_c(self, *parts, answer=0):
         with tempfile.TemporaryDirectory() as folder:
             program = Path(folder) / 'steps'
             # (the N64's CPU has no fused multiply-add)
@@ -365,7 +419,7 @@ class CollisionStepTests(unittest.TestCase):
                                   input='\n'.join((PRELUDE, small_math(), RANDOM, *parts)), text=True, capture_output=True)
             self.assertEqual(made.returncode, 0, made.stderr[:3000])
             ran = subprocess.run([str(program)], text=True, capture_output=True)
-            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertEqual(ran.returncode, answer, ran.stdout + ran.stderr)
 
     def bsp_structures(self):
         """(with 32-bit or with 16-bit indices: as the headers say)"""
@@ -375,16 +429,20 @@ class CollisionStepTests(unittest.TestCase):
             cut(definitions, 'struct collision_surface\n', '};', True), cut(definitions, 'struct collision_bsp\n', '};', True))))
 
     def test_a_rays_walk(self):
-        """the loop against the walk that calls itself: each answer, each surface asked, in its order"""
+        """the loop against the walk that calls itself: each answer, each surface asked, in its order; also from a lower node"""
         code = text_of('physics/collision_bsp.c')
         both = cut(code, '#ifdef HALO_N64\n/* a plane that the ray crosses', 'static boolean collision_surface_test_pill(')
         new, old = both.split('\n#else\n')
         names = re.findall(r'^\s+(_collision_test_\w+),?.*$', cut(text_of('physics/collisions.h'), '_collision_test_front_facing_surfaces_bit', '_collision_test_structure_bit'), re.M)
-        self.run_c(self.bsp_structures(), 'enum { _collision_test_front_facing_surfaces_bit, ' + ', '.join(n for n in names if 'front_facing' not in n) + ' };',
-                   'enum { _contents_empty, _contents_semi_empty, _contents_solid, _collision_leaf_contains_two_sided_bit = 0, _collision_surface_invisible_bit = 1, _collision_surface_breakable_bit = 3 };',
-                   cut(code, 'struct collision_leaf\n', '};', True),
-                   whole_words(cut(text_of('physics/collision_bsp.h'), 'struct collision_bsp_test_vector_result\n', '};', True)),
-                   whole_words(cut(code, 'struct collision_bsp_test_vector_context\n', '};', True)), r'''
+        around = whole_words(cut(code, 'long n64_level_node_around(\n', '\n}\n', True))
+        room = 'real const reach = radius*1.03125f'
+        self.assertEqual(around.count(room), 1)
+        for start, answer in ((around, 0), (around.replace(room, 'real const reach = radius*0.5f'), 2)):
+            self.run_c(self.bsp_structures(), 'enum { _collision_test_front_facing_surfaces_bit, ' + ', '.join(n for n in names if 'front_facing' not in n) + ' };',
+                       'enum { _contents_empty, _contents_semi_empty, _contents_solid, _collision_leaf_contains_two_sided_bit = 0, _collision_surface_invisible_bit = 1, _collision_surface_breakable_bit = 3 };',
+                       cut(code, 'struct collision_leaf\n', '};', True),
+                       whole_words(cut(text_of('physics/collision_bsp.h'), 'struct collision_bsp_test_vector_result\n', '};', True)),
+                       whole_words(cut(code, 'struct collision_bsp_test_vector_context\n', '};', True)), r'''
 #define COLLISION_BSP_PLANE3D_DISTANCE(p, a) ((a)->x*(p)->n.i + (a)->y*(p)->n.j + (a)->z*(p)->n.k - (p)->d)
 #define COLLISION_BSP_DOT_PRODUCT3D(a, b) ((a)->i*(b)->i + (a)->j*(b)->j + (a)->k*(b)->k)
 static uint64_t asked; static int asked_count;
@@ -394,8 +452,8 @@ static int collision_leaf_test_vector(struct collision_bsp const *bsp, short cou
 	for (k = 0; k < 4; k++) asked = (asked ^ (unsigned)all[k])*1099511628211ull;
 	return asked >> 40 & 3 ? NONE : (int)(asked >> 44 & 15);
 }''', whole_words(renamed(new.replace('#ifdef HALO_N64', ''), ['collision_bsp_test_vector_recursive'], '_new')),
-                   whole_words(renamed(old.replace('#endif', ''), ['collision_bsp_test_vector_recursive'], '_old')),
-                   '#define walk_new collision_bsp_test_vector_recursive_new\n#define walk_old collision_bsp_test_vector_recursive_old', WALK)
+                       whole_words(renamed(old.replace('#endif', ''), ['collision_bsp_test_vector_recursive'], '_old')),
+                       'static struct collision_bsp *global_collision_bsp;\n#define ABS(x) fabsf(x)\n', start, '#define walk_new collision_bsp_test_vector_recursive_new\n#define walk_old collision_bsp_test_vector_recursive_old', WALK, answer=answer)
 
     def test_a_pills_move(self):
         """the hit of a move, with every piece and with those in reach only; and the tests with the small sums in place"""
@@ -427,8 +485,15 @@ static int collision_leaf_test_vector(struct collision_bsp const *bsp, short cou
                    'static void pill_new(struct n64_pill_cache *cache, unsigned flags, real_point3d const *center, real radius, real height, real width, int ignore_object_index, struct collision_feature_list *features)\n{\n\tstruct n64_reach_box box; int index;',
                    whole_words(cut(pill, '\t\tobject_marker_begin();\n', 'object_marker_end();', True)), '}\n#define WORLDS 1000', SEARCHES)
     def test_an_objects_bsp_out_of_reach(self):
-        """nothing that the ball meets is passed over"""
+        """nothing that the ball meets is passed over, nor what the box meets"""
         definitions, code = text_of('physics/collision_bsp_definitions.h'), text_of('physics/collision_models.c')
+        box = whole_words(cut(code, '__attribute__((hot, optimize("O2"))) boolean n64_bsp_box_out_of_sphere(', '\n}\n', True) +
+                          cut(code, 'static __attribute__((hot, optimize("O2"))) boolean n64_bsp_box_out_of_ray(', '\n}\n', True))
+        words = cut(definitions, '#define N64_BSP_BOX(', '};', True)
+        self.run_c(self.bsp_structures(), words, box, BOXES)
+        for right, wrong in (('squared += away*away;\n\tif ((away = z', 'squared = away*away;\n\tif ((away = z'), ('> size_y*along_z + size_z*along_y', '> size_y*along_z')):
+            self.assertEqual(box.count(right), 1)
+            self.run_c(self.bsp_structures(), words, box.replace(right, wrong), BOXES, answer=1)
         self.run_c(self.bsp_structures(), cut(definitions, '#define N64_BSP_BALL(', '};', True),
                    whole_words(cut(code, 'static __attribute__((hot, optimize("O2"))) boolean n64_bsp_out_of_reach(', '\n}\n', True)), BALLS)
 

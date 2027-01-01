@@ -46,7 +46,7 @@ TYPES = r'''
 struct location { int leaf_index; short cluster_index; };
 enum { _collision_surface_breakable_bit = 3 };
 enum { _object_at_rest_bit, _object_on_ground_bit, _object_on_media_bit, _object_partially_under_media_bit, _object_wholly_under_media_bit };
-enum { _collision_test_front_facing_surfaces_bit, _collision_test_for_vehicles_flags = 0, _collision_test_for_bipeds_dead_flags = 0, _object_mask_scenery = 0, NUMBER_OF_MATERIAL_TYPES = 99, MAXIMUM_N64_BATCH_SPHERES = 32 };
+enum { _collision_test_front_facing_surfaces_bit, _collision_test_for_vehicles_flags = 0, _collision_test_for_bipeds_dead_flags = 0, _object_mask_scenery = 0, _object_type_scenery = 6, _object_type_machine, NUMBER_OF_MATERIAL_TYPES = 99, MAXIMUM_N64_BATCH_SPHERES = 32 };
 struct vehicle_datum
 {
 	struct
@@ -62,7 +62,7 @@ struct material_definition { real physics_ground_friction_scale, physics_ground_
 struct collision_feature_list { real reach; };
 struct collision_plane { real_plane3d plane; real t; unsigned flags; int object_index; short material_index; };
 struct collision_result { real_plane3d plane; real t; };
-struct n64_near_list { int unused; };
+struct n64_near_list { real_point3d center; real radius; unsigned partition_changes; };
 struct n64_batch_sphere { real_point3d center; real radius; };
 struct n64_sphere_batch { struct n64_batch_sphere spheres[MAXIMUM_N64_BATCH_SPHERES]; };
 '''
@@ -102,8 +102,11 @@ static boolean collision_test_vector(unsigned flags, real_point3d const *point, 
 	}
 	return hit;
 }
-static void n64_collision_near_list_begin(struct n64_near_list *list, real_point3d const *center, real radius) { (void)list; (void)center; (void)radius; }
-static void n64_collision_near_list_end(void) { }
+static struct n64_near_list near_list, *held; static unsigned n64_cluster_partition_changes;
+static void n64_collision_near_list_begin_types(struct n64_near_list *list, real_point3d const *center, real radius, unsigned types) { (void)types; list->center = *center; list->radius = radius; list->partition_changes = n64_cluster_partition_changes; held = list; }
+static boolean n64_collision_near_list_resume(struct n64_near_list *list, real_point3d const *center, real radius)
+{ if (!(distance3d(center, &list->center) + radius <= list->radius)) return FALSE; held = list; return TRUE; }
+static void n64_collision_near_list_end(void) { held = NULL; }
 static struct n64_sphere_batch *notes, noted;
 static void n64_sphere_batch_begin(struct n64_sphere_batch *batch, short count) { (void)count; notes = batch; memcpy(&noted, batch, sizeof(noted)); batch_open = 1; }
 /* (writes over the stack that a tick has left) */
@@ -164,7 +167,7 @@ static __attribute__((noinline)) void a_tick(int which) { physics_update(which, 
 
 static void a_step(int which, int ticks)
 {
-	n64_step.ticks = (short)ticks; n64_step.tick = 0;
+	n64_step.ticks = (short)ticks; n64_step.tick = 0; n64_step.near_list = &near_list;
 	do
 	{
 		memcpy(powered, fresh, sizeof(powered)); a_tick(which);
@@ -351,7 +354,7 @@ static int neighbours(void)
 		n64_half_animation_rate = k;
 		for (now = from; now < from + 80; now++)
 			for (n = now >= from + 40; n < 4; n++)
-				if (n64_vehicle_physics_turn(places[n] + (3 << 16)))
+				if (n64_vehicle_physics_turn(places[n] + (3 << 16), &near_list))
 				{
 					if (now >= from + interval && now - worked[n] != (int)n64_vehicle_physics_step()) return printf("place %d: %.0f ticks at %d, the last step was at %d\n", places[n], (double)n64_vehicle_physics_step(), now, worked[n]), 1;
 					worked[n] = now;
@@ -373,7 +376,7 @@ static int ticks(void)
 
 			n64_half_animation_rate = k;
 			for (now = from; now < from + 60; now++)
-				if (n64_vehicle_physics_turn(index + (k << 16)))
+				if (n64_vehicle_physics_turn(index + (k << 16), &near_list))
 				{
 					int covered = 0;
 					do covered++; while (n64_vehicle_physics_next_tick());
@@ -385,7 +388,7 @@ static int ticks(void)
 			/* (ANIMATIONS HALF RATE changes in the game) */
 			n64_half_animation_rate = !k;
 			for (; now < from + 90; now++)
-				if (n64_vehicle_physics_turn(index + (k << 16)))
+				if (n64_vehicle_physics_turn(index + (k << 16), &near_list))
 				{
 					/* (a shorter step than the one that was waited for leaves its first ticks out, once) */
 					if (MAX(worked, now - (k ? 2 : 4)) + (int)n64_vehicle_physics_step() != now) return printf("object %d: %.0f ticks at %d, the last step was at %d\n", index, (double)n64_vehicle_physics_step(), now, worked), 1;
@@ -393,7 +396,7 @@ static int ticks(void)
 				}
 			n64_half_animation_rate = k;
 			/* (asleep for long, then awake: no more than a step's ticks) */
-			for (now += 200; !n64_vehicle_physics_turn(index + (k << 16)); now++);
+			for (now += 200; !n64_vehicle_physics_turn(index + (k << 16), &near_list); now++);
 			if (n64_vehicle_physics_step() > interval) return printf("a step of %.0f ticks after a rest\n", (double)n64_vehicle_physics_step()), 1;
 		}
 	return 0;

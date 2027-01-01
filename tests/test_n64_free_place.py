@@ -225,7 +225,7 @@ static int add_thin(struct mesh *m)
 	lines[line_count & 7].start = m->v[base].point; lines[line_count & 7].along = f; lines[line_count & 7].up = u;
 	return wide < 1.f/512.f;
 }
-/* the converter's ball (tools/n64/collision_ball.py) */
+/* the converter's ball and box (tools/n64/collision_ball.py) */
 static void mesh_ball(struct mesh *m)
 {
 	real low[3] = { 1e9f, 1e9f, 1e9f }, high[3] = { -1e9f, -1e9f, -1e9f }, c[3], radius = 0.f; int i, k;
@@ -234,6 +234,12 @@ static void mesh_ball(struct mesh *m)
 	for (i = 0; i < m->nv; i++) { real x = m->v[i].point.x - c[0], y = m->v[i].point.y - c[1], z = m->v[i].point.z - c[2]; radius = fmaxf(radius, sqrtf(x*x + y*y + z*z)); }
 	*(real *)&m->bsp.bsp3d.nodes.definition = c[0]; *(real *)&m->bsp.bsp3d.planes.definition = c[1]; *(real *)&m->bsp.leaves.definition = c[2];
 	*(real *)&m->bsp.bsp2d_references.definition = radius*(1.f + 1.f/64) + 1.f/64 + sqrtf(c[0]*c[0] + c[1]*c[1] + c[2]*c[2])/256;
+	for (k = 0; k < 3; k++)
+	{
+		short *ends = (short *)(k == 0 ? &m->bsp.bsp2d.nodes.definition : k == 1 ? &m->bsp.surfaces.definition : &m->bsp.edges.definition);
+		if (low[k] > -120 && high[k] < 120) ends[0] = floorf((low[k] - 1.f/64)*256), ends[1] = ceilf((high[k] + 1.f/64)*256);
+	}
+	if (!N64_BSP_BOX_Y(&m->bsp)[1] || !N64_BSP_BOX_Z(&m->bsp)[1]) *(short *)&m->bsp.bsp2d.nodes.definition = N64_BSP_BOX_X(&m->bsp)[1];
 }
 static void mesh_finish(struct mesh *m)
 {
@@ -443,7 +449,8 @@ def place_program(change):
     structures = '\n'.join((
         'enum { MAXIMUM_VERTICES_PER_COLLISION_SURFACE = 8, NUMBER_OF_VERTICES_PER_QUADRILATERAL = 4 };', cut(definitions, 'struct collision_surface\n', '};', True),
         cut(definitions, 'struct collision_edge\n{\n\tshort', '};', True), cut(definitions, 'struct collision_vertex\n', '};', True),
-        'struct bsp3d { struct tag_block nodes; struct tag_block planes; }; struct bsp2d { struct tag_block nodes; };', cut(definitions, 'struct collision_bsp\n', '};', True), cut(definitions, '#define N64_BSP_BALL(', '};', True),
+        'struct bsp3d { struct tag_block nodes; struct tag_block planes; }; struct bsp2d { struct tag_block nodes; };', cut(definitions, 'struct collision_bsp\n', '};', True), cut(definitions, '#define N64_BSP_BALL(', '};', True), cut(definitions, '#define N64_BSP_BOX(', '};', True),
+        functions(text_of('physics/collision_models.c'), '__attribute__((hot, optimize("O2"))) boolean n64_bsp_box_out_of_sphere(\n'),
         cut(text_of('physics/collision_bsp.h'), 'struct collision_bsp_test_sphere_result\n', '};', True), cut(header, 'enum\n{\n\tMAXIMUM_COLLISION_FEATURES_PER_TEST', 'typedef char'),
         cut(header, 'struct n64_feature_reach\n', '};', True), 'struct n64_feature_reach n64_feature_reach;', cut(header, '/* a place collision_fix_pill is asked about', '#endif'),
         '#if 1', cut(header, 'boolean n64_vertex_out_of_reach(', 'void render_debug_collision_sphere(')))
@@ -502,8 +509,9 @@ class FreePlaceTests(unittest.TestCase):
 
     def test_a_fault_in_the_search_is_found(self):
         for fault in (('sieve->width = place->width * scale + sieve->under;', 'sieve->width = place->width * scale * 0.95f;'),
-                      ('	radius += ball_radius;', '	radius += ball_radius * 0.8f;'),
-                      ('ball_radius != 0.0f && ', ''),
+                      ('	real reach = radius + ball_radius;', '	real reach = radius + ball_radius * 0.8f;'),
+                      ('	return squared > radius*radius;', '	return squared > radius*radius*0.25f;'),
+                      ('ball_radius != 0.0f &&\n\t\t(x', '(x'),
                       (' + N64_PLACE_TURN * (i * i + j * j + k * k + way_squared)', ''),
                       ('limit * limit + 0.00001f * length_squared', 'limit * limit * 0.0f'),
                       ('real way = ray->down ? t : t * 0.5f;', 'real way = t * 0.5f;'),

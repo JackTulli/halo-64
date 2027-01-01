@@ -113,6 +113,7 @@ symbols in this file:
 #include "physics_definitions.h"
 #include "render/render_debug.h"
 #include "scenario/scenario.h"
+#include "structures/cluster_partitions.h"
 #include "structures/structure_bsp_definitions.h"
 #include "units/bipeds.h"
 #include "units/unit_definitions.h"
@@ -294,7 +295,11 @@ static struct
 	real_vector3d turn; /* its ticks' angular speeds together */
 	real_vector3d force, torque; /* the mass points' together, in the last tick */
 	real_vector3d push, twist; /* the other vehicles', a tick */
+	struct n64_near_list *near_list; /* the scenery and the machines around its way (vehicle_update's) */
 } n64_step = { 1 };
+
+/* (of _collision_test_for_vehicles_flags: what its queries ask for) */
+#define N64_VEHICLE_QUERY_TYPES (FLAG(_object_type_scenery) | FLAG(_object_type_machine))
 
 /* what the step's first tick found under each mass point (vehicles.c has 32) */
 static struct
@@ -1694,7 +1699,6 @@ void physics_update_new(
 		they would go: about the points' reach from the old physics origin
 		and from the pass's: collisions.c, n64_near_list_objects) */
 		real points_reach = n64_physics_reach(instance, mass_points);
-		struct n64_near_list near_list;
 #endif
 
 		while (passes_remaining-- > 0)
@@ -1714,10 +1718,20 @@ void physics_update_new(
 			matrix4x3_transform_point(&world_matrix, &center_of_mass, &center_of_mass);
 			world_matrix.position = center_of_mass;
 #ifdef HALO_N64
-			n64_collision_near_list_begin(
-				&near_list,
-				&instance->world_matrix.position,
-				points_reach + distance3d(&instance->world_matrix.position, &center_of_mass));
+			{
+				real reach = points_reach + distance3d(&instance->world_matrix.position, &center_of_mass);
+
+				/* (the ground planes' list, or one around a way that is
+				longer than it has room for) */
+				if (!n64_collision_near_list_resume(n64_step.near_list, &instance->world_matrix.position, reach))
+				{
+					n64_collision_near_list_begin_types(
+						n64_step.near_list,
+						&instance->world_matrix.position,
+						reach,
+						N64_VEHICLE_QUERY_TYPES);
+				}
+			}
 #endif
 
 			for (mass_point_index = 0;
@@ -1764,7 +1778,13 @@ void physics_update_new(
 			if (!found_collision)
 			{
 #ifdef HALO_N64
+				/* (the list stands: the vehicle, which its queries ignore,
+				is all that moves in the clusters' lists) */
+				unsigned long const changes = n64_cluster_partition_changes;
+
 				n64_vehicle_set_position(instance->object_index, &position, &forward, &up);
+				if (n64_step.near_list->partition_changes == changes)
+					n64_step.near_list->partition_changes = n64_cluster_partition_changes;
 #else
 				object_set_position(instance->object_index, &position, &forward, &up);
 #endif
@@ -2480,7 +2500,8 @@ long n64_vehicle_sample_ticks(long object_index, long time)
 block -- the forces, the movement and what reads the mass points the step
 fills -- on the vehicle's other ticks) */
 boolean n64_vehicle_physics_turn(
-	long object_index)
+	long object_index,
+	struct n64_near_list *near_list)
 {
 	static struct { long object_index; long time; } last[64];
 	long index = DATUM_INDEX_TO_ABSOLUTE_INDEX(object_index);
@@ -2505,6 +2526,8 @@ boolean n64_vehicle_physics_turn(
 	ticks = last[slot].object_index == object_index ? now - last[slot].time : 1;
 	n64_step.ticks = (short)PIN(ticks, 1, interval);
 	n64_step.tick = 0;
+	n64_step.near_list = near_list;
+	near_list->radius = -1.0f; /* (none yet) */
 	last[slot].object_index = object_index;
 	last[slot].time = now;
 	return TRUE;
@@ -2911,13 +2934,18 @@ void physics_update(
 	else
 	{
 		/* (the ground planes' queries walk only the objects near the
-		vehicle: collisions.c, n64_near_list_objects) */
-		struct n64_near_list near_list;
+		vehicle: collisions.c, n64_near_list_objects. The list has room for
+		the step's way and for what the forces may add to it) */
+		real_vector3d way;
+		real_point3d middle;
 
-		n64_collision_near_list_begin(
-			&near_list,
-			&instance.world_matrix.position,
-			n64_physics_reach(&instance, NULL) + n64_step.reach);
+		scale_vector3d(&object->object.translational_velocity, n64_step.ticks*0.5f, &way);
+		point_from_line3d(&instance.world_matrix.position, &way, 1.0f, &middle);
+		n64_collision_near_list_begin_types(
+			n64_step.near_list,
+			&middle,
+			n64_physics_reach(&instance, NULL) + n64_step.reach + magnitude3d(&way) + 0.125f,
+			N64_VEHICLE_QUERY_TYPES);
 		physics_compute_new(
 			&instance,
 			powered_mass_points,
