@@ -17,10 +17,22 @@ int _stricmp(const char *a, const char *b)
 {
 	for (;; a++, b++)
 	{
-		int x = tolower((unsigned char)*a), y = tolower((unsigned char)*b);
+		unsigned int x = (unsigned char)*a, y = (unsigned char)*b;
 
-		if (x != y || !x)
-			return x - y;
+		/* (most letters are the same as they stand. Two that differ: A to Z as
+		a to z, which is tolower here, without its table, a line of the data
+		cache or two at each search by name) */
+		if (x != y)
+		{
+			if (x - 'A' < 26)
+				x += 'a' - 'A';
+			if (y - 'A' < 26)
+				y += 'a' - 'A';
+			if (x != y)
+				return (int)x - (int)y;
+		}
+		else if (!x)
+			return 0;
 	}
 }
 
