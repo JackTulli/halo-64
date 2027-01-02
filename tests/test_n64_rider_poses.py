@@ -154,6 +154,7 @@ static void moved(struct unit_datum *unit)
 	unit->unit.mouth_aperture = (real)(rnd() % 5);
 	unit->unit.animation.state[rnd() % 6]++;
 	unit->unit.current_weapon_index = unit->unit.override_emotion_animation_index = (short)(rnd() % 4);
+	unit->unit.player_index = rnd() % OBJECTS; /* (none of them plays at this console) */
 }
 
 /* a rider's tick: its pose now, or later; the hands; and in `kept` what its tick makes when nothing waits */
@@ -316,19 +317,32 @@ def code():
     parts = ['static unsigned long n64_rider_poses_wait, n64_pose_chain;\nstatic short n64_pose_nodes = MAXIMUM_NODES_PER_MODEL;\n', places.group(1),
              cut(text, 'void object_inverse_kinematics(', '\n}\n') + '\n}\n',
              cut(text, '#define NUMBER_OF_N64_RIDER_HANDS', 'static boolean n64_rider_pose_later('),
+             cut(text, '#define N64_POSE_INPUT(noted, input)', '/* what the pose is made from: noted'),
              cut(text, "/* what a rider's pose is made from, its own", '/* whether a part of it moves with the time alone */')]
     return '#define HALO_N64\n' + '\n'.join(parts)
 
 
 @unittest.skipIf(CC is None, 'no C compiler on this machine')
 class RiderPoseTests(unittest.TestCase):
-    def test_a_pose_that_waited_is_the_ticks(self):
+    def run_of(self, text):
         with tempfile.TemporaryDirectory() as folder:
             source, program = Path(folder) / 'riders.c', Path(folder) / 'riders'
-            source.write_text(PRELUDE + code() + CHECKS)
+            source.write_text(PRELUDE + text + CHECKS)
             subprocess.run([CC, '-std=gnu11', '-O1', '-w', '-o', str(program), str(source)], check=True)
-            run = subprocess.run([str(program)], capture_output=True, text=True)
-            self.assertEqual(run.returncode, 0, run.stdout)
+            return subprocess.run([str(program)], capture_output=True, text=True)
+
+    def test_a_pose_that_waited_is_the_ticks(self):
+        run = self.run_of(code())
+        self.assertEqual(run.returncode, 0, run.stdout)
+
+    def test_each_input_left_out_is_found(self):
+        text = code()
+        inputs = [line for line in text.splitlines(True) if line.startswith('\tN64_POSE_') and '(pose->' in line]
+        self.assertEqual(len(inputs), 13)
+        for line in inputs:
+            with self.subTest(line.strip()):
+                self.assertEqual(text.count(line), 1)
+                self.assertEqual(self.run_of(text.replace(line, '')).returncode, 1)
 
 
 if __name__ == '__main__':

@@ -783,6 +783,11 @@ static void friction_evaluate(
 
 	default:
 		match_vassert("c:\\halo\\SOURCE\\physics\\physics.c", 383, FALSE, NULL);
+#ifdef HALO_N64
+		/* (physics_compute_new no longer clears them) */
+		set_real_vector3d(&friction->parallel, 0.0f, 0.0f, 0.0f);
+		set_real_vector3d(&friction->perpendicular, 0.0f, 0.0f, 0.0f);
+#endif
 		break;
 	}
 
@@ -825,7 +830,9 @@ void physics_compute_new(
 	set_real_vector3d(total_force, 0.0f, 0.0f, -physics->mass*gravity);
 	set_real_vector3d(total_torque, 0.0f, 0.0f, 0.0f);
 
+#ifndef HALO_N64
 	memset(mass_points, 0, sizeof(struct mass_point_datum)*physics->mass_points.count);
+#endif
 
 	for (mass_point_index = 0;
 		mass_point_index < physics->mass_points.count;
@@ -875,6 +882,14 @@ void physics_compute_new(
 
 		compute_ground_plane(instance->object_index, mass_point, mass_point_definition);
 #ifdef HALO_N64
+		/* (not all mass points cleared above, 304 bytes each: only what the
+		sum below reads and a mass point without ground, water or power does
+		not get. Everything else is written before it is read) */
+		set_real_vector3d(&mass_point->normal_force, 0.0f, 0.0f, 0.0f);
+		set_real_vector3d(&mass_point->ground_friction.friction, 0.0f, 0.0f, 0.0f);
+		set_real_vector3d(&mass_point->water_pressure, 0.0f, 0.0f, 0.0f);
+		set_real_vector3d(&mass_point->water_friction.friction, 0.0f, 0.0f, 0.0f);
+		set_real_vector3d(&mass_point->powered_force, 0.0f, 0.0f, 0.0f);
 		n64_step_points[mass_point_index].ground_depth = mass_point->ground_depth;
 		n64_step_points[mass_point_index].ground_volatile = TEST_FLAG(mass_point->flags, _point_on_volatile_surface_bit);
 		n64_step_points[mass_point_index].antigrav_hit = FALSE;

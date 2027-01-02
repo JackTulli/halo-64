@@ -5442,18 +5442,29 @@ static boolean n64_vehicle_root_stands(
 	return !N64_ANIMATION_MOVES_ROOT(animation) && !TEST_FLAG(animation->flags, _animation_world_relative_bit);
 }
 
-/* what the pose is made from: noted, or given back to the vehicle */
-static void n64_vehicle_pose_inputs(
-	struct n64_vehicle_pose *pose,
-	struct vehicle_datum *vehicle,
-	boolean give_back)
-{
+/* One thing that a pose is made from, noted or given back. It is assigned, for
+csmemcpy of two addresses that the compiler does not know to be whole words is a
+call to memcpy, also for four bytes, and a step makes more than a hundred of
+them. N64_POSE_BYTES: arrays, and what has gaps between its fields. */
 #define N64_POSE_INPUT(noted, input) \
+	_Static_assert(__builtin_types_compatible_p(__typeof__(noted), __typeof__(input)), "a pose input's type"); \
+	if (give_back) \
+		(input) = (noted); \
+	else \
+		(noted) = (input);
+#define N64_POSE_BYTES(noted, input) \
 	if (give_back) \
 		csmemcpy(&(input), &(noted), sizeof(noted)); \
 	else \
 		csmemcpy(&(noted), &(input), sizeof(noted));
 
+/* what the pose is made from: noted, or given back to the vehicle (one copy
+of the code for all its callers) */
+static __attribute__((noinline)) void n64_vehicle_pose_inputs(
+	struct n64_vehicle_pose *pose,
+	struct vehicle_datum *vehicle,
+	boolean give_back)
+{
 	N64_POSE_INPUT(pose->position, vehicle->object.position)
 	N64_POSE_INPUT(pose->forward, vehicle->object.forward)
 	N64_POSE_INPUT(pose->up, vehicle->object.up)
@@ -5461,18 +5472,17 @@ static void n64_vehicle_pose_inputs(
 	N64_POSE_INPUT(pose->scale, vehicle->object.scale)
 	N64_POSE_INPUT(pose->animation_graph_index, vehicle->object.animation.animation_graph_index)
 	N64_POSE_INPUT(pose->animation, vehicle->object.animation.state)
-	N64_POSE_INPUT(pose->functions, vehicle->object.outgoing_function_values)
+	N64_POSE_BYTES(pose->functions, vehicle->object.outgoing_function_values)
 	N64_POSE_INPUT(pose->aiming, vehicle->unit.aiming_vector)
 	N64_POSE_INPUT(pose->looking, vehicle->unit.looking_vector)
 	N64_POSE_INPUT(pose->seat_acceleration, vehicle->unit.seat_acceleration)
 	N64_POSE_INPUT(pose->mouth_aperture, vehicle->unit.mouth_aperture)
-	N64_POSE_INPUT(pose->unit_animation, vehicle->unit.animation)
+	N64_POSE_BYTES(pose->unit_animation, vehicle->unit.animation)
 	N64_POSE_INPUT(pose->emotion, vehicle->unit.override_emotion_animation_index)
 	N64_POSE_INPUT(pose->turn, vehicle->vehicle.turn)
 	N64_POSE_INPUT(pose->speed, vehicle->vehicle.speed)
 	N64_POSE_INPUT(pose->wheel, vehicle->vehicle.wheel)
-	N64_POSE_INPUT(pose->suspension, vehicle->vehicle.suspension)
-#undef N64_POSE_INPUT
+	N64_POSE_BYTES(pose->suspension, vehicle->vehicle.suspension)
 
 	return;
 }
@@ -5619,40 +5629,26 @@ static void n64_vehicle_pose_make(
 }
 
 /* what a rider's pose is made from, its own: noted, or given back to it */
-static void n64_rider_pose_inputs(
+static __attribute__((noinline)) void n64_rider_pose_inputs(
 	struct n64_rider_pose *pose,
 	struct unit_datum *unit,
 	boolean give_back)
 {
-#define N64_POSE_INPUT(noted, input) \
-	{offsetof(struct n64_rider_pose, noted), offsetof(struct unit_datum, input), \
-		sizeof(((struct unit_datum *)NULL)->input)}
-	static struct { unsigned short noted, input, size; } const inputs[] =
-	{
-		N64_POSE_INPUT(position, object.position),
-		N64_POSE_INPUT(forward, object.forward),
-		N64_POSE_INPUT(up, object.up),
-		N64_POSE_INPUT(scale, object.scale),
-		N64_POSE_INPUT(animation, object.animation),
-		N64_POSE_INPUT(player_index, unit.player_index),
-		N64_POSE_INPUT(current_weapon_index, unit.current_weapon_index),
-		N64_POSE_INPUT(emotion, unit.override_emotion_animation_index),
-		N64_POSE_INPUT(aiming, unit.aiming_vector),
-		N64_POSE_INPUT(looking, unit.looking_vector),
-		N64_POSE_INPUT(seat_acceleration, unit.seat_acceleration),
-		N64_POSE_INPUT(mouth_aperture, unit.mouth_aperture),
-		N64_POSE_INPUT(unit_animation, unit.animation),
-	};
+	N64_POSE_INPUT(pose->position, unit->object.position)
+	N64_POSE_INPUT(pose->forward, unit->object.forward)
+	N64_POSE_INPUT(pose->up, unit->object.up)
+	N64_POSE_INPUT(pose->scale, unit->object.scale)
+	N64_POSE_INPUT(pose->animation, unit->object.animation)
+	N64_POSE_INPUT(pose->player_index, unit->unit.player_index)
+	N64_POSE_INPUT(pose->current_weapon_index, unit->unit.current_weapon_index)
+	N64_POSE_INPUT(pose->emotion, unit->unit.override_emotion_animation_index)
+	N64_POSE_INPUT(pose->aiming, unit->unit.aiming_vector)
+	N64_POSE_INPUT(pose->looking, unit->unit.looking_vector)
+	N64_POSE_INPUT(pose->seat_acceleration, unit->unit.seat_acceleration)
+	N64_POSE_INPUT(pose->mouth_aperture, unit->unit.mouth_aperture)
+	N64_POSE_BYTES(pose->unit_animation, unit->unit.animation)
+#undef N64_POSE_BYTES
 #undef N64_POSE_INPUT
-	short index;
-
-	for (index = 0; index < NUMBEROF(inputs); index++)
-	{
-		byte *noted = (byte *)pose + inputs[index].noted;
-		byte *input = (byte *)unit + inputs[index].input;
-
-		csmemcpy(give_back ? input : noted, give_back ? noted : input, inputs[index].size);
-	}
 
 	return;
 }
