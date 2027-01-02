@@ -704,6 +704,262 @@ void collision_features_from_surface(
 }
 
 #ifdef HALO_N64
+/* ---------- the features of a biped's list (collisions.c, n64_pill_cache)
+
+The level's lines and surfaces around a biped stay the same for some moves, and so
+does most of what their features are made of. The first move that reaches a piece
+makes that part once (n64_kept_line_make, n64_kept_surface_make: the code of
+collision_features_from_edge, _line, _surface and _polygon), and each move adds the
+features from it: the same ones, left out or counted by the same tests, in the same
+order. The pill's height and width are not in it, so it holds while the biped
+crouches too. */
+
+/* FALSE: the line has no features */
+boolean n64_kept_line_make(
+	struct collision_bsp const *bsp,
+	long edge_index,
+	struct n64_kept_line *line)
+{
+	struct collision_edge const *edge;
+	struct collision_surface const *surface0;
+	struct collision_surface const *surface1;
+	struct collision_vertex const *vertex0;
+	struct collision_vertex const *vertex1;
+	real_plane3d const *plane0;
+	real_plane3d const *plane1;
+	real_vector3d vector;
+	long plane0_index;
+	long plane1_index;
+
+	edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, struct collision_edge);
+	surface0 = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, edge->surface_indices[0], struct collision_surface);
+	surface1 = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, edge->surface_indices[1], struct collision_surface);
+	if (surface0->plane_designator == surface1->plane_designator)
+		return FALSE;
+	vertex0 = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[0], struct collision_vertex);
+	vertex1 = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, edge->vertex_indices[1], struct collision_vertex);
+	plane0_index = surface0->plane_designator & LONG_MAX;
+	plane1_index = surface1->plane_designator & LONG_MAX;
+	vector_from_points3d(&vertex0->point, &vertex1->point, &vector);
+	if (plane0_index != plane1_index)
+	{
+		real product;
+
+		plane0 = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, plane0_index, real_plane3d);
+		plane1 = TAG_BLOCK_GET_ELEMENT(&bsp->bsp3d.planes, plane1_index, real_plane3d);
+		product = triple_product3d(&plane0->n, &plane1->n, &vector);
+		if ((surface0->plane_designator ^ surface1->plane_designator) & LONG_MIN ?
+			!(product < _real_epsilon) :
+			!(product > -_real_epsilon))
+		{
+			return FALSE;
+		}
+	}
+
+	line->surface_index = edge->surface_indices[0];
+	line->flags = surface0->flags;
+	line->breakable_surface_index = surface0->breakable_surface_index;
+	line->material_index = surface0->material_index;
+	perpendicular2d((real_vector2d const *)&vector, &line->normal);
+	line->sides = normalize2d(&line->normal) != 0.0f;
+	if (line->sides)
+	{
+		real_vector3d normal;
+
+		line->distance = dot_product2d((real_vector2d const *)&vertex0->point, &line->normal);
+		set_real_vector3d(&normal, line->normal.i, line->normal.j, 0.0f);
+		line->projection_axis = (byte)projection_from_vector3d(&normal);
+		line->projection_sign = (byte)projection_sign_from_vector3d(&normal, line->projection_axis);
+	}
+
+	return TRUE;
+}
+
+void n64_kept_surface_make(
+	struct collision_bsp const *bsp,
+	long surface_index,
+	struct n64_kept_surface *kept)
+{
+	struct collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index, struct collision_surface);
+	real_point3d points[MAXIMUM_VERTICES_PER_COLLISION_SURFACE];
+	short projection_axis;
+	boolean projection_sign;
+	short point_index;
+
+	bsp3d_get_plane_from_designator(&bsp->bsp3d, surface->plane_designator, &kept->plane);
+	kept->surface_index = (short)surface_index;
+	kept->flags = surface->flags;
+	kept->breakable_surface_index = surface->breakable_surface_index;
+	kept->material_index = surface->material_index;
+	projection_axis = projection_from_vector3d(&kept->plane.n);
+	projection_sign = projection_sign_from_vector3d(&kept->plane.n, projection_axis);
+	kept->projection = (byte)(projection_axis * 2 + projection_sign);
+	kept->point_count = (byte)collision_surface_polygon(bsp, surface_index, points);
+	for (point_index = 0; point_index < kept->point_count; point_index++)
+		project_point3d(&points[point_index], projection_axis, projection_sign, &kept->points[point_index]);
+
+	return;
+}
+
+static void n64_kept_line_prism(
+	struct n64_kept_line const *line,
+	boolean back,
+	real_point3d const *points,
+	real width,
+	struct collision_feature_list *features)
+{
+	struct collision_prism *prism = &features->prisms[features->count[_collision_feature_prism]++];
+	short projection_axis = line->projection_axis;
+	boolean projection_sign = back ? !line->projection_sign : line->projection_sign;
+	short point_index;
+
+	prism->object_index = NONE;
+	prism->surface_index = line->surface_index;
+	prism->flags = line->flags;
+	prism->breakable_surface_index = line->breakable_surface_index;
+	prism->material_index = line->material_index;
+	prism->plane.n.i = back ? -line->normal.i : line->normal.i;
+	prism->plane.n.j = back ? -line->normal.j : line->normal.j;
+	prism->plane.n.k = 0.0f;
+	prism->plane.d = back ? -line->distance : line->distance;
+	prism->height = width;
+	prism->projection_axis = projection_axis;
+	prism->projection_sign = projection_sign;
+	prism->point_count = NUMBER_OF_VERTICES_PER_QUADRILATERAL;
+	for (point_index = 0; point_index < NUMBER_OF_VERTICES_PER_QUADRILATERAL; point_index++)
+	{
+		/* (the back one goes around the other way: 0, 3, 2, 1) */
+		project_point3d(
+			&points[back ? (4 - point_index) & 3 : point_index],
+			projection_axis,
+			projection_sign,
+			&prism->points[point_index]);
+	}
+	n64_feature_prism_made(features, prism);
+
+	return;
+}
+
+/* point, vector: the edge's own, as the list's test has them */
+void n64_features_from_kept_line(
+	struct n64_kept_line const *line,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	real height,
+	real width,
+	struct collision_feature_list *features)
+{
+	real_point3d points[NUMBER_OF_VERTICES_PER_QUADRILATERAL];
+	real base_z = point->z;
+	boolean front = TRUE;
+	boolean back = TRUE;
+	short which;
+
+	for (which = 0; which < 2; which++)
+	{
+		if (N64_FEATURE_ROOM(features, _collision_feature_cylinder) &&
+			!n64_feature_cylinder_left_out(point->x, point->y, base_z, vector, width))
+		{
+			struct collision_cylinder *cylinder = &features->cylinders[features->count[_collision_feature_cylinder]++];
+
+			cylinder->object_index = NONE;
+			cylinder->surface_index = line->surface_index;
+			cylinder->flags = line->flags;
+			cylinder->breakable_surface_index = line->breakable_surface_index;
+			cylinder->material_index = line->material_index;
+			set_real_point3d(&cylinder->base, point->x, point->y, base_z);
+			cylinder->height = *vector;
+			cylinder->width = width;
+		}
+		if (!(height > 0.0f))
+			return;
+		base_z = point->z - height;
+	}
+	if (!line->sides)
+		return;
+
+	if (n64_feature_reach.distance != 0.f)
+	{
+		real distance = dot_product2d((real_vector2d const *)&n64_feature_reach.point, &line->normal) - line->distance;
+
+		front = !n64_prism_out_of_reach(distance, width);
+		back = !n64_prism_out_of_reach(-distance, width);
+		if (!front && !back)
+		{
+			n64_feature_reach.left_out[_collision_feature_prism] += 2;
+			return;
+		}
+	}
+	points[0] = *point;
+	add_vectors3d((real_vector3d const *)point, vector, (real_vector3d *)&points[1]);
+	points[2] = points[1];
+	points[2].z -= height;
+	points[3] = *point;
+	points[3].z -= height;
+	/* (each is counted in its turn: the list may be full between the two) */
+	if (!front)
+		n64_feature_reach.left_out[_collision_feature_prism]++;
+	else if (N64_FEATURE_ROOM(features, _collision_feature_prism))
+		n64_kept_line_prism(line, FALSE, points, width, features);
+	if (!back)
+		n64_feature_reach.left_out[_collision_feature_prism]++;
+	else if (N64_FEATURE_ROOM(features, _collision_feature_prism))
+		n64_kept_line_prism(line, TRUE, points, width, features);
+
+	return;
+}
+
+void n64_features_from_kept_surface(
+	struct n64_kept_surface const *kept,
+	real height,
+	real width,
+	struct collision_feature_list *features)
+{
+	boolean lowered = height > 0.0f && kept->plane.n.k < 0.0f;
+
+	if (n64_feature_reach.distance != 0.f)
+	{
+		real distance = plane3d_distance_to_point(&kept->plane, &n64_feature_reach.point);
+
+		if (lowered)
+			distance += height * kept->plane.n.k;
+		if (n64_feature_prism_left_out(distance, width))
+			return;
+	}
+	if (N64_FEATURE_ROOM(features, _collision_feature_prism))
+	{
+		struct collision_prism *prism = &features->prisms[features->count[_collision_feature_prism]++];
+		short point_index;
+
+		prism->object_index = NONE;
+		prism->surface_index = kept->surface_index;
+		prism->flags = kept->flags;
+		prism->breakable_surface_index = kept->breakable_surface_index;
+		prism->material_index = kept->material_index;
+		prism->plane = kept->plane;
+		prism->height = width;
+		prism->projection_axis = kept->projection >> 1;
+		prism->projection_sign = kept->projection & 1;
+		prism->point_count = kept->point_count;
+		for (point_index = 0; point_index < kept->point_count; point_index++)
+			prism->points[point_index] = kept->points[point_index];
+		if (lowered)
+		{
+			prism->plane.d -= height * prism->plane.n.k;
+			if (prism->projection_axis != _z)
+			{
+				short component = global_projection3d_mappings[prism->projection_axis][prism->projection_sign][1] == _z;
+
+				for (point_index = 0; point_index < kept->point_count; point_index++)
+					prism->points[point_index].n[component] -= height;
+			}
+		}
+		n64_feature_prism_made(features, prism);
+	}
+
+	return;
+}
+
 /* collision_fix_pill asks of up to 18 points whether anything blocks each: a
 feature of its list that holds the point, or collision_test_point. Beside a
 vehicle the list has up to 768 features, 43 KB, and a body that leaves a vehicle

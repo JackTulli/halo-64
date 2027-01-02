@@ -237,6 +237,55 @@ short n64_place_ask(
 void n64_place_cast(
 	struct n64_pill_place *place,
 	struct n64_place_ray *ray);
+
+/* What a line's and a surface's features are made of, but for the pill's height and
+width: a biped's list keeps it from the first move that reaches the piece
+(collisions.c, n64_pill_cache). */
+struct n64_kept_line
+{
+	short surface_index;
+	byte flags;
+	byte breakable_surface_index;
+	short material_index;
+	byte projection_axis;
+	byte projection_sign; /* the front prism's; the back one's is the other */
+	boolean sides; /* FALSE: straight up, no prisms */
+	real_vector2d normal;
+	real distance;
+};
+
+struct n64_kept_surface
+{
+	real_plane3d plane;
+	short surface_index;
+	byte flags;
+	byte breakable_surface_index;
+	short material_index;
+	byte projection; /* the axis, and the sign in the lowest bit */
+	byte point_count;
+	real_point2d points[MAXIMUM_POINTS_PER_COLLISION_PRISM]; /* (as many as there are) */
+};
+
+boolean n64_kept_line_make(
+	struct collision_bsp const *bsp,
+	long edge_index,
+	struct n64_kept_line *line);
+void n64_kept_surface_make(
+	struct collision_bsp const *bsp,
+	long surface_index,
+	struct n64_kept_surface *kept);
+void n64_features_from_kept_line(
+	struct n64_kept_line const *line,
+	real_point3d const *point,
+	real_vector3d const *vector,
+	real height,
+	real width,
+	struct collision_feature_list *features);
+void n64_features_from_kept_surface(
+	struct n64_kept_surface const *kept,
+	real height,
+	real width,
+	struct collision_feature_list *features);
 #endif
 
 void collision_features_new(
