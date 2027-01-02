@@ -268,8 +268,8 @@ void n64_sniper_ribbon(const float *start, const float *end)
 trails and glows are a module, rom:/projectiles.dso (n64_projectiles.c),
 loaded here only while PROJECTILES (Settings, n64_projectiles_set_mode) is
 LIGHT, HEAVY or FULL: after the map's first frame where the heap holds it
-beside every model of the map (n64_render_room_beside_models: nothing the
-first seconds load sends it out again), else no earlier than
+beside every model of the map, the memory of the HUD's spare parts counted as
+free (projectiles_module_first), else no earlier than
 PROJECTILE_HOLD_FRAMES after the map's load; and as long after
 the module's last give-back (twice as long after each give-back in the
 map, up to 16 times: it does not come and go), and only into room the heap
@@ -381,16 +381,17 @@ static void projectiles_reset(int mode, int live)
 }
 
 /* the first frames of a map, until its first drawn one has loaded a model:
-whether there is room for the module now. The HUD's text face and scope rank
-below it: where only they are in its way they go at once, for the
-models still to come would send it out again with them */
+whether there is room for the module now. The HUD's spare parts (its text
+face, the live score, ...: n64_hud_spare_bytes) count as room, for they rank
+below it, and they stay: the sum holds every model that the map can show, and
+now they are in nobody's way. When the models do come and the heap is short,
+the live score goes first, then the others with the module (model_give_way) */
 static __attribute__((cold, noinline)) void projectiles_module_first(void)
 {
 	int room = n64_render_room_beside_models(PROJECTILE_MODULE_ROOM);
-	unsigned long spare = room ? 0 : n64_hud_spare_bytes();
 
-	if (spare && n64_render_room_beside_models(PROJECTILE_MODULE_ROOM - spare))
-		room = n64_hud_give_back_spare();
+	if (!room)
+		room = n64_render_room_beside_models(PROJECTILE_MODULE_ROOM - n64_hud_spare_bytes());
 	projectile_first = room < 0;
 	if (room > 0)
 		projectile_hold = projectile_frame;

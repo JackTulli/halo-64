@@ -795,9 +795,9 @@ int main(void)
 	EXPECT(projectile_module && !spare && projectile_full_module);
 	/* (the map's first frames. Room beside every model: at once, and they stay) */
 	EXPECT(first_frames(1, 0) == 1 && spare && first_frames(0, 0) == 1);
-	/* (they alone in its way: they go, and it comes as early) */
-	EXPECT(first_frames(1, 1) == 1 && !spare && first_frames(1, 21 * 1024) == 1 && !spare);
-	/* (no use: they stay, and it waits) */
+	/* (room only with theirs: it comes as early, and they stay) */
+	EXPECT(first_frames(1, 1) == 1 && spare && first_frames(1, 21 * 1024) == 1 && spare);
+	/* (not even with theirs: they stay, and it waits) */
 	EXPECT(first_frames(1, 21 * 1024 + 1) == PROJECTILE_HOLD_FRAMES + 1 && spare);
 	EXPECT(first_frames(0, 1) == PROJECTILE_HOLD_FRAMES + 1);
 	/* (more than 12 players: a frame's matrices, or objects are left out. The font and the scope count as free) */
