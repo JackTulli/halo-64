@@ -680,7 +680,9 @@ static void compute_ground_plane(
 	struct mass_point_datum *mass_point,
 	struct mass_point_definition const *mass_point_definition)
 {
+#ifndef HALO_N64
 	struct collision_feature_list features;
+#endif
 	struct collision_plane collision;
 #ifdef HALO_N64
 	real reach = physics_step_reach(mass_point_definition);
@@ -694,6 +696,19 @@ static void compute_ground_plane(
 	mass_point->ground_depth = mass_point_definition->radius -
 		plane3d_distance_to_point(&mass_point->ground_plane, &mass_point->position);
 
+#ifdef HALO_N64
+	/* (without a list on the stack) */
+	if (n64_collision_test_near(
+			_collision_test_for_bipeds_dead_flags,
+			&mass_point->position,
+			radius,
+			0.0f,
+			radius,
+			object_index,
+			&mass_point->position,
+			NULL,
+			&collision))
+#else
 	if (collision_get_features_in_sphere(
 			_collision_test_for_bipeds_dead_flags,
 			&mass_point->position,
@@ -703,6 +718,7 @@ static void compute_ground_plane(
 			object_index,
 			&features) &&
 		collision_features_test_point(&features, &mass_point->position, &collision))
+#endif
 	{
 		mass_point->ground_plane = collision.plane;
 #ifdef HALO_N64
@@ -1125,6 +1141,37 @@ void physics_compute_new(
 	return;
 }
 
+#ifdef HALO_N64
+/* whether a biped's pill, whose base is not in the vehicle, touches it: the
+vehicle's features around it in the shared list, which is free again before the
+biped is pushed, hurt or killed (not in the caller's code for that) */
+static __attribute__((noinline)) boolean n64_biped_pill_touches(
+	struct collision_model_instance const *instance,
+	real_point3d const *base,
+	real height,
+	real width)
+{
+	struct collision_feature_list *features = n64_shared_features_take();
+	struct collision_plane collision_plane;
+	real_point3d center;
+	boolean result;
+
+	collision_features_new(features);
+	set_real_point3d(&center, base->x, base->y, base->z + height*0.5f);
+	collision_model_get_features_in_sphere(
+		instance,
+		&center,
+		height*0.5f + width,
+		height,
+		MAX(width - 0.015625f, 0.015625f),
+		features);
+	result = collision_features_test_point(features, base, &collision_plane);
+	n64_shared_features_give();
+
+	return result;
+}
+#endif
+
 static boolean physics_compute_biped_collision(
 	struct collision_model_instance *instance,
 	long biped_index)
@@ -1141,6 +1188,12 @@ static boolean physics_compute_biped_collision(
 	{
 		collision = TRUE;
 	}
+#ifdef HALO_N64
+	else if (n64_biped_pill_touches(instance, &base, height, width))
+	{
+		collision = TRUE;
+	}
+#else
 	else
 	{
 		struct collision_feature_list features;
@@ -1163,6 +1216,7 @@ static boolean physics_compute_biped_collision(
 		if (collision_features_test_point(&features, &base, &collision_plane))
 			collision = TRUE;
 	}
+#endif
 
 	if (collision)
 	{
@@ -1470,8 +1524,8 @@ static boolean physics_compute_vehicle_collision(
 }
 
 #ifdef HALO_N64
-/* (its lists are not in the frame of physics_update, which the ground planes'
-own large lists stand on) */
+/* (its list of objects is not in the frame of physics_update, which the rest of
+a vehicle's step stands on) */
 __attribute__((noinline))
 #endif
 static void physics_compute_unit_collisions(
@@ -1479,14 +1533,16 @@ static void physics_compute_unit_collisions(
 {
 	struct collision_model_instance collision_instance;
 	struct physics_instance vehicle_physics;
-	long object_indices[2048];
 #ifdef HALO_N64
+	/* (objects_in_sphere gives each object once: the map's most is enough) */
+	long object_indices[MAXIMUM_OBJECTS_PER_MAP];
 	/* (the instance takes the vehicle's nodes, whose pose may wait for the end
 	of its update, n64_vehicle_set_position: made when a biped is near) */
 	boolean const model_instance_valid = object_definition_get(
 		object_get(vehicle_index)->definition_index)->object.collision_model.index != NONE;
 	boolean model_instance_made = FALSE;
 #else
+	long object_indices[2048];
 	boolean model_instance_valid = collision_model_instance_new(
 		&collision_instance,
 		vehicle_index);

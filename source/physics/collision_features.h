@@ -117,13 +117,19 @@ typedef char collision_feature_list_prisms_offset_assert[
 	offsetof(struct collision_feature_list, prisms) == 0x4408 ? 1 : -1];
 
 #ifdef HALO_N64
-/* (on the N64: a feature list is 43 KB. One serves both collision_fix_pill
-(collisions.c), which had its list on the stack, and the limp body's
-relaxation (biped_limp_noodle.c), which had a list of its own: each fills
-and reads it within one call, and neither runs inside the other. Busy while
-one of them uses it; collision_fix_pill takes a list of its own when it is) */
+/* (on the N64: a feature list is 43 KB, and one serves all: collision_fix_pill,
+collision_move_pill and n64_collision_test_near (collisions.c), a vehicle
+against a biped (physics.c) and the limp body's relaxation
+(biped_limp_noodle.c). Each fills it, reads it and gives it back before it
+calls anything that could ask for it again: no list stands on the game's
+stack, whose size counts on that (n64_main.c, GAME_STACK_SIZE). A take while
+it is in use, which would spoil the first one's answer, stops the game with a
+text) */
 extern struct collision_feature_list collision_shared_features;
-extern boolean collision_shared_features_busy;
+struct collision_feature_list *n64_shared_features_take(
+	void);
+void n64_shared_features_give(
+	void);
 
 /* The move that a pill's features are made for (collision_move_pill). A feature
 that the move cannot reach is counted, not made: most of those around a pill.
