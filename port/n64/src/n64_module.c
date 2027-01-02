@@ -13,11 +13,13 @@ and names the module in backtraces, none of which a module here needs.
 The file: its header, then the module's resident part (the module's header,
 its symbols and their names, its image), then the part needed only while it
 is linked (its imports' names, its relocations); both stored as they are
-(n64dso -c 0). Each import is found by its name in the program's symbols
-(n64dso-msym: the ROM's ".msym", sorted by name), read in with the imports'
-names and given back before the relocations, which are read from the file a
-block at a time into a buffer on the stack: a load holds only the names and
-the program's symbols besides the module itself.
+(n64dso -c 0). dlopen keeps the whole resident part; nothing here reads the
+part before the image once the module is linked (0.8 to 3 KB of each module),
+so only the image stays. Each import is found by its name in the program's
+symbols (n64dso-msym: the ROM's ".msym", sorted by name), read in and given
+back before the relocations, which are read from the file a block at a time
+into a buffer on the stack: a load holds only the module's symbols, its
+imports' names and the program's symbols besides the module itself.
 */
 
 #include <libdragon.h>
@@ -59,7 +61,7 @@ struct dso_relocation
 enum { RELOC_NONE = 0, RELOC_32 = 2, RELOC_26 = 4, RELOC_HI16 = 5, RELOC_LO16 = 6 };
 
 /* the resident part's start (libdragon's dso_module_t): offsets from it,
-the relocations' from the link part's */
+the relocations' from the link part's; the image is its end */
 struct dso_module
 {
 	uint32_t prev, next, ref_count, source, filename;
@@ -133,13 +135,14 @@ static struct dso_symbol *program_symbols(uint32_t *count)
 	return table;
 }
 
-/* the module's symbols given their values: an import's from the program's
-(names: the link part's start, its imports' names), the rest in the image */
-static int link_symbols(uint8_t *base, const uint8_t *names, const struct dso_symbol *program, uint32_t program_count)
+/* the module's symbols (front: the resident part before its image) given
+their values: an import's from the program's (names: the link part's start,
+its imports' names), the rest in the image */
+static int link_symbols(uint8_t *front, uint8_t *image, const uint8_t *names, const struct dso_symbol *program,
+	uint32_t program_count)
 {
-	struct dso_module *module = (struct dso_module *)base;
-	struct dso_symbol *symbols = (struct dso_symbol *)(base + module->symbols);
-	uint8_t *image = base + module->image;
+	struct dso_module *module = (struct dso_module *)front;
+	struct dso_symbol *symbols = (struct dso_symbol *)(front + module->symbols);
 	const struct dso_symbol *found;
 
 	/* (symbol 0: the image's start, which the image's own relocations use) */
@@ -179,11 +182,10 @@ static int read_relocation(int file, uint32_t at, uint32_t i, struct dso_relocat
 
 /* the module's relocations applied (read from its file, at: where they
 start in it), the caches made to see it; its export name's value */
-static int link_relocations(uint8_t *base, int file, uint32_t at, const char *name, void **address)
+static int link_relocations(uint8_t *front, uint8_t *image, int file, uint32_t at, const char *name, void **address)
 {
-	struct dso_module *module = (struct dso_module *)base;
-	struct dso_symbol *symbols = (struct dso_symbol *)(base + module->symbols);
-	uint8_t *image = base + module->image;
+	struct dso_module *module = (struct dso_module *)front;
+	struct dso_symbol *symbols = (struct dso_symbol *)(front + module->symbols);
 	struct dso_relocation block[RELOCATION_BLOCK];
 	uint32_t first = 0, count = 0;
 	const struct dso_symbol *found;
@@ -250,14 +252,14 @@ static int link_relocations(uint8_t *base, int file, uint32_t at, const char *na
 	data_cache_hit_writeback_invalidate(image, module->image_size);
 	inst_cache_hit_invalidate(image, module->image_size);
 	/* (the exports: after the imports, sorted by name) */
-	found = find(symbols + module->import_count + 1, module->symbol_count - module->import_count - 1, (const char *)base, name);
+	found = find(symbols + module->import_count + 1, module->symbol_count - module->import_count - 1, (const char *)front, name);
 	if (!found)
 		return 0;
 	*address = (void *)found->value;
 	return 1;
 }
 
-/* (the resident part given a home of the caller's, n64_module_load_into: no
+/* (the image given a home of the caller's, n64_module_load_into: no
 heap for it, and not given back by n64_module_free) */
 static void *module_home;
 
@@ -290,17 +292,17 @@ void *n64_module_load_end(const char *path, const char *name, unsigned long marg
 	return module;
 }
 
-/* as n64_module_load, with the resident part put at home (aligned 32, size
-bytes) where it fits, so that it takes no heap: then only the link's
-temporaries (its relocations, the program's symbols) come from the heap,
-the margin left besides them. *resident (if given): the resident part's
-bytes */
+/* as n64_module_load, with the image put at home (aligned 32, size bytes)
+where it fits, so that it takes no heap: then only the link's temporaries
+(its imports' names, the program's symbols, and the module's own symbols where
+home has no room for them behind the image) come from the heap, the margin left
+besides them. *resident (if given): the bytes that stay, the image's */
 void *n64_module_load_into(const char *path, const char *name, unsigned long margin, void **address, void *home,
 	unsigned long size, unsigned long *resident)
 {
 	struct dso_header header;
 	struct dso_module head;
-	uint8_t *base = NULL, *names = NULL;
+	uint8_t *image = NULL, *front, *names = NULL, *behind = NULL;
 	struct dso_symbol *program = NULL;
 	uint32_t program_count = 0, program_size = 0;
 	int file = open(path, O_RDONLY), linked = 0;
@@ -316,25 +318,34 @@ void *n64_module_load_into(const char *path, const char *name, unsigned long mar
 	/* (its own header, at the resident part's start: where its relocations
 	start in the link part, after its imports' names) */
 	if (lseek(file, header.resident_offset, SEEK_SET) != (off_t)header.resident_offset ||
-		read(file, &head, sizeof(head)) != (ssize_t)sizeof(head) || head.relocations > header.link_size)
+		read(file, &head, sizeof(head)) != (ssize_t)sizeof(head) || head.relocations > header.link_size ||
+		head.image < sizeof(head) || head.image > header.resident_size ||
+		head.image_size != header.resident_size - head.image)
 	{
 		close(file);
 		return NULL;
 	}
 	(void)program_symbols_find(&program_size, &program_count);
 	/* (room for it that leaves the margin free once it is linked; while it
-	links, the margin holds its imports' names and the program's symbols) */
+	links, the margin holds its symbols, its imports' names and the program's
+	symbols) */
 	if (resident)
-		*resident = header.resident_size;
-	if (home && (header.resident_size > size || ((uintptr_t)home & 31)))
+		*resident = head.image_size;
+	if (home && (head.image_size > size || ((uintptr_t)home & 31)))
 		home = NULL;
-	unsigned long temporaries = head.relocations + ((program_size + 15) & ~15) + 4096,
-		need = home ? temporaries : header.resident_size,
+	/* (a home with room for the whole resident part: as much from the heap as
+	if all of it stayed there) */
+	unsigned long after = (head.image_size + 7) & ~7UL;
+
+	if (home && after <= size && head.image <= size - after)
+		behind = (uint8_t *)home + after;
+	unsigned long temporaries = (behind ? 0 : head.image) + head.relocations + ((program_size + 15) & ~15) + 4096,
+		need = home ? temporaries : head.image_size,
 		spare = home ? margin : margin > temporaries ? margin : temporaries;
 
 	if (at_end)
-		base = n64_heap_free() < need + spare ? NULL : n64_heap_end_take(need);
-	if (at_end ? !base : spare_only ? n64_heap_free() < need + spare || !n64_heap_has(need) :
+		image = n64_heap_free() < need + spare ? NULL : n64_heap_end_take(need);
+	if (at_end ? !image : spare_only ? n64_heap_free() < need + spare || !n64_heap_has(need) :
 		!n64_render_room_leaving(need, spare))
 	{
 		debugf("module: %s: %lu + %lu KB wanted, %lu KB free\n", path, need / 1024, spare / 1024,
@@ -342,34 +353,39 @@ void *n64_module_load_into(const char *path, const char *name, unsigned long mar
 		close(file);
 		return NULL;
 	}
-	/* (the resident part first, below the rest, which is given back; at
-	the alignment n64dso gives the image in it, the module's segment's) */
-	if ((base = home ? home : base ? base : memalign(32, header.resident_size)) && (names = malloc(head.relocations + 1)) &&
+	/* (the image first, below the rest, which is given back; at the alignment
+	n64dso gives it in the file, the module's segment's: 32 at most) */
+	image = home ? home : image ? image : memalign(32, head.image_size);
+	front = behind ? behind : image ? malloc(head.image) : NULL;
+	if (front && (names = malloc(head.relocations + 1)) &&
 		lseek(file, header.resident_offset, SEEK_SET) == (off_t)header.resident_offset &&
-		read(file, base, header.resident_size) == (ssize_t)header.resident_size &&
+		read(file, front, head.image) == (ssize_t)head.image &&
+		read(file, image, head.image_size) == (ssize_t)head.image_size &&
 		lseek(file, header.link_offset, SEEK_SET) == (off_t)header.link_offset &&
 		read(file, names, head.relocations) == (ssize_t)head.relocations &&
 		(program = program_symbols(&program_count)))
-		linked = link_symbols(base, names, program, program_count);
+		linked = link_symbols(front, image, names, program, program_count);
 	free(program);
 	free(names);
 	/* (its imports found: the relocations, a block at a time) */
 	if (linked)
-		linked = link_relocations(base, file, header.link_offset + head.relocations, name, address);
+		linked = link_relocations(front, image, file, header.link_offset + head.relocations, name, address);
+	if (!behind)
+		free(front);
 	close(file);
 	if (!linked)
 	{
 		if (at_end)
 			n64_heap_end_give();
-		else if (base != home)
-			free(base);
+		else if (image != home)
+			free(image);
 		*address = NULL;
 		return NULL;
 	}
 	/* (only a module given a home has one: another's load leaves it) */
 	if (home)
 		module_home = home;
-	return base;
+	return image;
 }
 
 void n64_module_forget(void *module)
